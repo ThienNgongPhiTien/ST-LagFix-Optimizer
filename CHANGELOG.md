@@ -4,6 +4,21 @@
 
 ---
 
+## v11.5.0 (2026-12-20) — Lá Chắn `console.log` Đa Tầng, Cảnh Báo Sớm RAM Tab & Radar Phát Hiện Rò Rỉ `Out of Memory`
+
+- **Lá chắn `console.log` đa tầng luôn giữ lớp ngoài cùng ([runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Dùng `Object.defineProperty` getter/setter (`window.__ST_CONSOLE_LOG_GUARD__`) để tự bọc lại mọi script nạp sau (như `App Terminal Debug`, `kaiz-collection`, `SoliUmbra`) trước khi chúng kịp nhân bản chuỗi log lớn vào bộ nhớ tab.
+  - Tự đẩy log WorldBook `[WorldBook] Processed globalLore and charLore entries` `> 50 KB` (từ `st-chatu8-BREAK`) sang `console.debug` và cắt gọn mọi đối số chuỗi khác `> 256 KB` xuống bản xem trước `240` ký tự kèm ghi chú dung lượng đã cắt; giữ nguyên log ngắn bình thường. Có thể bật/tắt bằng ô tích `prefs.consoleLogGuard` (mặc định: BẬT) trong `ST-SpeedBoost`.
+- **Cảnh báo sớm trước khi chạm trần RAM tab ~4 GB ([runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Bổ sung `installTabRamWarning` (`window.__ST_TAB_RAM_GUARD__`) kiểm tra `performance.memory` mỗi `15 giây` (bỏ qua khi tab ẩn hoặc đang streaming), nhắc nhẹ bằng `toastr.warning` (hoặc thanh nổi `#st_sb_ram_warn_banner` nếu thiếu `toastr`) khi vượt `min(2600 MB, 65% limit)` (để người dùng kịp lưu chat & F5 trước lỗi `Out of Memory`), không tự reload; có thời gian nghỉ `180 giây` và chỉ nạp lại cảnh báo khi RAM hạ dưới `85%` ngưỡng. Bật/tắt qua `prefs.tabRamWarn` (mặc định: BẬT).
+- **Mở rộng Radar phát hiện nguy cơ rò rỉ RAM & trùng lặp (chỉ đọc) ([heavy-radar.mjs](modules/heavy-radar.mjs)):**
+  - Tự phát hiện 4 nhóm rủi ro mới mà không tự sửa/tắt file bên thứ ba: `st-chatu8-BREAK` (kiểm tra `index.js` xem có `JSON.stringify` WorldBook vào `console.log` và nhắc bản `st-chatu8` mới hơn nếu có), script chặn `console.log` nguy hiểm (`App Terminal Debug`, `DebugData.consoleLogs`), cặp extension + thư mục Global Script trùng lặp (ví dụ `kaiz-collection` ↔ `@Kaiz Collection`), và script TavernHelper đang tắt nhưng nặng `>= 1 MB` làm phình `settings.json`.
+- **Kịch bản Bug Hunter `#42` & kiểm định ([42-st-live-console-oom-guard.scenario.mjs](bug-hunter/scenarios/42-st-live-console-oom-guard.scenario.mjs), [bug-hunter/public/index.html](bug-hunter/public/index.html), [bug-hunter/run.mjs](bug-hunter/run.mjs)):**
+  - Bổ sung kịch bản kiểm thử sống `#42` giả lập script bọc đè `console.log` sau `ST-SpeedBoost`, xác nhận lọc WorldBook, cắt log `> 256 KB`, giữ log ngắn và kiểm tra `window.__ST_TAB_RAM_GUARD__.checkNow()`.
+  - Sửa `destroy()` của `installConsoleLogShield` xóa thuộc tính riêng nếu `console.log` gốc kế thừa từ prototype; thêm unit test `P153`, nâng phiên bản đồng bộ `11.5.0` (SemVer minor).
+
+---
+
 ## v11.4.9 (2026-12-19) — Tìm Kiếm Từ Khóa Kho Card Siêu Tốc O(N), Vá Lỗi Khôi Phục EJS Ultra-Lite & Dọn Kiến Trúc Gói Đầy Đủ
 
 - **Loại bỏ nghẽn `Fuse.js` (`67–441 ms`/phím trên 112 thẻ nặng) trong kho nhân vật ([st-v9-wi-client.js](templates/st-v9-wi-client.js), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**

@@ -86,7 +86,7 @@ test('P15 [v7.0.0 ST-SpeedBoost Guards]: Hidden-Popper wrapper + Safe #chat-only
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/manifest.json'), 'utf8'));
 
-    assert.equal(manifest.version, '11.4.9');
+    assert.equal(manifest.version, '11.5.0');
     assert.ok(idxSrc.includes("from './runtime-guards.js'") && idxSrc.includes("from './chat-viewport.js'") && idxSrc.includes("from './stream-steady-read.js'"));
     assert.ok(vpSrc.includes('__ST_IS_SCROLLING__'));
     assert.ok(vpSrc.includes('__ST_WAIT_SCROLL_IDLE__'));
@@ -4630,4 +4630,181 @@ test('P152 [v11.4.9 Unified Route Handlers]: core and v10 plugin mount shared as
         assert.equal(plugCdnRes.headers['X-ST-V10-Plugin-Cache'], 'ram');
         assert.equal(plugCdnRes.statusCode, 200);
     });
+});
+
+// ---------------------------------------------------------------------------
+// Property 153 (v11.5.0): Multi-Layer console.log OOM Shield, Tab RAM Warning,
+// Heavy Radar Leak/Duplicate Detection & Bug Hunter #42
+// ---------------------------------------------------------------------------
+test('P153 [v11.5.0 Console OOM Shield & Tab RAM Warning]: late wrapper guard, WorldBook/generic capping, RAM banner fallback, heavy-radar checks & scenario #42', async () => {
+    const { installConsoleLogShield, installTabRamWarning } = await import('../extensions/ST-SpeedBoost/runtime-guards.js');
+    const { scanHeavyCulprits } = await import('../modules/heavy-radar.mjs');
+    const { listBugHuntScenarios } = await import('../bug-hunter/run.mjs');
+
+    // 1. Multi-layer console.log shield stays outermost even when late scripts wrap console.log
+    const baseLogs = [];
+    const debugLogs = [];
+    const fakeConsole = {
+        log: (...args) => baseLogs.push(args),
+        debug: (...args) => debugLogs.push(args),
+    };
+    const fakeWin = {};
+    const shieldPrefs = { consoleLogGuard: true };
+    const shield = installConsoleLogShield({ targetConsole: fakeConsole, targetWindow: fakeWin, prefs: shieldPrefs });
+    assert.ok(shield?.installed && shield.lockedProperty);
+
+    const lateCaptured = [];
+    const prevLog = fakeConsole.log;
+    fakeConsole.log = function (...args) {
+        lateCaptured.push(args);
+        return prevLog.apply(this, args);
+    };
+
+    fakeConsole.log('short-ok', 123);
+    fakeConsole.log('[WorldBook] Processed globalLore and charLore entries', 'W'.repeat(80 * 1024));
+    fakeConsole.log('huge', 'Z'.repeat(300 * 1024));
+
+    assert.equal(lateCaptured.length, 2, 'WorldBook >50KB dump must be suppressed before late wrapper runs');
+    assert.deepEqual(lateCaptured[0], ['short-ok', 123]);
+    assert.ok(lateCaptured[1][1].length < 512 && lateCaptured[1][1].includes('ST-SpeedBoost'));
+    assert.equal(debugLogs.length, 1);
+    assert.equal(baseLogs.length, 2);
+
+    const stats = shield.getStats();
+    assert.equal(stats.suppressedWorldBook, 1);
+    assert.equal(stats.truncatedLogs, 1);
+    assert.ok(stats.savedKB >= 350);
+
+    // Toggle off passes raw args straight through
+    shieldPrefs.consoleLogGuard = false;
+    const rawPayload = 'R'.repeat(300 * 1024);
+    fakeConsole.log('bypass', rawPayload);
+    assert.equal(lateCaptured[2][1], rawPayload);
+
+    shield.destroy();
+    assert.equal(fakeWin.__ST_CONSOLE_LOG_GUARD__, undefined);
+
+    // 2. Prototype-inherited console.log restores cleanly on destroy()
+    const protoConsole = Object.create({ log: (...args) => baseLogs.push(args), debug: () => {} });
+    const protoWin = {};
+    const protoShield = installConsoleLogShield({ targetConsole: protoConsole, targetWindow: protoWin });
+    assert.equal(Object.prototype.hasOwnProperty.call(protoConsole, 'log'), true);
+    protoShield.destroy();
+    assert.equal(Object.prototype.hasOwnProperty.call(protoConsole, 'log'), false);
+
+    // 3. Early Tab RAM Warning threshold, cooldown/re-arm & DOM banner fallback
+    const mem = { usedJSHeapSize: 1800 * 1048576, jsHeapSizeLimit: 4096 * 1048576 };
+    const nodes = new Map();
+    const makeEl = (tag) => ({
+        tag,
+        id: '',
+        type: '',
+        textContent: '',
+        style: { cssText: '' },
+        children: [],
+        listeners: {},
+        appendChild(ch) {
+            this.children.push(ch);
+            if (ch.id) nodes.set(ch.id, ch);
+        },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        remove() { if (this.id) nodes.delete(this.id); },
+    });
+    const fakeDoc = {
+        hidden: false,
+        body: {
+            appendChild(ch) { if (ch.id) nodes.set(ch.id, ch); },
+        },
+        getElementById: (id) => nodes.get(id) || null,
+        createElement: makeEl,
+    };
+    const ramWin = {
+        performance: { memory: mem },
+        setInterval: () => 1,
+        clearInterval: () => {},
+    };
+    const ramPrefs = { tabRamWarn: true };
+    const ramGuard = installTabRamWarning({ targetWindow: ramWin, targetDocument: fakeDoc, prefs: ramPrefs, pollIntervalMs: 0, cooldownMs: 0 });
+    assert.equal(ramGuard.supported, true);
+
+    const lowSnap = ramGuard.checkNow();
+    assert.equal(lowSnap.warnThresholdMB, 2600);
+    assert.equal(lowSnap.isHigh, false);
+    assert.equal(lowSnap.notified, false);
+
+    mem.usedJSHeapSize = 2700 * 1048576;
+    const highSnap = ramGuard.checkNow();
+    assert.equal(highSnap.isHigh, true);
+    assert.equal(highSnap.notified, true);
+    assert.equal(highSnap.channel, 'banner');
+    assert.ok(nodes.get('st_sb_ram_warn_banner'));
+
+    // Still high -> stays disarmed until RAM drops below 85% of threshold (2210 MB)
+    const repeatHigh = ramGuard.checkNow();
+    assert.equal(repeatHigh.notified, false);
+    mem.usedJSHeapSize = 2100 * 1048576;
+    ramGuard.checkNow();
+    mem.usedJSHeapSize = 2750 * 1048576;
+    const rearmedSnap = ramGuard.checkNow();
+    assert.equal(rearmedSnap.notified, true);
+    assert.equal(rearmedSnap.warnCount, 2);
+
+    ramPrefs.tabRamWarn = false;
+    assert.equal(ramGuard.checkNow().skipped, 'disabled');
+    ramGuard.destroy();
+    assert.equal(ramWin.__ST_TAB_RAM_GUARD__, undefined);
+    assert.equal(nodes.has('st_sb_ram_warn_banner'), false);
+
+    // 4. Heavy Radar read-only detections for OOM / duplicate / bloated disabled scripts
+    await withMockStSandbox({ prefix: 'st-p153-radar-' }, async (sb) => {
+        const breakDir = 'public/scripts/extensions/third-party/st-chatu8-BREAK';
+        const newChatu8Dir = 'public/scripts/extensions/third-party/st-chatu8';
+        const kaizDir = 'public/scripts/extensions/third-party/kaiz-collection';
+        sb.write(`${breakDir}/manifest.json`, JSON.stringify({ display_name: 'st-chatu8-BREAK', version: '3.1.4' }));
+        sb.write(`${breakDir}/index.js`, 'console.log("[WorldBook] Processed globalLore and charLore entries", JSON.stringify(data));');
+        sb.write(`${newChatu8Dir}/manifest.json`, JSON.stringify({ display_name: 'st-chatu8', version: '3.2.4' }));
+        sb.write(`${kaizDir}/manifest.json`, JSON.stringify({ display_name: 'kaiz-collection', version: '1.0.0' }));
+        sb.write('data/default-user/settings.json', JSON.stringify({
+            extension_settings: {
+                disabledExtensions: ['third-party/st-chatu8'],
+                tavern_helper: {
+                    scripts: [
+                        {
+                            type: 'folder',
+                            name: '@Kaiz Collection',
+                            scripts: [
+                                { name: 'Kaiz Core', enabled: true, content: 'console.log("hi");' },
+                                { name: 'App Terminal Debug - 10', enabled: true, content: 'const DebugData = { consoleLogs: [] }; console.log = (...a) => { DebugData.consoleLogs.push(a.join(" ")); };' },
+                            ],
+                        },
+                        {
+                            name: 'Old Disabled Giant',
+                            enabled: false,
+                            content: 'x'.repeat(1100 * 1024),
+                        },
+                    ],
+                },
+            },
+        }));
+
+        const radar = await scanHeavyCulprits(sb.root, 'default-user');
+        assert.equal(radar.summary.hasChatu8Break, true);
+        assert.ok(radar.summary.consoleLeakScripts >= 1);
+        assert.ok(radar.summary.duplicateExtFolders >= 1);
+        assert.ok(radar.summary.disabledHeavyScripts >= 1);
+        const cats = new Set(radar.culprits.map((c) => c.category));
+        assert.ok(cats.has('OOM Risk (Extension)'));
+        assert.ok(cats.has('Console Leak Script'));
+        assert.ok(cats.has('Duplicate Extension/Script'));
+        assert.ok(cats.has('Disabled Heavy Script'));
+        const breakItem = radar.culprits.find((c) => c.category === 'OOM Risk (Extension)');
+        assert.ok(breakItem.recommendation.includes('3.2.4'));
+    });
+
+    // 5. Bug Hunter catalog includes 42 unique scenarios with #42
+    const scenarios = await listBugHuntScenarios();
+    assert.equal(scenarios.length, 42);
+    const ids = new Set(scenarios.map((s) => s.id));
+    assert.equal(ids.size, 42);
+    assert.ok(ids.has('42-st-live-console-oom-guard'));
 });

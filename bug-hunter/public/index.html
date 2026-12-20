@@ -198,7 +198,7 @@
     <div class="sub-panel">
       <span class="sub-label">Chế độ kịch bản</span>
       <div class="chips" id="modeChips">
-        <div class="chip active" data-mode="full">🚀 Toàn diện (41 kịch bản + UI thật + 2 vòng chuột)</div>
+        <div class="chip active" data-mode="full">🚀 Toàn diện (42 kịch bản + UI thật + 2 vòng chuột)</div>
         <div class="chip" data-mode="crud">📦 Chỉ thử Nhập/Xóa Card, Lorebook, Preset</div>
         <div class="chip" data-mode="save-lag">🛡️ Chỉ kiểm tra Save, Chống mất Save &amp; Lag</div>
         <div class="chip" data-mode="offline">⚡ Chạy nhanh Offline (không mở ST sống)</div>
@@ -209,16 +209,16 @@
       <span class="sub-label">Chạy nhanh theo khoảng / kịch bản cụ thể (dùng để test lại nhanh sau khi sửa lỗi)</span>
       <div class="row">
         <span style="font-size:12.5px;color:var(--text-dim);">Từ bài:</span>
-        <input id="rangeFromInput" type="number" min="1" max="41" step="1" placeholder="VD: 31" style="width:82px;" />
+        <input id="rangeFromInput" type="number" min="1" max="42" step="1" placeholder="VD: 31" style="width:82px;" />
         <span style="font-size:12.5px;color:var(--text-dim);">đến bài:</span>
-        <input id="rangeToInput" type="number" min="1" max="41" step="1" placeholder="VD: 35" style="width:82px;" />
+        <input id="rangeToInput" type="number" min="1" max="42" step="1" placeholder="VD: 35" style="width:82px;" />
         <span style="font-size:12.5px;color:var(--text-dim);">Hoặc nhập lẻ/khoảng:</span>
         <input id="casesSpecInput" type="text" placeholder="VD: 31 hoặc 12,31-35,38" style="min-width:205px;" />
         <button id="btnRunFailedOnly" class="btn-amber hidden" type="button" style="padding:7px 12px;font-size:12.5px;">🔁 Chạy lại các bài LỖI vừa rồi</button>
-        <button id="btnClearRangeFilter" class="btn-ghost" type="button" style="padding:7px 12px;font-size:12.5px;">🧹 Xóa lọc (Chạy Full 41 bài)</button>
+        <button id="btnClearRangeFilter" class="btn-ghost" type="button" style="padding:7px 12px;font-size:12.5px;">🧹 Xóa lọc (Chạy Full 42 bài)</button>
       </div>
       <div id="rangePreviewNote" style="font-size:12px;color:var(--text-dim);margin-top:7px;">
-        🚀 Đang chọn chạy ĐẦY ĐỦ 41 kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).
+        🚀 Đang chọn chạy ĐẦY ĐỦ 42 kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).
       </div>
     </div>
 
@@ -544,13 +544,13 @@
     if (noteEl) {
       if (rangeSel.active) {
         if (items.length === 0) {
-          noteEl.innerHTML = `<span style="color:#fca5a5;">⚠️ Không khớp kịch bản nào với bộ lọc hiện tại — hãy nhập số từ <b>1</b> đến <b>${scenariosCatalog.length || 41}</b> (VD: <code>31</code> hoặc <code>31-35</code>).</span>`;
+          noteEl.innerHTML = `<span style="color:#fca5a5;">⚠️ Không khớp kịch bản nào với bộ lọc hiện tại — hãy nhập số từ <b>1</b> đến <b>${scenariosCatalog.length || 42}</b> (VD: <code>31</code> hoặc <code>31-35</code>).</span>`;
         } else {
           const previewNums = items.map(s => '#' + (getScenarioNum(s) ?? '?')).slice(0, 12).join(', ') + (items.length > 12 ? ', ...' : '');
-          noteEl.innerHTML = `<span style="color:#fde68a;">⚡ Đang chọn chạy nhanh <b>${items.length}/${scenariosCatalog.length || 41}</b> kịch bản (${esc(previewNums)}). Chế độ lọc nhanh không ghi đè mốc lịch sử Full; khi cập nhật chính thức hãy bấm <b>Xóa lọc</b> để chạy đủ 41 bài.</span>`;
+          noteEl.innerHTML = `<span style="color:#fde68a;">⚡ Đang chọn chạy nhanh <b>${items.length}/${scenariosCatalog.length || 42}</b> kịch bản (${esc(previewNums)}). Chế độ lọc nhanh không ghi đè mốc lịch sử Full; khi cập nhật chính thức hãy bấm <b>Xóa lọc</b> để chạy đủ 42 bài.</span>`;
         }
       } else {
-        noteEl.textContent = `🚀 Đang chọn chạy ĐẦY ĐỦ ${items.length || scenariosCatalog.length || 41} kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).`;
+        noteEl.textContent = `🚀 Đang chọn chạy ĐẦY ĐỦ ${items.length || scenariosCatalog.length || 42} kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).`;
       }
     }
 

@@ -30,21 +30,248 @@ export function installStyleNoopGuard() {
     } catch {}
 }
 
-export function installThirdPartyRuntimeGuards() {
+const WORLDBOOK_LOG_PREFIX = '[WorldBook] Processed globalLore and charLore entries';
+const WORLDBOOK_MAX_LOG_CHARS = 50000;
+const GENERIC_MAX_LOG_CHARS = 262144;
+const GENERIC_LOG_PREVIEW_CHARS = 240;
+
+export function installConsoleLogShield({
+    targetConsole = globalThis.console,
+    targetWindow = globalThis.window,
+    prefs = null,
+    stats = null,
+} = {}) {
+    if (!targetConsole || typeof targetConsole.log !== 'function') return null;
+    if (targetWindow?.__ST_CONSOLE_LOG_GUARD__?.installed) {
+        return targetWindow.__ST_CONSOLE_LOG_GUARD__;
+    }
+
+    const shieldStats = {
+        suppressedWorldBook: 0,
+        truncatedLogs: 0,
+        savedKB: 0,
+        wrapCount: 0,
+    };
+    const isEnabled = () => globalThis.__ST_SB_DISABLE_CONSOLE_GUARD__ !== true && (!prefs || prefs.consoleLogGuard !== false);
+    const origDesc = Object.getOwnPropertyDescriptor(targetConsole, 'log');
+    let rawFn = targetConsole.log;
+    let exposedFn = null;
+    let inShield = false;
+
+    const sanitizeArgs = (args) => {
+        if (args[0] === WORLDBOOK_LOG_PREFIX && typeof args[1] === 'string' && args[1].length > WORLDBOOK_MAX_LOG_CHARS) {
+            const kb = Math.round(args[1].length / 1024);
+            shieldStats.suppressedWorldBook++;
+            shieldStats.savedKB += kb;
+            if (stats) stats.blockedHugeLogs = (stats.blockedHugeLogs || 0) + 1;
+            return { suppress: true, kb };
+        }
+        let nextArgs = null;
+        for (let i = 0; i < args.length; i++) {
+            const a = args[i];
+            if (typeof a === 'string' && a.length > GENERIC_MAX_LOG_CHARS) {
+                if (!nextArgs) nextArgs = args.slice();
+                const savedBytes = a.length - GENERIC_LOG_PREVIEW_CHARS;
+                const savedKb = Math.round(savedBytes / 1024);
+                nextArgs[i] = `${a.slice(0, GENERIC_LOG_PREVIEW_CHARS)}\n... [ST-SpeedBoost cắt bớt ${savedKb} KB chống tràn RAM tab]`;
+                shieldStats.truncatedLogs++;
+                shieldStats.savedKB += savedKb;
+                if (stats) stats.blockedHugeLogs = (stats.blockedHugeLogs || 0) + 1;
+            }
+        }
+        return { suppress: false, args: nextArgs || args };
+    };
+
+    const wrapFn = (fn) => {
+        if (typeof fn !== 'function') return fn;
+        if (fn.__stConsoleShieldV115) return fn;
+        shieldStats.wrapCount++;
+        const wrapped = function (...args) {
+            if (inShield || !isEnabled()) {
+                return fn.apply(this, args);
+            }
+            const res = sanitizeArgs(args);
+            if (res.suppress) {
+                if (typeof targetConsole.debug === 'function') {
+                    return targetConsole.debug(WORLDBOOK_LOG_PREFIX, `(${res.kb} KB suppressed)`);
+                }
+                return undefined;
+            }
+            inShield = true;
+            try {
+                return fn.apply(this, res.args);
+            } finally {
+                inShield = false;
+            }
+        };
+        wrapped.__stConsoleShieldV115 = true;
+        return wrapped;
+    };
+
+    exposedFn = wrapFn(rawFn);
+    let lockedProperty = false;
+    try {
+        Object.defineProperty(targetConsole, 'log', {
+            configurable: true,
+            enumerable: origDesc?.enumerable ?? true,
+            get() { return exposedFn; },
+            set(nextFn) {
+                rawFn = nextFn;
+                exposedFn = wrapFn(nextFn);
+            },
+        });
+        lockedProperty = true;
+    } catch {
+        try { targetConsole.log = exposedFn; } catch {}
+    }
+
+    const api = {
+        installed: true,
+        lockedProperty,
+        getStats: () => ({ ...shieldStats, enabled: isEnabled(), lockedProperty }),
+        resetStats() {
+            shieldStats.suppressedWorldBook = 0;
+            shieldStats.truncatedLogs = 0;
+            shieldStats.savedKB = 0;
+        },
+        destroy() {
+            try {
+                if (lockedProperty) {
+                    if (origDesc) {
+                        Object.defineProperty(targetConsole, 'log', origDesc);
+                    } else {
+                        delete targetConsole.log;
+                    }
+                } else {
+                    targetConsole.log = rawFn;
+                }
+            } catch {}
+            if (targetWindow && targetWindow.__ST_CONSOLE_LOG_GUARD__ === api) {
+                delete targetWindow.__ST_CONSOLE_LOG_GUARD__;
+            }
+        },
+    };
+    if (targetWindow) {
+        targetWindow.__ST_CONSOLE_LOG_GUARD__ = api;
+    }
+    return api;
+}
+
+export function installTabRamWarning({
+    targetWindow = globalThis.window,
+    targetDocument = globalThis.document,
+    prefs = null,
+    pollIntervalMs = 15000,
+    cooldownMs = 180000,
+} = {}) {
+    if (targetWindow?.__ST_TAB_RAM_GUARD__?.installed) {
+        return targetWindow.__ST_TAB_RAM_GUARD__;
+    }
+    const readMemory = () => {
+        const mem = targetWindow?.performance?.memory;
+        if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit) || mem.jsHeapSizeLimit <= 0) {
+            return null;
+        }
+        const usedMB = +(mem.usedJSHeapSize / 1048576).toFixed(1);
+        const limitMB = +(mem.jsHeapSizeLimit / 1048576).toFixed(1);
+        const pct = +((usedMB / limitMB) * 100).toFixed(1);
+        const warnThresholdMB = limitMB >= 1500
+            ? Math.min(2600, Math.round(limitMB * 0.65))
+            : Math.max(256, Math.round(limitMB * 0.8));
+        return { supported: true, usedMB, limitMB, pct, warnThresholdMB, isHigh: usedMB >= warnThresholdMB };
+    };
+
+    const supported = Boolean(readMemory());
+    let lastWarnAt = 0;
+    let warnCount = 0;
+    let armed = true;
+
+    const showWarning = (snap) => {
+        const msg = `Tab SillyTavern đang dùng ${Math.round(snap.usedMB)}/${Math.round(snap.limitMB)} MB (${snap.pct}%) — sắp chạm trần bộ nhớ trình duyệt! Hãy lưu chat rồi bấm F5 nhẹ để tránh lỗi Out of Memory.`;
+        if (typeof targetWindow?.toastr?.warning === 'function') {
+            targetWindow.toastr.warning(msg, 'ST-SpeedBoost • Cảnh báo RAM Tab', {
+                timeOut: 12000,
+                extendedTimeOut: 4000,
+                preventDuplicates: true,
+            });
+            return 'toastr';
+        }
+        const doc = targetDocument;
+        if (!doc?.body || typeof doc.createElement !== 'function') return 'none';
+        let banner = doc.getElementById('st_sb_ram_warn_banner');
+        if (!banner) {
+            banner = doc.createElement('div');
+            banner.id = 'st_sb_ram_warn_banner';
+            banner.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483000;max-width:360px;padding:10px 12px;border-radius:10px;background:#1e1b2e;border:1px solid #f59e0b;color:#fde68a;font-size:12.5px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,0.45);';
+            const closeBtn = doc.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.textContent = 'Đã hiểu';
+            closeBtn.style.cssText = 'margin-top:6px;padding:3px 9px;border-radius:6px;border:1px solid rgba(253,230,138,0.45);background:transparent;color:#fde68a;cursor:pointer;font-size:11.5px;';
+            closeBtn.addEventListener('click', () => banner?.remove?.());
+            const textEl = doc.createElement('div');
+            textEl.id = 'st_sb_ram_warn_text';
+            banner.appendChild(textEl);
+            banner.appendChild(closeBtn);
+            doc.body.appendChild(banner);
+        }
+        const textNode = doc.getElementById('st_sb_ram_warn_text');
+        if (textNode) textNode.textContent = `⚠️ ${msg}`;
+        return 'banner';
+    };
+
+    const checkNow = ({ forceNotify = false } = {}) => {
+        if (prefs && prefs.tabRamWarn === false) return { supported, skipped: 'disabled' };
+        const snap = readMemory();
+        if (!snap) return { supported: false };
+        if (snap.usedMB < snap.warnThresholdMB * 0.85) {
+            armed = true;
+        }
+        const now = Date.now();
+        let notified = false;
+        let channel = 'none';
+        if (snap.isHigh && (forceNotify || (armed && (now - lastWarnAt) >= cooldownMs))) {
+            lastWarnAt = now;
+            warnCount++;
+            armed = false;
+            notified = true;
+            channel = showWarning(snap);
+        }
+        return { ...snap, notified, channel, warnCount };
+    };
+
+    const timer = (supported && pollIntervalMs > 0)
+        ? targetWindow.setInterval(() => {
+            if (targetDocument?.hidden || globalThis.__ST_STREAM_ACTIVE__ === true) return;
+            checkNow();
+        }, pollIntervalMs)
+        : null;
+    timer?.unref?.();
+
+    const api = {
+        installed: true,
+        supported,
+        checkNow,
+        getState: () => ({ supported, warnCount, lastWarnAt, armed, enabled: !prefs || prefs.tabRamWarn !== false, snapshot: readMemory() }),
+        destroy() {
+            if (timer !== null) targetWindow?.clearInterval?.(timer);
+            try { targetDocument?.getElementById?.('st_sb_ram_warn_banner')?.remove?.(); } catch {}
+            if (targetWindow && targetWindow.__ST_TAB_RAM_GUARD__ === api) {
+                delete targetWindow.__ST_TAB_RAM_GUARD__;
+            }
+        },
+    };
+    if (targetWindow) {
+        targetWindow.__ST_TAB_RAM_GUARD__ = api;
+    }
+    return api;
+}
+
+export function installThirdPartyRuntimeGuards(prefs = null) {
     try {
         if (window.__ST_SB_3P_GUARDS_V905__) return;
         window.__ST_SB_3P_GUARDS_V905__ = true;
 
-        // _stChatu8LogFixV905: suppress multi-MB console.log JSON dumps without modifying st-chatu8 repo files
-        if (typeof console !== 'undefined' && typeof console.log === 'function') {
-            const origConsoleLog = console.log;
-            console.log = function (...args) {
-                if (args[0] === '[WorldBook] Processed globalLore and charLore entries' && typeof args[1] === 'string' && args[1].length > 50000) {
-                    return console.debug('[WorldBook] Processed globalLore and charLore entries', '(' + Math.round(args[1].length / 1024) + ' KB suppressed)');
-                }
-                return origConsoleLog.apply(console, args);
-            };
-        }
+        installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
 
         // _stDnaObsFixV905: filter & debounce st-chatu8-dna's global DOM observer in runtime
         if (typeof window.MutationObserver === 'function') {
@@ -317,7 +544,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '11.4.9',
+    toolVersion = '11.5.0',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,

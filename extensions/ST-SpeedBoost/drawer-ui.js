@@ -177,6 +177,22 @@ export function createDrawerUi(handle = {}) {
                 </label>
 
                 <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
+                  <span>
+                    <b>🛡️ Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
+                    <span class="st-speedboost-hint">Giữ lớp chặn ngoài cùng kể cả khi script khác (như <code>App Terminal Debug</code>, <code>kaiz-collection</code>) nạp sau và bọc đè <code>console.log</code>. Cắt gọn chuỗi &gt; 256 KB (và log WorldBook <code>st-chatu8-BREAK</code> &gt; 50 KB) trước khi bị nhân bản vào RAM.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_tab_ram_warn" ${prefs.tabRamWarn !== false ? 'checked' : ''} />
+                  <span>
+                    <b>⚠️ Cảnh báo sớm khi RAM tab sắp chạm trần (~2.6 GB / 65%)</b>
+                    <span class="st-speedboost-hint">Nhắc nhẹ để bạn lưu chat và F5 trước khi trình duyệt Edge/Chrome tự đóng tab với lỗi <code>Out of Memory</code> (không tự reload).</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_perf_hud" ${prefs.perfHud ? 'checked' : ''} />
                   <span>
                     <b>⚡ Hiện HUD Đo Độ Mượt Native (&lt;0.3ms, thay ST-Pipeline-Profiler)</b>
@@ -376,6 +392,10 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_lazy_iframe', 'lazyIframes', syncLazyIframeObservers);
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
+        bind('st_sb_console_guard', 'consoleLogGuard');
+        bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {
+            if (prefs.tabRamWarn !== false) window.__ST_TAB_RAM_GUARD__?.checkNow?.();
+        });
         bind('st_sb_perf_hud', 'perfHud', syncPerfHud);
         bind('st_sb_v9_compat', 'v9CompatMode', () => {
             syncV9CompatMode?.();
@@ -782,6 +802,8 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_wb_ui', prefs.worldbookUiBoost);
             syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
             syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
+            syncCb('st_sb_console_guard', prefs.consoleLogGuard !== false);
+            syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
             refreshLagLogUi();

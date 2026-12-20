@@ -94,3 +94,11 @@ Canonical terms for the core modules, seams, and invariants of `ST-LagFix-Optimi
   - Every template path in `CORE_PATCH_SIDECARS` has exactly **1 owning wave** (ordering is enforced solely by `dependsOn` in `modules/patch-registry.mjs`).
   - `findGetRegexedStringLoop()` refuses to patch if any required semantic guard (`markdownOnly`, `promptOnly`, `runOnEdit`, `minDepth`, `maxDepth`, `placement`) is absent.
   - Ultra-Lite (`setUltraLiteMode`) round-trips `render.depth`, `EjsTemplate.compile_workers`, and `EjsTemplate.cache_enabled` cleanly on toggle-off.
+
+## 15. ConsoleLogShield & TabRamWarning (`v11.5.0`)
+- **Files**: `extensions/ST-SpeedBoost/runtime-guards.js`, `extensions/ST-SpeedBoost/index.js`, `extensions/ST-SpeedBoost/drawer-ui.js`, `modules/heavy-radar.mjs`, `bug-hunter/scenarios/42-st-live-console-oom-guard.scenario.mjs`
+- **Role**: Keeps `ST-SpeedBoost`'s `console.log` sanitization outermost via an `Object.defineProperty` getter/setter (`window.__ST_CONSOLE_LOG_GUARD__`) so late-loading log interceptors cannot retain multi-MB WorldBook or generic string dumps in tab RAM, warns non-blockingly via `window.__ST_TAB_RAM_GUARD__` before Chromium's ~4 GB per-tab V8 limit (`Out of Memory`), and surfaces read-only Heavy Radar warnings for `st-chatu8-BREAK`, console-leaking scripts, duplicate extension/folder pairs, and bloated disabled TavernHelper scripts.
+- **Invariants**:
+  - Late assignments to `console.log` are automatically wrapped with `inShield` re-entrancy protection; normal short logs pass through unchanged; `prefs.consoleLogGuard = false` bypasses sanitization cleanly.
+  - `TabRamWarning` never force-reloads the tab, skips hidden/streaming ticks, cools down for `180s`, and re-arms only after heap drops below `85%` of threshold.
+  - `heavy-radar.mjs` stays strictly read-only (never modifies third-party extensions or disables user scripts).

@@ -739,7 +739,7 @@ if (isMain) {
     console.log('------------------------------------------------------------------------');
     console.log(`Tổng kết: ${report.passed} PASS | ${report.failed} FAIL | ${report.skipped} SKIP (${report.durationMs} ms)`);
     if (report.isPartialRun) {
-        console.log(`Chế độ chạy nhanh chọn lọc (${report.selection}) — không ghi đè mốc lịch sử Full; khi cập nhật chính thức hãy chạy lại Full 41 kịch bản.`);
+        console.log(`Chế độ chạy nhanh chọn lọc (${report.selection}) — không ghi đè mốc lịch sử Full; khi cập nhật chính thức hãy chạy lại Full 42 kịch bản.`);
     }
     console.log('Mẹo thêm lỗi mới: Tạo 1 file .scenario.mjs trong bug-hunter/scenarios/ rồi chạy lại lệnh này.');
     console.log('========================================================================');

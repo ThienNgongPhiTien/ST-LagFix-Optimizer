@@ -546,7 +546,7 @@ test('P71 [Wave 6 Patch Primitives, Core Patch Inspector & v9.1.0]: BackupSessio
     const { listBackups: patcherListBackups, restoreBackup: patcherRestoreBackup } = await import('../modules/patcher.mjs');
     const { TOOL_VERSION } = await import('../modules/logger.mjs');
 
-    assert.equal(TOOL_VERSION, '11.4.9');
+    assert.equal(TOOL_VERSION, '11.5.0');
     assert.equal(scannerSidecarUpToDate, sidecarUpToDate);
     assert.equal(patcherListBackups, listBackups);
     assert.equal(patcherRestoreBackup, restoreBackup);
@@ -843,7 +843,7 @@ test('P143 [v11.4.5 Pure ChecklistSynthesizer Seam]: scan-checklist has zero nod
             hasPipelineProfiler,
         },
         hasStartBunPrimary,
-        toolVersion: '11.4.9',
+        toolVersion: '11.5.0',
     });
 
     const pcRes = synthesizeScanChecklist(makeFacts({ isAndroid: false, macros2Status: 'not_applicable', hasPipelineProfiler: false, hasStartBunPrimary: true }));

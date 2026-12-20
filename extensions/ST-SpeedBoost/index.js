@@ -1,15 +1,9 @@
 import { initLagProfiler } from './profiler.js';
 import {
-    createPerfHudController,
-    createTelemetryReporter,
-    createToastrPerfSync,
-    installFreeCropHook,
-    installHiddenPopperGuard,
-    installSaveSettingsGuard,
-    installStyleNoopGuard,
-    installTabAntiResetGuard,
-    installTabResetForensics,
-    installThirdPartyRuntimeGuards,
+    createPerfHudController, createTelemetryReporter, createToastrPerfSync,
+    installFreeCropHook, installHiddenPopperGuard, installSaveSettingsGuard,
+    installStyleNoopGuard, installTabAntiResetGuard, installTabRamWarning,
+    installTabResetForensics, installThirdPartyRuntimeGuards,
 } from './runtime-guards.js';
 import { createChatViewportController } from './chat-viewport.js';
 import { createStreamSteadyReadController } from './stream-steady-read.js';
@@ -76,6 +70,8 @@ import { createDrawerUi } from './drawer-ui.js';
         lagProfilerEnabled: false,
         perfHud: false,
         v9CompatMode: false,
+        consoleLogGuard: true,
+        tabRamWarn: true,
         wiRegexCacheMax: wiCacheHw.recommended,
         ultraLiteMode: false,
         preUltraLiteSnapshot: null,
@@ -104,7 +100,8 @@ import { createDrawerUi } from './drawer-ui.js';
     const prefs = loadPrefs();
     globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode);
     try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false }); } catch {}
-    installThirdPartyRuntimeGuards();
+    installThirdPartyRuntimeGuards(prefs);
+    installTabRamWarning({ targetWindow: window, targetDocument: document, prefs });
 
     function savePrefs() {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); } catch {}
@@ -126,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.4.9' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.5.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,

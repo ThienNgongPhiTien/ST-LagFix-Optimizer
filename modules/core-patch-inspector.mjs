@@ -604,7 +604,8 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
         extHookNeed++;
         extHookDetails.push('st-chatu8-dna: Còn bản vá ghi thẳng vào dna.js gây chặn Git Update — sẽ hoàn nguyên sạch sang runtime guard');
     }
-    if (sbGuardsCombined.includes('_stChatu8LogFixV905') && sbGuardsCombined.includes('_stDnaObsFixV905')) {
+    const hasChatu8LogShield = sbGuardsCombined.includes('installConsoleLogShield') || sbGuardsCombined.includes('_stChatu8LogFixV905');
+    if (hasChatu8LogShield && sbGuardsCombined.includes('_stDnaObsFixV905')) {
         if (sbGuardsCombined.includes('_stMvuStopGuardV906')) {
             extHookApplied++;
             extHookDetails.push('ST-SpeedBoost: Đang bật runtime guard cho st-chatu8, st-chatu8-dna & MVU Stop Guard (0 sửa file Git thứ 3)');
