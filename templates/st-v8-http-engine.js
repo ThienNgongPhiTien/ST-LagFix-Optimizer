@@ -1,0 +1,319 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+
+const MIME_MAP = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.woff2': 'font/woff2',
+    '.svg': 'image/svg+xml; charset=utf-8',
+};
+
+const SKIP_COMPRESSED_EXT = new Set(['.woff2']);
+const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';
+const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefined
+    ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
+    : undefined;
+
+export function isLoopbackIp(ip, xForwardedFor) {
+    if (xForwardedFor) return false;
+    const raw = String(ip || '');
+    return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
+}
+
+export function buildWeakEtag(size, mtimeMs) {
+    const sHex = Math.max(0, Math.trunc(Number(size) || 0)).toString(16);
+    const mHex = Math.max(0, Math.trunc(Number(mtimeMs) || 0)).toString(16);
+    return `W/"${sHex}-${mHex}"`;
+}
+
+export function createStaticRamCache({
+    publicRoot,
+    maxBytes = 32 * 1024 * 1024,
+    statTtlMs = 1500,
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+} = {}) {
+    const resolvedRoot = path.resolve(publicRoot);
+    const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+    const cache = new Map();
+    let totalBytes = 0;
+
+    function deleteEntry(relKey) {
+        const hit = cache.get(relKey);
+        if (!hit) return;
+        totalBytes = Math.max(0, totalBytes - hit.memBytes);
+        cache.delete(relKey);
+    }
+
+    function evictToBudget() {
+        while (totalBytes > maxBytes && cache.size > 0) {
+            const oldestKey = cache.keys().next().value;
+            deleteEntry(oldestKey);
+        }
+    }
+
+    function resolveAsset(rawUrlPath) {
+        if (typeof rawUrlPath !== 'string' || !rawUrlPath.startsWith('/')) return null;
+        if (rawUrlPath.includes('\0')) return null;
+
+        let decoded;
+        try {
+            decoded = decodeURIComponent(rawUrlPath.split('?')[0]);
+        } catch {
+            return null;
+        }
+        if (decoded.includes('\0') || decoded.includes('..')) return null;
+
+        const ext = path.extname(decoded).toLowerCase();
+        const contentType = MIME_MAP[ext];
+        if (!contentType) return null;
+
+        const rel = decoded.replace(/^\/+/, '');
+        if (!rel) return null;
+        const absPath = path.resolve(resolvedRoot, rel);
+        if (!absPath.startsWith(rootPrefix)) return null;
+
+        const now = Date.now();
+        let hit = cache.get(rel);
+        if (hit && (now - hit.checkedAt) < statTtlMs) {
+            cache.delete(rel);
+            cache.set(rel, hit);
+            return hit;
+        }
+
+        let st;
+        try {
+            st = fs.statSync(absPath);
+            if (!st.isFile() || st.size > maxFileBytes) {
+                if (hit) deleteEntry(rel);
+                return null;
+            }
+        } catch {
+            if (hit) deleteEntry(rel);
+            return null;
+        }
+
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+            hit.checkedAt = now;
+            cache.delete(rel);
+            cache.set(rel, hit);
+            return hit;
+        }
+
+        const rawBuf = fs.readFileSync(absPath);
+        const entry = {
+            rel,
+            ext,
+            contentType,
+            rawBuf,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            etag: buildWeakEtag(st.size, st.mtimeMs),
+            checkedAt: now,
+            zstdBuf: null,
+            gzipBuf: null,
+            memBytes: rawBuf.length,
+        };
+        if (hit) deleteEntry(rel);
+        cache.set(rel, entry);
+        totalBytes += entry.memBytes;
+        evictToBudget();
+        return entry;
+    }
+
+    function getCompressedBuffer(entry, acceptEncoding) {
+        if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return null;
+        const ae = String(acceptEncoding || '');
+        if (HAS_ZSTD && /\bzstd\b/i.test(ae)) {
+            if (entry.zstdBuf === null) {
+                try {
+                    const out = zlib.zstdCompressSync(entry.rawBuf, ZSTD_OPTS);
+                    entry.zstdBuf = out.length < entry.rawBuf.length ? out : false;
+                    if (entry.zstdBuf) {
+                        totalBytes += entry.zstdBuf.length;
+                        entry.memBytes += entry.zstdBuf.length;
+                        evictToBudget();
+                    }
+                } catch {
+                    entry.zstdBuf = false;
+                }
+            }
+            if (entry.zstdBuf) return { encoding: 'zstd', buf: entry.zstdBuf };
+        }
+        if (/\bgzip\b/i.test(ae)) {
+            if (entry.gzipBuf === null) {
+                try {
+                    const out = zlib.gzipSync(entry.rawBuf, { level: 1 });
+                    entry.gzipBuf = out.length < entry.rawBuf.length ? out : false;
+                    if (entry.gzipBuf) {
+                        totalBytes += entry.gzipBuf.length;
+                        entry.memBytes += entry.gzipBuf.length;
+                        evictToBudget();
+                    }
+                } catch {
+                    entry.gzipBuf = false;
+                }
+            }
+            if (entry.gzipBuf) return { encoding: 'gzip', buf: entry.gzipBuf };
+        }
+        return null;
+    }
+
+    return {
+        resolveAsset,
+        getCompressedBuffer,
+        clear: () => { cache.clear(); totalBytes = 0; },
+        stats: () => ({ entries: cache.size, totalBytes }),
+    };
+}
+
+let cachedManifest = null;
+let cachedManifestAt = 0;
+
+export function buildAssetManifest(publicRoot, { statTtlMs = 1500 } = {}) {
+    const now = Date.now();
+    if (cachedManifest && statTtlMs > 0 && (now - cachedManifestAt) < statTtlMs && cachedManifest.publicRoot === publicRoot) {
+        return cachedManifest.data;
+    }
+
+    const files = Object.create(null);
+    const rootsToAdd = ['/script.js', '/style.css', '/lib.js'];
+    for (const relUrl of rootsToAdd) {
+        const abs = path.join(publicRoot, relUrl.slice(1));
+        try {
+            const st = fs.statSync(abs);
+            if (st.isFile()) files[relUrl] = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+        } catch {}
+    }
+
+    const scanDirs = ['scripts', 'css'];
+    for (const dirName of scanDirs) {
+        const baseDir = path.join(publicRoot, dirName);
+        if (!fs.existsSync(baseDir)) continue;
+        try {
+            const ents = fs.readdirSync(baseDir, { withFileTypes: true });
+            for (const ent of ents) {
+                if (ent.isFile() && /\.(?:js|mjs|css)$/i.test(ent.name)) {
+                    const abs = path.join(baseDir, ent.name);
+                    try {
+                        const st = fs.statSync(abs);
+                        if (st.isFile()) files[`/${dirName}/${ent.name}`] = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+                    } catch {}
+                } else if (ent.isDirectory() && ent.name !== 'extensions') {
+                    const subDir = path.join(baseDir, ent.name);
+                    try {
+                        for (const sub of fs.readdirSync(subDir, { withFileTypes: true })) {
+                            if (!sub.isFile() || !/\.(?:js|mjs|css)$/i.test(sub.name)) continue;
+                            const abs = path.join(subDir, sub.name);
+                            try {
+                                const st = fs.statSync(abs);
+                                if (st.isFile()) files[`/${dirName}/${ent.name}/${sub.name}`] = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+                            } catch {}
+                        }
+                    } catch {}
+                }
+            }
+        } catch {}
+    }
+
+    const hash = crypto.createHash('sha1');
+    const sortedKeys = Object.keys(files).sort();
+    for (let i = 0; i < sortedKeys.length; i++) {
+        hash.update(`${sortedKeys[i]}=${files[sortedKeys[i]]}\n`);
+    }
+    const versionHash = hash.digest('hex').slice(0, 16);
+    const data = { versionHash, count: sortedKeys.length, files };
+    cachedManifest = { publicRoot, data };
+    cachedManifestAt = now;
+    return data;
+}
+
+export function createAssetManifestHandler(publicRoot) {
+    return (_req, res) => {
+        try {
+            const manifest = buildAssetManifest(publicRoot);
+            res.setHeader?.('Cache-Control', 'no-cache');
+            return res.json({ ok: true, ...manifest });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Asset manifest failed' });
+        }
+    };
+}
+
+export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
+    if (!app || typeof app.use !== 'function' || !serverDirectory) return;
+    if (process.env.ST_V8_DISABLE_HTTP_OPT === '1') return;
+
+    const publicRoot = path.join(serverDirectory, 'public');
+    const ramCache = createStaticRamCache({ publicRoot });
+
+    if (typeof app.get === 'function') {
+        app.get('/st-v8-sw.js', (req, res) => {
+            const swPath = path.join(publicRoot, 'st-v8-sw.js');
+            if (!fs.existsSync(swPath)) return res.sendStatus(404);
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Service-Worker-Allowed', '/');
+            res.setHeader('Cache-Control', 'no-cache');
+            return res.sendFile(swPath);
+        });
+        app.get('/api/st-v8/asset-manifest', createAssetManifestHandler(publicRoot));
+    }
+
+    app.use((req, res, next) => {
+        if (req.method === 'GET' && req.path === '/' && typeof res.writeEarlyHints === 'function') {
+            const accept = String(req.headers.accept || '');
+            if (accept.includes('text/html')) {
+                try {
+                    res.writeEarlyHints({
+                        link: [
+                            '</script.js>; rel=modulepreload',
+                            '</style.css>; rel=preload; as=style',
+                            '</lib.js>; rel=preload; as=script',
+                        ],
+                    });
+                } catch {}
+            }
+        }
+        return next();
+    });
+
+    app.use((req, res, next) => {
+        if (process.env.ST_V8_DISABLE_HTTP_OPT === '1') return next();
+        if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+        const entry = ramCache.resolveAsset(req.originalUrl || req.url);
+        if (!entry) return next();
+
+        const isImmutablePrefix = /^\/(?:webfonts|lib)\//i.test(req.path);
+        res.setHeader('Cache-Control', isImmutablePrefix ? 'public, max-age=86400' : 'no-cache');
+        res.setHeader('ETag', entry.etag);
+
+        const inm = String(req.headers['if-none-match'] || '').trim();
+        if (inm && (inm === entry.etag || inm === '*')) {
+            res.statusCode = 304;
+            return res.end();
+        }
+
+        res.setHeader('Content-Type', entry.contentType);
+        const loopback = isLoopbackIp(req.socket?.remoteAddress, req.headers['x-forwarded-for']);
+        let body = entry.rawBuf;
+
+        if (!loopback) {
+            const comp = ramCache.getCompressedBuffer(entry, req.headers['accept-encoding']);
+            if (comp) {
+                res.setHeader('Content-Encoding', comp.encoding);
+                res.vary('Accept-Encoding');
+                body = comp.buf;
+            }
+        }
+
+        res.setHeader('Content-Length', body.length);
+        if (req.method === 'HEAD') {
+            res.statusCode = 200;
+            return res.end();
+        }
+        return res.status(200).end(body);
+    });
+}

@@ -1,0 +1,242 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+let wiShared;
+try {
+    wiShared = await import('./st-v9-wi-shared.js');
+} catch {
+    wiShared = await import('../public/scripts/st-v9-wi-shared.js');
+}
+const { buildWiSearchRecord, countWiEntryKeys, scoreWiSearchTokens, tokenizeWiQuery } = wiShared;
+
+const DEFAULT_FIELDS = {
+    key: [],
+    keysecondary: [],
+    comment: '',
+    content: '',
+    constant: false,
+    vectorized: false,
+    selective: true,
+    selectiveLogic: 0,
+    addMemo: true,
+    order: 100,
+    position: 0,
+    disable: false,
+    ignoreBudget: false,
+    excludeRecursion: false,
+    preventRecursion: false,
+    matchPersonaDescription: false,
+    matchCharacterDescription: false,
+    matchCharacterPersonality: false,
+    matchCharacterDepthPrompt: false,
+    matchScenario: false,
+    matchCreatorNotes: false,
+    delayUntilRecursion: false,
+    probability: 100,
+    useProbability: true,
+    depth: 4,
+    group: '',
+    groupOverride: false,
+    groupWeight: 100,
+    scanDepth: null,
+    caseSensitive: null,
+    matchWholeWords: null,
+    useGroupScoring: null,
+    automationId: '',
+    outletName: '',
+    role: null,
+    sticky: 0,
+    cooldown: 0,
+    delay: 0,
+    triggers: [],
+    characterFilter: { isExclude: false, names: [], tags: [] },
+};
+
+function normalizeEntry(raw) {
+    const e = { ...raw };
+    for (const [k, def] of Object.entries(DEFAULT_FIELDS)) {
+        if (e[k] === undefined) {
+            if (Array.isArray(def)) e[k] = [];
+            else if (def && typeof def === 'object') e[k] = { ...def, names: [], tags: [] };
+            else e[k] = def;
+        }
+    }
+    if (!Array.isArray(e.key)) e.key = [];
+    if (!Array.isArray(e.keysecondary)) e.keysecondary = [];
+    e.displayIndex = e.displayIndex ?? e.uid;
+    return e;
+}
+
+export function buildBookIndex(book) {
+    const rawEntries = book?.entries && typeof book.entries === 'object' ? book.entries : {};
+    const entries = [];
+    const searchRecs = [];
+
+    for (const uid of Object.keys(rawEntries)) {
+        const raw = rawEntries[uid];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const entry = normalizeEntry(raw);
+        entries.push(entry);
+        searchRecs.push(buildWiSearchRecord(entry));
+    }
+
+    const sortedKeys = countWiEntryKeys(entries, [], new Map(), new Intl.Collator());
+    return { entries, searchRecs, sortedKeys };
+}
+
+export function queryWorldInfoPage(book, options = {}, prebuiltIndex = null) {
+    const index = prebuiltIndex || buildBookIndex(book);
+    const pageSize = Math.max(1, Math.min(1000, Number(options.pageSize) || 25));
+    const search = String(options.search || '').trim();
+    const sortField = String(options.sortField || 'uid');
+    const sortOrder = String(options.sortOrder || 'desc') === 'asc' ? 'asc' : 'desc';
+    const sortRule = String(options.sortRule || '');
+
+    let working = [];
+    let scoreMap = null;
+
+    if (!search) {
+        working = index.entries.slice();
+    } else {
+        scoreMap = new Map();
+        const tokens = tokenizeWiQuery(search);
+        for (let i = 0; i < index.entries.length; i++) {
+            const entry = index.entries[i];
+            const score = scoreWiSearchTokens(index.searchRecs[i], tokens);
+            if (score !== null) {
+                working.push(entry);
+                scoreMap.set(entry.uid, score);
+            }
+        }
+    }
+
+    const orderSign = sortOrder === 'asc' ? 1 : -1;
+    if (working.length > 1) {
+        let primarySort;
+        if (sortRule === 'search' && scoreMap) {
+            primarySort = (a, b) => (scoreMap.get(a.uid) ?? 1) - (scoreMap.get(b.uid) ?? 1);
+        } else if (sortRule === 'custom') {
+            primarySort = (a, b) => Number(a.displayIndex ?? 0) - Number(b.displayIndex ?? 0);
+        } else if (sortRule === 'priority') {
+            primarySort = (a, b) => (a.disable ? 2 : a.constant ? 0 : 1) - (b.disable ? 2 : b.constant ? 0 : 1);
+        } else {
+            primarySort = (a, b) => {
+                const av = a[sortField];
+                const bv = b[sortField];
+                if (typeof av === 'string' && typeof bv === 'string') {
+                    return sortRule === 'length'
+                        ? orderSign * (av.length - bv.length)
+                        : orderSign * av.localeCompare(bv);
+                }
+                return orderSign * (Number(av) - Number(bv));
+            };
+        }
+        working.sort((a, b) => primarySort(a, b) || (b.order - a.order) || (a.uid - b.uid));
+    }
+
+    const filteredCount = working.length;
+    const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
+    const page = Math.max(1, Math.min(totalPages, Number(options.page) || 1));
+    const start = (page - 1) * pageSize;
+    const entries = working.slice(start, start + pageSize);
+
+    return {
+        totalEntries: index.entries.length,
+        filteredCount,
+        page,
+        pageSize,
+        totalPages,
+        entries,
+    };
+}
+
+export function queryWorldInfoKeys(book, options = {}, prebuiltIndex = null) {
+    const index = prebuiltIndex || buildBookIndex(book);
+    const query = String(options.query || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(1000, Number(options.limit) || 100));
+    const filtered = query
+        ? index.sortedKeys.filter((item) => item.text.toLowerCase().includes(query))
+        : index.sortedKeys;
+    return {
+        totalUniqueKeys: index.sortedKeys.length,
+        keys: filtered.slice(0, limit),
+    };
+}
+
+export function registerV9WorldInfoPagerRoutes(router, { getParsedBook, sanitize, worldsDirOf } = {}) {
+    if (!router || typeof router.post !== 'function' || router.__stV9PagerMounted) return false;
+    router.__stV9PagerMounted = true;
+
+    const indexCache = new Map();
+    const MAX_INDEX_CACHE = 8;
+
+    const getBookAndIndex = (pathToFile) => {
+        const st = fs.statSync(pathToFile);
+        const cached = indexCache.get(pathToFile);
+        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+            indexCache.delete(pathToFile);
+            indexCache.set(pathToFile, cached);
+            return { st, index: cached.index };
+        }
+        const book = typeof getParsedBook === 'function'
+            ? getParsedBook(pathToFile)
+            : JSON.parse(fs.readFileSync(pathToFile, 'utf8'));
+        const index = buildBookIndex(book);
+        if (indexCache.size >= MAX_INDEX_CACHE) {
+            indexCache.delete(indexCache.keys().next().value);
+        }
+        indexCache.set(pathToFile, { mtimeMs: st.mtimeMs, size: st.size, index });
+        return { st, index };
+    };
+
+    const resolveBookPath = (req) => {
+        const name = String(req.body?.name || '');
+        if (!name) return null;
+        const dirs = worldsDirOf ? worldsDirOf(req) : req.user?.directories?.worlds;
+        if (!dirs) return null;
+        const filename = sanitize ? sanitize(`${name}.json`) : `${name}.json`;
+        return { name, pathToFile: path.join(dirs, filename) };
+    };
+
+    router.post('/st-v9-page', (req, res) => {
+        try {
+            const target = resolveBookPath(req);
+            if (!target) return res.status(400).json({ ok: false, error: 'Missing world info name' });
+            if (!fs.existsSync(target.pathToFile)) {
+                return res.status(404).json({ ok: false, error: 'World file not found' });
+            }
+            const { st, index } = getBookAndIndex(target.pathToFile);
+            const result = queryWorldInfoPage(null, req.body || {}, index);
+            return res.json({
+                ok: true,
+                name: target.name,
+                mtimeMs: st.mtimeMs,
+                keyCount: index.sortedKeys.length,
+                ...result,
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'World info page failed' });
+        }
+    });
+
+    router.post('/st-v9-keys', (req, res) => {
+        try {
+            const target = resolveBookPath(req);
+            if (!target) return res.status(400).json({ ok: false, error: 'Missing world info name' });
+            if (!fs.existsSync(target.pathToFile)) {
+                return res.status(404).json({ ok: false, error: 'World file not found' });
+            }
+            const { index } = getBookAndIndex(target.pathToFile);
+            const result = queryWorldInfoKeys(null, req.body || {}, index);
+            return res.json({
+                ok: true,
+                name: target.name,
+                ...result,
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'World info keys failed' });
+        }
+    });
+
+    return true;
+}

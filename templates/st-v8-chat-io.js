@@ -1,0 +1,344 @@
+// ST-LagFix v8.0.0 Sidecar (S3 Frontend): Chat Delta-Save Tracker (Noop / Append / Replace-Tail)
+
+const state = {
+    chatKey: null,
+    diskSize: -1,
+    totalLines: -1,
+    headerSig: null,
+    lineSigs: [],
+    lineMeta: [],
+};
+
+function hashStrPair(s) {
+    const len = s.length;
+    let h1 = (2166136261 ^ len) | 0;
+    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+    for (let i = 0; i < len; i++) {
+        const c = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+    }
+    return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+function computeMetadataSigFast(metadata) {
+    if (!metadata || typeof metadata !== 'object') return 'empty';
+    try {
+        return hashStrPair(JSON.stringify(metadata));
+    } catch {
+        return `unhashable:${Date.now()}:${Math.random()}`;
+    }
+}
+
+function makeMsgMeta(msg) {
+    if (!msg || typeof msg !== 'object') return null;
+    return {
+        ref: msg,
+        mes: msg.mes,
+        isUser: msg.is_user,
+        swipeId: msg.swipe_id,
+        swipesLen: Array.isArray(msg.swipes) ? msg.swipes.length : -1,
+        varsRef: msg.variables,
+        varsLen: Array.isArray(msg.variables) ? msg.variables.length : -1,
+        extraRef: msg.extra,
+    };
+}
+
+function canSkipStringifyOldMsg(msg, meta) {
+    if (!msg || !meta || msg !== meta.ref) return false;
+    return (
+        msg.mes === meta.mes &&
+        msg.is_user === meta.isUser &&
+        msg.swipe_id === meta.swipeId &&
+        (Array.isArray(msg.swipes) ? msg.swipes.length : -1) === meta.swipesLen &&
+        msg.variables === meta.varsRef &&
+        (Array.isArray(msg.variables) ? msg.variables.length : -1) === meta.varsLen &&
+        msg.extra === meta.extraRef
+    );
+}
+
+let syncEpoch = 0;
+let pendingSyncPromise = null;
+
+export function invalidateDeltaChatState() {
+    syncEpoch++;
+    pendingSyncPromise = null;
+    state.chatKey = null;
+    state.diskSize = -1;
+    state.totalLines = -1;
+    state.headerSig = null;
+    state.lineSigs = [];
+    state.lineMeta = [];
+}
+
+export async function recordFullChatSynced({
+    avatarUrl,
+    fileName,
+    metadata,
+    trimmedChat,
+    diskSize = null,
+    totalLines = null,
+    getHeadersFn,
+}) {
+    if (globalThis.__ST_V8_ENABLE_DELTA_SAVE__ !== true || globalThis.__ST_V8_DISABLE_DELTA_SAVE__ === true) {
+        invalidateDeltaChatState();
+        return;
+    }
+    if (!avatarUrl || !fileName || !Array.isArray(trimmedChat)) {
+        invalidateDeltaChatState();
+        return;
+    }
+    const myEpoch = ++syncEpoch;
+    const initialMetaSig = computeMetadataSigFast(metadata);
+    const snapshotMsgs = trimmedChat.slice();
+    const initialLen = snapshotMsgs.length;
+    const preTailStart = Math.max(0, initialLen - 6);
+    const sigs = new Array(initialLen);
+    const metas = new Array(initialLen);
+    for (let i = 0; i < initialLen; i++) {
+        const m = snapshotMsgs[i];
+        metas[i] = makeMsgMeta(m);
+        if (i === 0 || i >= preTailStart) {
+            sigs[i] = hashStrPair(JSON.stringify(m));
+        } else {
+            sigs[i] = null;
+        }
+    }
+    const work = (async () => {
+        const key = `${avatarUrl}|${fileName}`;
+        let dSize = Number(diskSize);
+        let dLines = Number(totalLines);
+
+        if (!Number.isFinite(dSize) || dSize <= 0 || !Number.isFinite(dLines) || dLines <= 0) {
+            try {
+                const res = await fetch('/api/chats/st-v8-delta', {
+                    method: 'POST',
+                    headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ op: 'stat', avatar_url: avatarUrl, file_name: fileName }),
+                });
+                if (myEpoch !== syncEpoch) return;
+                if (res.ok) {
+                    const st = await res.json();
+                    if (myEpoch !== syncEpoch) return;
+                    if (st?.ok && st.exists) {
+                        dSize = Number(st.diskSize);
+                        dLines = Number(st.totalLines);
+                    }
+                }
+            } catch {}
+        }
+
+        if (myEpoch !== syncEpoch) return;
+        if (!Number.isFinite(dSize) || dSize <= 0 || dLines !== initialLen + 1) {
+            invalidateDeltaChatState();
+            return;
+        }
+        if (trimmedChat.length !== initialLen || computeMetadataSigFast(metadata) !== initialMetaSig) {
+            invalidateDeltaChatState();
+            return;
+        }
+        for (let i = 0; i < initialLen; i++) {
+            if (trimmedChat[i] !== snapshotMsgs[i]) {
+                invalidateDeltaChatState();
+                return;
+            }
+            if ((i === 0 || i >= preTailStart) && hashStrPair(JSON.stringify(trimmedChat[i])) !== sigs[i]) {
+                invalidateDeltaChatState();
+                return;
+            }
+        }
+
+        state.chatKey = key;
+        state.diskSize = dSize;
+        state.totalLines = dLines;
+        state.headerSig = initialMetaSig;
+        state.lineSigs = sigs;
+        state.lineMeta = metas;
+    })();
+    pendingSyncPromise = work;
+    try {
+        await work;
+    } finally {
+        if (pendingSyncPromise === work) pendingSyncPromise = null;
+    }
+}
+
+export async function tryDeltaSaveChat({
+    avatarUrl,
+    fileName,
+    metadata,
+    trimmedChat,
+    force = false,
+    getHeadersFn,
+}) {
+    if (globalThis.__ST_V8_ENABLE_DELTA_SAVE__ !== true || globalThis.__ST_V8_DISABLE_DELTA_SAVE__ === true || force) {
+        return { handled: false };
+    }
+    if (pendingSyncPromise) {
+        try { await pendingSyncPromise; } catch {}
+    }
+    if (!avatarUrl || !fileName || !Array.isArray(trimmedChat) || trimmedChat.length === 0) {
+        return { handled: false };
+    }
+
+    const key = `${avatarUrl}|${fileName}`;
+    if (state.chatKey !== key || state.diskSize <= 0 || state.totalLines !== state.lineSigs.length + 1) {
+        return { handled: false };
+    }
+
+    const curHeaderSig = computeMetadataSigFast(metadata);
+    if (curHeaderSig !== state.headerSig) {
+        return { handled: false };
+    }
+
+    const prevLen = state.lineSigs.length;
+    const newLen = trimmedChat.length;
+
+    // Crossing the compaction cutoff (>60 messages) strips old message fields on full save
+    if (prevLen <= 60 && newLen > 60) {
+        return { handled: false };
+    }
+
+    const tailCheckStart = Math.max(0, prevLen - 5);
+    let firstDiff = -1;
+    const newTailSigs = new Map();
+
+    // Always verify Msg #0 + older turns (1..tailCheckStart-1)
+    if (newLen > 0 && state.lineSigs[0] !== null) {
+        const msg0Sig = hashStrPair(JSON.stringify(trimmedChat[0]));
+        newTailSigs.set(0, msg0Sig);
+        if (msg0Sig !== state.lineSigs[0]) {
+            return { handled: false };
+        }
+    }
+    for (let i = 1; i < Math.min(tailCheckStart, newLen); i++) {
+        if (!canSkipStringifyOldMsg(trimmedChat[i], state.lineMeta[i])) {
+            firstDiff = i;
+            break;
+        }
+    }
+
+    if (firstDiff !== -1) {
+        // Mutation inside older history triggers safe full atomic save
+        return { handled: false };
+    }
+
+    // Check last few turns via exact JSON hash
+    const checkEnd = Math.min(prevLen, newLen);
+    for (let i = tailCheckStart; i < checkEnd; i++) {
+        const curStr = JSON.stringify(trimmedChat[i]);
+        const curSig = hashStrPair(curStr);
+        newTailSigs.set(i, curSig);
+        if (state.lineSigs[i] !== curSig) {
+            firstDiff = i;
+            break;
+        }
+    }
+
+    if (firstDiff === -1 && newLen === prevLen) {
+        return { handled: true, op: 'noop' };
+    }
+
+    if (firstDiff === -1 && newLen > prevLen) {
+        // Pure append at end
+        const appendLines = [];
+        const appendSigs = [];
+        const appendMetas = [];
+        for (let i = prevLen; i < newLen; i++) {
+            const s = JSON.stringify(trimmedChat[i]);
+            appendLines.push(s);
+            appendSigs.push(hashStrPair(s));
+            appendMetas.push(makeMsgMeta(trimmedChat[i]));
+        }
+        try {
+            const res = await fetch('/api/chats/st-v8-delta', {
+                method: 'POST',
+                headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    op: 'append',
+                    avatar_url: avatarUrl,
+                    file_name: fileName,
+                    integrity: metadata?.integrity,
+                    expected_size: state.diskSize,
+                    expected_lines: state.totalLines,
+                    lines: appendLines,
+                }),
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data?.ok) {
+                    state.diskSize = Number(data.diskSize);
+                    state.totalLines = Number(data.totalLines);
+                    for (let k = 0; k < appendSigs.length; k++) {
+                        state.lineSigs.push(appendSigs[k]);
+                        state.lineMeta.push(appendMetas[k]);
+                    }
+                    return { handled: true, op: 'append', linesSent: appendLines.length };
+                }
+            }
+            if (res.status === 400) {
+                const err = await res.json().catch(() => null);
+                if (err?.error === 'integrity') return { handled: false, integrityError: true };
+            }
+        } catch {}
+        invalidateDeltaChatState();
+        return { handled: false };
+    }
+
+    // Tail replacement (swipe, edit/delete last few messages, regenerate)
+    const startIdx = firstDiff !== -1 ? firstDiff : Math.max(0, newLen - 1);
+    if (startIdx < Math.max(0, prevLen - 5) || newLen === 0 || startIdx === 0 && newLen > 6) {
+        return { handled: false };
+    }
+
+    const repLines = [];
+    const repSigs = [];
+    const repMetas = [];
+    for (let i = startIdx; i < newLen; i++) {
+        const s = JSON.stringify(trimmedChat[i]);
+        repLines.push(s);
+        repSigs.push(newTailSigs.get(i) || hashStrPair(s));
+        repMetas.push(makeMsgMeta(trimmedChat[i]));
+    }
+    if (repLines.length === 0) {
+        return { handled: false };
+    }
+
+    try {
+        const res = await fetch('/api/chats/st-v8-delta', {
+            method: 'POST',
+            headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                op: 'replace_tail',
+                avatar_url: avatarUrl,
+                file_name: fileName,
+                integrity: metadata?.integrity,
+                expected_size: state.diskSize,
+                expected_lines: state.totalLines,
+                from_line: startIdx + 1, // Line 0 is header
+                lines: repLines,
+            }),
+        });
+        if (res.ok) {
+            const data = await res.json();
+            if (data?.ok) {
+                state.diskSize = Number(data.diskSize);
+                state.totalLines = Number(data.totalLines);
+                state.lineSigs.length = startIdx;
+                state.lineMeta.length = startIdx;
+                for (let k = 0; k < repSigs.length; k++) {
+                    state.lineSigs.push(repSigs[k]);
+                    state.lineMeta.push(repMetas[k]);
+                }
+                return { handled: true, op: 'replace_tail', linesSent: repLines.length };
+            }
+        }
+        if (res.status === 400) {
+            const err = await res.json().catch(() => null);
+            if (err?.error === 'integrity') return { handled: false, integrityError: true };
+        }
+    } catch {}
+
+    invalidateDeltaChatState();
+    return { handled: false };
+}

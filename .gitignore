@@ -1,0 +1,24 @@
+# Runtime & local user data
+data/
+logs/
+graphify-out/
+node_modules/
+dist/
+tmp/
+.tmp/
+__pycache__/
+
+# Local archives, logs & temp files
+*.zip
+*.log
+*.tmp
+*.bak
+.env
+.env.*
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

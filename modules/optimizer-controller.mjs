@@ -1,0 +1,872 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+    getSystemInfo,
+    computeRecommendations,
+    browseWindowsFolder,
+    autoFindSillyTavern,
+    installBun,
+    listDirectoryChildren,
+} from './system-info.mjs';
+import { scanSillyTavern } from './scanner.mjs';
+import {
+    applyOptimizations,
+    cleanReinstallOptimizations,
+    listBackups,
+    restoreBackup,
+    createPermanentBackup,
+    listPermanentBackups,
+    restorePermanentBackup,
+    deletePermanentBackup,
+    installLagProfiler,
+    removeLagProfiler,
+    toggleUltraLiteMode,
+} from './patcher.mjs';
+import {
+    inspectChatJsonl,
+    cleanChatJsonl,
+    repairChatJsonlFormat,
+    browseJsonlWindowsFile,
+    listCharactersForLocalImport,
+    importChatLocal,
+    scanForeignChatMetadata,
+    cleanForeignChatMetadata,
+} from './chat-cleaner.mjs';
+import { scanHeavyCulprits } from './heavy-radar.mjs';
+import { GLOSSARY_TERMS } from './plain-glossary.mjs';
+import {
+    auditBrowserEnvironment,
+    analyzeGpuLog,
+    applyBrowserGpuPreference,
+    rollbackBrowserGpuPreference,
+    createSmoothBrowserShortcut,
+    classifyLiveBrowserProbe,
+} from './browser-audit.mjs';
+import { runDryRunPreflight } from './preflight-engine.mjs';
+import { runSaveSafetyAudit } from './save-safety-auditor.mjs';
+import { readTelemetrySummary, markTelemetryBaseline } from './telemetry-store.mjs';
+import { TOOL_VERSION } from './logger.mjs';
+import { clampServerRamMB } from './server-ram-policy.mjs';
+import { sendJson, createRouteRegistrar } from './http-route-registrar.mjs';
+
+export { clampServerRamMB };
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_APP_ROOT = path.resolve(MODULE_DIR, '..');
+
+/**
+ * Side-effect-free logger matching SessionLogger's public interface for tests and --no-log-file runs.
+ */
+export function createNoopLogger() {
+    return {
+        fileName: '',
+        filePath: '',
+        logsDir: '',
+        info() {},
+        error() {},
+        logSystemInfo() {},
+        logScan() {},
+        logApply() {},
+        logRestore() {},
+        logBunInstall() {},
+        readLogFile() {
+            return null;
+        },
+        getFullText() {
+            return '';
+        },
+        listLogFiles() {
+            return [];
+        },
+        openLogsFolder() {
+            return false;
+        },
+    };
+}
+
+/**
+ * Builds the HTTP request controller with injectable backend, FS, and logger dependencies.
+ */
+export function createOptimizerController(deps = {}) {
+    const appRootDir = path.resolve(deps.appRootDir || DEFAULT_APP_ROOT);
+    const publicDir = path.resolve(deps.publicDir || path.join(appRootDir, 'public'));
+    const jsRoot = path.resolve(publicDir, 'js');
+    const publicHtmlPath = path.join(publicDir, 'index.html');
+    const toolVersion = deps.toolVersion || TOOL_VERSION;
+    const logger = deps.logger || createNoopLogger();
+
+    const svc = {
+        getSystemInfo: deps.getSystemInfo || getSystemInfo,
+        computeRecommendations: deps.computeRecommendations || computeRecommendations,
+        browseWindowsFolder: deps.browseWindowsFolder || browseWindowsFolder,
+        autoFindSillyTavern: deps.autoFindSillyTavern || autoFindSillyTavern,
+        installBun: deps.installBun || installBun,
+        listDirectoryChildren: deps.listDirectoryChildren || listDirectoryChildren,
+        scanSillyTavern: deps.scanSillyTavern || scanSillyTavern,
+        applyOptimizations: deps.applyOptimizations || applyOptimizations,
+        cleanReinstallOptimizations: deps.cleanReinstallOptimizations || cleanReinstallOptimizations,
+        listBackups: deps.listBackups || listBackups,
+        restoreBackup: deps.restoreBackup || restoreBackup,
+        createPermanentBackup: deps.createPermanentBackup || createPermanentBackup,
+        listPermanentBackups: deps.listPermanentBackups || listPermanentBackups,
+        restorePermanentBackup: deps.restorePermanentBackup || restorePermanentBackup,
+        deletePermanentBackup: deps.deletePermanentBackup || deletePermanentBackup,
+        installLagProfiler: deps.installLagProfiler || installLagProfiler,
+        removeLagProfiler: deps.removeLagProfiler || removeLagProfiler,
+        toggleUltraLiteMode: deps.toggleUltraLiteMode || toggleUltraLiteMode,
+        inspectChatJsonl: deps.inspectChatJsonl || inspectChatJsonl,
+        cleanChatJsonl: deps.cleanChatJsonl || cleanChatJsonl,
+        repairChatJsonlFormat: deps.repairChatJsonlFormat || repairChatJsonlFormat,
+        browseJsonlWindowsFile: deps.browseJsonlWindowsFile || browseJsonlWindowsFile,
+        listCharactersForLocalImport: deps.listCharactersForLocalImport || listCharactersForLocalImport,
+        importChatLocal: deps.importChatLocal || importChatLocal,
+        scanForeignChatMetadata: deps.scanForeignChatMetadata || scanForeignChatMetadata,
+        cleanForeignChatMetadata: deps.cleanForeignChatMetadata || cleanForeignChatMetadata,
+        scanHeavyCulprits: deps.scanHeavyCulprits || scanHeavyCulprits,
+        auditBrowserEnvironment: deps.auditBrowserEnvironment || auditBrowserEnvironment,
+        analyzeGpuLog: deps.analyzeGpuLog || analyzeGpuLog,
+        applyBrowserGpuPreference: deps.applyBrowserGpuPreference || applyBrowserGpuPreference,
+        rollbackBrowserGpuPreference: deps.rollbackBrowserGpuPreference || rollbackBrowserGpuPreference,
+        createSmoothBrowserShortcut: deps.createSmoothBrowserShortcut || createSmoothBrowserShortcut,
+        classifyLiveBrowserProbe: deps.classifyLiveBrowserProbe || classifyLiveBrowserProbe,
+        runDryRunPreflight: deps.runDryRunPreflight || runDryRunPreflight,
+        runSaveSafetyAudit: deps.runSaveSafetyAudit || runSaveSafetyAudit,
+        readTelemetrySummary: deps.readTelemetrySummary || readTelemetrySummary,
+        markTelemetryBaseline: deps.markTelemetryBaseline || markTelemetryBaseline,
+        existsSync: deps.existsSync || fs.existsSync,
+        onShutdown: deps.onShutdown || null,
+    };
+
+    let cachedPublicHtml = null;
+    let cachedPublicHtmlMtime = 0;
+    const staticAssetCache = new Map();
+    let cachedSystemInfo = null;
+    let systemInfoInflight = null;
+    let loggedSystemOnce = false;
+
+    async function ensureSystemInfo(forceRefresh = false) {
+        if (!forceRefresh && cachedSystemInfo) return cachedSystemInfo;
+        if (systemInfoInflight) return systemInfoInflight;
+        systemInfoInflight = (async () => {
+            try {
+                cachedSystemInfo = await svc.getSystemInfo();
+                if (!loggedSystemOnce || forceRefresh) {
+                    loggedSystemOnce = true;
+                    logger.logSystemInfo(cachedSystemInfo);
+                }
+                return cachedSystemInfo;
+            } finally {
+                systemInfoInflight = null;
+            }
+        })();
+        return systemInfoInflight;
+    }
+
+    async function finalizeMutationScan(stPath, sys, userHandle) {
+        const updatedScan = await svc.scanSillyTavern(stPath, sys, userHandle || '');
+        const backups = svc.listBackups(stPath);
+        const permanentBackups = svc.listPermanentBackups(stPath);
+        return {
+            rawUpdatedScan: updatedScan,
+            updatedScan: updatedScan.ok ? { ...updatedScan, backups, permanentBackups } : null,
+            backups,
+            permanentBackups,
+            logFileName: logger.fileName,
+        };
+    }
+
+    async function sendMutationOutcome(res, result, {
+        stPath,
+        sys,
+        userHandle,
+        extra = {},
+        includeBackups = true,
+        includePermanentBackups = false,
+        includeLogPath = false,
+    }) {
+        const tail = await finalizeMutationScan(stPath, sys, userHandle);
+        return {
+            tail,
+            sent: sendJson(res, result.ok ? 200 : 400, {
+                ...result,
+                ...extra,
+                updatedScan: tail.updatedScan,
+                ...(includeBackups ? { backups: tail.backups } : {}),
+                ...(includePermanentBackups ? { permanentBackups: svc.listPermanentBackups(stPath) } : {}),
+                logFileName: tail.logFileName,
+                ...(includeLogPath ? { logFilePath: logger.filePath } : {}),
+            }),
+        };
+    }
+
+    function serveHtml(res) {
+        const st = fs.statSync(publicHtmlPath);
+        if (!cachedPublicHtml || cachedPublicHtmlMtime !== st.mtimeMs) {
+            cachedPublicHtml = fs.readFileSync(publicHtmlPath);
+            cachedPublicHtmlMtime = st.mtimeMs;
+        }
+        res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': cachedPublicHtml.length,
+            'Cache-Control': 'no-store',
+        });
+        res.end(cachedPublicHtml);
+    }
+
+    function serveStaticJs(pathname, res) {
+        let rel = pathname.slice('/js/'.length);
+        try {
+            rel = decodeURIComponent(rel);
+        } catch {
+            return sendJson(res, 404, { ok: false, error: 'Not found' });
+        }
+        if (!/^[a-z0-9._-]+\.mjs$/i.test(rel) || rel.includes('..')) {
+            return sendJson(res, 404, { ok: false, error: 'Not found' });
+        }
+        const resolved = path.resolve(jsRoot, rel);
+        if (!resolved.startsWith(jsRoot + path.sep) || !fs.existsSync(resolved)) {
+            return sendJson(res, 404, { ok: false, error: 'Not found' });
+        }
+        const st = fs.statSync(resolved);
+        if (!st.isFile()) {
+            return sendJson(res, 404, { ok: false, error: 'Not found' });
+        }
+        const cached = staticAssetCache.get(resolved);
+        let buf;
+        if (cached && cached.mtimeMs === st.mtimeMs) {
+            buf = cached.buf;
+        } else {
+            buf = fs.readFileSync(resolved);
+            staticAssetCache.set(resolved, { mtimeMs: st.mtimeMs, buf });
+        }
+        res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Content-Length': buf.length,
+            'Cache-Control': 'no-store',
+        });
+        res.end(buf);
+    }
+
+    function registerCoreAndBackupRoutes(reg) {
+        reg.get('/', async (_req, res) => serveHtml(res));
+        reg.get('/index.html', async (_req, res) => serveHtml(res));
+        reg.get('/favicon.ico', async (_req, res) => {
+            res.writeHead(204, { 'Cache-Control': 'public, max-age=86400' });
+            res.end();
+        });
+
+        reg.get('/api/system', async (_req, res, urlObj) => {
+            const force = urlObj.searchParams.get('refresh') === '1';
+            const system = await ensureSystemInfo(force);
+            return sendJson(res, 200, { ok: true, toolVersion, system });
+        });
+
+        reg.get('/api/auto-find', async (_req, res) => {
+            const sys = await ensureSystemInfo();
+            const installs = await svc.autoFindSillyTavern(sys.disks || []);
+            logger.info('AUTO_FIND', installs.length
+                ? `Tìm thấy ${installs.length} bản ST: ${installs.map(i => `${i.path} (v${i.version})`).join(', ')}`
+                : 'Không tự tìm thấy thư mục SillyTavern ở các đường dẫn mặc định.');
+            return sendJson(res, 200, { ok: true, installs });
+        });
+
+        reg.get('/api/glossary', async (_req, res) => {
+            return sendJson(res, 200, { ok: true, terms: GLOSSARY_TERMS });
+        });
+
+        reg.post('/api/browse-folder', async (_req, res) => {
+            const selectedPath = await svc.browseWindowsFolder();
+            return sendJson(res, 200, { ok: true, path: selectedPath });
+        });
+
+        reg.postJson('/api/list-dirs', async ({ res, body }) => {
+            const listing = svc.listDirectoryChildren(body.dir || '');
+            return sendJson(res, listing.ok ? 200 : 400, listing);
+        });
+
+        reg.postJson('/api/scan', async ({ res, body }) => {
+            const sys = await ensureSystemInfo();
+            const report = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
+            logger.logScan(report);
+            if (!report.ok) {
+                return sendJson(res, 400, report);
+            }
+            const backups = svc.listBackups(report.stPath);
+            const permanentBackups = svc.listPermanentBackups(report.stPath);
+            return sendJson(res, 200, { ...report, backups, permanentBackups, logFileName: logger.fileName });
+        });
+
+        reg.postJson(
+            '/api/apply',
+            { required: ['stPath'], requiredArrays: ['selectedIds'], missingError: 'Thiếu stPath hoặc danh sách mục cần tối ưu.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const mergedOptions = {
+                    isAndroid: Boolean(sys.isAndroid),
+                    platform: sys.platform,
+                    ...(body.options || {}),
+                };
+                const applyRes = await svc.applyOptimizations(
+                    body.stPath,
+                    body.userHandle || 'default-user',
+                    body.selectedIds,
+                    mergedOptions,
+                );
+                if (!applyRes.ok) {
+                    logger.logApply(body.stPath, body.userHandle || 'default-user', body.selectedIds, mergedOptions, applyRes, null);
+                    return sendJson(res, 400, applyRes);
+                }
+                const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
+                logger.logApply(body.stPath, body.userHandle || 'default-user', body.selectedIds, mergedOptions, applyRes, tail.rawUpdatedScan);
+                return sendJson(res, 200, {
+                    ...applyRes,
+                    updatedScan: tail.updatedScan,
+                    backups: tail.backups,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                    logFileName: tail.logFileName,
+                    logFilePath: logger.filePath,
+                });
+            },
+        );
+
+        reg.postJson(
+            '/api/clean-reinstall',
+            { required: ['stPath'], missingError: 'Thiếu stPath.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const mergedOptions = {
+                    isAndroid: Boolean(sys.isAndroid),
+                    platform: sys.platform,
+                    ...(body.options || {}),
+                    ...(Array.isArray(body.selectedIds) && body.selectedIds.length ? { selectedIds: body.selectedIds } : {}),
+                };
+                const applyRes = await svc.cleanReinstallOptimizations(
+                    body.stPath,
+                    body.userHandle || 'default-user',
+                    mergedOptions,
+                );
+                if (!applyRes.ok) {
+                    logger.logApply(body.stPath, body.userHandle || 'default-user', body.selectedIds || [], mergedOptions, applyRes, null);
+                    return sendJson(res, 400, applyRes);
+                }
+                const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
+                logger.logApply(body.stPath, body.userHandle || 'default-user', body.selectedIds || [], mergedOptions, applyRes, tail.rawUpdatedScan);
+                return sendJson(res, 200, {
+                    ...applyRes,
+                    updatedScan: tail.updatedScan,
+                    backups: tail.backups,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                    logFileName: tail.logFileName,
+                    logFilePath: logger.filePath,
+                });
+            },
+        );
+
+        reg.get('/api/backups', async (_req, res, urlObj) => {
+            const stPath = urlObj.searchParams.get('stPath') || '';
+            if (!stPath) return sendJson(res, 400, { ok: false, error: 'Thiếu stPath' });
+            return sendJson(res, 200, {
+                ok: true,
+                backups: svc.listBackups(stPath),
+                permanentBackups: svc.listPermanentBackups(stPath),
+            });
+        });
+
+        reg.postJson(
+            '/api/restore',
+            { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
+            async ({ res, body }) => {
+                const restoreRes = svc.restoreBackup(body.stPath, body.backupId);
+                logger.logRestore(body.stPath, body.backupId, restoreRes);
+                const sys = await ensureSystemInfo();
+                await sendMutationOutcome(res, restoreRes, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                    includePermanentBackups: true,
+                });
+            },
+        );
+
+        reg.get('/api/permanent-backups', async (_req, res, urlObj) => {
+            const stPath = urlObj.searchParams.get('stPath') || '';
+            if (!stPath) return sendJson(res, 400, { ok: false, error: 'Thiếu stPath' });
+            return sendJson(res, 200, { ok: true, permanentBackups: svc.listPermanentBackups(stPath) });
+        });
+
+        reg.postJson(
+            '/api/permanent-backups/create',
+            { required: ['stPath'], missingError: 'Thiếu stPath' },
+            async ({ res, body }) => {
+                const created = svc.createPermanentBackup(body.stPath, {
+                    userHandle: body.userHandle || 'default-user',
+                    source: 'optimizer-manual',
+                    force: Boolean(body.force),
+                    ...(body.maxMB !== undefined ? { maxMB: body.maxMB } : {}),
+                    ...(body.maxCount !== undefined ? { maxCount: body.maxCount } : {}),
+                });
+                return sendJson(res, created.ok ? 200 : 400, {
+                    ...created,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                });
+            },
+        );
+
+        reg.postJson(
+            '/api/permanent-backups/restore',
+            { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
+            async ({ res, body }) => {
+                const rr = svc.restorePermanentBackup(body.stPath, body.backupId);
+                const sys = await ensureSystemInfo();
+                const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
+                return sendJson(res, rr.ok ? 200 : 400, {
+                    ...rr,
+                    updatedScan: tail.updatedScan,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                });
+            },
+        );
+
+        reg.postJson(
+            '/api/permanent-backups/delete',
+            { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
+            async ({ res, body }) => {
+                const dr = svc.deletePermanentBackup(body.stPath, body.backupId, { userConfirmed: body.confirm === true });
+                return sendJson(res, dr.ok ? 200 : 400, {
+                    ...dr,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                });
+            },
+        );
+
+        reg.get('/api/logs', async (_req, res, urlObj) => {
+            const requested = urlObj.searchParams.get('file') || logger.fileName;
+            const fileObj = logger.readLogFile(requested);
+            const content = fileObj ? fileObj.content : logger.getFullText();
+            return sendJson(res, 200, {
+                ok: true,
+                currentFile: logger.fileName,
+                selectedFile: fileObj ? fileObj.fileName : logger.fileName,
+                logsDir: logger.logsDir,
+                files: logger.listLogFiles(),
+                content,
+            });
+        });
+
+        reg.get('/api/logs/download', async (_req, res, urlObj) => {
+            const requested = urlObj.searchParams.get('file') || logger.fileName;
+            const fileObj = logger.readLogFile(requested);
+            const content = fileObj ? fileObj.content : logger.getFullText();
+            const downloadName = (fileObj ? fileObj.fileName : logger.fileName) || 'st-lagfix.log';
+            const buf = Buffer.from(content, 'utf8');
+            res.writeHead(200, {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Content-Disposition': `attachment; filename="${downloadName}"`,
+                'Content-Length': buf.length,
+                'Cache-Control': 'no-store',
+            });
+            return res.end(buf);
+        });
+
+        reg.post('/api/install-bun', async (_req, res) => {
+            logger.info('BUN_INSTALL', 'Người dùng yêu cầu cài đặt Bun tự động...');
+            const installRes = await svc.installBun();
+            logger.logBunInstall(installRes);
+            const system = await ensureSystemInfo(true);
+            return sendJson(res, installRes.ok ? 200 : 400, {
+                ...installRes,
+                system,
+                logFileName: logger.fileName,
+            });
+        });
+
+        reg.postJson(
+            '/api/save-server-ram',
+            { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
+                const rec = preScan.ok ? preScan.recommendations : null;
+                const { clampedRamMB, wasClamped, maxSafeMB } = clampServerRamMB(body.v8MaxOldSpaceMB, rec, 4096);
+                const targetIds = ['create_start_fast', 'config_cache_backups'];
+                const stRootAbs = path.resolve(body.stPath);
+                const hasBunLauncher = sys.platform === 'win32'
+                    ? svc.existsSync(path.join(stRootAbs, 'Start-Bun.bat'))
+                    : (svc.existsSync(path.join(stRootAbs, 'start-bun.sh')) || svc.existsSync(path.join(stRootAbs, 'Start-Bun.command')));
+                if (!sys.isAndroid && hasBunLauncher) {
+                    targetIds.push('opt_create_start_bun');
+                }
+                const mergedOptions = {
+                    isAndroid: Boolean(sys.isAndroid),
+                    platform: sys.platform,
+                    memoryCacheCapacity: body.memoryCacheCapacity || rec?.memoryCacheCapacity || '1gb',
+                    v8MaxOldSpaceMB: clampedRamMB,
+                    forceUpdateLauncher: true,
+                    uvThreadpoolSize: rec?.uvThreadpoolSize || 8,
+                };
+                const applyRes = await svc.applyOptimizations(body.stPath, body.userHandle || 'default-user', targetIds, mergedOptions);
+                const { tail } = await sendMutationOutcome(res, applyRes, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                    extra: { clampedRamMB, wasClamped, maxSafeMB },
+                });
+                logger.logApply(body.stPath, body.userHandle || 'default-user', targetIds, mergedOptions, applyRes, tail.rawUpdatedScan);
+            },
+        );
+
+        reg.postJson(
+            '/api/create-bun-launcher',
+            { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
+                const rec = preScan.ok ? preScan.recommendations : svc.computeRecommendations(sys, { stPath: body.stPath });
+                const requested = body.v8MaxOldSpaceMB || preScan.currentServerRamMB;
+                const { clampedRamMB } = clampServerRamMB(requested, rec, 4096);
+                const bunOpts = {
+                    isAndroid: Boolean(sys.isAndroid),
+                    platform: sys.platform,
+                    uvThreadpoolSize: rec.uvThreadpoolSize,
+                    v8MaxOldSpaceMB: clampedRamMB,
+                    forceUpdateLauncher: true,
+                };
+                const applyRes = await svc.applyOptimizations(
+                    body.stPath,
+                    body.userHandle || 'default-user',
+                    ['opt_create_start_bun'],
+                    bunOpts,
+                );
+                const { tail } = await sendMutationOutcome(res, applyRes, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                    extra: { clampedRamMB },
+                });
+                logger.logApply(body.stPath, body.userHandle || 'default-user', ['opt_create_start_bun'], bunOpts, applyRes, tail.rawUpdatedScan);
+            },
+        );
+
+        reg.postJson(
+            '/api/ultra-lite',
+            { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
+                const rec = preScan.ok ? preScan.recommendations : svc.computeRecommendations(sys, { stPath: body.stPath });
+                const resUl = await svc.toggleUltraLiteMode(
+                    body.stPath,
+                    body.userHandle || 'default-user',
+                    Boolean(body.enabled),
+                    {
+                        isAndroid: Boolean(sys.isAndroid),
+                        platform: sys.platform,
+                        ultraLiteRamMB: rec.ultraLiteRamMB,
+                        ultraLiteCache: rec.ultraLiteCache,
+                        currentServerRamMB: preScan.ok ? preScan.currentServerRamMB : null,
+                        normalServerRamMB: rec.v8MaxOldSpaceMB,
+                        normalMemoryCache: rec.memoryCacheCapacity,
+                        normalThumbnailQuality: rec.thumbnailQuality,
+                        normalUvThreads: rec.uvThreadpoolSize,
+                    },
+                );
+                logger.info('ULTRA_LITE', `Toggle (${body.stPath}, enabled=${Boolean(body.enabled)}): ok=${resUl.ok} | ${resUl.message || resUl.error}`);
+                await sendMutationOutcome(res, resUl, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                });
+            },
+        );
+
+        reg.post('/api/shutdown', async (_req, res) => {
+            logger.info('SERVER', 'Người dùng đã chọn tắt công cụ.');
+            sendJson(res, 200, { ok: true, message: 'Đang tắt ST-LagFix Optimizer...' });
+            if (typeof svc.onShutdown === 'function') {
+                svc.onShutdown();
+            }
+        });
+    }
+
+    function registerChatAndRadarRoutes(reg) {
+        reg.post('/api/chat-clean/browse', async (_req, res) => {
+            const selectedPath = await svc.browseJsonlWindowsFile();
+            return sendJson(res, 200, { ok: true, path: selectedPath });
+        });
+
+        reg.postJson(
+            '/api/chat-clean/inspect',
+            { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
+            async ({ res, body }) => {
+                const resInsp = await svc.inspectChatJsonl(body.filePath, { keepRecent: Number(body.keepRecent) || 20 });
+                logger.info('CHAT_INSPECT', `Inspect (${body.filePath}): ok=${resInsp.ok}${resInsp.ok ? ` | ${resInsp.sizeMB} MB (${resInsp.totalMessages} tin) -> est smart=${resInsp.estimatedSmartMB} MB` : ` | ${resInsp.error}`}`);
+                return sendJson(res, resInsp.ok ? 200 : 400, { ...resInsp, logFileName: logger.fileName });
+            },
+        );
+
+        reg.postJson(
+            '/api/chat-clean/run',
+            { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
+            async ({ res, body }) => {
+                const resClean = await svc.cleanChatJsonl(body.filePath, {
+                    mode: body.mode === 'lossless' ? 'lossless' : 'smart',
+                    keepRecent: Number(body.keepRecent) || 20,
+                    keepLine0Tmn: body.keepLine0Tmn !== false,
+                });
+                logger.info('CHAT_CLEAN', `Clean (${body.filePath}, mode=${body.mode || 'smart'}, keepTmn=${body.keepLine0Tmn !== false}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB (-${resClean.savedPct}%)` : ` | ${resClean.error}`}`);
+                return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
+            },
+        );
+
+        reg.postJson(
+            '/api/chat-clean/repair-format',
+            { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
+            async ({ res, body }) => {
+                const resRepair = await svc.repairChatJsonlFormat(body.filePath, {
+                    inPlace: body.inPlace === true,
+                });
+                logger.info('CHAT_REPAIR_FORMAT', `Repair (${body.filePath}, inPlace=${body.inPlace === true}): ok=${resRepair.ok}${resRepair.ok ? ` | valid=${resRepair.validMessages} | issues=${resRepair.repairedIssues?.length || 0} | corrupt=${resRepair.corruptLinesCount || 0}` : ` | ${resRepair.error}`}`);
+                return sendJson(res, resRepair.ok ? 200 : 400, { ...resRepair, logFileName: logger.fileName });
+            },
+        );
+
+        reg.postJson(
+            '/api/chat-clean/characters',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.', extraErrorPayload: { characters: [] } },
+            async ({ res, body }) => {
+                const resChars = svc.listCharactersForLocalImport(body.stPath, body.userHandle || 'default-user');
+                return sendJson(res, resChars.ok ? 200 : 400, resChars);
+            },
+        );
+
+        reg.postJson(
+            '/api/chat-clean/import-local',
+            { required: ['filePath', 'stPath', 'charDirName'], missingError: 'Thiếu đường dẫn file .jsonl, thư mục SillyTavern hoặc tên thẻ nhân vật.' },
+            async ({ res, body }) => {
+                const resImp = await svc.importChatLocal(
+                    body.filePath,
+                    body.stPath,
+                    body.userHandle || 'default-user',
+                    body.charDirName,
+                    {
+                        mode: body.mode || 'smart',
+                        keepRecent: Number(body.keepRecent) || 20,
+                        keepLine0Tmn: body.keepLine0Tmn !== false,
+                    },
+                );
+                logger.info('CHAT_IMPORT_LOCAL', `ImportLocal (${body.filePath} -> ${body.charDirName}, mode=${body.mode || 'smart'}): ok=${resImp.ok}${resImp.ok ? ` | ${resImp.beforeMB} MB -> ${resImp.afterMB} MB` : ` | ${resImp.error}`}`);
+                return sendJson(res, resImp.ok ? 200 : 400, { ...resImp, logFileName: logger.fileName });
+            },
+        );
+
+        reg.postJson('/api/chat-clean/scan-foreign-meta', async ({ res, body }) => {
+            const resScan = await svc.scanForeignChatMetadata(body.stPath, body.userHandle || 'default-user');
+            logger.info('CHAT_SCAN_FOREIGN_META', `Scan (${body.userHandle || 'default-user'}): ok=${resScan.ok} | scanned=${resScan.scannedFiles || 0} | affected=${(resScan.affectedFiles || []).length} | totalForeignMB=${resScan.totalForeignMB || 0}`);
+            return sendJson(res, resScan.ok ? 200 : 400, { ...resScan, logFileName: logger.fileName });
+        });
+
+        reg.postJson('/api/chat-clean/clean-foreign-meta', async ({ res, body }) => {
+            const resClean = await svc.cleanForeignChatMetadata(body.filePath, body.keysToRemove || []);
+            logger.info('CHAT_CLEAN_FOREIGN_META', `Clean (${body.filePath}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB | removed=${(resClean.removedKeys || []).length} | backup=${resClean.backupPath}` : ` | ${resClean.error}`}`);
+            return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
+        });
+
+        reg.postJson('/api/heavy-radar', async ({ res, body }) => {
+            const resRadar = await svc.scanHeavyCulprits(body.stPath, body.userHandle || 'default-user');
+            logger.info('HEAVY_RADAR', `Scan (${body.userHandle || 'default-user'}): ok=${resRadar.ok} | culprits=${(resRadar.culprits || []).length}`);
+            return sendJson(res, resRadar.ok ? 200 : 400, { ...resRadar, logFileName: logger.fileName });
+        });
+
+        reg.postJson(
+            '/api/profiler/install',
+            { required: ['stPath'], missingError: 'Hãy chọn thư mục SillyTavern trước.' },
+            async ({ res, body }) => {
+                const resInst = await svc.installLagProfiler(body.stPath);
+                logger.info('LAG_PROFILER', `Install (${body.stPath}): ok=${resInst.ok} | ${resInst.message || resInst.error}`);
+                const sys = await ensureSystemInfo();
+                await sendMutationOutcome(res, resInst, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                    includeBackups: false,
+                });
+            },
+        );
+
+        reg.postJson(
+            '/api/profiler/remove',
+            { required: ['stPath'], missingError: 'Hãy chọn thư mục SillyTavern trước.' },
+            async ({ res, body }) => {
+                const resRem = svc.removeLagProfiler(body.stPath);
+                logger.info('LAG_PROFILER', `Remove (${body.stPath}): ok=${resRem.ok} | ${resRem.message || resRem.error}`);
+                const sys = await ensureSystemInfo();
+                await sendMutationOutcome(res, resRem, {
+                    stPath: body.stPath,
+                    sys,
+                    userHandle: body.userHandle,
+                    includeBackups: false,
+                });
+            },
+        );
+    }
+
+    function registerBrowserAndDiagnosticRoutes(reg) {
+        reg.get('/api/browser-audit', async (_req, res) => {
+            const sys = await ensureSystemInfo();
+            const audit = await svc.auditBrowserEnvironment(sys, appRootDir);
+            return sendJson(res, 200, audit);
+        });
+
+        reg.postJson('/api/browser/classify', async ({ res, body }) => {
+            const sys = await ensureSystemInfo();
+            const effectiveAudit = body.audit !== undefined
+                ? body.audit
+                : await svc.auditBrowserEnvironment(sys, appRootDir);
+            const classification = svc.classifyLiveBrowserProbe(body.probe || {}, sys, effectiveAudit);
+            return sendJson(res, 200, { ...classification, audit: effectiveAudit });
+        });
+
+        reg.postJson(
+            '/api/browser/analyze-gpu-log',
+            { maxBytes: 4 * 1024 * 1024 },
+            async ({ res, body }) => {
+                const report = svc.analyzeGpuLog(body.rawText || '');
+                logger.info('BROWSER_GPU_LOG', `Analyzed GPU log (${String(body.rawText || '').length} chars): findings=${report.findings?.length || 0}`);
+                return sendJson(res, report.ok ? 200 : 400, report);
+            },
+        );
+
+        reg.postJson('/api/browser/gpu-preference', async ({ res, body }) => {
+            const resPref = await svc.applyBrowserGpuPreference({
+                exePath: body.exePath,
+                browserName: body.browserName || '',
+                preference: body.preference ?? 2,
+                appRootDir,
+            });
+            logger.info('BROWSER_GPU_PREF', `Apply (${body.exePath}): ok=${resPref.ok}${resPref.ok ? ` | ${resPref.newValue} (backup=${resPref.backupId})` : ` | ${resPref.error}`}`);
+            const sys = await ensureSystemInfo();
+            const audit = await svc.auditBrowserEnvironment(sys, appRootDir);
+            return sendJson(res, resPref.ok ? 200 : 400, { ...resPref, audit });
+        });
+
+        reg.postJson('/api/browser/gpu-preference/rollback', async ({ res, body }) => {
+            const resRb = await svc.rollbackBrowserGpuPreference({
+                backupId: body.backupId,
+                appRootDir,
+            });
+            logger.info('BROWSER_GPU_PREF', `Rollback (${body.backupId}): ok=${resRb.ok}${resRb.ok ? ` | restoredExisted=${resRb.restoredExisted}` : ` | ${resRb.error}`}`);
+            const sys = await ensureSystemInfo();
+            const audit = await svc.auditBrowserEnvironment(sys, appRootDir);
+            return sendJson(res, resRb.ok ? 200 : 400, { ...resRb, audit });
+        });
+
+        reg.postJson('/api/browser/create-shortcut', async ({ res, body }) => {
+            const sys = await ensureSystemInfo();
+            const resSc = svc.createSmoothBrowserShortcut({
+                stPath: body.stPath,
+                browserExe: body.browserExe || '',
+                port: Number(body.port) || 8000,
+                flags: Array.isArray(body.flags) ? body.flags : [],
+                isolatedProfile: body.isolatedProfile !== false,
+                platform: sys.isAndroid ? 'android' : sys.platform,
+            });
+            logger.info('BROWSER_SHORTCUT', `Create (${body.stPath}): ok=${resSc.ok}${resSc.ok ? ` | ${resSc.fileName} flags=[${resSc.appliedFlags.join(' ')}]` : ` | ${resSc.error}`}`);
+            return sendJson(res, resSc.ok ? 200 : 400, resSc);
+        });
+
+        reg.postJson(
+            '/api/preflight',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const preRes = await svc.runDryRunPreflight(body.stPath, body.userHandle || '', body.selectedIds || [], {
+                    ...(body.options || {}),
+                    isAndroid: sys.isAndroid,
+                    platform: sys.platform,
+                });
+                logger.info('PREFLIGHT', `Dry-run (${body.stPath}): status=${preRes.status} ready=${preRes.summary?.ready ?? 0}`);
+                return sendJson(res, preRes.error ? 400 : 200, preRes);
+            },
+        );
+
+        reg.postJson(
+            '/api/save-safety-audit',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const auditRes = await svc.runSaveSafetyAudit(body.stPath, body.userHandle || 'default-user');
+                logger.info('SAVE_AUDIT', `Save safety (${body.stPath}): status=${auditRes.status} passed=${auditRes.passedCount}/${auditRes.totalCount}`);
+                return sendJson(res, 200, auditRes);
+            },
+        );
+
+        reg.postJson(
+            '/api/telemetry/summary',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                return sendJson(res, 200, svc.readTelemetrySummary(body.stPath));
+            },
+        );
+
+        reg.postJson(
+            '/api/telemetry/mark-baseline',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const mode = body.mode === 'clear' ? 'clear' : 'latest';
+                return sendJson(res, 200, svc.markTelemetryBaseline(body.stPath, mode));
+            },
+        );
+
+        reg.post('/api/logs/open-folder', async (_req, res) => {
+            const opened = logger.openLogsFolder();
+            return sendJson(res, 200, { ok: opened, logsDir: logger.logsDir });
+        });
+    }
+
+    const registrar = createRouteRegistrar();
+    registerCoreAndBackupRoutes(registrar);
+    registerChatAndRadarRoutes(registrar);
+    registerBrowserAndDiagnosticRoutes(registrar);
+    const routes = registrar.toMap();
+
+    async function handleRequest(req, res) {
+        try {
+            const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+            const pathname = urlObj.pathname;
+            const httpMethod = String(req.method || 'GET').toUpperCase();
+
+            if (httpMethod === 'GET' && pathname.startsWith('/js/')) {
+                return serveStaticJs(pathname, res);
+            }
+
+            const handler = routes.get(`${httpMethod} ${pathname}`);
+            if (handler) {
+                return await handler(req, res, urlObj);
+            }
+
+            return sendJson(res, 404, { ok: false, error: 'Not found' });
+        } catch (err) {
+            logger.error('HTTP', `Lỗi tại ${req.method} ${req.url}: ${err?.message}`, err);
+            return sendJson(res, 500, { ok: false, error: 'Internal server error' });
+        }
+    }
+
+    return {
+        handleRequest,
+        ensureSystemInfo,
+        routes,
+    };
+}
+
+/**
+ * Wraps createOptimizerController in a Node http.Server.
+ */
+export function createOptimizerServer(deps = {}) {
+    const controller = createOptimizerController(deps);
+    const server = http.createServer((req, res) => {
+        controller.handleRequest(req, res);
+    });
+    server.controller = controller;
+    return server;
+}

@@ -1,0 +1,1279 @@
+# 📜 Changelog — ST-LagFix Optimizer
+
+> **Tác giả:** Thiên Ngỗng Phi Tiên
+
+---
+
+## v11.4.9 (2026-12-19) — Tìm Kiếm Từ Khóa Kho Card Siêu Tốc O(N), Vá Lỗi Khôi Phục EJS Ultra-Lite & Dọn Kiến Trúc Gói Đầy Đủ
+
+- **Loại bỏ nghẽn `Fuse.js` (`67–441 ms`/phím trên 112 thẻ nặng) trong kho nhân vật ([st-v9-wi-client.js](templates/st-v9-wi-client.js), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+  - Bổ sung `fastSearchEntitiesUI` dùng `WeakMap` cache theo đối tượng thẻ, chuẩn hóa bỏ dấu tiếng Việt (`đ → d`), giới hạn an toàn trường dài (`alternate_greetings`, `first_mes`, `description`, `creator_notes`), hỗ trợ bắt lỗi chính tả nhẹ (`boundedLevenshtein`) trên tên & tag để không treo khi gõ từ khóa 0 kết quả; giữ tương thích 100% khi dùng toán tử mở rộng Fuse (`'`, `^`, `$`, `!`, `|`).
+- **Xóa double-debounce (`300+100 ms → 140 ms`) & ngừng dựng lại 5 danh sách Tag + `favsToHotswap` + `updatePersonaConnectionsAvatarList` mỗi lần gõ tìm ([waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Đánh dấu `_stFastCharSearchV1149`, hạ ngưỡng ảo hóa `_v9CharVirt` từ `48 → 24` để danh sách kết quả 25–48 thẻ vẫn ảo hóa mượt.
+- **Vá lỗi Ultra-Lite quên khôi phục `EjsTemplate` khi tắt ([index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Lưu cả `EjsTemplate.compile_workers` và `EjsTemplate.cache_enabled` vào `st_speedboost_ultra_lite_prev` trước khi bật và trả lại đúng như cũ khi tắt; ghi chú rõ trên nút gạt Ultra-Lite.
+- **Chuẩn hóa sở hữu sidecar, khớp cấu trúc bền hơn & dùng chung handler route ([core-patch-specs.mjs](modules/core-patch-specs.mjs), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [frontend-regex-patch.mjs](modules/patches/frontend-regex-patch.mjs), [st-v8-http-engine.js](templates/st-v8-http-engine.js), [st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**
+  - Loại bỏ 9 khai báo sidecar lặp qua nhiều wave trong `CORE_PATCH_SIDECARS` (mỗi template có đúng 1 wave làm chủ).
+  - Thay 6 chuỗi `settingsCandidates` (~130 dòng) bằng `findSaveSettingsTryBlock` dùng `findFunctionBlock`, giúp bền hơn trước thay đổi định dạng của ST.
+  - Bổ sung `findGetRegexedStringLoop` dùng `findFunctionBlock` + kiểm tra 6 ràng buộc ngữ nghĩa (`markdownOnly`, `promptOnly`, `runOnEdit`, `minDepth`, `maxDepth`, `placement`).
+  - Xuất `createAssetManifestHandler` và `createCdnCacheRequestHandler` dùng chung cho cả tuyến core-patch lẫn plugin v10.
+- **Kiểm định:** Sửa stub `P148`, bổ sung `P149–P152`, nâng phiên bản đồng bộ `11.4.9`.
+
+---
+
+## v11.4.8 (2026-12-18) — Khóa Cột Chống Trống Regex `Global Scripts`, Đưa Kho Backup Ra Trang Chính & Công Tắc Backup Vĩnh Viễn
+
+- **Vá lỗi cột Regex nhảy xuống 1 cột / trống trơn `Global Scripts` trong bảng Extensions ([frontend-regex-patch.mjs](modules/patches/frontend-regex-patch.mjs), [style.css](extensions/ST-SpeedBoost/style.css), [core-patch-specs.mjs](modules/core-patch-specs.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Nâng cấp bộ vá Tab Regex với đánh dấu `_stRegexLayoutLockV1148`: khóa `min-width: 0; max-width: 100%` trên `#extensions_settings`, `#extensions_settings2`, `#regex_container`, `.regex-script-container` và `.regex-script-label` (kèm `overflow-wrap: anywhere` cho `.regex_script_name`) để ngăn flexbox tự đẩy cột Regex xuống dưới cột `Tavern Helper` rồi tháo trắng toàn bộ dòng khi nhảy ngược lại lên trên; bổ sung chống tháo nhầm trong pha tái đo (`_calibrating`), thêm `ResizeObserver` và đồng bộ lại sau `260 ms` khi đóng/mở các ngăn kéo `.inline-drawer-toggle`.
+- **Hiển thị `🛡️ Kho Backup Vĩnh Viễn` ngay trang chính ST-LagFix Optimizer & thêm công tắc Bật/Tắt tự động lưu Backup Vĩnh Viễn (mặc định: BẬT) ([index.html](public/index.html), [modals.mjs](public/js/modals.mjs), [main.mjs](public/js/main.mjs), [bug-hunter/public/index.html](bug-hunter/public/index.html), [bug-hunter/web-server.mjs](bug-hunter/web-server.mjs), [bug-hunter/run.mjs](bug-hunter/run.mjs)):**
+  - Đưa toàn bộ bảng quản lý Backup Vĩnh Viễn (danh sách mốc, Khôi phục, Xóa thủ công, chỉnh trần MB/mốc, chỉnh số lượng mốc tối đa, nút Tạo ngay) ra ngay trang chính ST-LagFix Optimizer đồng bộ 2 chiều với hộp thoại Khôi Phục Backup.
+  - Bổ sung tích chọn **Tự động lưu Backup Vĩnh Viễn** (mặc định BẬT, lưu bền vững trên trình duyệt) cho cả ST-LagFix Optimizer và Bug Hunter, nối vào tùy chọn `skipPermanentBackup` / `--skip-permanent-backup`.
+- **Tự lưu file `.log` của Bug Hunter xuống thư mục `logs/` ngay khi chạy xong ([web-server.mjs](bug-hunter/web-server.mjs)):**
+  - Tự động ghi `logs/ST-LagFix-BugHunter-*.log` khi phiên chạy hoàn tất và phục vụ lại file mới nhất qua `/api/report.log` khi mở lại tool sau khi lỡ đóng CMD.
+- **Kiểm định:** Bổ sung `P147`, nâng phiên bản đồng bộ `11.4.8`.
+
+---
+
+## v11.4.7 (2026-12-18) — Gộp Nạp Iframe Card Nặng & Mở Rộng Giãn Đoạn Stream
+
+- **Chống chạy trùng nhiều đợt nạp iframe `TH-message--*` siêu nặng (`>= 200 KB`) khi mở card / đổi chat ([st-v9-iframe-scheduler.js](templates/st-v9-iframe-scheduler.js)):**
+  - Bộ điều phối nay quản lý cả `TH-message--*` (giữ nguyên nạp tức thì với thanh trạng thái `< 200 KB`, không chặn `TH-message--` kể cả khi HTML có chữ `MagVarUpdate`), thêm độ trễ ổn định `220 ms` (trần chờ khi đang đổi chat `450 ms`) để tự hủy các đợt iframe Wave 1/2 bị tháo trước khi trình duyệt kịp biên dịch, ưu tiên dựng tầng mới nhất trước (`mesId` lớn nhất) và bỏ qua nạp lại khi cùng phần tử nhận y nguyên `srcdoc` trong vòng `4 giây`.
+- **Mở rộng quy tắc giãn đoạn văn khi streaming ([st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Bổ sung selector `:is(story, response, prose) > p:last-child` và `> div > p:last-child` bên cạnh `<content>` và `<maintext>`.
+- **Kiểm định:** Bổ sung `P146`, đồng bộ phiên bản `11.4.7`.
+
+---
+
+## v11.4.6 (2026-12-18) — Vá Giật Cuộn Tab Regex & Chống Đứng Khung Chat Khi Stream Card Nặng
+
+- **Chống giật thu gọn/mở ra khi cuộn Tab Regex ([frontend-regex-patch.mjs](modules/patches/frontend-regex-patch.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Nâng cấp `_stRenderRegexWindows` & `_stSyncWindowRange` (`_stRegexSmoothVirtV1146`): đo chiều cao thực tế từng dòng `.regex-script-label` cộng `rowGap`, tính offset cộng dồn đồng nhất làm 1 nguồn chuẩn cho `minHeight`, ngưỡng ẩn/hiện (kèm vùng trễ `90 px` chống nhấp nháy mép) và spacer trên/dưới, bù `scrollTop` khi chiều cao ước lượng phía trên tinh chỉnh lại và sắp đúng thứ tự mục Global → Preset → Scoped như DOM thật của SillyTavern (giữ nguyên trần `<= 28` dòng DOM).
+- **Chống đơ/không cuộn được khung chat khi stream Card chứa khối HTML > 1 MB ([st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js), [stream-steady-read.js](extensions/ST-SpeedBoost/stream-steady-read.js)):**
+  - Sửa lỗi `splitSafeStreamBlocks` nuốt nhầm dấu xuống dòng sau ```` ``` ```` đóng khối khiến block HTML `39 KB`–`1 MB` bị kẹt lại trong phần tail phải format lại liên tục; chống nhân bản DOM cho các block `>= 128 KB` trùng chữ ký trong lúc stream; thêm nhịp nghỉ thích ứng (`90–450 ms`) sau khung hình nặng (khi `isFinal` vẫn flush 0 ms trọn vẹn như gốc) và chặn `Steady-Read` chạy diff `outerHTML` lên payload `> 64 KB`, `<!DOCTYPE` hoặc `<iframe>`.
+- **Kiểm định:** Bổ sung `P144`–`P145`, đồng bộ phiên bản `11.4.6`.
+
+---
+
+## v11.4.5 (2026-12-18) — Đợt 5 Tách Seam Quét Checklist Thuần & Bộ Đăng Ký Route HTTP Chống Trùng
+
+- **Tách ranh giới đọc đĩa khỏi tổng hợp checklist trong [scanner.mjs](modules/scanner.mjs) & [scan-checklist.mjs](modules/scan-checklist.mjs):**
+  - Tách phần đọc ổ cứng/cache/X-Ray thành `collectWorkspaceFacts()`, còn toàn bộ hàm tính điểm `computeHealthScore()` và dựng danh sách khuyến nghị `synthesizeScanChecklist()` được đưa sang module thuần túy [scan-checklist.mjs](modules/scan-checklist.mjs) (`0` lệnh đọc đĩa), kiểm thử trực tiếp trong RAM trong `<1ms`.
+- **Siết bộ điều phối HTTP bằng `RouteRegistrar` ([http-route-registrar.mjs](modules/http-route-registrar.mjs), [optimizer-controller.mjs](modules/optimizer-controller.mjs)):**
+  - Hợp nhất việc kiểm tra trùng route ngay lúc khởi tạo, đọc/kiểm tra dữ liệu JSON đầu vào qua `postJson()`, gom 39 route thành 3 nhóm rành mạch và rút gọn phần trả kết quả sau cập nhật qua `sendMutationOutcome()`, thu gọn [optimizer-controller.mjs](modules/optimizer-controller.mjs) (`880L` → ~`570L`); bổ sung test `P142`–`P143` hoàn tất trọn vẹn lộ trình 5 đợt làm vững kiến trúc.
+
+---
+
+## v11.4.4 (2026-12-18) — Đợt 4 Hợp Nhất Chính Sách 5 Kho RAM, Tách Panel RAM & Gộp Bộ Theo Dõi `#chat` / Telemetry
+
+- **Hợp nhất công thức 5 kho RAM Server về 1 bảng chuẩn ([server-ram-policy.mjs](modules/server-ram-policy.mjs), [worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs)):** Server ST trả sẵn `cache_policy` qua `/api/worldinfo/host-ram` và `/api/worldinfo/server-ram`, bỏ hoàn toàn việc lặp tay hệ số `0.12/0.25` giữa tool, server và trình duyệt; nhánh tự nâng cấp giữ nguyên 100% 5 route SQLite L2/FTS5/Vault.
+- **Tách riêng bảng điều khiển RAM Server khỏi `drawer-ui.js` ([server-ram-panel.js](extensions/ST-SpeedBoost/server-ram-panel.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [index.js](extensions/ST-SpeedBoost/index.js), [st-workspace.mjs](modules/st-workspace.mjs)):** Thu gọn `drawer-ui.js` (`1.614L` → ~`805L`), thu hẹp đầu vào `createDrawerUi()` từ 24 tham số rời sang object nhóm gọn gàng, đăng ký `server-ram-panel.js` vào `ST_SPEEDBOOST_FILES`.
+- **Giữ duy nhất 1 bộ theo dõi khung `#chat` (`ChatDomLifecycle`) & dùng chung 1 bộ lọc Telemetry ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [st-v8-media-lru.js](templates/st-v8-media-lru.js), [telemetry-store.mjs](modules/telemetry-store.mjs)):** Khi `ST-SpeedBoost` đang chạy, `chat-viewport.js` sở hữu duy nhất 1 `MutationObserver` trên `#chat` và điều phối `sweepChatMediaBlobs` (tự ngắt observer thứ hai của `st-v8-media-lru.js`); `telemetry-store.mjs` dùng chung `sanitizeTelemetrySnapshot` trực tiếp từ plugin server; bổ sung test khóa chuẩn `P140`–`P141`.
+
+---
+
+## v11.4.3 (2026-12-18) — Đợt 3 Tách 3 Bộ Vá Khổng Lồ & Dọn 4 File Thừa
+
+- **Tách nhỏ 3 file vá chuỗi lớn nhất thành 9 module gọn gàng, đúng 1 nhiệm vụ mỗi file (giữ nguyên toàn bộ hành vi vá & facade giao tiếp):**
+  - `frontend-and-server.mjs` (`4.171L` → `10L`) → [frontend-regex-patch.mjs](modules/patches/frontend-regex-patch.mjs), [frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs), [server-misc-patch.mjs](modules/patches/server-misc-patch.mjs), [sqlite-index-patch.mjs](modules/patches/sqlite-index-patch.mjs).
+  - `chats-and-tokens.mjs` (`3.889L` → `39L`) → [chats-buffer-server-patch.mjs](modules/patches/chats-buffer-server-patch.mjs), [chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [ram-caches-and-tokens-patch.mjs](modules/patches/ram-caches-and-tokens-patch.mjs).
+  - `worldinfo-patches.mjs` (`2.482L` → `18L`) → [worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [worldinfo-client-patch.mjs](modules/patches/worldinfo-client-patch.mjs).
+- **Xóa 4 file mẫu bắc cầu / file chết (`templates/st-v10-preload.mjs`, `st-v8-dom-quarantine.js`, `st-v9-lazy-dom.js`, `st-v8-wi-ui-engine.js`):** Trỏ `import` trực tiếp sang `st-v9-closed-dom.js` và `st-v9-wi-client.js`, kèm nhánh tự nâng cấp an toàn cho máy đang dùng bản cũ trong [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs), [GLOSSARY.md](GLOSSARY.md) và 2 test khóa quy chuẩn `P138`–`P139`.
+
+---
+
+## v11.4.2 (2026-12-18) — Đợt 2 Thống Nhất Danh Mục Vá & Kiểm Định (Deep `PatchCatalog`)
+
+- **Phủ 100% bảng kiểm tra hook lõi trong [core-patch-specs.mjs](modules/core-patch-specs.mjs):** Gom toàn bộ 34 điều kiện kiểm tra từng bị viết rời vào `CORE_HOOK_PREDICATES` (nâng tổng lên 81 khóa phủ đủ mọi file JS/MJS lõi trong `PATCH_REGISTRY`), kèm các hàm tra cứu `getPatchSidecarSpecs`, `collectAllShippedSidecarTargets`, `hasCoreHookPredicate` và `areCoreHooksApplied`.
+- **Loại bỏ danh sách gõ cứng ở [patch-registry.mjs](modules/patch-registry.mjs) và [preflight-engine.mjs](modules/preflight-engine.mjs):**
+  - `PATCH_REGISTRY.sidecars` lấy 100% từ `CORE_PATCH_SIDECARS` + `ST_SPEEDBOOST_FILES`.
+  - `collectTargetFiles()` tự tổng hợp toàn bộ file mục tiêu từ `PATCH_REGISTRY` (kể cả `expressions/index.js` và `MacroEngine/Lexer/Parser.js`).
+  - `runDryRunPreflight()` sao chép file phụ trợ theo `collectAllShippedSidecarTargets()` thay cho regex tên file gõ cứng.
+- **Thống nhất 1 nguồn duy nhất giữa bộ quét ([core-patch-inspector.mjs](modules/core-patch-inspector.mjs)) và bộ vá ([worldinfo-patches.mjs](modules/patches/worldinfo-patches.mjs), [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs)):** Cùng gọi `isCoreHookApplied(...)`, triệt tiêu nguy cơ lệch bản giữa lúc kiểm tra và lúc cài/nâng cấp; bổ sung mục `PatchCatalog` vào [GLOSSARY.md](GLOSSARY.md) và 2 test kiểm định `P136`–`P137`.
+
+---
+
+## v11.4.1 (2026-12-18) — Đợt 1 Vá 6 Lỗi Cốt Lõi & Đồng Bộ Kiểm Định
+
+- **Ngừng tự tạo thư mục `data/_cache/st-lagfix-index.sqlite` trong `ST-LagFix-Optimizer` ([st-sqlite-store.js](templates/st-sqlite-store.js)):** Chuyển `stSqliteStore` sang khởi tạo lười qua `Proxy` để import các hàm kiểm tra save an toàn không mở SQLite khi không chạy trong SillyTavern.
+- **Sửa đếm sai hạn mức RAM trong `SettingsSaveCoordinator` ([st-v8-settings-client.js](templates/st-v8-settings-client.js)):** Tách riêng bộ đếm `prevExactOnlyChars` và `prevStringRefChars` (trên máy tính giữ cache chuỗi `===` không đẩy đói `prevExactStrings`, còn máy RAM yếu `exactMaxTotalChars <= 0` không lưu chuỗi vào `prevStringRefs`).
+- **Đồng bộ kiểm tra nâng cấp & chống lặp/lệch metadata ([core-patch-specs.mjs](modules/core-patch-specs.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [patch-registry.mjs](modules/patch-registry.mjs), [png-and-chars.mjs](modules/patches/png-and-chars.mjs), [scanner.mjs](modules/scanner.mjs), [config-and-settings.mjs](modules/patches/config-and-settings.mjs)):**
+  - Bổ sung kiểm tra `enqueueFileOp:` trong `CORE_HOOK_PREDICATES` cho `patch_v8_wave2_storage` (`src/endpoints/chats.js`) để máy từ bản cũ trước v11.3.1 luôn được vá khóa hàng đợi ghi chat.
+  - Bỏ lặp `ST_SPEEDBOOST_FILES` khỏi `patch_v9_wave1_foundation` (trả về chủ sở hữu duy nhất `opt_mobile_boost_ext`), đồng bộ động `PATCH_REGISTRY.sidecars` với `CORE_PATCH_SIDECARS` + `ST_SPEEDBOOST_FILES` (đủ `stream-steady-read.js`) và dùng `TOOL_VERSION` thay cho chuỗi bản cũ `v10.0.0`/`v7.0.0` gõ cứng.
+  - Đưa `st-png-encode.js` và `st-character-card-parser.js` vào `CORE_PATCH_SIDECARS` + đối chiếu từng byte để tự nâng cấp sạch về sau.
+- **Xóa đường dẫn HTTP bị khai báo trùng trong [optimizer-controller.mjs](modules/optimizer-controller.mjs):** Gỡ route lặp `POST /api/chat-clean/repair-format` và bổ sung `buildRouteMap` tự báo lỗi nếu đăng ký trùng key route.
+
+---
+
+## v11.4.0 (2026-12-17) — Vá Reset Tab Chrome, Bảo Vệ Ảnh `st-chatu8`, Tăng Tốc Regex/Drawer & Nén Lát `settings.json`
+
+- **Chấm dứt áp lực RAM/CPU gây Reset Tab Chrome khi Alt-Tab & chống lỗi vỡ ảnh `st-chatu8` ([runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [st-v8-media-lru.js](templates/st-v8-media-lru.js), [st-v9-closed-dom.js](templates/st-v9-closed-dom.js), [index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Vá lỗi trong `isHighRamDesktop()`: trình duyệt ẩn/chặn `navigator.deviceMemory` (`undefined`/`NaN`) trước đây bị xếp nhầm vào nhóm RAM thấp và kích hoạt xả cache `0 ms` ngay lúc rời tab.
+  - Trang bị **Hộp đen chẩn đoán Reset Tab (`TabResetForensics`)** ghi nhận vòng đời chuyển tab vào `localStorage` kèm nút sao chép/xóa log, và tùy chọn **Chế độ Tương thích v9 (`v9CompatMode`, mặc định TẮT)** giúp bỏ qua telemetry beacon, WebLock keepalive và bước trung hòa `body:has(...)` khi cần đối chiếu/chẩn đoán.
+  - Bảo vệ ảnh `blob:` và vùng ảnh `st-chatu8` (`data-full-src`, `.st-chatu8-image-container`) đang nằm trên `#chat` khỏi lệnh thu hồi của `MediaBlobLru` (`_stV8TrimMediaLru`), đồng thời hoãn lượt dọn khi đổi chat sang `requestAnimationFrame`.
+- **Delta-Patch `settings.json` sâu 4 tầng & đồng bộ mốc lúc khởi động ([st-v8-settings-client.js](templates/st-v8-settings-client.js), [st-v8-settings-engine.js](templates/st-v8-settings-engine.js), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs)):**
+  - `waves-v8-v9-v10.mjs` gọi `primeSettingsBaseline(settings)` ngay sau khi nạp `settings.json` để tránh lượt lưu đầu tiên gửi nguyên file hàng chục MB.
+  - `st-v8-settings-client.js` hạ ngưỡng diff chi tiết xuống `1 KB`, thêm cache so sánh tham chiếu `===` O(1) (`prevStringRefs` kèm quét khóa cũ) và băm sâu 3 tầng (`extDeepSigs`) phát `extPathsSet`/`extPathsDel` qua `/api/settings/st-v8-patch`.
+- **5 tối ưu hiệu năng cốt lõi & 4 lớp đồng nhất kiến trúc ([frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [worldinfo-patches.mjs](modules/patches/worldinfo-patches.mjs), [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [png-and-chars.mjs](modules/patches/png-and-chars.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - `regex/engine.js` (`_stFastRegexV114`): thêm bộ lọc literal tĩnh và cắt đuôi an toàn chống `O(N²)` lúc streaming.
+  - `expressions/index.js` (`_stExprNoThrashV114`): cache trạng thái VN/offline, bỏ polling `.is(':visible')` mỗi 1 giây gây ép bố cục và tạm nghỉ khi đang cuộn/streaming.
+  - `PromptManager.js` (`_stLazyDragV114`): hoãn gắn `.sortable()` tới khi người dùng chạm/rê chuột vào danh sách prompt.
+  - `public/script.js` (`_stSlicedShowMoreV114`): chia lát `4 ms` kèm giữ nguyên vị trí cuộn trong `showMoreMessages()`, và cache `scrollerEl` đang kết nối ở WorldInfo (`_stWiScrollerCacheV114`).
+  - `thumbnails.js` (`_stThumbMissingCacheV114`): cache âm 30 giây cho thumbnail mất file gốc để ngừng spam console; chuẩn hóa URL CDN bỏ tham số cache-buster động (`st-v9-fetch-shield.js`, `st-v9-cdn-cache.js`); nhường token queue khi đang cuộn (`st-v8-token-client.js`); thống nhất xóa cache thẻ qua `_stInvalidateCharacterCaches` (`_stInvalidateCharCachesV114`).
+- **X-Quang script TavernHelper tắt >6 MB (chỉ đọc) & Bug Hunter ([scanner.mjs](modules/scanner.mjs), [main.mjs](public/js/main.mjs), [bug-hunter](bug-hunter/run.mjs)):**
+  - Cảnh báo chỉ đọc khi các script TavernHelper đang TẮT chiếm `>= 6 MB` trong `settings.json` (không bao giờ tự xóa).
+  - Bug Hunter sao chép `QuickReplies/*.json` nhẹ vào sandbox, tách riêng lỗi JS từ extension bên thứ 3 (`thirdPartyExtJs`), bỏ qua thẻ rỗng khi chọn thẻ nhẹ nhất và tăng độ ổn định trên ổ HDD.
+- **Số liệu đo thực tế trên Chrome CDP (`D:\ST\SillyTavern` chạy trong sandbox tách biệt):**
+  - Lưu thay đổi `extension_settings` (`~25,6 MB`) qua `/api/settings/st-v8-patch`: chỉ gửi **67 bytes** (thêm khóa lá) & **51 bytes** (xóa khóa lá), `exactHits` tăng lên **1.920** (`0` lần rớt về gửi nguyên file 25 MB).
+  - `regex/engine.js` (`_stFastRegexV114`): **19** quy tắc đang bật xử lý qua **30** mốc văn bản tăng dần (~18 KB) chỉ tốn **1,9 ms** tổng cộng.
+  - Mở ngăn cấu hình AI/Prompt (`PromptManager.js`): **31,2 ms**, trì hoãn `.sortable()` cho tới khi người dùng chạm/rê chuột vào danh sách (`sortableDeferredUntilHover: true`).
+  - Bảo vệ ảnh `st-chatu8` (`chatu8Survived: true` sau `__ST_V8_TRIM_MEDIA_LRU__()`), giữ Web Lock chống ngủ tab (`tabAntiResetLockHeld: true`), trễ dọn cache nền trên PC **5 phút (`300.000 ms`)** & Hộp đen `TabResetForensics` hoạt động chuẩn xác.
+
+---
+
+## v11.3.2 (2026-12-17) — Cuộn Chuột 0 Giật Nhảy (Ảo Hóa Theo Tin Nhắn Đo Thật) & Lưu Save Nặng Metadata Không Khựng
+
+- **Chấm dứt tận gốc lỗi cuộn chuột bị giật / nhảy dòng trên thẻ dài RPG & `st-chatu8` ([ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css), [chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - **Nguyên nhân gốc đo được qua Chrome Trace:** Luật `content-visibility: auto; contain-intrinsic-block-size: auto 96px;` gắn lên **506 thẻ đoạn văn con** (`.mes_text > p, div, table...`) khiến trình duyệt đoán nhầm chiều cao mọi đoạn `26–52 px` hoặc ảnh `~550 px` thành `96 px` (đẩy tổng chiều cao `#chat` vọt từ `40.617 px` lên `66.378 px`). Mỗi lượt cuộn làm trình duyệt nảy chiều cao tới **227 lần (`51.980 px` trượt lên/xuống)**, ép **Paint `353,1 ms`** (514 lần), **Layout `262,4 ms`** và `IntersectionObserver` `335,5 ms` khiến khung hình khựng cục bộ.
+  - **Cách sửa:** Xóa bỏ hoàn toàn `content-visibility: auto` ở cấp đoạn `<p>/<div>` con; chuyển sang **ảo hóa thông minh theo từng khối tin nhắn (`.st-mes-cv-virt`)** với ngưỡng kích hoạt thông minh:
+    - Chat ngắn/vừa (`<= 12` tin ở chế độ thường, `<= 6` tin ở Siêu Đơn Giản): tắt hẳn ảo hóa (`0` nút bị ẩn vẽ) để cuộn thuần trên GPU mượt tuyệt đối (`0` dịch chuyển chiều cao).
+    - Chat dài (`> 12` tin): giữ `6` tin mới nhất (`2` tin ở Siêu Đơn Giản) luôn dựng sẵn, các tin cũ hơn được **đo trước `offsetHeight` thật theo 2 pha Đọc→Ghi** rồi mới gán chuẩn `contain-intrinsic-block-size: auto <h>px` (bỏ qua tin đang mở sửa `.edit_textarea` hoặc có `<img>` chưa tải xong; tự đo lại khi đổi bề rộng cửa sổ trình duyệt).
+    - Bổ sung `html.st-smooth-gpu #chat` vào danh sách tắt `backdrop-filter` để loại bỏ lớp mờ thừa trên vùng cuộn chính.
+- **Triệt tiêu khựng 1,64 giây lúc mới mở thẻ/cuộn khi chat chứa Metadata nặng (như `LWB_SNAP` `~147 MB` — [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - `getChat()` (`_stO1NdjsonRead`) ghi nhận đúng dung lượng byte vừa đọc theo tên file (`_stLoadedChatBytesByFile`), kết hợp bộ ước lượng không stringify `_stEstJsonBytes` duyệt trọn `chat_metadata` (`_stMvuSaveEstV1132`) để định tuyến chính xác save nặng `>= 12 MB` sang `/api/chats/st-save-stream` ngay từ đầu (triệt tiêu hoàn toàn cảnh rớt về `_stLegacySave` gây treo `JSON.stringify` ~`507–553 ms` + `PrefillCompatFix JSON.parse` ~`279–297 ms`).
+  - Nâng cấp `_stSendStreamSave` (`_stChunkedBlobSaveV1132`) với bộ ghép JSON chia lát `4 ms` `_appendJson` xuất thẳng sang mảnh `Blob` `1 MB` — giữ nguyên **100% từng byte dữ liệu save** (`0` cắt xén, giữ nguyên toàn bộ chốt chặn `_stSaveIntegrityGuardV1131`) và không chặn luồng cuộn chuột.
+- **Dọn sạch khựng nền ở 4 Sidecar khi đang cuộn ([st-v8-settings-client.js](templates/st-v8-settings-client.js), [st-v8-token-client.js](templates/st-v8-token-client.js), [st-v9-selection-guard.js](templates/st-v9-selection-guard.js), [st-v9-fetch-shield.js](templates/st-v9-fetch-shield.js)):**
+  - Nâng trần chia lát cây cài đặt `extension_settings` từ `4 → 7` tầng + bổ sung băm chuỗi không đồng bộ `_hashStr128Async` cho chuỗi >`512 KB`.
+  - Cho `installTokenPrewarmer` và `flushQueue` (khi lô `>4` mục) tự nhường khi người dùng đang cuộn (`__ST_IS_SCROLLING__`).
+  - Kiểm tra cờ chuyển chat `isSwitching()` **trước** khi gọi `window.getSelection()` trong `st-v9-selection-guard.js` (bỏ hẳn `89 ms` ép tính bố cục lúc đổi thẻ).
+  - Đưa `st-v9-fetch-shield.js` về đường trả đồng bộ 0-Promise-bọc cho toàn bộ request nội bộ không thuộc danh sách CDN.
+- **Gia cố Bug Hunter Kịch bản `12` ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [12](bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs)) & Kiểm thử `P124` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)):**
+  - Bắt buộc `cvSubBlockCount === 0` (không còn `<p>` gắn `content-visibility: auto`) và theo dõi số lần nhảy `scrollHeight` trong quá trình cuộn thật; `P124` fuzz 100 mẫu ngẫu nhiên chứng minh `_appendJson === JSON.stringify` 100% chính xác từng byte.
+- **Đo thực tế Trước → Sau trên Chrome thật (thẻ `Gia đình ASMR`, chat `~171 MB` với `147,5 MB` `LWB_SNAP`):**
+  - **Nhảy chiều cao khi cuộn (`scrollHeightJumps`):** `227` lần / `51.980 px` (xuống) & `61` lần / `23.380 px` (lên) → **còn `0` lần / `0 px` khi cuộn lên & `1` lần dàn trang ban đầu khi cuộn xuống (`0` lặp lại)**.
+  - **Thời gian vẽ Paint & IntersectionObserver:** Paint giảm từ `353,1 ms` xuống `< 21,3 ms` khi cuộn xuống (`40 ms` cả 108 lượt cuộn lên), `IntersectionObserver` từ `335,5 ms` xuống **`0 ms`**.
+  - **Độ mượt FPS:** `62,7 FPS` → **`91,8 FPS` (cuộn xuống) & `99,8 FPS` (cuộn lên, `p95: 10,1 ms`, `max: 20 ms`, `0` khung giật >20ms, `0` LongTask)**.
+  - **Khựng `JSON.stringify`/`JSON.parse` save `165 MB` giữa lúc cuộn:** `1.636 ms` (tổng 4 cú treo lớn) → **`0` lần (`0 ms`)**.
+
+---
+
+## v11.3.1 (2026-12-17) — Vá Triệt Để Lỗi `Chat integrity check failed` Khi Lưu Chat & Chống Đua Lệnh Lưu Song Song
+
+- **Chấm dứt 6 nguyên nhân gốc gây bật bảng báo đỏ `ERROR: Chat integrity check failed while saving the file.` ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [save-safety-auditor.mjs](modules/save-safety-auditor.mjs)):**
+  - **Khóa tuần tự theo từng file trên server (`_stIntegrityRaceFixV1131`):** Gom trọn 3 bước `kiểm tra mã toàn vẹn (checkChatIntegrity) → chốt chặn chống mất save (_stGuardDestructiveChatSave) → ghi đĩa nguyên tử (_stWriteChatAtomicDirect)` vào **cùng 1 hàng đợi** trên từng file `.jsonl` ở cả `trySaveChat` lẫn `/api/chats/st-save-stream` (gỡ bỏ lượt đọc trước ngoài hàng đợi ở `/st-save-stream`), đồng thời cho `/api/chats/get` đợi lượt ghi đang chạy dở trên cùng file xong mới đọc, triệt tiêu cảnh 2 lệnh lưu/đọc chồng nhau trên Windows đọc nhầm file đang copy dở dẫn tới báo lỗi integrity giả.
+  - **Thử lại khóa Windows tạm thời trong `readFirstLine()` (`_stSyncFirstLineV1131`, [src/util.js](modules/patches/frontend-and-server.mjs)):** Khi gặp `EBUSY` / `EPERM` / `EACCES` thoáng qua do Windows Defender / OneDrive, `readFirstLine` tự thử lại tối đa 6 nhịp thay vì làm `checkChatIntegrity` hỏng dây chuyền.
+  - **Đọc đủ dòng đầu `.jsonl` dù nặng `>256 KB` (`_stInspectDiskChatHead`):** Quét động từng đoạn `64 KB` tới khi đọc trọn vẹn dòng `chat_metadata` & tin nhắn #1 (tới 64 MB cho dòng đầu thay vì bị cắt cụt ở mức `256 KB` trên thẻ MVU / LittleWhiteBox).
+  - **Tự giữ mã `integrity` gốc cho Extension lưu không hủy diệt (`_stTryHealMissingIntegritySlug`):** Khi Extension thứ ba gọi lưu đầy đủ tin nhắn (cùng ngày giờ tin nhắn #1 `send_date`) nhưng quên gửi kèm trường `chat_metadata.integrity`, server tự nối lại đúng mã `integrity` đang có trên đĩa trước khi ghi và nạp đồng bộ lại vào cache RAM (`_stFinalJsonl` qua `_stPrewarmHotChatFromJsonl`, `saveVaultSnapshotAsync`, `backupChat`) thay vì bật nhầm popup `OVERWRITE`.
+  - **Phân biệt thao tác xóa hợp lệ của người chơi với lỗi trắng save (`tainted` & `doNewChat`):** Cho phép xóa hết tin nhắn khi chính người dùng chủ động xóa trên SillyTavern (`chat_metadata.tainted === true` kèm khớp mã `integrity` đĩa), và trong `doNewChat({ deleteCurrentChat: true })` tự động sao lưu chat đầy đủ **trước** khi gọi `clearChat({ clearData: true })` làm trống `chat[]`. Các cú tụt 0 tin / `"..."` bất thường do lag/bug vẫn bị **chặn cứng 100%** và tự tạo bản cứu hộ trong `_safety_protected/`.
+  - **Chụp cứng thẻ/nhân vật & xếp hàng lưu tuần tự phía trình duyệt (`_stSaveIntegrityGuardV1131`):** Chụp sẵn `_stSnapAvatar` & `_stSnapCharName` ngay đầu hàm `saveChat()` trước mọi `await`; theo dõi `_stActiveChatSaves` và cờ `_stIsClearingChat` để Extension gọi `ctx.saveChat()` trực tiếp không bao giờ va chạm giữa lúc người dùng đổi nhân vật / tải lại chat, **giữ nguyên 100% lượt lưu (0 bỏ qua)**.
+- **Kiểm thử hồi quy & xác thực:** Bổ sung bộ kiểm thử `P121` trong [chat-and-save-safety.test.mjs](tests/chat-and-save-safety.test.mjs) và mở rộng Kịch bản `16` ([16-st-live-save-integrity-and-sudden-wipe-guard.scenario.mjs](bug-hunter/scenarios/16-st-live-save-integrity-and-sudden-wipe-guard.scenario.mjs)) chạy 12 request lưu/đọc song song + Header >300 KB + Extension quên integrity + xóa tin hợp lệ trên SillyTavern sống.
+
+---
+
+## v11.3.0 (2026-12-17) — Phục Hồi Siêu Mượt Streaming & Cuộn Chậm (100 FPS / 0 LongTask), Khắc Phục `body:has()` Blink & Tích Hợp Đứng Chữ Khi Stream
+
+- **Đột phá hiệu năng — Triệt tiêu tụt FPS gấp 14 lần sau khi mở bảng Cài Đặt / Extensions (`body:has()` Zero-Taint Guard, [st-v9-closed-dom.js](templates/st-v9-closed-dom.js)):**
+  - Nguyên nhân gốc tìm được bằng Chrome Blink Timeline Trace: quy tắc `body:has(.drawer-content.maximized) #top-settings-holder:has(...)` trong `/style.css` gốc của SillyTavern và `body:has(.TH-popup)::before` của TavernHelper khiến công cụ dựng hình Chromium tự đóng dấu `AncestorsOrSiblingsAffectedByHas` vĩnh viễn lên toàn bộ `<body>` ngay lần đầu người dùng mở bất kỳ ngăn kéo thanh trên nào (Settings, Extensions, World Info…). Từ đó trở đi, mọi lần thêm chữ lúc AI đang streaming hoặc cuộn chuột đều ép trình duyệt tính lại CSS cho toàn bộ ~38.000 nút DOM (~30–39 ms/khung → tụt từ ~95 FPS xuống 18–25 FPS trên cả SillyTavern gốc lẫn bản tối ưu).
+  - Cách sửa: thay thế 2 quy tắc `body:has(...)` trong CSSOM bằng cặp class đồng bộ tức thời (`body.st-has-floating-popup #top-settings-holder.st-has-open-center-drawer` và `body.st-has-th-popup::before`), giữ nguyên 100% lớp phủ nền tối và thứ tự hiển thị z-index, cắt thời gian tính lại khung hình từ `36.1 ms` xuống `2.5 ms` (**nhanh hơn 14 lần**).
+- **Khôi phục độ mượt Streaming & Cuộn chuột chậm (Gói 1 — [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), [st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js), [chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [style.css](extensions/ST-SpeedBoost/style.css), [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [st-v9-charlist-virtual.js](templates/st-v9-charlist-virtual.js)):**
+  - Khôi phục gom khung hình rAF (`syncFlush: false`) cho bộ dựng Streaming tăng dần `O(T)`, mở tách khối an toàn bên trong thẻ bọc chữ RPG (`<content>`, `<maintext>`, `<story>`, `<response>`, `<prose>`), khóa `contain: layout style` ổn định, tạm nghỉ `MutationObserver` / `IntersectionObserver` trong lúc stream (`__ST_STREAM_ACTIVE__`) và tăng nhịp trần pacer (`90 ms` thay vì `250 ms`).
+  - Gỡ bỏ cơ chế bật/tắt class `#chat.st-is-scrolling` trên từng nấc cuộn chuột chậm (loại bỏ giật khựng Style Recalc khi cuộn chậm), hạ số tin mới giữ nguyên từ `4` xuống `2` (`RECENT_UNVIRTUALIZED_MES_COUNT = 2`), bỏ đo `getBoundingClientRect()` đồng bộ và bỏ chèn `<style>` vào trong iframe khi ngủ đông.
+  - Tối ưu sâu cho `keyboard.js` (`_stFastKeyboardObserverV113`), `a11y.js` (`_stA11yFastV113`) và bộ nhớ đệm vị trí cuộn của `st-v9-charlist-virtual.js`.
+  - Chống làm lạnh cache khi Alt-Tab ngắn trên PC (`>= 8 GB RAM`, không phải điện thoại): trì hoãn dọn `PromptTurnMemoizer`, `MediaBlobLru` và `SettingsCache` trong **5 phút** (`300.000 ms`, hủy ngay nếu quay lại tab), máy RAM yếu / Android vẫn xả ngay để chống văng tab.
+- **Tích hợp tùy chọn "📌 Đứng chữ khi đang streaming" trong `ST-SpeedBoost` ([stream-steady-read.js](extensions/ST-SpeedBoost/stream-steady-read.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [index.js](extensions/ST-SpeedBoost/index.js)):**
+  - Mặc định **TẮT** (0 tốn tài nguyên, không móc DOM khi tắt); khi bật sẽ giữ dòng chữ đang đọc đứng yên lúc AI đang viết, tự nhường nếu người dùng đã bật script rời `ST-Stream-Steady-Read`, và tối ưu bỏ reflow đồng bộ trên `.st-v8-stream-tail` (đạt **98 FPS / 0 LongTask** ngay cả khi bật).
+- **Diệt sạch khựng 100–200 ms khi đổi Card / lưu Cài đặt & lưu Chat nặng 100% nguyên vẹn (Gói 3 — [st-v8-settings-client.js](templates/st-v8-settings-client.js), [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js), [st-v9-fetch-shield.js](templates/st-v9-fetch-shield.js)):**
+  - Chia lát sâu 4 tầng cho `SettingsSaveCoordinator` và `_stStringifyObjSliced` (`_stSlicedSettingsSaveV113`), cắt sớm khi vượt ngưỡng patch `8 MB` và tái dùng baseline đã băm sẵn (xóa sạch loạt LongTask 100–200 ms khi `extension_settings.tavern_helper` nặng ~18 MB).
+  - **Cam kết 0 bỏ qua lượt lưu save:** giữ 100% mọi lời gọi lưu chat nguyên vẹn; bổ sung ước lượng dung lượng gồm cả biến MVU/metadata (`_stMvuSaveEstV113`), hạ ngưỡng dùng đường lưu stream nguyên vẹn xuống `12 MB` và ghép `Blob` chia mảnh `1 MB` không sao chép đồng bộ (`_stChunkedBlobSaveV113`, loại bỏ đợt khựng ~196 ms của `new Blob`).
+  - Mở rộng Fetch Shield / CDN Cache nội bộ cho các gương `fastly.jsdelivr.net`, `testingcf.jsdelivr.net` và nhánh `jsdelivr.net/gh/...` (manifest/channels/script từ xa).
+- **Vá dứt điểm lỗi MVU Variable Framework phải mở mục Regex trước mới hiện & sửa bảng Telemetry (Gói 2 & 3 — [index.js](extensions/ST-SpeedBoost/index.js), [st-v9-closed-dom.js](templates/st-v9-closed-dom.js), [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [telemetry-store.mjs](modules/telemetry-store.mjs), [v10-panels.mjs](public/js/v10-panels.mjs)):**
+  - Bảo vệ tương thích xuyên-realm (`el.nodeType === 1`) trong `stInstantWiSlideToggle`, giữ nguyên kiểu hiển thị `flex` thay vì ép `block`, bảo vệ `<select>` thuộc Vue / `[script_id]` khỏi bị rút option, gỡ cách ly đồng bộ khi mở ngăn kéo, và kiểm tra `#regex_container .inline-drawer-content` đang mở trước khi dựng dòng Regex (`_stRegexDrawerVisFixV113`).
+  - Sửa bộ đệm PNG `writeCharacterData()` dọn đồng thời cả `diskCache` và mọi khóa `memoryCache` khớp đường dẫn (`_stWriteCharAllInvV113`).
+  - Sửa bảng Đo Thực Tế (`Telemetry`): gắn nhãn ngữ cảnh `surface` (`home` vs `chat`), đo `p95FrameMs` thật, từ chối mốc tự động lệch ngoại lai `> 30s`, và không hiển thị `%` so sánh lệch pha (tránh cảnh báo giả `+665%`).
+- **Gia cố Bug Hunter & Tài liệu thuật ngữ (Gói 4 — [cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [run.mjs](bug-hunter/run.mjs), Kịch bản `12`, `17`, `19`, `33`, `40`, [GLOSSARY.md](GLOSSARY.md)):**
+  - Gỡ 2 phương thức định nghĩa trùng trong `cdp-driver.mjs`, sửa đặt lại đồng hồ `tBoot0` khi thử lại, bổ sung kiểm thử cuộn chậm (`#12`), streaming rAF + thẻ `<content>` + công tắc Đứng chữ (`#17`), mở MVU trước Regex (`#19`), ổn định lưu Primary Lorebook trước F5 (`#33`) và khởi tạo ST Trống 0-extension (`#40`).
+  - Bổ sung từ điển kiến trúc [GLOSSARY.md](GLOSSARY.md) và 4 bộ kiểm thử đơn vị mới (`P120`–`P123`, tổng **120/120 PASS**).
+- **Kết quả đo thực tế trên Chrome (Card nặng ~33.7 MB, đo ngay SAU KHI đã mở/đóng bảng Extensions + MVU):**
+  - **Cuộn chuột chậm (12 lên + 12 xuống @ 220 ms):** `v11.2.2` `53.2 FPS` → **`v11.3.0` `100.0 FPS`** (`p95: 10.1 ms`, `0` khung giật >33 ms, `0` LongTask).
+  - **Streaming 60 chunk (14 KB @ 16 ms):** ST gốc sau mở Extensions `18.0 FPS` / `v11.2.2` `37.0 FPS` → **`v11.3.0` `97.1 FPS`** (`1.36s`, `0` khung giật >33 ms, `0` LongTask, `0 ms` TBT).
+  - **Streaming tốc độ cao 90 chunk (14 KB @ 10 ms):** `v11.2.2` `~19.8 FPS` → **`v11.3.0` `100.0 FPS`** (`1.50s`, `max: 10.3 ms`, `0` LongTask).
+  - **Streaming 60 chunk + Bật chế độ Đứng chữ:** **`98.0 FPS`** (`1.35s`, `0` LongTask).
+
+---
+
+## v11.2.2 (2026-12-16) — Vá Mất Gắn Primary Lorebook Khi Sửa Thẻ Nhân Vật & Gia Cố 3 Kịch Bản Bug Hunter
+
+- **Vá lỗi nghiêm trọng khiến gắn Primary Lorebook / sửa thuộc tính thẻ nhân vật qua `/api/characters/merge-attributes` bị mất tác dụng sau khi F5 (`_stWriteCharAllInvV1122`, [png-and-chars.mjs](modules/patches/png-and-chars.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+  - Nguyên nhân gốc: điều kiện kiểm tra `!out.includes('_stInvalidateCharAllCache();')` ở phần nâng cấp `characters.js` bị trùng chuỗi con với phần móc ở đầu file, khiến `writeCharacterData()` không xóa `_stCharAllRespCache` (bộ đệm danh sách thẻ `/api/characters/all`). Khi người dùng gắn **Primary Lorebook** hoặc sửa mô tả thẻ trên giao diện, file PNG trên đĩa đã đổi nhưng `/api/characters/all` vẫn trả bản cũ trong RAM khi F5.
+  - Cách sửa: sửa điều kiện chèn xóa cache đầu hàm `writeCharacterData()` và bổ sung khối dọn đồng bộ `_stInvalidateCharAllCache()`, `memoryCache`, `shallowCache` và `stSqliteStore.deleteCharShallow()` **ngay sau** khi ghi xong file PNG (`writeFileAtomicSync`), đồng thời tự động nâng cấp các máy đang cài `v6–v11.2.1`.
+- **Gia cố Bug Hunter ([st-sandbox-data.mjs](bug-hunter/st-sandbox-data.mjs), Kịch bản `11`, `26`, `39`):**
+  - Kịch bản `11` & `st-sandbox-data.mjs`: ưu tiên chọn Worldbook có ít nhất 1 mục thay vì cuốn `Chat_Book_*` rỗng (0 mục) làm lệch kiểm thử UI.
+  - Kịch bản `26`: chờ `.swipe_left` hiển thị rõ, thêm cơ chế dự phòng click khi nút swipe bị che tạm thời và nới timeout theo hệ số máy.
+  - Kịch bản `39`: định vị chính xác hộp thoại nhập link Git Extension (`dialog.popup[open]:has(.popup-input)`), fallback khi nút bị lớp phủ che và ghi rõ log toast/popup nếu thất bại.
+- **Kiểm thử tự động `P118` ([core-invariants.test.mjs](tests/core-invariants.test.mjs)):** kiểm chứng cài mới trên `characters.js` gốc và nâng cấp trực tiếp từ bản `v11.2.1` khớp bộ quét `core-patch-specs.mjs`.
+
+---
+
+## v11.2.1 (2026-12-16) — Vá Lỗi Ẩn Regex `Preset Scripts` Khi Mở Thẻ Nhân Vật & Gia Cố Bug Hunter
+
+- **Vá triệt để lỗi khu vực `Preset Scripts` (tab Regex) bị trắng xóa / ẩn mất khi đang mở Card nhân vật có nhiều Regex và tự hiện lại khi đóng Card (`_stRegexSectionVisFixV1121`, [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Nguyên nhân gốc: hàm `_stRenderRegexWindows()` duyệt tuần tự 3 mục `GLOBAL → SCOPED → PRESET` chung một ngân sách `budget = 28` dòng DOM. Khi người dùng vào thẻ nhân vật có thêm Regex riêng của thẻ (`SCOPED`), chỉ cần `GLOBAL + SCOPED >= 28` thì dù đã cuộn tuột xuống dưới xem `Preset Scripts`, 2 mục nằm ngoài màn hình phía trên vẫn ăn hết sạch toàn bộ `28` dòng ngân sách khiến `PRESET` nhận `budget = 0` và chỉ dựng hộp đệm rỗng (`0` dòng). Đóng Card làm `SCOPED` về `0`, ngân sách dư ra nên `Preset Scripts` lại hiện bình thường. Đồng thời offset đo vị trí từng mục trước đó có thể bị lệch sau khi mở/đóng Card.
+  - Cách sửa: đồng bộ `minHeight` rồi đo lại vị trí 3 mục trước khi đụng DOM, bỏ qua hẳn các mục nằm ngoài khung nhìn (`0` dòng tiêu tốn ngân sách), và chia đều tối đa `28` dòng chỉ cho các mục thực sự đang hiện trên màn hình; tự nâng cấp in-place cả máy đang cài bản cũ `v7–v11.2.0`.
+- **Gia cố Bug Hunter ([30-st-live-media-animation-and-gpu-probe.scenario.mjs](bug-hunter/scenarios/30-st-live-media-animation-and-gpu-probe.scenario.mjs), [36-st-live-ui-regex-create-edit-save-delete.scenario.mjs](bug-hunter/scenarios/36-st-live-ui-regex-create-edit-save-delete.scenario.mjs), [bug-hunter/run.mjs](bug-hunter/run.mjs)):**
+  - Kịch bản `30`: bỏ qua ảnh nằm trong ngăn kéo đang đóng ẩn (`offsetParent === null`, như `#right-nav-panel` đóng sẵn) và đợi ngắn tối đa 2 giây cho ảnh đang giải mã để không báo đỏ nhầm trên máy cấu hình yếu/Software Rendering.
+  - Kịch bản `36`: bổ sung bước kiểm tra hồi quy thực tế — mở thẻ nhân vật với `>=38` Regex Global+Scoped và cuộn xuống `#saved_preset_scripts`, xác nhận `Preset Scripts` vẫn dựng dòng hiển thị bình thường trong giới hạn `<= 28` DOM.
+  - Bộ chạy `run.mjs`: tự đóng tiến trình Chrome treo và thử lại 1 lần khi gặp đứt kết nối `CDP WebSocket` giữa chừng để tránh chuỗi lỗi dây chuyền ở các kịch bản sau.
+- **Kiểm thử tự động `P117` ([v10-architecture.test.mjs](tests/v10-architecture.test.mjs)):** kiểm chứng cửa sổ 3 khu vực (`GLOBAL=35, SCOPED=20, PRESET=15`), mở/đóng Card liên tục và nâng cấp từ `v11.2.0` cả LF lẫn CRLF.
+
+---
+
+## v11.2.0 (2026-12-15) — Vá Triệt Để Lỗi `Chat could not be saved` (HTTP 499 Stream & `rename EPERM` Windows) + Công Cụ Sửa Định Dạng Save `.jsonl`
+
+- **Vá lỗi nghiêm trọng khiến 100% lần lưu qua đường `/api/chats/st-save-stream` trả về HTTP `499 Client aborted chat stream` (`_stStreamCompleteFixV112`, [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Nguyên nhân gốc: trong Node.js (`autoDestroy: true`), ngay khi `readline` đọc xong luồng dữ liệu POST bình thường tới cuối file, thuộc tính `request.destroyed` tự chuyển thành `true` trong khi `request.complete` đã là `true`. Kiểm tra `request.destroyed` không kèm `!request.complete` làm mọi save cũ/nặng (`>=400` tin hoặc `>64 MB`) hoặc save fallback sang đường stream đều bị trả nhầm mã `499`, còn phía client chưa fallback ở mã `499` nên bật thông báo đỏ `Chat could not be saved`.
+  - Cách sửa: nghe thêm sự kiện `close` chỉ đánh dấu hủy khi `!request.complete`, bỏ kiểm tra `request.destroyed` đơn lẻ ở cuối luồng (`!request.complete`), và cho phép `public/script.js` fallback hai chiều cả khi gặp `499`.
+- **Vá tận gốc lỗi Windows khóa tay `rename` (`EPERM` / `EBUSY`) trên cả save mới lẫn save cũ (`_stSyncFirstLineV112`, `_stWinSafeRenameV112`, [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs)):**
+  - Hàm `readFirstLine()` trong `src/util.js` của SillyTavern đóng `fs.createReadStream` bất đồng bộ rồi trả kết quả ngay, khiến Windows vẫn còn giữ file descriptor mở đúng lúc `trySaveChat` / `st-save-stream` vừa kiểm tra `checkChatIntegrity()` xong và gọi `rename()`. Đã thay bằng bộ đọc đồng bộ `openSync / readSync / closeSync` trong `try/finally` (hỗ trợ dòng đầu siêu dài & UTF-8 BOM) để đóng tay nắm trước khi trả về.
+  - Bổ sung `_stRenameFileWindowsSafe()` thử lại 12 lần (~2.8 giây), tự gỡ chỉ-đọc `0o666` nếu cần và chuyển an toàn sang `copyFile` + xác thực kích thước byte + dọn file tạm nếu phần mềm diệt virus / OneDrive vẫn chặn `rename`, dùng chung cho `_stWriteChatAtomic`, `/st-save-stream` và `/rename`.
+- **Công cụ sửa định dạng save `.jsonl` an toàn có backup bắt buộc (`repairChatJsonlFormat()`, [chat-cleaner.mjs](modules/chat-cleaner.mjs), [optimizer-controller.mjs](modules/optimizer-controller.mjs), [public/index.html](public/index.html), [chat-tools-panel.mjs](public/js/chat-tools-panel.mjs)):**
+  - Luôn chép nguyên vẹn bản `.backup_before_repair_<ts>.jsonl` trước khi đụng bất kỳ dòng nào; tự gỡ BOM, chuẩn hóa CRLF → LF, chuyển mảng JSON `[...]` nhầm sang NDJSON, bù header + `chat_metadata.integrity` bị thiếu mà không làm mất tin nhắn #1, gỡ ký tự `\0` và tách các dòng hỏng/cắt cụt ra file `.corrupt_lines_<ts>.txt` riêng để không bao giờ im lặng vứt dữ liệu.
+- **Nâng cấp kiểm thử (`P116` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs) & Kịch bản `21` [21-st-live-mid-stream-abort-and-corrupt-guard.scenario.mjs](bug-hunter/scenarios/21-st-live-mid-stream-abort-and-corrupt-guard.scenario.mjs)):**
+  - Kịch bản `21` nay bắt buộc chạy cả lưu stream hợp lệ file nhỏ lẫn file `>1.5 MB` trả `HTTP 200` & đọc ngược kiểm tra toàn vẹn trước khi kiểm tra đứt mạng giữa chừng.
+
+---
+
+## v11.1.0 (2026-12-15) — Vá Lỗi HTTP 500 Khi Xóa Extension Trên Windows & Đợt 2 Kiến Trúc Một Nguồn Sự Thật (`core-patch-specs.mjs`)
+
+- **Vá triệt để lỗi không xóa được Extension có Git trên Windows (`HTTP 500`, `_stSafeExtDeleteV111`, [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - SillyTavern gốc gọi `fs.promises.rm(extensionPath, { recursive: true })` không có `force: true` và không thử lại khi gặp khóa ngắn của Git/Windows Defender hay file pack chỉ-đọc trong `.git/objects/pack/*`, gây lỗi HTTP `500` ở đường `/api/extensions/delete` (lộ rõ trên Kịch bản `39` của Bug Hunter).
+  - Bổ sung `_stSafeExtDeleteV111` (dùng `force: true`, thử lại nhiều lần, và tự mở khóa quyền ghi tạm bên trong thư mục extension trước khi xóa nếu gặp `EPERM / EBUSY / EACCES / ENOTEMPTY`), đồng thời thêm bước chờ `450 ms` sau `git pull` & bọc `scaleTimeout` trong [39-st-live-ui-extension-install-update-delete.scenario.mjs](bug-hunter/scenarios/39-st-live-ui-extension-install-update-delete.scenario.mjs).
+- **Đợt 2 Kiến Trúc — Gom Một Nguồn Sự Thật & Giảm Lặp Code ([core-patch-specs.mjs](modules/core-patch-specs.mjs), [patch-primitives.mjs](modules/patch-primitives.mjs)):**
+  - Tách [core-patch-specs.mjs](modules/core-patch-specs.mjs) giữ chung bảng sidecar `CORE_PATCH_SIDECARS` và bộ kiểm tra `CORE_HOOK_PREDICATES` để **cả** bộ quét `core-patch-inspector.mjs` **lẫn** các module vá (`png-and-chars.mjs`, `waves-v8-v9-v10.mjs`, `frontend-and-server.mjs`) dùng cùng 1 chuẩn — không bao giờ còn cảnh "máy quét kiểm 1 kiểu, bộ vá kiểm 1 kiểu".
+  - Thêm hàm `deployTemplateSidecars()` & `readTemplateText()` trong [patch-primitives.mjs](modules/patch-primitives.mjs) thay thế 8 vòng lặp chép + kiểm tra cú pháp + hoàn tác lặp lại trong [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs), và dọn bỏ 2 đoạn code thừa chép nhầm ở `patch_sqlite_index` trong [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs).
+  - Tách 3 template PNG đang nhúng chuỗi dài trong [png-and-chars.mjs](modules/patches/png-and-chars.mjs) ra thư mục [templates/](templates) ([st-png-encode.js](templates/st-png-encode.js), [st-character-card-parser.js](templates/st-character-card-parser.js), [st-card-worker.js](templates/st-card-worker.js)) và cập nhật [patch-registry.mjs](modules/patch-registry.mjs).
+- **Kiểm thử hồi quy:** Bổ sung `P115` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v11.0.0 (2026-12-15) — Đợt 1 Kiến Trúc Nâng Cấp Về Gốc Sạch (`VanillaBaselineStore`), Cổng Đối Chiếu Đồng Bộ & Cài Lại Sạch 1 Chạm
+
+- **Kho Code Gốc Sạch & Chuẩn Hóa Đường Nâng Cấp (`VanillaBaselineStore`, [vanilla-baseline.mjs](modules/vanilla-baseline.mjs), [patcher.mjs](modules/patcher.mjs)):**
+  - Tự động đưa các file code lõi bị sửa từ bản cũ (`v4`–`v10`) về bản gốc sạch của SillyTavern trước khi áp dụng 1 lượt bản tối ưu mới nhất, theo chuỗi nguồn chuẩn: `git show HEAD:<file>` → file sạch chưa vá trên đĩa (tự phát hiện khi giải nén `.zip` SillyTavern mới hơn để không tụt phiên bản) → Kho Code Gốc Sạch (`_st_vanilla_baseline/`) → bản sao sạch cũ nhất trong `_st_optimizer_backups/` → fallback nối tiếp khi không có cả 4 nguồn.
+  - Khóa cứng `isSafeCoreCodeRelPath()` chỉ cho phép chạm file `.js`/`.mjs` lõi dưới `server.js`, `src/`, `public/` (loại trừ 100% `data/`, backups, logs và extension bên thứ 3), luôn sao lưu bản đang chạy qua `BackupSession` trước khi khôi phục và tự hoàn nguyên file nếu bản vá mới báo `incompatible`.
+  - Tự mở rộng áp đủ các bản vá đồng sở hữu cùng file lõi (ví dụ `public/script.js`) khi file đó vừa được đưa về gốc sạch, và lưu sổ trạng thái `_st_lagfix_state.json`.
+- **Cổng Kiểm Tra Đồng Bộ (`PreflightParityGate`, [preflight-engine.mjs](modules/preflight-engine.mjs), [patch-registry.mjs](modules/patch-registry.mjs)):**
+  - Khắc phục triệt để lệch danh sách `targets` trong `patch-registry.mjs` (`patch_ram_caches`, `patch_sqlite_index`, `patch_server_misc`, `patch_v8_wave3_boot_ui`) và bổ sung bản đồ đối chiếu `PATCH_INSPECTOR_STATUS_KEY` + `CORE_CLEAN_REINSTALL_IDS`.
+  - Vá 4 chỗ trả về `skipped` giả khi file lệch cấu trúc ([waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs) thêm nhánh linh hoạt `syncFlush: true` + báo `incompatible` nếu không khớp, [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs), [worldinfo-patches.mjs](modules/patches/worldinfo-patches.mjs), [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs)).
+  - Chạy thử RAM (`runDryRunPreflight`) nay bắt buộc kiểm tra trạng thái hậu áp dụng của từng gói đã chọn; nếu vẫn còn `needs_patch` hoặc `incompatible` thì hạ xuống `yellow` và ghi rõ vào `parityFailures`.
+- **Route `POST /api/clean-reinstall` & Nút `🧹 Cài lại sạch từ gốc ST` ([optimizer-controller.mjs](modules/optimizer-controller.mjs), [public/index.html](public/index.html), [public/js/main.mjs](public/js/main.mjs), [public/js/v10-panels.mjs](public/js/v10-panels.mjs)):**
+  - Người dùng có thể bấm 1 chạm để đưa toàn bộ file code lõi về gốc SillyTavern rồi áp lại 1 lượt bản mới nhất mà không ảnh hưởng `data/`.
+- **Kiểm thử hồi quy:** Bổ sung `P114` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.9.6 (2026-12-15) — Vá Nâng Cấp Regex `TypeError: t is not a function` & Sửa 5 Lỗi + Giao Diện Bug Hunter
+
+- **Vá bỏ sót nâng cấp `_stRegexShadowFixV107` trên `public/scripts/extensions/regex/index.js` ([core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs)):**
+  - `inspectCorePatches` trước đây chỉ kiểm tra `_stRegexVirtV7`, khiến các máy từng cài bản cũ (`v7–v10.6`) không được nâng cấp `_stRegexShadowFixV107` và vẫn văng `TypeError: t is not a function` tại `regex/index.js:895` khi bấm xóa/di chuyển Regex (Kịch bản `36`).
+  - Yêu cầu kiểm tra đồng thời `_stRegexVirtV7 && _stRegexShadowFixV107`, đồng thời thêm nhánh fallback cho biến `targetEl` chưa gắn dấu để không bị vòng lặp `needs_patch ↔ skipped`.
+- **Sửa lỗi báo giả thẻ trống `Assistant` & giữ lại chỉ số FPS ở Kịch bản `12` ([card-catalog.mjs](bug-hunter/card-catalog.mjs), [12-st-live-browser-open-card-scroll-and-lag.scenario.mjs](bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs)):**
+  - Bổ sung `jsonlHasMessageLine()` kiểm tra file save `.jsonl` có thực sự chứa ít nhất 1 dòng tin nhắn hay chỉ có dòng tiêu đề, tránh chọn nhầm thẻ không lời chào vào nhóm `Thẻ nhẹ nhất` và nhận diện đúng thẻ trống (`first_mes` rỗng + 0 tin) khi kiểm tra runtime.
+  - Ghi `ctx.recordPerfMetrics(...)` ngay sau khi gom kết quả các thẻ đã chạy đạt, trước bước `assert.equal(hardFailures.length, 0)` để giao diện luôn hiển thị đủ FPS/Frame/Heap/DOM ngay cả khi 1 thẻ khác bị lỗi.
+- **Gia cố Kịch bản `33`, `37` & `41` ([33](bug-hunter/scenarios/33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs), [37](bug-hunter/scenarios/37-st-live-ui-persona-create-lorebook-lock-delete.scenario.mjs), [41](bug-hunter/scenarios/41-st-live-tab-switch-anti-reset-and-bg-trim.scenario.mjs), [cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [run.mjs](bug-hunter/run.mjs)):**
+  - Kịch bản `33`: Mở lại `#right-nav-panel` nếu thanh phải tự thu gọn trước khi bấm `#delete_button` và nhân hệ số `scaleTimeout`.
+  - Kịch bản `37` + `cdp-driver.mjs` + `run.mjs`: Thêm `br.reload()` dọn `onbeforeunload`/`dialog[open]`, nới timeout từng lượt thăm dò `waitFor()`, và tự thử tải lại 1 lần kèm log chi tiết nếu `ensurePageReady` bị nghẽn tải trang sau F5.
+  - Kịch bản `41` + `filterFatalBrowserEvents`: Tách riêng lỗi nội bộ iframe thẻ bên thứ 3 (`about:srcdoc` không chứa code ST-SpeedBoost) khỏi lỗi JS nghiêm trọng, và ưu tiên mở thẻ có lời chào trước khi kiểm tra chuyển tab.
+- **Sửa giao diện nút `?` giải thích thuật ngữ ([bug-hunter/public/index.html](bug-hunter/public/index.html)):** Tăng độ ưu tiên `button.qmark` với `padding: 0; line-height: 1;` để nút giữ đúng hình tròn `18×18px` thay vì bị rule `button` toàn cục kéo thành hình bầu dục.
+- **Kiểm thử hồi quy:** Bổ sung `P113` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.9.5 (2026-12-15) — Vá Mất Hiển Thị Backup Vĩnh Viễn, Backup Chat Nguyên Tử Khi Tắt CMD & Dự Phòng Lưu 2 Chiều
+
+- **Vá lỗi danh sách Kho Backup Vĩnh Viễn bị ẩn mất sau khi Áp dụng / Khôi phục ([optimizer-controller.mjs](modules/optimizer-controller.mjs), [modals.mjs](public/js/modals.mjs), [main.mjs](public/js/main.mjs)):**
+  - Hàm `finalizeMutationScan` trước đây quên đính kèm `permanentBackups` vào `updatedScan`, khiến `renderScanReport` ghi đè `state.permanentBackups = []` dù file trong `_st_permanent_backups/` vẫn nằm nguyên trên đĩa.
+  - `openBackupModal()` nay chủ động gọi `/api/backups` lấy danh sách mới nhất từ đĩa mỗi khi mở hộp thoại, hiển thị cảnh báo rõ nếu có file save vượt trần `80 MB`, và `runApply()` báo trực tiếp mốc Backup Vĩnh Viễn ngay trên banner hoàn tất.
+- **Bảo toàn Backup Chat & xả hàng đợi khi đóng cửa sổ CMD ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Chuyển cả `backupChat` thường và `_stRunLargeBackupCopy` sang ghi file `.sttmp.` rồi `rename` nguyên tử (`_stAtomicBackupV1095`), chỉ dọn các bản backup cũ **sau khi** đổi tên thành công.
+  - Gắn `process.prependListener('SIGINT' | 'SIGTERM', _stFlushAllChatBackupsSync)` bên cạnh `exit` để xả đồng bộ các bản backup chat đang hẹn giờ ngay khi người dùng tắt CMD bằng `Ctrl+C` hoặc đóng cửa sổ.
+- **Dự phòng lưu chat 2 chiều khi gặp `413 / 5xx` ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Nếu `/api/chats/save` trả về HTTP `413` hoặc `>= 500`, trình duyệt tự động thử lại qua đường stream `/api/chats/st-save-stream`; ngược lại nếu đường stream trả về `404` hoặc `>= 500`, tự thử lại qua `/api/chats/save`.
+- **Kiểm thử hồi quy:** Bổ sung `P112` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.9.4 (2026-12-15) — Bug Hunter #41: Kiểm Thử Chuyển Tab Chrome Thật (Chống Reset Web & Xả Cache Nền)
+
+- **Bổ sung hàm chuyển tab thật `switchTabAndReturn()` ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs)):** Mở tab Chrome thứ hai qua CDP (`/json/new` → `/json/activate/` → `/json/close/` luôn đóng sạch trong `finally`), xác nhận `document.visibilityState` chuyển thật giữa `hidden` và `visible` qua từng lượt.
+- **Thêm Kịch bản #41 ([41-st-live-tab-switch-anti-reset-and-bg-trim.scenario.mjs](bug-hunter/scenarios/41-st-live-tab-switch-anti-reset-and-bg-trim.scenario.mjs)):** Mở sẵn thẻ nhân vật, gõ chữ nháp vào `#send_textarea`, chuyển sang tab khác 3 lượt liên tiếp rồi quay lại kiểm tra: 0 tự F5/reload, còn nguyên nháp & nội dung chat, `Web Lock` còn giữ, `bgTrims` tăng `>= +3` (tự xả cache nền), Service Worker không cache HTML điều hướng và 0 lỗi JS/HTTP.
+- **Cập nhật bộ đếm Bug Hunter `40 → 41` ([bug-hunter/public/index.html](bug-hunter/public/index.html), [bug-hunter/run.mjs](bug-hunter/run.mjs)) & Kiểm thử hồi quy `P111` ([v10-architecture.test.mjs](tests/v10-architecture.test.mjs)).**
+
+---
+
+## v10.9.3 (2026-12-15) — Vá Vòng Lặp Cài `patch_chats_buffer` & Triệt Tiêu Nguyên Nhân Reset Tab Từ v10
+
+- **Vá lỗi không cài được mục `patch_chats_buffer` ("Lá chắn Chống Mất Save & Backup an toàn v9.0.9 + Nạp chat 13.5×", [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):**
+  - Bộ quét `inspectCorePatches` kiểm tra 3 điểm nâng cấp (`oldSelectCharOrder`, `preResultAnchor`, `(trimmedChat.length === 0 && !metadata?.integrity)`), nhưng nhánh trả về sớm `already_applied` của bộ vá `rChatClient` bị thiếu 3 điều kiện này khiến máy còn bản cũ bị lặp vòng **Cần tối ưu → SKIPPED**. Đã tách chung hàm `hasAllChatClientMarkers()` (hỗ trợ cả file xuống dòng Windows `CRLF`), đồng bộ `patchedSrv` với `const outLine = line;` và thêm nhánh thay thế dự phòng cho điều kiện `trimmedChat.length === 0`.
+- **Vá nốt 3 nguyên nhân phát sinh từ nhánh `v9.1 / v10` gây trình duyệt tự reset tab SillyTavern ([st-v8-sw.js](templates/st-v8-sw.js), [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js)):**
+  - **Service Worker ([st-v8-sw.js](templates/st-v8-sw.js)):** Trả về trực tiếp trước `event.respondWith` đối với mọi request điều hướng (`navigate` / `document`), trang `/`, ảnh/avatar/audio (chỉ xử lý các đuôi tài nguyên tĩnh `.js/.mjs/.css/.woff2/.svg`), và bỏ qua đồng bộ nếu URL không nằm trong `manifestSet` đã nạp — loại bỏ chi phí thức Service Worker và Cache Storage không cần thiết.
+  - **Xả bản sao `settings.json` trong `installSaveSettingsGuard` ([runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js)):** Tự giải phóng `lastSavedSettingsBody` (~20–30 MB) ngay khi hết cửa sổ chống lưu trùng 15 giây và ngay lập tức khi chuyển tab (`__ST_V8_TRIM_SAVE_GUARD__`) trong `installTabAntiResetGuard`.
+  - **Thu gọn Telemetry v10 (`createTelemetryReporter`, [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js)):** Thêm hẹn giờ an toàn và lắng nghe `visibilitychange` để không treo `requestAnimationFrame` khi đổi tab giữa chừng, giãn chu kỳ thu thập từ 60s lên 300s và tự dừng sau tối đa 6 mẫu mỗi phiên.
+- **Kiểm thử hồi quy:** Bổ sung `P109` ([v10-architecture.test.mjs](tests/v10-architecture.test.mjs)) & `P110` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)).
+
+---
+
+## v10.9.2 (2026-12-15) — Vá Lỗi Lưu Chat `const outLine` (`Chat could not be saved`), Nâng Cấp Từ `v5.x`, Giảm Reset Tab Chrome & Gia Cố Bug Hunter
+
+- **Vá lỗi crash `TypeError: Assignment to constant variable` trên `/api/chats/st-save-stream` ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [waves-v8-v9-v10.mjs](modules/patches/waves-v8-v9-v10.mjs)):**
+  - Chuyển `const outLine = line;` thành `let outLine = line;` và chỉ gán lại `outLine = JSON.stringify(headerObj)` khi tường lửa biến thực sự có sửa header — loại bỏ lỗi HTTP 500 kèm thông báo đỏ `Chat could not be saved` khi lưu chat qua đường stream.
+- **Vá lỗi nâng cấp từ `v5.x` lên `v10.x` ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [save-safety-auditor.mjs](modules/save-safety-auditor.mjs)):**
+  - Chặn tình huống Bước 5 gắn dấu `_stSaveSafetyShieldV908` sớm khiến Bước 6 bỏ qua việc gỡ `const _stKeepRecent = 30;` và bỏ qua nâng cấp `_stEstHeavy` lên ngưỡng `64 MB` (`v5.x → v10.x`).
+  - Nâng cấp `inspectCorePatches` & `runSaveSafetyAudit` để phát hiện bản `chats.js` / `script.js` bị lỗi cũ và tự sửa sạch khi bấm Áp dụng Tối ưu.
+- **Chống Chrome tự reset tab SillyTavern khi chuyển tab ([st-v8-settings-client.js](templates/st-v8-settings-client.js), [st-v9-prompt-memo.js](templates/st-v9-prompt-memo.js), [st-v8-media-lru.js](templates/st-v8-media-lru.js), [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [browser-audit.mjs](modules/browser-audit.mjs), [index.html](public/index.html)):**
+  - Thu gọn bộ nhớ đệm giữ trên trình duyệt: đổi `SettingsSaveCoordinator` sang băm 128-bit `h128` kèm giới hạn cache `4 MB` (`0 MB` trên máy RAM yếu), thêm giới hạn dung lượng `maxTotalChars` cho `PromptTurnMemoizer` (`6 MB` / `2 MB`), tự xả cache dư khi tab ẩn (`visibilitychange -> hidden`), giữ Web Lock `st_lagfix_tab_keepalive` chống đóng băng tab nền, và bổ sung hướng dẫn định dạng host + `chrome://discards`.
+- **Gia cố Bug Hunter chạy ổn định trên máy người dùng ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), các kịch bản `11, 12, 19, 25, 40`):**
+  - Bổ sung cơ chế fallback `el.click()` trong `realClick` khi nút bị che hoặc cửa sổ bị mất focus, loại trừ lỗi 404 ảnh nền/locale extension thiếu sẵn trên máy (`BENIGN_HTTP_RE`), nới timeout đánh giá kịch bản `11`, bỏ qua toast cấu hình người dùng ở `12`/`25`, phân biệt drawer rỗng `0` mục ở `19`, và tự thử lại CSRF khởi động ở `40`.
+- **Kiểm thử hồi quy:** Bổ sung `P107` & `P108` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.9.1 (2026-12-15) — Vá Lỗi Chạy Đua Bấm F5 Quá Sớm Ở Kịch Bản 33, 36 & 37 (Bug Hunter)
+
+- **Vá kịch bản `33` ([33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs](bug-hunter/scenarios/33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs)):** Khi bấm lưu gắn Lorebook cho nhân vật, **Primary Lorebook** được ghi vào file PNG qua `/api/characters/merge-attributes` (tách riêng với `settings.json`). Bổ sung vòng kiểm tra cả `/api/characters/get` lẫn `/api/settings/get` xác nhận server đã ghi xong cả 2 phần rồi mới bấm `F5`.
+- **Vá kịch bản `36` ([36-st-live-ui-regex-create-edit-save-delete.scenario.mjs](bug-hunter/scenarios/36-st-live-ui-regex-create-edit-save-delete.scenario.mjs)):** Bỏ thời gian chờ cứng `1400 ms` dễ cắt ngang `saveSettingsDebounced()` (1000 ms + gom patch); chờ đóng hộp thoại và xác nhận `/api/settings/get` trên server đã lưu tên Regex mới chỉnh (`BH_UI_Regex_Edited_*`) trước khi `F5`, và xác nhận xóa sạch xong trước khi sang bài `37`.
+- **Gia cố chủ động kịch bản `37` ([37-st-live-ui-persona-create-lorebook-lock-delete.scenario.mjs](bug-hunter/scenarios/37-st-live-ui-persona-create-lorebook-lock-delete.scenario.mjs)):** Thay ngủ cứng `2000 ms` bằng xác nhận `/api/settings/get` đã lưu đủ tên, mô tả, Lorebook và khóa gắn Card của Persona trước khi `F5`.
+- **Kiểm thử hồi quy:** Bổ sung `P106` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.9.0 (2026-12-15) — Cảnh Báo Ổ Đĩa Gần Đầy, Đổi Ổ Chứa File Tạm & Thùng Rác Tạm Khôi Phục Được (`%TEMP%`)
+
+- **Quét dung lượng ổ đĩa & Chọn ổ đĩa chứa file tạm khác ([temp-storage.mjs](bug-hunter/temp-storage.mjs), [run.mjs](bug-hunter/run.mjs), [web-server.mjs](bug-hunter/web-server.mjs), [index.html](bug-hunter/public/index.html)):**
+  - Tự đo dung lượng trống thực tế bằng `fs.statfsSync` và ước lượng mức cần dùng cho lượt test: báo **Vàng (`< 3 GB`)** hoặc **Đỏ (`< 1.5 GB` hoặc `< 2×` dung lượng cần)** kèm xác nhận trước khi chạy khi ở mức Đỏ.
+  - Bổ sung nút chọn nhanh ổ đĩa còn trống nhiều chỗ (VD `D:\ST-BugHunter-Temp`), ô nhập đường dẫn tùy chọn (`tempBaseDir` / `--temp-dir`), chặn tuyệt đối các đường dẫn hệ thống hoặc bên trong `data/` & Backup gốc (`SECURITY_BLOCK`).
+- **Giữ file tạm mặc định (`keepTemp: true`) & Quản lý Xóa / Thùng rác tạm / Khôi phục ([temp-storage.mjs](bug-hunter/temp-storage.mjs), [st-sandbox-data.mjs](bug-hunter/st-sandbox-data.mjs), [st-live-runner.mjs](bug-hunter/st-live-runner.mjs), [cdp-driver.mjs](bug-hunter/cdp-driver.mjs)):**
+  - Đặt mặc định giữ lại thư mục tạm sau khi chạy xong (có cờ CLI `--auto-cleanup-temp` khi muốn tự dọn ngay) và gom `bh-launch-*.cmd` vào trong chính thư mục sandbox.
+  - Bổ sung hai nút cạnh nhau trên Web UI (`GET /api/storage-status`, `POST /api/temp/trash`, `POST /api/temp/restore`, `POST /api/temp/purge`): **🗂️ Chuyển vào Thùng rác tạm** (ghi `manifest.json` để bấm **↩️ Khôi phục lại** bất cứ lúc nào) và **🗑️ Xóa hẳn file tạm ngay** (yêu cầu xác nhận), hoàn toàn tách biệt với Kho Backup Vĩnh Viễn.
+- **Kiểm thử hồi quy:** Bổ sung `P105` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs).
+
+---
+
+## v10.8.1 (2026-12-15) — Vá Lỗi Bỏ Sót Thay Đổi Cài Đặt Giữa Lúc Lưu & Race Kịch Bản 29
+
+- **Vá lỗi chụp mốc `captureBaseline` muộn trong [st-v8-settings-client.js](templates/st-v8-settings-client.js) (`_fullSaveWithSafeBaseline`):** Chuyển `captureBaseline` lên **trước** khi gửi `fallbackFullSaveFn()` (tắt `baselineSynced` suốt lúc gửi mạng và chỉ bật lại khi lưu thành công). Nhờ đó, bất kỳ cài đặt nào bị sửa giữa lúc lượt lưu đầy đủ đang gửi đi sẽ **không** bị ghi nhận nhầm là đã lên server, nên lượt lưu nối tiếp không bao giờ bỏ qua nhầm thành `noop`.
+- **Vá race sự kiện cũ ở kịch bản `29` ([29-st-live-settings-ui-persist-and-sw-freshness.scenario.mjs](bug-hunter/scenarios/29-st-live-settings-ui-persist-and-sw-freshness.scenario.mjs)):** Chờ tối đa `4000 ms` đồng bộ kiểm tra `/api/settings/get` sau `SETTINGS_UPDATED` nếu sự kiện đầu tiên đến từ lượt lưu trước đó còn sót lại.
+- **Kiểm thử hồi quy:** Bổ sung `P104` trong [v10-architecture.test.mjs](tests/v10-architecture.test.mjs) kiểm chứng đột biến `extension_settings` giữa lúc lưu `full_baseline`, `fallback_full` và lỗi mạng/trả về `false`.
+
+---
+
+## v10.8.0 (2026-12-15) — Bug Hunter: Chạy Nhanh Theo Khoảng / Từng Kịch Bản Cụ Thể & Tái Chạy Bài Lỗi
+
+- **Bộ lọc chạy nhanh theo khoảng / danh sách trên CLI & Web API ([run.mjs](bug-hunter/run.mjs), [web-server.mjs](bug-hunter/web-server.mjs)):** Bổ sung `extractScenarioNumber`, `parseScenarioSelection`, `matchesScenarioSelection` hỗ trợ `--from <N>`, `--to <M>`, `--cases <spec>` (hoặc `--only` / `--range`, VD: `31`, `31-35`, `12,31-35,38`) và `--failed-only` (chỉ chạy lại các bài `status === 'fail'` ở lần chạy gần nhất).
+- **Điều khiển trực tiếp trên Bug Hunter Web UI ([index.html](bug-hunter/public/index.html)):** Thêm khung **Từ bài → đến bài**, ô **Hoặc nhập lẻ/khoảng**, nút **🧹 Xóa lọc (Chạy Full 40 bài)**, nút **🔁 Chạy lại các bài LỖI vừa rồi** và nút **⚡ Chạy riêng #N** trên từng kịch bản; hiển thị xem trước chính xác số kịch bản sẽ chạy và nhắc chạy đủ 40 bài khi cập nhật.
+- **Bảo toàn mốc lịch sử Full (`Regression Diff`):** Các lượt chạy chọn lọc (`isPartialRun: true`) tự động không ghi đè vào mốc lịch sử đầy đủ `bughunter-history.json` trừ khi truyền rõ `--save-history` / `saveHistory: true`.
+
+---
+
+## v10.7.1 (2026-12-15) — Vá Báo Động Giả Kịch Bản 31, Khung Cam Kết An Toàn Bug Hunter & Giới Hạn Số Mốc Backup Vĩnh Viễn
+
+- **Vá báo động giả rò rỉ RAM ở kịch bản `31` ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [31-st-live-memory-leak-and-orphan-iframe-stress.scenario.mjs](bug-hunter/scenarios/31-st-live-memory-leak-and-orphan-iframe-stress.scenario.mjs)):** Thêm hàm `collectGarbage()` (`HeapProfiler.collectGarbage`) và gọi trước mỗi mốc đo ở kịch bản `31` để đo đúng lượng RAM giữ lại thật sau khi Chrome dọn rác, loại bỏ chênh lệch do trình duyệt chưa kịp chạy GC.
+- **Khung lưu ý an toàn nổi bật trên giao diện Bug Hunter ([index.html](bug-hunter/public/index.html)):** Giải thích rõ ngay đầu trang vì sao chạy Bug Hunter hoàn toàn không ảnh hưởng SillyTavern gốc (cổng tạm, `--dataRoot` hộp cát trong `%TEMP%`, khóa chặn ghi `data/` thật, luôn tạo Backup Vĩnh Viễn trước khi chạy).
+- **Tùy chỉnh số lượng mốc Backup Vĩnh Viễn tối đa (`maxCount`) trên cả 2 giao diện ([permanent-backup.mjs](modules/permanent-backup.mjs), [modals.mjs](public/js/modals.mjs), [main.mjs](public/js/main.mjs), [patcher.mjs](modules/patcher.mjs), [optimizer-controller.mjs](modules/optimizer-controller.mjs), [web-server.mjs](bug-hunter/web-server.mjs), [run.mjs](bug-hunter/run.mjs)):** Mặc định `0` (Không giới hạn — không bao giờ tự xóa); nếu người dùng chọn mức trần `> 0` (`3`, `5`, `10`, `20` hoặc nhập tay), hệ thống tự xoay vòng xóa các mốc cũ nhất vượt quá số lượng đã chọn khi tạo mốc mới.
+- **Vá lỗi chuyển thẻ nhanh trong `checkWorldInfo` (`_stWiSafeAnV1071`, [worldinfo-patches.mjs](modules/patches/worldinfo-patches.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs)):** Bọc optional chaining bảo vệ `context.extensionPrompts?.[NOTE_MODULE_NAME]?.value ?? ''` trong `public/scripts/world-info.js`, tránh văng `TypeError: Cannot read properties of undefined (reading 'value')` khi một lượt quét World Info bất đồng bộ chạy chồng lúc người dùng đảo thẻ liên tục (kịch bản `31`).
+
+---
+
+## v10.7.0 (2026-12-15) — 40 Kịch Bản UI Thật (Card/Lore/Chat Completion Preset/Regex/Persona/TH/Ext), Bảng FPS/TBT & Từ Điển Người Mới
+
+### Bổ sung 8 kịch bản thao tác giao diện UI thật mới (`33` → `40`)
+- **`33`–`35` (Card, Lorebook, Chat Completion Preset trên UI thật):** Nâng cấp [cdp-driver.mjs](bug-hunter/cdp-driver.mjs) với `uploadFile` (`DOM.setFileInputFiles`), kiểm thử trực tiếp trên Chrome việc nạp file `.png`/`.json`, gắn Primary & Additional Lorebooks vào Card (`33`), tạo/sửa/xóa mục World Info (`34`), mở Prompt Manager của Chat Completion sửa nội dung + bật/tắt mục + đổi `temperature` rồi **ấn nút 💾 `#update_oai_preset`** và F5 xác minh bền vững trước khi bấm xóa (`35`).
+- **`36`–`38` (Regex UI, Persona UI, TavernHelper Script):** Tạo/sửa/lưu/xóa quy tắc trên danh sách Regex ảo hóa (`36`); tạo Persona mới, sửa mô tả, gắn Lorebook Persona & khóa gắn theo Card rồi F5 (`37`); tạo/sửa/lưu/xóa Script của `TavernHelper / JS-Slash-Runner` kèm kiểm tra F5 (`38`).
+- **`39`–`40` (Extension Manager UI & ST Trống 0 Extension ngoài):** Bổ sung [local-git-server.mjs](bug-hunter/local-git-server.mjs) phục vụ Git HTTP cục bộ (`127.0.0.1`) để test thật luồng Cài v1 → Update v2 → Xóa sạch Extension trong sandbox, kèm tùy chọn `--test-all-extensions` quét toàn bộ kho Extension Git trên máy (bản sao cục bộ nhanh hoặc GitHub thật); thêm kịch bản `40` test lại toàn bộ thao tác cốt lõi trên bản SillyTavern sạch không có extension bên thứ ba nào ngoài `ST-SpeedBoost`.
+
+### Bảng Thông Số Hiệu Năng FPS/TBT, Gợi Ý Sửa Ngay & Từ Điển Thuật Ngữ Cho Người Mới
+- **Đo thông số tổng hợp ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [run.mjs](bug-hunter/run.mjs), [history-store.mjs](bug-hunter/history-store.mjs)):** Đo thật `Boot ms`, `FPS cuộn (Med/Min)`, `Frame Time (Med/P95/Max)`, `Long Tasks (>50ms)`, `TBT`, `RAM JS Heap`, `DOM Nodes`, `Iframes`, phân loại `GPU` và lưu ẩn danh thông số để so sánh `ΔFPS / ΔRAM / ΔTBT` giữa các lần chạy.
+- **Giải thích thông số & Gợi ý tự động ([plain-glossary.mjs](modules/plain-glossary.mjs)):** Thêm nút **📖 Giải thích thuật ngữ** trên cả **ST-LagFix Optimizer** ([optimizer-controller.mjs](modules/optimizer-controller.mjs), [index.html](public/index.html), [modals.mjs](public/js/modals.mjs)), **Bug Hunter Web UI** ([web-server.mjs](bug-hunter/web-server.mjs), [index.html](bug-hunter/public/index.html)) và trong báo cáo HTML/Log ([report-html.mjs](bug-hunter/report-html.mjs), [report-log.mjs](bug-hunter/report-log.mjs)), kèm thẻ **💡 Gợi ý sửa ngay** và dấu `(?)` cạnh từng chỉ số.
+
+### Sửa lỗi thật do Bug Hunter kịch bản `36` bắt được
+- **Vá lỗi bấm nút Xóa / Chuyển nhóm Regex không có tác dụng (`_stRegexShadowFixV107`, [frontend-and-server.mjs](modules/patches/frontend-and-server.mjs)):** Trong bộ ảo hóa danh sách Regex (`_stRegexVirtV7`), biến cục bộ `const t = e.target` ở bộ lắng nghe `click` đã vô tình che mất hàm dịch `t\`...\`` của SillyTavern khiến bấm `.delete_regex`, `.move_to_global`, `.move_to_scoped`, `.move_to_preset` ném `TypeError`. Đã đổi tên thành `targetEl` và hỗ trợ tự động nâng cấp tại chỗ khi áp dụng lại.
+
+---
+
+## v10.6.0 (2026-12-15) — 32 Kịch Bản Săn Bug Toàn Diện & So Sánh Trước / Sau (Regression Diff)
+
+### Bổ sung 7 kịch bản săn bug thực chiến mới (`26` → `32`)
+- **`26-st-live-rp-edit-swipe-branch-dryrun`:** Thử sửa tin nhắn trên UI → F5 kiểm tra bền vững, đổi nhánh Swipe A↔B, chạy `Generate(..., dryRun=true)` bảo đảm 0 request ra API ngoài và test endpoint `/api/tokenizers/st-v8-batch-count`.
+- **`27-st-live-multi-chat-switch-isolation`:** Đảo qua lại 2 chat `A ↔ B ↔ A ↔ B` + F5 trên cùng thẻ để bắt lỗi rò rỉ biến `variables` hoặc ghi đè chéo file save.
+- **`28-st-live-card-search-tag-and-import-highlight`:** Gõ lọc `#character_search_bar`, xóa lọc khôi phục danh sách, nhập thẻ PNG mới và kiểm tra hàm cuộn ghim `scrollToAvatar` + hiển thị rõ không sụp khung.
+- **`29-st-live-settings-ui-persist-and-sw-freshness`:** Thay đổi setting qua `saveSettingsDebounced` → F5 xác minh lưu bền vững qua Delta-Patch, đồng thời kiểm tra cache Service Worker (`st-v8-sw.js`) không giữ bản cũ của `/script.js`, `/scripts/st-v8-*`, `/scripts/st-v9-*`.
+- **`30-st-live-media-animation-and-gpu-probe`:** Xác minh ảnh nội bộ tải đủ (`naturalWidth > 0`), CSS `@keyframes` không bị đóng băng toàn cục và kiểm tra `UNMASKED_RENDERER_WEBGL` (cảnh báo lỗi nếu tụt về Software/SwiftShader).
+- **`31-st-live-memory-leak-and-orphan-iframe-stress`:** Stress Test chuyển thẻ 3 chu kỳ liên tiếp (bỏ qua thẻ ASMR nặng) để đo độ phình `JS Heap` và phát hiện rò rỉ `iframe` mồ côi.
+- **`32-st-live-mobile-drawers-and-lan-zstd`:** Kiểm tra mở/đóng ngăn `#right-nav-panel`, `#rm_extensions_block`, modal `st-chatu8` vừa khít khung `390×844`, và gửi request giả lập LAN (`X-Forwarded-For`, `Accept-Encoding: zstd`) để xác minh nén Zstd trả JSON giải nén chuẩn.
+
+### Lịch sử chạy & Bảng So sánh Trước / Sau (`Regression Diff`)
+- **Lưu trữ nguyên tử an toàn quyền riêng tư ([history-store.mjs](bug-hunter/history-store.mjs)):** Lưu vòng đệm tối đa `20` lần chạy gần nhất tại `logs/bughunter-history.json` (ghi `.tmp` → `rename`, loại bỏ hoàn toàn đường dẫn ổ đĩa, tên người dùng và nội dung chat).
+- **Web UI & API ([web-server.mjs](bug-hunter/web-server.mjs), [run.mjs](bug-hunter/run.mjs), [index.html](bug-hunter/public/index.html)):** Thêm route `GET /api/history` và thẻ **📊 So sánh Trước / Sau (Regression Diff)** hiển thị ngay lỗi mới (Regression), lỗi đã sửa và kịch bản chậm/nhanh hơn giữa 2 mốc.
+
+---
+
+## v10.5.0 (2026-12-14) — Cuộn Lên Xuống 5–6 Lượt Đa Tốc Độ & Tùy Chọn Trần Backup Vĩnh Viễn (Mặc Định 500 MB / Không Giới Hạn)
+
+### Kiểm thử cuộn chuột thực tế đa dạng hơn
+- **Luân phiên cuộn lên → xuống 5–6 lượt, đan xen nhanh & chậm ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs)):** Bổ sung `realVariedScroll` cho trình duyệt thật: cuộn lên từ từ, kéo xuống nhanh, cuộn lên nhanh, cuộn xuống chậm... và áp dụng cho danh sách Regex ([11](bug-hunter/scenarios/11-st-live-browser-chatu8-mvu-regex-wi.scenario.mjs)), đo khung hình thẻ ([12](bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs)) và Vòng 2 tốc độ tối đa ([25](bug-hunter/scenarios/25-st-live-fast-burst-ui-race.scenario.mjs)).
+
+### Tùy chọn giới hạn dung lượng Backup Vĩnh Viễn (500 MB / Tùy chỉnh / Không giới hạn)
+- **Mở khóa trần tùy chọn ([permanent-backup.mjs](modules/permanent-backup.mjs)):** Bổ sung `resolvePermanentBackupCap` hỗ trợ mặc định `500 MB`, nhập mức MB cao hơn (`1 GB`, `2 GB`, tùy ý) hoặc `0` / `'unlimited'` (**Không giới hạn**, kèm fingerprint riêng để không tái sử dụng nhầm mốc giới hạn cũ).
+- **Đồng bộ cả ST-LagFix Optimizer & Bug Hunter:** Thêm bộ chọn nhanh + ô nhập tay MB (`0 = ∞`) trong modal Backup ([modals.mjs](public/js/modals.mjs), [main.mjs](public/js/main.mjs), [patcher.mjs](modules/patcher.mjs), [optimizer-controller.mjs](modules/optimizer-controller.mjs)) và trên Bug Hunter Web UI / CLI `--backup-cap-mb` ([run.mjs](bug-hunter/run.mjs), [web-server.mjs](bug-hunter/web-server.mjs), [index.html](bug-hunter/public/index.html)).
+
+### Kiểm thử
+- Bổ sung **`P93`** & **`P94`** nâng tổng bộ test lõi lên **`92` bài test (`node --test tests/*.test.mjs`)**.
+
+---
+
+## v10.4.0 (2026-12-14) — Bug Hunter Mở Thật CMD `Start-Fast-Node.bat` + Trình Duyệt Có GPU, 2 Vòng Chuột Thật & Vá Sót File `.tmp`
+
+### Mở thật cửa sổ CMD + Trình duyệt GPU & Kiểm tra 2 vòng
+- **Mở cửa sổ CMD `Start-Fast-Node.bat` thật ([st-live-runner.mjs](bug-hunter/st-live-runner.mjs)):** Trên Windows mặc định khởi động qua `Start-Fast-Node.bat` kèm `--port` tạm và `--dataRoot` hộp cát tạm, giữ nguyên cấu hình tối ưu RAM/I-O thật mà không đụng cổng `8000` hay dữ liệu gốc.
+- **Mở cửa sổ Chrome/Edge thật có GPU + Chuột thật CDP ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs)):** Bỏ `--headless=new` và `--disable-gpu`, hỗ trợ `DevToolsActivePort` fallback, bổ sung `realClick` (có vòng tròn sáng báo vị trí bấm), `realWheelScroll` và chạy đủ **2 vòng**:
+  - **Vòng 1 (Nhịp vừa mắt ~280 ms)** ở các bài `10`, `11`, `12`, `19`.
+  - **Vòng 2 tốc độ tối đa (`25-st-live-fast-burst-ui-race`)**: chuyển nhanh nhiều thẻ, cuộn gắt và đóng/mở liên hoàn `st-chatu8` + ngăn Extension ở tốc độ `0 ms` nghỉ.
+- **Giữ hiện trường khi có LỖI trên Web UI ([run.mjs](bug-hunter/run.mjs), [web-server.mjs](bug-hunter/web-server.mjs), [index.html](bug-hunter/public/index.html)):** Tự đóng sạch khi đạt 100%, giữ cửa sổ mở khi có lỗi để người dùng tự kiểm tra kèm nút **🧹 Đóng cửa sổ test (CMD + Trình duyệt)** (`/api/close-session`).
+
+### Sửa lỗi thực tế phát hiện từ log người dùng
+- **Vá Bài `21` (`Leftover temp files .stsave.*.tmp`) trong [chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs):** Thêm chốt chặn `request.aborted || request.destroyed || !request.complete` cho `/api/chats/st-save-stream` và chờ đóng hoàn toàn WriteStream (`close`) + thử `unlink` lặp lại tránh khóa file Windows (`_stSafeCleanupTmpFileV104`), đồng thời tự nâng cấp các bản `chats.js` đã vá trước đó.
+- **Sửa báo cáo `.log` ([report-log.mjs](bug-hunter/report-log.mjs)):** Hiển thị đúng phiên bản `v10.4.0` và tách riêng tiêu đề/cột `Bảng chi tiết Extension đang bật:` khỏi `Bảng chi tiết 6 loại thẻ:`.
+
+### Kiểm thử
+- Bổ sung **`P91`** & **`P92`** nâng tổng bộ test lõi lên **`90` bài test (`node --test tests/*.test.mjs`)** cùng **`25` kịch bản thực tế** Bug Hunter.
+
+---
+
+## v10.3.0 (2026-12-14) — Kho Backup Vĩnh Viễn (≤ 500 MB), Test Toàn Bộ Extension, Test All Cards & 24 Kịch Bản Chống Mất Save
+
+### Kho Backup Vĩnh Viễn không tự xóa (`modules/permanent-backup.mjs`)
+- **Giới hạn `≤ 500 MB` & chỉ giữ file quan trọng:** Tự sao lưu `config.yaml`, `settings.json`, `secrets.json` cùng chat/preset/worldbook mới nhất (bỏ qua file đơn lẻ `> 80 MB` để không làm phình ổ đĩa), tự nhận diện trùng lặp bằng fingerprint để không chép đè tốn dung lượng.
+- **Bất biến không bao giờ tự xóa:** Nằm riêng tại `_st_permanent_backups/`, không bị các chức năng dọn cache/backup cũ động tới; muốn xóa bắt buộc phải xác nhận chủ động từ người dùng (`userConfirmed: true`).
+- **Tích hợp 2 chiều:** Tự động tạo trước khi `applyOptimizations` trong **ST-LagFix Optimizer** (kèm quản lý Tạo / Khôi phục / Xóa trong modal Backup) và trước khi **Bug Hunter** bật server sống (kèm bảng Kho Backup Vĩnh Viễn trên Web UI).
+
+### Nâng cấp Bug Hunter lên 24 kịch bản thực tế (`bug-hunter/`)
+- **Bài `19` (`19-st-live-all-enabled-extensions-health.scenario.mjs`):** Tự động kiểm tra toàn bộ extension bên thứ ba đang bật (nạp sạch 0 lỗi JS/404, bung/gập drawer cài đặt, bấm mở popup extension như `st-chatu8`, `st-chatu8-dna`, `ST-Copilot`...) và xuất bảng chi tiết từng extension.
+- **Tùy chọn Test TẤT CẢ Card (`--card all`) + Dừng an toàn:** Thêm ước tính thời gian chạy, cảnh báo máy mạnh trước khi chạy, hiển thị tiến độ trực tiếp và nút `⏹️ Dừng an toàn` (`POST /api/stop` + `AbortSignal`).
+- **5 kịch bản dữ liệu & mất Save mới (`20`–`24`) + Khóa cách ly `--dataRoot`:** Kiểm thử race condition lưu chat song song (`20`), ngắt streaming & header hỏng (`21`), đổi tên chat tiếng Việt giữ đồng bộ RAM cache (`22`), race lưu `settings.json` Delta-Patch (`23`), bảo vệ bất biến Kho Backup Vĩnh Viễn (`24`) và chốt `SECURITY_BLOCK` trong [st-live-runner.mjs](bug-hunter/st-live-runner.mjs).
+
+### Kiểm thử
+- Bổ sung **`P88`**, **`P89`**, **`P90`** nâng tổng bộ test lõi lên **`88` bài test (`node --test tests/*.test.mjs`)** cùng **`24` kịch bản thực tế** Bug Hunter.
+
+---
+
+## v10.2.0 (2026-12-14) — Bug Hunter Web UI Đủ 6 Loại Thẻ, Timeout Máy Yếu, Ảnh Lỗi & Xuất File `.log`
+
+### Sửa 3 lỗi canh thời gian trong Bug Hunter
+- **Bài `10` (`#right-nav-panel` bị đóng lúc đo):** Chờ `#preloader` ẩn và `jQuery` sẵn sàng trong `ensurePageReady`, đồng thời mở chắc chắn ngăn danh sách thẻ trước khi đo chiều cao thẻ (`> 10px`).
+- **Bài `12` (`rendered 0 messages` do đo trúng khoảnh khắc đổi thẻ):** Reset `active_character` trong `settings.json` sandbox, gắn nhãn `data-bh-stale` cho tin Assistant cũ trước khi bấm mở Card mới và chờ đúng `avatar` đích xuất hiện kèm tin mới.
+- **Bài `11` (`Worldbook mở 0 mục DOM`):** Kích hoạt sự kiện `change` qua `jQuery` trên `#world_editor_select` thay vì `Event('change')` thuần và chờ hàng mục DOM xuất hiện thật trước khi kiểm tra tìm kiếm.
+
+### Tính năng mới cho Web UI & Báo cáo Bug Hunter
+- **Phân loại kho thẻ tự động 6 nhóm ([card-catalog.mjs](bug-hunter/card-catalog.mjs), [st-sandbox-data.mjs](bug-hunter/st-sandbox-data.mjs)):** Quét `tEXt` PNG (`ccv3`/`chara`) bằng Node thuần để nhận diện **Thẻ nặng nhất, Thẻ nhẹ nhất, Thuần text, MVU/Zod, EJS + MVU/Zod, Frontend**, kèm menu tự chọn bất kỳ Card nào trên Web UI và bảng tổng hợp chi tiết 6 loại thẻ ngay trong kết quả bài `12`.
+- **Chụp ảnh màn hình khi có lỗi ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [run.mjs](bug-hunter/run.mjs)):** Tự động chụp ảnh JPEG qua CDP + gom chẩn đoán DOM khi kịch bản trình duyệt thất bại, hiện trực tiếp trên Web UI (bấm để phóng to) và nhúng vào báo cáo HTML.
+- **Tùy chỉnh Timeout cho máy yếu & Tải file Log sạch ([web-server.mjs](bug-hunter/web-server.mjs), [report-log.mjs](bug-hunter/report-log.mjs), [index.html](bug-hunter/public/index.html)):** Thêm nút `1× / 1.5× / 2.5×` + ô nhập tay, CLI `--card` / `--timeout-scale`, và nút **Tải Log Lỗi (.log)** tự động che thư mục cá nhân/API key qua `/api/report.log?download=1`.
+
+### Kiểm thử
+- Bổ sung **`P86`** & **`P87`** nâng tổng bộ test lõi lên **`85` bài test (`node --test tests/*.test.mjs`)** cùng **`18` kịch bản thực tế** Bug Hunter.
+
+---
+
+## v10.1.0 (2026-12-14) — Bug Hunter v2: Giao Diện Web Riêng, Cách Ly `--dataRoot` & Đủ 18 Kịch Bản Thực Tế
+
+### Nâng cấp kiến trúc Bug Hunter (`bug-hunter/`)
+- **Cách ly hoàn toàn dữ liệu khi thử SillyTavern sống ([st-sandbox-data.mjs](bug-hunter/st-sandbox-data.mjs), [st-live-runner.mjs](bug-hunter/st-live-runner.mjs)):** Sinh thư mục `--dataRoot` tạm chứa bản sao nhẹ của settings/thẻ/Worldbook/Preset (không chép API key thật) để chạy thử mọi thao tác ghi/nhập/xóa/bảo vệ save mà **0 chạm 1 byte vào dữ liệu thật** và không đụng phiên ST đang mở ở `:8000`.
+- **Gia cố trình điều khiển trình duyệt CDP ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs)):** Sửa race condition điều hướng trang bằng `Page.loadEventFired`, gỡ listener sau khi lấy port WS, tự hủy promise khi WS đóng, bắt thêm `Network.loadingFailed`, tự xử lý hộp thoại `alert`/`confirm`, và hỗ trợ đổi kích thước khung hình di động (`setViewport`).
+- **Mở rộng từ `12` lên `18` kịch bản săn bug (`bug-hunter/scenarios/01..18`):**
+  - **Nhóm Nhập/Mở/Xóa & Toàn vẹn nội dung (`13`–`15`):** Nhập Card PNG Tiếng Việt + Lore → kiểm tra `/api/characters/get` & `/all` → xóa sạch; Tạo Lorebook + sửa Delta `/edit-entry` + kiểm tra `/wi-page` → xóa sạch; Lưu Preset OpenAI → kiểm tra `/st-get-openai` → xóa sạch.
+  - **Nhóm Save, Chống Mất Save & Lag (`12`, `16`):** Mở thẻ thật + kiểm tra nội dung `.mes_text` nguyên vẹn + đo độ mượt cuộn `medFrameMs`/`maxFrameMs`; Lưu chat 6 tin + giả lập tụt đột ngột về **0 tin** (`/api/chats/save`) và tin giữ chỗ **`"..."`** (`/api/chats/st-save-stream`) để xác minh server **chặn ghi đè**, giữ nguyên 6 tin & tạo bản cứu hộ `_safety_protected/`, đồng thời kiểm tra Settings Delta-Patch.
+  - **Nhóm Toàn Diện UI & Vòng Đời (`11`, `17`, `18`):** Mở thật `#ch-settings-modal` (`st-chatu8`), kiểm tra MVU Stop Guard, mở & cuộn Tab Regex, chọn mở & gõ tìm trong Worldbook Editor, kiểm tra giao diện **di động `390×844`** + AI Stream `O(T)`, và kiểm tra vòng đời nâng cấp → `restoreBackup()` trên bản sao ST thật.
+- **Giao diện Web riêng cho người dùng & Báo cáo HTML ([web-server.mjs](bug-hunter/web-server.mjs), [public/index.html](bug-hunter/public/index.html), [report-html.mjs](bug-hunter/report-html.mjs)):** Bấm đúp `Chay-San-Bug.bat` / `Chay-San-Bug.command` để mở web tối đồng bộ với Optimizer, chọn chế độ chạy (Toàn diện 18 kịch bản / CRUD / Save & Lag / Offline), xem tiến độ trực tiếp và xuất báo cáo HTML offline; AI/CLI chạy gọn bằng `node bug-hunter/run.mjs`.
+
+### Lỗi thật trên SillyTavern do Bug Hunter v2 phát hiện & vá ngay trong `v10.1.0`
+- **Chặn crash Server (`unhandledRejection`) khi lá chắn Save ném lỗi ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [worldinfo-patches.mjs](modules/patches/worldinfo-patches.mjs), [st-v8-storage-engine.js](templates/st-v8-storage-engine.js)):** Kịch bản `16` bắt được lỗi thực tế trên `/api/chats/st-save-stream`: các hàm hàng đợi ghi file (`_stEnqueueChatFileOp`, `_stWritePresetAtomic`, `_stWriteWorldInfoAtomic`, `enqueueFileOp`) dùng nhánh rời `next.finally(() => ...)` không gắn `.catch(() => {})`, khiến khi `IntegrityMismatchError` chặn ghi đè `"..."` hoặc 0 tin, nhánh `finally` phát sinh lỗi thoát ngầm làm sập server Node thay vì trả HTTP `400`. Đã vá triệt để cả 4 hàng đợi kèm nhánh tự nâng cấp sạch cho bản ST đã vá sẵn.
+
+### Kiểm thử
+- Bổ sung **`P84`** & **`P85`** nâng tổng bộ test lõi lên **`83` bài test (`node --test tests/*.test.mjs`)** cùng **`18` kịch bản thực tế** của Bug Hunter v2.
+
+---
+
+## v10.0.1 (2026-12-14) — Công Cụ Săn Bug Sống Trên SillyTavern & Vá Sạch 6 Lỗi Thực Tế
+
+### Công cụ mới: ST-LagFix Bug Hunter (`bug-hunter/` + `Chay-San-Bug.bat` / `Chay-San-Bug.sh`)
+- Kiến trúc mở rộng 1 file = 1 kịch bản lỗi (`bug-hunter/scenarios/*.scenario.mjs`): chỉ cần chạy 1 lệnh là tự kiểm tra đồng thời các lỗi nối dây nội bộ và lỗi thật sau khi áp dụng lên SillyTavern (kiểm tra cú pháp toàn bộ file đã vá, chạy thử server SillyTavern thật ở cổng ngẫu nhiên, mở trình duyệt thật Chrome/Edge headless bằng WebSocket có sẵn trong Node để bắt lỗi JS/HTTP, mở danh sách thẻ, mở World Info, kiểm tra `st-chatu8`, MVU và mở thẻ đọc-chỉ + cuộn `#chat`).
+
+### 6 Sửa Lỗi Trọng Tâm (Critical & High)
+1. **Chặn `Number(null) === 0` trong Telemetry ([telemetry-store.mjs](modules/telemetry-store.mjs), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs))**: Thêm hàm lọc số `toNonNegFinite()` giữ nguyên giá trị trống `null` cả lúc ghi lẫn lúc đọc lại (tránh báo giả `0 FPS` khi tab ẩn).
+2. **An toàn `NODE_OPTIONS` trên mọi máy & tiến trình con ([server-ram-policy.mjs](modules/server-ram-policy.mjs), [st-v10-preload.mjs](templates/st-v10-preload.mjs))**: Gỡ `--import ./src/st-v10-preload.mjs` khỏi biến `NODE_OPTIONS` dùng chung để không làm sập tiến trình Node con chạy ở thư mục khác hoặc Node cũ; chuẩn hóa đường dẫn preload theo `import.meta.url`.
+3. **Đồng bộ Sổ Đăng Ký & Preflight ([patch-registry.mjs](modules/patch-registry.mjs), [preflight-engine.mjs](modules/preflight-engine.mjs))**: Sửa 4 đường dẫn file thật (`public/scripts/a11y.js`, `src/users.js`, bổ sung `public/scripts/chats.js`, `public/scripts/filters.js`, `public/st-v8-sw.js`) và tên sidecar để Preflight không bỏ sót và báo Xanh giả.
+4. **Sửa Giao Diện Preflight Đỏ & Vàng ([optimizer-controller.mjs](modules/optimizer-controller.mjs), [v10-panels.mjs](public/js/v10-panels.mjs))**: Trả HTTP `200` cho báo cáo Preflight hoàn chỉnh (`green`/`yellow`/`red`), hiển thị đầy đủ danh sách `incompatibleFiles` ở trạng thái Vàng, thêm thông báo khi chưa chọn mục nào, và bọc `try/catch/finally` cho các nút Telemetry.
+5. **Kích hoạt lại nhánh dự phòng cấu trúc `chats.js`/`script.js` ([chats-and-tokens.mjs](modules/patches/chats-and-tokens.mjs), [save-safety-auditor.mjs](modules/save-safety-auditor.mjs))**: Kiểm tra đúng mẫu kết quả cuối thay vì từ khóa có sẵn trong code gốc giúp nhánh fallback `replaceTokenSequence` hoạt động thật trên bản ST tương lai; tránh `Number('') === 0` khi đọc giới hạn backup YAML.
+6. **Chuẩn hóa Plugin Server v10 ([st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs), [st-v9-wi-pager.js](templates/st-v9-wi-pager.js), [st-v8-ext-loader.js](templates/st-v8-ext-loader.js))**: Sửa `serverDirectory` theo vị trí plugin thay vì `process.cwd()`, truyền đúng `userExtDir` + `globalExtDir` cho `/extensions-bundle` (đúng loại `system | local | global`), đồng bộ schema `files` ở `/asset-manifest`, thêm LRU cache `(mtimeMs, size)` kèm `keyCount` cho `/wi-page` & `/wi-keys`, và sửa URL `/api/extensions/st-v8-manifests` trong `fetchExtensionsBundleWithFallback`.
+
+---
+
+## v10.0.0 (2026-12-14) — Đại Tu Kiến Trúc 5 Trụ Cột: Chạy Thử Trong RAM, Plugin Server, Tự Kiểm Định Save & Đo Trước/Sau Thực Tế
+
+### 5 Trụ Cột Kiến Trúc Mới
+1. **Chạy thử trong RAM & Sổ Đăng Ký Thống Nhất ([preflight-engine.mjs](modules/preflight-engine.mjs), [patch-registry.mjs](modules/patch-registry.mjs))**:
+   - Thống nhất toàn bộ thông tin, file đích và thứ tự phụ thuộc của mọi gói tối ưu vào `PATCH_REGISTRY` (`resolvePatchOrder`).
+   - Thêm nút **"🧪 Chạy thử trong RAM"** (`POST /api/preflight`) chạy thử toàn bộ bản vá cùng kiểm tra cú pháp `node --check` trong hộp cát tạm (`0` byte chạm vào thư mục SillyTavern thật), trả kết quả đèn **Xanh / Vàng / Đỏ** trước khi áp dụng.
+2. **Plugin Server 0-Xung-Đột & Node Preload ([st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs), [st-v10-preload.mjs](templates/st-v10-preload.mjs), [server-ram-policy.mjs](modules/server-ram-policy.mjs))**:
+   - Hạng mục `patch_v10_server_plugin` triển khai `plugins/st-lagfix-server/index.mjs` (`/api/plugins/st-lagfix-server`: `/health`, `/extensions-bundle`, `/asset-manifest`, `/ext-cache`, `/wi-page`, `/wi-keys`, `/telemetry`), bật `enableServerPlugins: true` trong `config.yaml` (giữ nguyên toàn bộ hạn mức backup), và gắn `src/st-v10-preload.mjs` qua launcher để nạp V8 Compile Cache không cần sửa `server.js`.
+   - Thêm đường fallback an toàn cho [st-v8-ext-loader.js](templates/st-v8-ext-loader.js) và [st-v9-wi-client.js](templates/st-v9-wi-client.js) sang plugin khi bản ST chưa vá route cũ.
+3. **Bộ Móc Nối Hiểu Cấu Trúc JS ([structural-patcher.mjs](modules/structural-patcher.mjs))**:
+   - Bổ sung bộ tách từ vựng JS thuần không cần thư viện ngoài (bỏ qua khoảng trắng, comment, nhận diện chuỗi mẫu `${...}` và RegExp), tìm hàm (`findFunctionBlock`) và cụm lệnh (`findStatementAnchor`) để làm fallback bền vững trong `patch_chats_buffer` và `showWorldEditor`.
+4. **Chia Gọn `patcher.mjs` & Nút *"🛡️ Kiểm tra An toàn Save (3 giây)"* ([patcher.mjs](modules/patcher.mjs), `modules/patches/*.mjs`, [save-safety-auditor.mjs](modules/save-safety-auditor.mjs))**:
+   - Rút gọn `modules/patcher.mjs` từ `12.189` dòng xuống `87` dòng điều phối sạch sẽ, tách thành `6` mô-đun chuyên biệt trong `modules/patches/`.
+   - Thêm nút **"🛡️ Kiểm tra An toàn Save (3 giây)"** (`POST /api/save-safety-audit`) kiểm định `8` chốt chặn: hạn mức backup, kho `_safety_protected/`, lá chắn `chats.js` + `script.js`, Delta-Save mặc định tắt, thử nghiệm tụt 4 tin → 0 tin giả lập, MVU/API guard và cú pháp JS lõi.
+5. **Cầu Nối Đo Thực Tế "Trước / Sau" ([telemetry-store.mjs](modules/telemetry-store.mjs), [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [v10-panels.mjs](public/js/v10-panels.mjs))**:
+   - `ST-SpeedBoost` gửi nhẹ số liệu thuần số (thời gian mở ST, FPS, Long Task, DOM, RAM) về `/api/plugins/st-lagfix-server/telemetry` (tuyệt đối không gửi nội dung chat hay thông tin cá nhân) để hiển thị ngay mức cải thiện **Trước / Sau** trên bảng điều khiển Optimizer.
+
+### Kiểm thử
+- Bổ sung tệp [v10-architecture.test.mjs](tests/v10-architecture.test.mjs) (`P77`–`P83`) nâng tổng bộ test lên **`81` bài test tự động**, đạt 100% (`0` lỗi, `0` bỏ qua).
+
+---
+
+## v9.1.1 (2026-12-14) — Vá Toàn Diện Độ Ổn Định Save, Cài Đặt Delta, Bộ Quét & Sidecar Trước Lên v10
+
+### Sửa lỗi Trọng tâm (Critical & High)
+- **Đủ 3 lớp bảo vệ Save & đồng bộ trình quét ([patcher.mjs](modules/patcher.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs))**: Chạy vô điều kiện các bước bảo vệ `6e`/`6f`/`6g` và nâng cấp khối chặn cũ trên máy cài mới; cập nhật `patchedCli` kiểm tra đủ cả 3 lớp (`!oldSelectCharOrderCli`, `!preResultAnchorCli`, và tham số mới `metadata?.integrity`); bỏ mô tả tính năng cũ đã gỡ trên giao diện.
+- **Bảo vệ xóa khóa cài đặt Delta & dọn lỗi ghi ([st-v8-settings-client.js](templates/st-v8-settings-client.js), [st-v8-settings-engine.js](templates/st-v8-settings-engine.js), [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js))**: Ghi nhớ chữ ký đầy đủ cho nhánh cài đặt `> 8 KB` không đổi để tránh rụng key khi xóa khóa anh em; hủy `parsedSettingsCache` nếu ghi đĩa thất bại; theo dõi `inFlightCount` + reset `lastSavedSettingsBody` lúc gửi tin để tránh hoàn tác nhầm khi đang lưu song song; giải phóng trạng thái nút Dừng MVU khi nhận `GENERATION_STOPPED` không kèm `genId`.
+- **An toàn triển khai & khôi phục ([patch-primitives.mjs](modules/patch-primitives.mjs), [patcher.mjs](modules/patcher.mjs), [scanner.mjs](modules/scanner.mjs))**: Thêm mili-giây vào tên thư mục backup và đánh số chống trùng; tự hoàn tác toàn bộ file khi `deploySpeedBoostFiles` gặp lỗi cú pháp JS; lưu manifest backup khi hủy giữa chừng vì lệch ngữ cảnh regex hoặc tắt chế độ siêu nhẹ lỗi; gia cố `installLagProfiler` qua `BackupSession` (không `rmSync` bừa khi thất bại); lưu trạng thái tắt `ST-Pipeline-Profiler` trước khi ghi `settings.json` và bổ sung cờ `pipelineProfilerDisabled` vào bộ quét; dọn mã chết ở `patch_sqlite_index` và bổ sung ghi nhận tương thích trên các nhánh vá lõi còn thiếu.
+
+### Sửa lỗi Ổn định & Giao diện (Medium & Low)
+- **Service Worker, Worldbook & Tìm kiếm SQLite ([st-v8-sw.js](templates/st-v8-sw.js), [st-v9-wi-client.js](templates/st-v9-wi-client.js), [st-sqlite-store.js](templates/st-sqlite-store.js), [st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js))**: Nạp lại metadata cache của SW khi khởi động lại từ ngủ đông; tối ưu kiểm tra cache Worldbook theo từng khóa giữ nguyên tốc độ khi mở sách lớn và hỗ trợ xóa mục đúng cách trong chế độ lưu từng phần; giới hạn đọc đầu file `256 KB` khi kiểm tra tụt dung lượng save và bảo vệ ngưỡng chuỗi V8 khi tạo vault; tự dọn chỉ mục Worldbook đã xóa trên đĩa, thoát `%`/`_`/`\` trong tìm kiếm `LIKE`, chuyển truy vấn chứa dấu `_` sang `LIKE` an toàn (tránh lỗi phrase query của FTS5 `detail=none`), và đợi ghi đĩa CDN hoàn tất sạch sẽ.
+- **DOM Ảo hóa, Iframe, Profiler, UI & Công cụ hệ thống ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [profiler.js](extensions/ST-SpeedBoost/profiler.js), [st-v9-closed-dom.js](templates/st-v9-closed-dom.js), [st-v9-charlist-virtual.js](templates/st-v9-charlist-virtual.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [browser-audit.mjs](modules/browser-audit.mjs), [chat-cleaner.mjs](modules/chat-cleaner.mjs), [public/index.html](public/index.html), [public/js/main.mjs](public/js/main.mjs), [public/js/chat-tools-panel.mjs](public/js/chat-tools-panel.mjs))**: Theo dõi lại iframe vừa kéo vào gần màn hình và xóa dấu quan sát khi đổi chat; giữ hook `profiler.js` ngủ yên khi chưa bật công tắc đo; ngắt `MutationObserver` dư sau khi mở modal và giữ thuộc tính `.value` trên `<select>` đang nén; bắt đúng khung cuộn danh sách thẻ và lọc observer đổi bố cục; cho phép kéo thanh RAM chat Android xuống dưới `64 MB` và bỏ kích sự kiện lặp; hỗ trợ tạo launcher `.sh` cho Linux, lọc ký tự nguy hiểm khỏi đường dẫn trình duyệt, chỉ lưu lịch sử Registry sau khi ghi thành công; ước lượng chuẩn biến tin nhắn đầu trong `inspectChatJsonl`, dùng sao chép file thô bất đồng bộ, và thoát HTML tên GPU trên giao diện.
+
+### Kiểm thử
+- Toàn bộ các bài test thuộc tính cũ và nhóm test mới cho từng lỗi đã vá ở `v9.1.1` đều vượt qua 100% (`node --test tests/*.test.mjs`).
+
+---
+
+## v9.1.0 (2026-12-14) — Khóa Tuyệt Đối Không Xóa Backup & Tái Cấu Trúc Kiến Trúc 6 Đợt
+
+### An toàn Dữ liệu & Khóa Bảo Vệ Backup (Zero-Backup-Deletion Lockdown)
+- **Cấm tuyệt đối thao tác giảm hoặc xóa file Backup của SillyTavern ([patcher.mjs](modules/patcher.mjs), [scanner.mjs](modules/scanner.mjs), [SAVE-SAFETY-INVARIANTS.md](SAVE-SAFETY-INVARIANTS.md))**:
+  - Ngừng can thiệp các khóa `numberOfBackups` và `maxTotalBackups` trong `config.yaml` (luôn giữ nguyên cài đặt gốc của người dùng).
+  - Khóa cứng mục dọn backup cũ (`opt_prune_backups`) luôn trả về `deleted: 0`, không bao giờ xóa file trong `backups/` dù chạy chế độ nào.
+  - Chuẩn hóa lại [SAVE-SAFETY-INVARIANTS.md](SAVE-SAFETY-INVARIANTS.md) (Mục 3) xác nhận không xóa bất kỳ bản backup tự động hoặc thủ công nào.
+
+### Tái Cấu Trúc Kiến Trúc 6 Đợt (Nâng Độ Sạch, Độ Tin Cậy & Dễ Bảo Trì)
+1. **Đợt 1 (`#11` + `#13`)**: Tách [st-workspace.mjs](modules/st-workspace.mjs) quản lý đường dẫn workspace chuẩn (`config.yaml`), thống nhất quy tắc lọc biến ngoại lai TMN `< 16 KB` ở cả firewall lẫn trình dọn save, chia bộ kiểm thử thành 6 file theo miền + [test-helpers.mjs](tests/test-helpers.mjs).
+2. **Đợt 2 (`#4` + `#6` + `#10`)**: Tách [optimizer-controller.mjs](modules/optimizer-controller.mjs) để làm mỏng `app.mjs`, gộp `classifyLiveBrowserProbe` vào [browser-audit.mjs](modules/browser-audit.mjs) (1 nguồn logic trình duyệt/GPU duy nhất), và tách giao diện web thành 6 ES modules trong `public/js/`.
+3. **Đợt 3 (`#7` + `#8`)**: Gom chính sách RAM Server (Node & Bun, 5 kho cache) vào [server-ram-policy.mjs](modules/server-ram-policy.mjs); chuyển `createSqliteStore` & `guardChatSizeDropFile` sang chế độ tiêm phụ thuộc độc lập trong [st-sqlite-store.js](templates/st-sqlite-store.js) (loại bỏ cờ `ST_TEST_*`, thu hồi trang trống freelist bất đồng bộ khi dọn Vault).
+4. **Đợt 4 (`#5` + `#9` + `#12`)**:
+   - Hợp nhất cách ly DOM đóng + lười nạp `<select>`/`#ch-settings-modal` vào [st-v9-closed-dom.js](templates/st-v9-closed-dom.js) (`ClosedDomLifecycle`, dùng chung 1 `MutationObserver` & giữ cổng chuyển tiếp ở `st-v8-dom-quarantine.js` / `st-v9-lazy-dom.js`).
+   - Đóng gói trạng thái lưu cài đặt Delta thành lớp `SettingsSaveCoordinator` cô lập trong [st-v8-settings-client.js](templates/st-v8-settings-client.js).
+   - Trích xuất bộ chấm điểm & đếm khóa Worldbook dùng chung cả Trình duyệt lẫn Server vào [st-v9-wi-shared.js](templates/st-v9-wi-shared.js) và hợp nhất UI client vào [st-v9-wi-client.js](templates/st-v9-wi-client.js).
+5. **Đợt 5 (`#3`)**: Chia gọn `extensions/ST-SpeedBoost/index.js` (từ `3,871` dòng xuống `606` dòng điều phối) cùng 5 module chuyên biệt: [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [editor-booster.js](extensions/ST-SpeedBoost/editor-booster.js), [large-import.js](extensions/ST-SpeedBoost/large-import.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), quản lý đồng bộ bằng danh sách chuẩn `ST_SPEEDBOOST_FILES`.
+6. **Đợt 6**: Tách nguyên thủy giao dịch vá & khôi phục ([patch-primitives.mjs](modules/patch-primitives.mjs): `BackupSession`, `writeFileAtomic`, `patchJsFile`, `restoreBackup`) khỏi `patcher.mjs` và tách [core-patch-inspector.mjs](modules/core-patch-inspector.mjs) (`inspectCorePatches`, `sidecarUpToDate`) khỏi `scanner.mjs`.
+
+### Kiểm thử & Chất lượng
+- Nâng tổng số kiểm thử thuộc tính/tích hợp lên **`69` bài test** (`P1`–`P71` trải trên 6 tệp trong `tests/`), chạy `node --test tests` đạt **69/69 PASS (0 lỗi)** và `0` file log thừa.
+
+---
+
+## v9.0.10 (2026-12-14) — Sửa Lỗi Giật Nhảy Cuộn Giữa 2 Turn Mới Nhất & Gia Cố MVU / TavernHelper
+
+### Sửa lỗi Khẩn cấp (P0)
+- **Chữa dứt điểm lỗi giật nhảy vào giữa turn khi cuộn từ từ qua 2 turn mới nhất (`extensions/ST-SpeedBoost/style.css`, `extensions/ST-SpeedBoost/index.js`)**:
+  - Loại bỏ `overflow-anchor: none` trên `#chat > .mes` (cả chế độ Thường và Siêu Đơn Giản) để trình duyệt giữ neo đúng dòng đang đọc khi phần nội dung phía trên đổi chiều cao.
+  - Bỏ hoàn toàn `content-visibility: auto` khỏi các khối con bên trong `.last_mes` và nâng phạm vi miễn ảo hóa lên **4 tin mới nhất** (`.st-mes-recent` + `:nth-last-child(-n+4)`), giữ chiều cao chính xác 100% cho cả 2 turn AI mới nhất cùng tin người chơi xen giữa (chấm dứt độ lệch +3.100–4.140 px khi cuộn).
+  - Sửa ngủ đông iframe trong chat (`toggleInChatIframeHibernation`): đổi `.st-iframe-hibernated-wrap` từ `contain: strict` sang `contain: layout style paint`, tuyệt đối không ngủ đông 4 tin mới nhất, chỉ ngủ đông khi đo được `height > 32px` và khóa `height`/`minHeight` trước khi ẩn, đồng thời bảo vệ iframe `TH-script--*` và URL `blob:` khỏi bị trì hoãn nạp.
+- **Gia cố đồng bộ MVU & TavernHelper (`templates/st-v9-iframe-scheduler.js`, `templates/st-v8-ext-loader.js`)**:
+  - Thêm `shouldBypassThIframeStagger`: cho phép các iframe `TH-script--*` cung cấp biến/global lõi (`MVU` / `ZOD` / `MagVarUpdate` / `initializeGlobal` / `registerMvuSchema` / `window.Mvu =`) chạy ngay lập tức (`immediate`), trong khi các script giao diện phụ nặng >120 KB vẫn dàn nhịp chạy sau để không đua trước `MVU` và tránh race condition khi thẻ đang tải.
+  - Thêm `isSerialSensitiveExtension`: tách riêng các extension nhạy cảm vòng đời (`JS-Slash-Runner`, `TavernHelper`, `LittleWhiteBox`, `ST-Prompt-template`, `st-memory-enhancement`) vào tier tuần tự độc lập bên trong cùng `loading_order`.
+
+### Kiểm thử
+- Bổ sung **`P58`** trong `tests/property.test.mjs` kiểm chứng quy tắc CSS chống nhảy cuộn, bảo vệ 4 tin mới nhất & iframe `blob:`/`TH-script--*`, bypass MVU trên `st-v9-iframe-scheduler.js`, tách tier tuần tự `st-v8-ext-loader.js`, và khả năng tự phát hiện nâng cấp từ `v9.0.9` → `v9.0.10` qua `scanner.mjs`.
+
+---
+
+## v9.0.9 (2026-12-14) — Sửa Lỗi Mở Recent Chat & Vá Toàn Diện 7 Lỗ Hổng Bảo Vệ Save / SW / I/O
+
+### Sửa lỗi Khẩn cấp (P0)
+- **Chữa dứt điểm lỗi `"Failed to open recent chat"` khi mở thẻ / chuyển chat (`modules/patcher.mjs`, `modules/scanner.mjs`)**:
+  - Loại bỏ tàn dư điều kiện `_stDeferredMetaOnly || _stDeferredFullSave || _stDeferredSaveTimer` trong `clearChat()` và `_stInChatChanged` trong `getChatResult()` khỏi mọi nhánh vá `public/script.js` (tránh văng `ReferenceError: _stDeferredMetaOnly is not defined` khi chọn lại thẻ từ Recent Chats), đồng thời tự động dọn sạch đoạn code lỗi này trên máy đã cài `v9.0.8`.
+  - Sửa mỏ neo `patch_v8_wave2_storage` (`saveChatPreAnchor`) để tự nhận diện `_stApproxBytes` sau `patch_chats_buffer`, giúp cài mới đồng thời `v9.0.9` + `Wave 8.2` không báo `incompatible`.
+
+### Sửa lỗi Kiểm toán Bảo mật & Độ ổn định Save / Sidecar
+1. **Chèn đầy đủ `_stGuardDestructiveChatSave(...)` vào `trySaveChat` (`modules/patcher.mjs`, `modules/scanner.mjs`)**: Sửa bẫy tự khớp chuỗi định nghĩa hàm để `/api/chats/save` và `/api/chats/group/save` luôn có lá chắn chặn ghi đè 0 tin / tin giữ chỗ `"..."` / tụt dung lượng đột ngột kể cả với file chat cũ chưa có `integrity`.
+2. **Đọc Save chặt chẽ khi lỗi I/O (`_stReadIoStrictV909`)**: `_stJsonlFileToJsonArrayBuf` xử lý sạch UTF-8 BOM, retry 3 lần khi gặp lock Windows (`EBUSY`/`EPERM`/`EACCES`/`EMFILE`), ném lỗi ra ngoài thay vì nuốt thành `[]`, và `_stStreamChatGetResponse` trả HTTP `503` nếu file khác rỗng nhưng buffer đọc về rỗng.
+3. **Khóa kiểm tra `checkChatIntegrity` trong `/api/chats/st-save-stream`**: Kiểm tra lại `checkChatIntegrity(chatFilePath, savedHeaderSlug)` bên trong hàng đợi khóa file `_stEnqueueChatFileOp` ngay trước khi `rename` để triệt tiêu TOCTOU race condition.
+4. **Chống cache cũ trên Service Worker (`templates/st-v8-sw.js`)**: Nâng bucket `st-v9-assets-`, tự xóa cache cũ `st-v8-assets-*`, và loại trừ `/script.js`, `/scripts/st-v8-*`, `/scripts/st-v9-*`, `/scripts/extensions/` khỏi cache-first để cập nhật Optimizer có hiệu lực ngay từ lượt F5 đầu tiên.
+5. **Đồng bộ xóa cache trùng settings khi dùng Delta-Patch (`extensions/ST-SpeedBoost/index.js`)**: Reset `lastSavedSettingsBody` mỗi khi gửi `/api/settings/st-v8-patch`, tránh bỏ sót thao tác hoàn tác ngay sau đó qua `/api/settings/save`.
+6. **Hardening `templates/st-v8-storage-engine.js`**: Thêm retry `EPERM`/`EBUSY` cho `rename` ở nhánh `replace_tail` và đồng bộ chu kỳ backup `48 MB / 30s`.
+7. **Tắt request `op: 'stat'` thừa (`templates/st-v8-chat-io.js`)**: `recordFullChatSynced` trả về ngay với 0 HTTP request khi Delta-Save đang tắt mặc định.
+
+### Kiểm thử
+- Bổ sung **`P57`** trong `tests/property.test.mjs` kiểm chứng toàn bộ 7 bản vá trên + kịch bản `clearChat({ clearData: true })` không lỗi `ReferenceError` + cài mới sạch `patch_chats_buffer` → `patch_v8_wave2_storage`.
+
+---
+
+## v9.0.8 (2026-12-14) — Lá Chắn Chống Mất Save & Bảo Vệ Backup Tuyệt Đối (Không Can Thiệp Dữ Liệu Save)
+
+### Sửa lỗi & Bảo vệ Dữ liệu (Save & Backup Safety)
+- **Cam kết nguyên vẹn dữ liệu Save 100% — chấm dứt hoàn toàn việc sửa, cắt, nén hoặc chia sẻ tham chiếu Save (`modules/patcher.mjs`, `templates/st-v8-chat-io.js`, `templates/st-v9-var-firewall.js`, `templates/st-v8-vars-intern.js`)**:
+  - Tắt hoàn toàn cơ chế nén cuốn (`_stCompactChatArrayInPlace`) và xóa slot biến (`_stStripMqznOnMsg`) ở cả client lẫn server (`/api/chats/save`, `/api/chats/st-save-stream`, `/api/chats/get`).
+  - Đưa `tryDeltaSaveChat`, `internChatVariables`, và `sanitizeChatHeaderVariables` về chế độ **mặc định tắt (opt-in)** để save đang chơi (kể cả save rất nặng) luôn được giữ nguyên vẹn 100% từng dòng JSONL; mặc định dùng đường lưu chuẩn của SillyTavern và chỉ chuyển sang stream khi file vượt `64 MB`.
+  - Bỏ cơ chế hoãn lưu `600 ms` và bỏ qua lưu theo so sánh nông ở `saveMetadata()` / `saveChatConditional()`, sửa luôn thứ tự `selectCharacterById` để dọn/lưu chat trước khi xóa `this_chid`.
+- **Chặn đứng mọi đường rò rỉ gây ghi đè mất Save đang chơi (`modules/patcher.mjs`, `templates/st-v8-storage-engine.js`)**:
+  - Sửa lỗ hổng bỏ qua `checkChatIntegrity(filePath, slug)` khi `slug` bị thiếu (`undefined`) ở cả 3 endpoint (`/save`, `/st-save-stream`, `/st-v8-delta`).
+  - Thêm `_stGuardDestructiveChatSave`: chặn cứng (ném `400 integrity`) mọi nỗ lực ghi 0 tin, tin giữ chỗ `"..."`, hoặc tụt dung lượng/số tin đột ngột đè lên save đã có trên đĩa.
+  - Hợp nhất hàng đợi khóa file chung `_stEnqueueChatFileOp` + retry `rename` trên Windows `EPERM`/`EBUSY`; `/api/chats/get` retry khi lỗi lock và trả HTTP `503` (tuyệt đối không trả `200 []` khiến client tưởng chat rỗng rồi tự ghi đè lời chào); client chỉ hạ cờ `_stIsChatLoading` sau khi `getChat()` tải thành công.
+- **Bảo vệ Backup không bị xóa nhầm (`templates/st-sqlite-store.js`, `modules/patcher.mjs`, `modules/scanner.mjs`)**:
+  - `guardChatSizeDrop` bảo vệ file từ `>= 4 KB` (thay vì `100 KB`), luôn sao lưu bản bất khả xâm phạm vào `backups/_safety_protected/safety_chat_*.jsonl` + `backups/chat_safety_*.jsonl` + SQLite Vault.
+  - Sửa `_stBackupLargeChatAsync` dùng chu kỳ `30s`, bổ sung **trailing timer**, retry khi lỗi copy, và flush đồng bộ khi tắt server (`process.on('exit')`).
+  - Sửa `opt_prune_backups` để **tuyệt đối không xóa** `chat_safety_*` / `safety_chat_*`, tách riêng hạn mức `settings_*.json` (giữ 15) khỏi `chat_*.jsonl` (giữ `>= 30` bản và `>= 2` bản mới nhất mỗi nhân vật).
+- **Quy chuẩn bất biến lâu dài**: Tạo [SAVE-SAFETY-INVARIANTS.md](SAVE-SAFETY-INVARIANTS.md) quy định các nguyên tắc cấm vi phạm ở mọi bản update sau này.
+
+### Kiểm thử & Xác minh
+- Cập nhật `P30`, `P34`, `P51` và bổ sung **`P56`** (kiểm chứng chặn ghi đè thiếu `integrity`, chặn `replace_tail` phá hoại, `tryDeltaSaveChat` opt-in & hash đầy đủ, `guardChatSizeDrop` bảo vệ `_safety_protected`, `opt_prune_backups` không xóa `chat_safety_*`, và nâng cấp `chats.js` / `script.js` sang `_stSaveSafetyShieldV908`) trong `tests/property.test.mjs`.
+
+---
+
+## v9.0.7 (2026-12-13) — Chữa Dứt Điểm Mất Bảng `st-chatu8` Khi Nâng Cấp & Đồng Bộ Tự Động Toàn Bộ Sidecar
+
+### Sửa lỗi (Bug Fixes)
+- **Triệt tiêu hoàn toàn nguy cơ `#st-chatu8-settings` bị kẹp `height: 0` bởi `.st-v8-quarantined` (`templates/st-v8-dom-quarantine.js`)**:
+  - Loại bỏ selector `#st-chatu8-settings.st-v8-quarantined` khỏi `#st-v8-dom-quarantine-css`.
+  - Trong `classifyQuarantineState(el)`, luôn trả về `false` cho `#st-chatu8-settings` trước mọi kiểm tra thuộc tính ẩn (`el.hidden`, `display: none`, ...), chỉ áp dụng cách ly trên `#ch-settings-modal` khi modal thực sự đóng.
+  - Tự động gỡ class `st-v8-quarantined` khỏi `#st-chatu8-settings` ở mọi nhịp đồng bộ (`syncChatu8`, `attachChatu8`, `attachModal`), đồng thời ngắt `chatu8Obs` ngay sau khi `#ch-settings-modal` xuất hiện để tiết kiệm tài nguyên.
+- **Bổ sung kiểm tra sai lệch byte (`sidecarUpToDate`) cho toàn bộ Sidecar & `ST-SpeedBoost` (`modules/scanner.mjs`)**:
+  - Trước đây, `scanner.mjs` chỉ kiểm tra file sidecar có tồn tại trên đĩa hay có vài từ khóa đại diện; khi người dùng nâng cấp từ `v9.0.3` / `v9.0.4` lên `v9.0.5` hoặc mới hơn, các wave chứa bản vá mới (`st-v8-dom-quarantine.js`, `st-v9-lazy-dom.js`, `st-v8-stream-renderer.js`, `ST-SpeedBoost/style.css`, ...) vẫn báo `already_applied` và bị bỏ qua không chép đè bản sửa lỗi.
+  - Từ `v9.0.7`, mọi module sidecar (SQLite store, v8 Wave 1–4, v9 Wave 9.1–9.3, `ST-SpeedBoost`) đều được đối chiếu nội dung chuẩn hóa LF với bản mẫu đi kèm; chỉ cần lệch dù 1 dòng sẽ tự chuyển trạng thái `needs_patch` để nút **Áp dụng Tối ưu** tự động đồng bộ sạch sẽ bản vá mới nhất.
+- **Đồng bộ phiên bản UI**: Cập nhật `TOOL_VERSION = '9.0.7'` (`modules/logger.mjs`) và nhãn giao diện (`public/index.html`).
+
+### Kiểm thử & Xác minh
+- Cập nhật `P29`, `P33` theo quy tắc không bao giờ cách ly `#st-chatu8-settings`, và bổ sung **`P55`** mô phỏng nâng cấp từ bản sidecar cũ (`v9.0.3`–`v9.0.5`) lên `v9.0.7` trong `tests/property.test.mjs`.
+
+---
+
+## v9.0.6 (2026-12-13) — Sửa Lỗi Crash Khởi Động `invalidateChatRamCaches` (ST 1.16–1.18 / Android) & Giữ Nút Dừng Khi MVU Chạy Nền
+
+### Sửa lỗi (Bug Fixes)
+- **Fix lỗi crash server `ReferenceError: invalidateChatRamCaches is not defined` trên SillyTavern bản cũ (`1.16`–`1.18`, đặc biệt trên Android Termux) (`modules/patcher.mjs`, `modules/scanner.mjs`)**:
+  - Trước đây, `getChatInfo()` trên ST `1.16`–`1.18` dùng `return new Promise(async (res) => { ... res(chatData); })` và `trySaveChat` gọi `getBackupFunction(handle)(...)` thay vì chữ ký ST `1.19+`, khiến `patch_chats_buffer` không khớp anchor (và tự báo nhầm `skipped`), làm `invalidateChatRamCaches` chưa được khai báo; nhưng `patch_v8_wave2_storage` vẫn chèn `invalidateChatRamCaches,` vào `registerV8ChatDeltaRoute(...)` dẫn tới crash ngay khi khởi động `start-fast.sh` / `server.js`.
+  - Đã bổ sung **Variant C** cho `patch_chats_buffer` và `patch_sqlite_index` hỗ trợ đầy đủ ST `1.16`–`1.18` (giữ nguyên toàn bộ tăng tốc `chatInfoRamCache`, `_stScanLargeChatFile` >8 MB, SQLite L2, Delta-Save, TMN Firewall và Async Prewarm/LAN Zstd).
+  - Bọc `typeof ... === 'function'` an toàn cho toàn bộ callback truyền vào `registerV8ChatDeltaRoute`, `registerV8TokenBatchRoute` và `registerV9WorldInfoPagerRoutes`; tự động **chữa lành (auto-heal)** các máy từng bị kẹt v9.0.5 chỉ bằng 1 lần bấm **Áp dụng Tối ưu** ở v9.0.6, đồng thời báo rõ trạng thái `failed` nếu gặp phiên bản `chats.js` khác chuẩn thay vì âm thầm `skipped`.
+- **Fix lỗi nút Dừng (`#mes_stop`) tự biến mất sau ~1 giây quay về nút Gửi trong khi MVU / TavernHelper vẫn đang gen ngầm (`extensions/ST-SpeedBoost/index.js`, `modules/patcher.mjs`, `modules/scanner.mjs`)**:
+  - Nguyên nhân: Khi tin chính kết thúc/hủy (ví dụ gần chạm mốc 500s) và MVU kích hoạt `TavernHelper.generateRaw(...)` nối tiếp (`deactivateSendButtons()`), tác vụ dọn hậu kỳ của lượt chính gọi `unblockGeneration()` → `activateSendButtons()` → `hideStopButton()`, xóa mất nút Dừng dù hàng đợi `CI` của TavernHelper vẫn đang chạy nền.
+  - Đã bổ sung runtime tracker `_stMvuStopGuardV906` trong `ST-SpeedBoost/index.js` (theo dõi `js_generation_requested` / `js_generation_ended` / `GENERATION_STOPPED`, bọc an toàn `TavernHelper.generate` & `generateRaw`, bỏ qua `should_silence: true` và tự dọn mục quá hạn 15 phút) kết hợp chốt giữ nút Dừng `_stKeepStopBtnForActiveExtGen` trong `unblockGeneration()` và bộ đếm `_stActiveQuietGens` tại `public/script.js`.
+- **Đồng bộ phiên bản UI**: Cập nhật `TOOL_VERSION = '9.0.6'` (`modules/logger.mjs`) và nhãn giao diện (`public/index.html`).
+
+### Kiểm thử & Xác minh
+- Bổ sung **`P53`** (mô phỏng đầy đủ ST `1.16`–`1.18` `chats.js`, auto-heal v9.0.5 bị gãy, `node --check` và chạy `vm` kiểm chứng 0 lỗi `ReferenceError`) và **`P54`** (mô phỏng race giữa `unblockGeneration('normal')`, `TavernHelper.generateRaw` resolve / user Stop / reject error, và `Generate('quiet')` lồng nhau) trong `tests/property.test.mjs`.
+
+---
+
+## v9.0.5 (2026-12-13) — Sửa Lỗi Bấm Bong Bóng st-chatu8, Giữ Sạch Git Extension Thứ 3, Chống Giật Stream & Giữ Chữ Nét/Màu Bảng Chuẩn
+
+### Sửa lỗi (Bug Fixes)
+- **Fix không bấm mở được bong bóng nổi `st-chatu8` (`templates/st-v8-dom-quarantine.js`, `templates/st-v9-lazy-dom.js`)**:
+  - Trước đây `#st-chatu8-settings` chỉ là thẻ bọc ngoài không có `style.display`, trong khi popup thật nằm ở thẻ con `#ch-settings-modal`, khiến `st-v8-dom-quarantine.js` luôn gắn `.st-v8-quarantined` (`content-visibility: hidden !important`) lên thẻ bọc ngoài — đồng thời quan sát `subtree: true` kèm `classList.remove` gây treo microtask khi mở modal.
+  - Đã chuyển cách ly chính xác sang `#ch-settings-modal` (không bao giờ ẩn thẻ bọc ngoài `#st-chatu8-settings` khi chứa `#ch-settings-modal`), gắn `MutationObserver` riêng cho modal với guard `.contains(QUARANTINE_CLASS)` chống vòng lặp, và mở rộng trigger selector `.st-chatu8-fab` / `#st-chatu8-fab` trong `st-v9-lazy-dom.js`.
+- **Không sửa file repo Git của extension bên thứ ba & tự hoàn nguyên sạch bản cũ (`extensions/ST-SpeedBoost/index.js`, `modules/patcher.mjs`, `modules/scanner.mjs`)**:
+  - Chuyển 2 lớp tối ưu (`_stChatu8LogFixV905` triệt tiêu dump `JSON.stringify` Worldbook đa MB ra `console.log` và `_stDnaObsFixV905` lọc `addedNodes` + debounce `MutationObserver` cho `st-chatu8-dna`) sang **runtime guard bên trong `ST-SpeedBoost/index.js`**.
+  - Mục `patch_ext_fetch_hooks` tự động khôi phục nguyên trạng 4 file từng bị vá trên đĩa (`PrefillCompatFix/index.js`, `RecentRequestLog/index.js`, `st-chatu8/index.js`, `st-chatu8-dna/dna.js`) để `git status` luôn sạch và thao tác **Update Extension** trong SillyTavern hoạt động bình thường.
+- **Fix giật tung màn hình khi AI streaming (`templates/st-v8-stream-renderer.js`, `modules/patcher.mjs`, `extensions/ST-SpeedBoost/style.css`)**:
+  - Bỏ `display: contents` khỏi `.st-v8-stream-block` / `.st-v8-stream-tail`, thay xóa-rồi-thêm bằng `dom.replaceChildren(...)` nguyên tử (không bao giờ sập chiều cao xuống `0px`), tự ổn định về render đầy đủ nếu Regex thẻ sửa lại đoạn trước ≥ 2 lần (`forceFull`), gắn `syncFlush: true` trong hook `public/script.js` để `scrollChatToBottom` và `Stopwatch` đo đúng chiều cao thực, đồng thời tạm giữ `content-visibility: visible !important` trên tin nhắn đang stream (`data-st-stream-active="1"`).
+- **Khôi phục chữ sắc nét (ClearType) và màu bảng / đổ bóng gốc dưới chế độ Smooth GPU mặc định (`extensions/ST-SpeedBoost/style.css`)**:
+  - Gỡ `will-change: scroll-position` khỏi `#chat`, các drawer mở, `#curEditTextarea` và `#WorldInfo.openDrawer` (tránh trình duyệt ép tách layer làm mờ subpixel chữ trên Windows).
+  - Thu hẹp `backdrop-filter: none` về riêng khung giao diện SillyTavern (`#bg1`, `#top-bar`, `#send_form`, `#sheld`, `.drawer-content`, `.popup`), gỡ quy tắc xóa `box-shadow` / `text-shadow` / SVG filter bên trong `#chat .mes *` để bảng trạng thái và màu chữ trong tin nhắn giữ nguyên 100% thiết kế gốc của thẻ.
+- **Đồng bộ phiên bản UI**: Cập nhật `TOOL_VERSION = '9.0.5'` (`modules/logger.mjs`) và nhãn giao diện (`public/index.html`).
+
+### Kiểm thử & Xác minh
+- Toàn bộ **`50/50` Property Tests** (`P1`–`P52`) trong `tests/property.test.mjs` đạt **PASS** (`0` fail, `0` skipped, `10.6s`).
+- Áp dụng trên `D:\ST\SillyTavern`: điểm quét đạt **`100/100`**; cả 4 repo extension bên thứ ba (`st-chatu8`, `st-chatu8-dna`, `PrefillCompatFix`, `RecentRequestLog`) đều có `git status --short` trống hoàn toàn (`[]`).
+- Kiểm chứng live qua Chrome CDP: bấm `#st-chatu8-fab` sau khi Lazy DOM đã nén `16,214` node vẫn giải nén đủ `16,214` node và mở `#ch-settings-modal` (`1424×805`) trong `475 ms`; `getComputedStyle(#chat).willChange === 'auto'`; mô phỏng streaming 15 đoạn tăng chiều cao đơn điệu `62 → 1326 px` với `display: block` (`0` lần rỗng `0px`).
+
+---
+
+## v9.0.4 (2026-12-13) — Tương Thích Nhánh Staging SillyTavern & Kiểm Thử E2E PC + Android
+
+### Sửa lỗi & Cải tiến (Bug Fixes & Improvements)
+- **Khắc phục triệt để 3 lỗi lệch anchor trên nhánh `staging` mới của SillyTavern 1.19.1 gây tụt điểm từ `100 → 68/100`** (`modules/patcher.mjs`, `modules/logger.mjs`, `public/index.html`):
+  - **1) `public/scripts/openai.js` (`patch_openai_presets_lazy`, `-8` điểm & kéo theo `patch_v9_wave3_final` `-8` điểm):** Giữ nguyên toàn bộ phần đầu `loadOpenAISettings(data, settings)` (bao gồm `settings.custom_provider_state`) bằng cách chỉ thay thế phần thân bắt đầu từ `openai_setting_names = ...`.
+  - **2) `public/scripts/st-context.js` (`patch_frontend_render_perf`, `-8` điểm):** Thay thế cơ chế khớp nguyên văn khối object lớn trong `getContext()` bằng bộ phân tích non-destructive `splitTopEntries` giữ nguyên mọi thuộc tính tĩnh mới (bao gồm `customProviders`), chỉ chuyển các trường biến đổi động sang getter trực tiếp trong `_stBuildContext()`.
+  - **3) `public/script.js` (`patch_chats_buffer`, `-8` điểm):** Bổ sung biến thể `getCurrentChatId()` cho bước `_stSaveChatCoalesceV61`, fallback regex an toàn cho `_stStreamSaveScrollAwareV7`, gắn độc lập `_stChatLoadSaveGuardV7` ngay cả khi `_stIsChatLoading` đã được khai báo từ `_v9SwitchGuard`, và xác minh đủ 8 marker.
+  - **Đồng bộ nhãn phiên bản UI:** Cập nhật `<title>` và header badge trong `public/index.html` lên `v9.0.4` khớp với `TOOL_VERSION = '9.0.4'`.
+- **Kiểm thử & Xác minh thực tế (PC Playwright + Android LDPlayer 9):**
+  - Thêm `P51 [v9.0.4 Staging Compatibility]` trong `tests/property.test.mjs`; toàn bộ `49/49` Property Tests đạt **PASS** (`0` fail, `0` skipped).
+  - Mô phỏng áp dụng cả trên **SillyTavern 1.19.1 sạch** và **SillyTavern 1.19.1 staging** (`custom_provider_state` + `customProviders` + `await unshallowCharacter(this_chid);`): đều đạt **`5/100 → 100/100`** (`0` failed, `0` incompatible, pass `node --check`).
+  - **Playwright PC E2E QA (7 nhóm thao tác):** Đã kiểm chứng `st-v8-sw.js` hoạt động, 0 lỗi JS từ module tối ưu, ảo hóa 109 thẻ List/Grid + tìm kiếm + Bulk Edit + `select_rm_info` tự cuộn & ghim viền vàng (`650ms` & `1250ms`), chuyển 3 thẻ nặng + `35/35` iframe TavernHelper + nút `⚡ Import >500MB` + Prompt Memo (`65 → 78` hits), World Info `1,296` mục mở trong `816 ms` với phân trang `S4-v9`, Regex, OpenAI Preset `118` mục + Prompt Manager `292` dòng, Lazy DOM `st-chatu8` (`0 → 17,312` nodes khi mở), `ST-SpeedBoost` Perf HUD bật/tắt, mobile viewport `390×844` (`body.scrollWidth === 390`) và giao diện Web Optimizer (`100/100`, Radar dữ liệu nặng).
+  - **Android E2E QA thực tế (LDPlayer 9 `720×1280` — Chrome 124 / Android 10):** Đã kiểm chứng `st-v8-sw.js` chạy trên Chrome Android, `body.scrollWidth === 360`, List (`9/109`) & Grid (`24/109`) CharList, mở thẻ nặng `35/35` iframe, World Info `25` mục phân trang & `ST-SpeedBoost` đều mượt, 0 lỗi JS từ module tối ưu.
+
+---
+
+## v9.0.3 (2026-12-13) — Hotfix Kẹt 48/52 Điểm Khi Cài Mới Hoặc Nâng Từ v7.0.0
+
+### Sửa lỗi (Bug Fixes)
+- **Fix lỗi dây chuyền làm tụt còn `48–52/100` điểm khi cài sạch SillyTavern v1.19.1 hoặc nâng cấp từ bản v7.0.0** (`modules/patcher.mjs`, `modules/logger.mjs`):
+  - **Nguyên nhân #1 (`-48` điểm = `6 × -8` từ `patch_v8_wave2_storage` → `patch_v9_wave3_final`):** `patch_ram_caches` ghi block `saveSettings()` đánh dấu `// [ST-LagFix v7.0.0]`, trong khi `patch_v8_wave2_storage` chỉ tìm đúng chuỗi `// [ST-LagFix v6.2.0]` cũ nên trả về `incompatible` và làm gãy chuỗi import cho toàn bộ 6 đợt `v8.2 → v9.3` phía sau. Đã mở rộng nhận diện đủ mọi biến thể `saveSettings()` (v7.0.0, v6.2.0 lát 6/8, v5.3.0/v5.3.1 và bản gốc SillyTavern) kèm kiểm tra an toàn `_stStringifyObjSliced` / `_stLastSavedSettingsBody`.
+  - **Nguyên nhân #2 (`-4` điểm từ `patch_server_misc`):** `_stParallelBootV6` trong `src/server-main.js` chỉ khớp nguyên văn 27 dòng `preSetupTasks()`; nếu file lệch dù 1 dòng (ví dụ thêm/đảo thứ tự bước phụ), hàm bỏ qua âm thầm khiến `scanner.mjs` vẫn báo thiếu `-4` điểm. Đã bổ sung fallback regex giữ nguyên mọi dòng tùy biến bên trong `preSetupTasks()` nhưng vẫn song song hóa `getVersion()` + `checkForNewContent` / `diskCache.verify` / `settingsInit` / `statsInit`.
+  - **Báo cáo trung thực khi lệch anchor:** Toàn bộ các hook của `v8.2 → v9.3` đều ghi nhận `incompatibleFiles` và `failedParts` thay vì tự động báo `[SKIPPED] đã bật sẵn`.
+  - Cập nhật `TOOL_VERSION = '9.0.3'`.
+- **Kiểm thử & Xác minh:**
+  - Mô phỏng cài mới từ `SillyTavern v1.19.1` sạch lẫn biến thể `preSetupTasks()` có thêm dòng phụ: **`5/100 → 100/100`** ngay trong 1 lần bấm (`0` failed, `0` incompatible, tất cả file pass `node --check`).
+  - Thêm `P50 [v9.0.3 Fresh v7->v8->v9 Chain & ParallelBoot Fallback]` trong `tests/property.test.mjs`; toàn bộ `48/48` Property Tests đạt **PASS** (`0` fail, `0` skipped).
+
+---
+
+## v9.0.2 (2026-12-13) — Hotfix Auto-Scroll & Viền Vàng Khi Nhập Card Mới
+
+### Sửa lỗi (Bug Fixes)
+- **Fix mất tự động cuộn tới card mới nhập và mất hiệu ứng viền vàng nhấp nháy (`flashHighlight`)** (`templates/st-v9-charlist-virtual.js`, `modules/patcher.mjs`, `modules/scanner.mjs`, `modules/logger.mjs`):
+  - **Nguyên nhân:** Khi nhập/tạo card hoặc group (`select_rm_info` trong `public/script.js`), ảo hóa danh sách thẻ `A4-v9` chỉ mount các card trong khung nhìn đầu tiên nên card nằm ngoài viewport không tồn tại để `waitUntilCondition` cuộn tới; đồng thời khi cuộn, `renderWindow` gọi `replaceChildren` làm mất phần tử DOM vừa được gắn `.flash.animated`, và công thức `scrollOffset` cũ chưa cộng `scrollTop()` hiện tại.
+  - **Khắc phục:**
+    - Bổ sung `isActive`, `scrollToIndex`, `scrollToAvatar`, `scrollToGroupId` và cơ chế ghim node (`pinnedNode` / `pinnedIdx` / `pinnedUntil`) trong `st-v9-charlist-virtual.js` để giữ nguyên đúng phần tử DOM đang nhấp nháy viền vàng xuyên suốt các nhịp vẽ lại khi cuộn.
+    - Nâng cấp móc nối trong `select_rm_info` (`modules/patcher.mjs`, hỗ trợ nâng cấp trực tiếp cả từ v9.0.0/v9.0.1 lẫn cài mới) để gọi `scrollToAvatar(..., { highlightMs: 5000 })` / `scrollToGroupId(..., { highlightMs: 5000 })` và tính `scrollOffset` cộng `element.parent().scrollTop()`.
+    - Cập nhật `scanner.mjs` + `TOOL_VERSION = '9.0.2'` (`logger.mjs`).
+- **Kiểm thử & Xác minh:**
+  - Thêm `P49 [v9.0.2 Card Import Auto-Scroll & Highlight Pin]` trong `tests/property.test.mjs`; toàn bộ `47/47` Property Tests đạt **PASS** (`0` fail, `0` skipped).
+  - Kiểm chứng live qua Chrome CDP trên SillyTavern (`109` thẻ): gọi `select_rm_info` cho card ngoài vùng nhìn trong cả **List Mode** (`650 ms` & `1300 ms`) và **Grid Mode** (`650 ms`) đều tự mở drawer, cuộn đưa card vào giữa vùng nhìn (`inViewport: true`) và giữ nguyên `flash` + `animated` (`animationName: "flash"`, `2s`).
+
+---
+
+## v9.0.1 (2026-12-13) — Hotfix Danh Sách Card & API Optimizer
+
+### Sửa lỗi (Bug Fixes)
+- **Fix lỗi `❌ method is not defined` trên giao diện Optimizer** (`app.mjs`):
+  - Sửa 3 nhánh route `/api/chat-clean/scan-foreign-meta`, `/api/chat-clean/clean-foreign-meta`, `/api/heavy-radar` dùng nhầm biến `method` thành `req.method`, khôi phục hoàn toàn các nút bấm phía sau như **Cập nhật lại ST-SpeedBoost & LagLog**, **Gỡ ST-SpeedBoost**, và **Quét Radar nặng**.
+  - Kiểm chứng live HTTP `POST /api/profiler/install` (`200`, `ok: true`), `POST /api/heavy-radar` (`200`, `ok: true`), `GET /api/browser-audit` (`200`, `ok: true`).
+- **Fix lỗi không hiển thị danh sách nhân vật (`#rm_print_characters_block`)** (`templates/st-v9-charlist-virtual.js`, `modules/scanner.mjs`, `modules/logger.mjs`):
+  - Trong chế độ danh sách dọc (`flex-flow: column`), thuộc tính `flex: 0 0 100%` cũ trên `.st-v9-char-spacer-top` / `.st-v9-char-spacer-bot` kéo giãn spacer theo trục dọc hết 100% chiều cao khung, đẩy toàn bộ card ra ngoài tầm nhìn.
+  - Bổ sung `computeSpacerCss(padPx, isRowFlex)` dùng `flex: 0 0 auto` và `display: none` khi `padPx === 0` cho chế độ cột dọc, giữ `flex: 0 0 100%` riêng cho chế độ lưới (`body.charListGrid`), đồng thời theo dõi đổi chế độ List/Grid (`charListGrid`), Bulk Edit (`group_overlay_mode_select`), `ResizeObserver`, và `scrollToChid` có fallback canh giữa.
+  - Kiểm chứng live trên SillyTavern (Headless Chrome CDP, 110 thẻ): List Mode hiển thị `6` card đầu khung (`firstTopOffset: 1px`, `topSpacer rectH: 0px`), cuộn tại `1800px` / `4500px` / `0px` đều render đúng vùng nhìn (`4–6` card hiển thị), Grid Mode chuyển `3` cột (`12–15` card hiển thị), `scrollToChid(20)` trả về node hợp lệ.
+- **Kiểm thử hồi quy & nâng cấp tự động**:
+  - `scanner.mjs` nhận diện bản `st-v9-charlist-virtual.js` chưa có `computeSpacerCss` để nâng cấp tự động từ `v9.0.0` lên `v9.0.1` (`TOOL_VERSION = '9.0.1'`).
+  - Thêm `P48 [v9.0.1 Hotfix Regression]` trong `tests/property.test.mjs`; toàn bộ `46/46` Property Tests đạt **PASS** (`0` fail, `0` skipped).
+
+---
+
+## v9.0.0 (2026-12-13) — Đợt 9.3 Final Release (`A1-v9 + A4-v9 + A5-v9 + A6-v9 + B3-v9 + B4-v9 + B5-v9`)
+
+> Hoàn thiện kiến trúc **v9.0.0** với đầy đủ 3 đợt (`9.1` -> `9.2` -> `9.3`), đồng bộ tiêu chuẩn an toàn Sidecar (0 dependency ngoài, Atomic Write, giữ nguyên 100% API, Card, Regex, World Info, Save, ACU, TavernHelper & `35/35` iframe nền).
+
+### Tính năng & Tối ưu mới trong Đợt 9.3
+
+- **`A1-v9` Incremental Settings Serializer & Client Snapshot Cache** (`templates/st-v8-settings-engine.js`, `templates/st-v8-settings-client.js`):
+  - Phía client bổ sung bộ nhớ đệm chuỗi khớp chính xác (`===`) cho các nhánh chuỗi dài (`> 8,192` ký tự) kèm bộ đếm `__ST_V9_SETTINGS_CLIENT_STATS__`, tránh băm lại chuỗi lớn chưa đổi.
+  - Phía server bổ sung `createIncrementalSettingsSerializer` cùng sao lưu bóng bất đồng bộ `_v9_settings_blobs/`, trong khi vẫn ghi `settings.json` chuẩn 100%.
+  - **Đo thực tế** trên `settings.json` `24.24 MB` (in-memory): `JSON.stringify` toàn phần `92.25 ms` -> `applyPatchAndSerialize` (1 khóa) `28.00 ms` (**nhanh hơn `3.3×`**); CDP thực tế ghi nhận `exactHits: 80` lượt bỏ qua băm lại và `hashStrPair` chỉ còn `143 / 24,899` mẫu CPU (`0.57%`).
+- **`A4-v9` Character List Virtualizer (`#rm_print_characters_block`)** (`templates/st-v9-charlist-virtual.js`):
+  - Ảo hóa danh sách thẻ nhân vật khi số thẻ vượt ngưỡng `48`, chỉ mount vùng nhìn thấy + overscan và cung cấp API `globalThis.__ST_V9_CHARLIST_VIRT__` (`scrollToChid`, `materializeAll`, `getStats`).
+  - **Đo thực tế (CDP):** trên kho `109` nhân vật, DOM chỉ mount `15` thẻ thay vì toàn bộ `109`.
+- **`A5-v9` Async Non-Blocking Chat Prewarm & LAN Zstd Buffer Cache** (`templates/st-v9-chat-async-prewarm.js`, `templates/st-v8-storage-engine.js`):
+  - Prewarm chuyển đổi `.jsonl` sang mảng JSON bất đồng bộ theo lát cắt `4 MB` (`setImmediate`) để không chặn Event Loop, kết hợp bộ đệm nén Zstd sẵn trên RAM (`getOrBuildLanZstdBufAsync`) cho truy cập LAN/điện thoại.
+  - **Đo thực tế** trên chat `Luân Hồi Lạc Viên zod` (`5,784,516`–`5,786,859` bytes): HTTP `POST /api/chats/st-v8-prewarm` mất `14.9 ms`; nén Zstd `5,786,861` bytes -> `866,815` bytes trong `8.97 ms` (**giảm `85.0%` dung lượng**, truy xuất lại từ RAM `0.01 ms`).
+- **`A6-v9` Prompt Static-Turn Regex Memoization** (`templates/st-v9-prompt-memo.js`):
+  - Ghi nhớ kết quả xử lý Regex cho các tin nhắn tĩnh ở xa (`depth >= 3`) không chứa macro động/EJS (`__ST_V9_PROMPT_MEMO_STATS__`).
+  - **Đo thực tế (CDP)** trên chat 19 tin `Luân Hồi Lạc Viên zod` (`Generate('normal', {}, true)`): lần 1 `4,900.1 ms` (`hits: 32, misses: 16`) -> lần 2 `1,000.5 ms` (**nhanh hơn `4.9×`**, `hits: 48, misses: 16`, `0` miss phát sinh thêm ở lượt 2).
+- **`B3-v9` Node V8 Compile Cache** (`templates/st-v9-compile-cache.js`):
+  - Kích hoạt `module.enableCompileCache` vào `data/_cache/v8_compile` ngay khi khởi động `server.js` (xác nhận `enabled: true, status: 1` trên Node.js).
+- **`B4-v9` Preset Mirror (IndexedDB + ETag Sync)** (`templates/st-v9-preset-mirror.js`):
+  - Đồng bộ danh sách ETag qua `POST /api/presets/st-v9-etags` và lưu trữ `OpenAI Settings` Preset trong IndexedDB `st_v9_preset_mirror_v1` (`__ST_V9_PRESET_MIRROR__`).
+  - **Đo thực tế (CDP):** đồng bộ `118` ETag trong `27.3 ms`; truy cập preset sau reload ấm đạt `accessMs: 0 ms` (`idbWarms: 2, ramHits: 2, misses: 0`).
+- **`B5-v9` Heavy Culprit Radar & UI Card** (`modules/heavy-radar.mjs`, `app.mjs`, `public/index.html`):
+  - Thêm API `POST /api/heavy-radar` và thẻ Radar rà soát nguyên nhân nặng (Worldbook, Preset, `settings.json`, `TH-script`, file ngoại lai, extension nặng) trên giao diện Optimizer (`scanHeavyCulprits` quét thực tế `7` điểm nặng trong `14.66s`).
+- **Kiểm thử & Độ ổn định:**
+  - `CORE_NEEDS: []` (đầy đủ toàn bộ bản vá lõi trên `D:\ST\SillyTavern`).
+  - Property-Based Tests (`P1`–`P47`, `45/45 PASS`).
+  - Stress Test 3 chu kỳ chuyển qua lại giữa 3 thẻ đại diện (`《Đạo Uyên》v5.2` -> `Bàn Tay Vàng` -> `Luân Hồi Lạc Viên zod`): hoàn tất ổn định (`4,337 ms` / `4,248 ms` / `4,523 ms`), giữ nguyên `35/35` iframe `TH-script--*`, và `0` lỗi console từ `st-v8`/`st-v9`.
+  - Làm sạch hoàn toàn mọi thông số phần cứng cá nhân khỏi `CHANGELOG.md` và bộ kiểm thử.
+
+---
+
+## v9.0.0-wave2 (2026-12-13) — Đợt 9.2 Boot, DOM & Worldbook Editor (`S3-v9 + S4-v9 + A3-v9 + B2-v9`)
+
+Triển khai **Đợt 9.2** của `v9.0.0` (0 dependency ngoài, Sidecar module tách biệt, mỗi phân hệ có công tắc tắt nóng & `BackupSession` hoàn chỉnh):
+
+### Các phân hệ mới & sửa lỗi
+- **`S3-v9` — Staggered `TH-script--*` Iframe Scheduler & Cache `Vibrant` (`templates/st-v9-iframe-scheduler.js`, móc `public/script.js`):**
+  - Dàn đều nạp các iframe `TH-script--*` nặng (`>= 120 KB`, ví dụ `Ánh Sáng Luke V9.0` `3.54 MB`, `B-3` `576 KB`) theo nhịp `1` iframe mỗi khung hình (`rAF`) hậu paint thay vì đổ bộ đồng thời cùng lúc, vẫn nạp ngay các script nhẹ (`< 120 KB`) và giữ nguyên toàn bộ `35/35` iframe của `JS-Slash-Runner`.
+  - Bọc `window.Vibrant` (thu nhỏ ảnh avatar lớn về tối đa `64px` trên canvas off-DOM lúc Cold Boot và lưu bảng màu rút gọn vào `localStorage` LRU `256` mục cho các lần mở sau). Công tắc tắt: `globalThis.__ST_V9_DISABLE_IFRAME_SCHEDULER__ = true`, `globalThis.__ST_V9_DISABLE_VIBRANT_CACHE__ = true`.
+- **`S4-v9` — Worldbook Server-Side Pager & Lazy Key Options (`templates/st-v9-wi-pager.js` + `templates/st-v9-wi-client.js`, móc `src/endpoints/worldinfo.js` & `public/scripts/world-info.js`):**
+  - Backend thêm `POST /api/worldinfo/st-v9-page` và `POST /api/worldinfo/st-v9-keys` với bộ đệm chỉ mục LRU theo `mtimeMs`/`size` (nâng `_stWiParsedCache` lên `6` sách), trả về đúng trang đang xem (`25` mục = `145.7 KB` thay vì tải cả `14.14 MB` ở Worldbook `1,296` mục) kèm nạp bù đầy đủ ở nền.
+  - Frontend trì hoãn dựng & sắp xếp `Intl.Collator` cho `13,051` khóa Select2 tới khi người dùng mở ô nhập khóa (`markWorldEntryKeyOptionsPending` / `ensureWorldEntryKeyOptionsCache`), kèm chốt chặn `guardPartialWorldSave` không bao giờ cho phép gửi object phân trang tạm lên `/api/worldinfo/edit`. Công tắc tắt: `globalThis.__ST_V9_DISABLE_WI_PAGER__ = true`.
+- **`A3-v9` — True Lazy DOM Hydration cho `#ch-settings-modal` & `<select>` Phình (`templates/st-v9-lazy-dom.js`, móc `public/script.js`):**
+  - Khi `#ch-settings-modal` (`st-chatu8-settings`) đang đóng, tự động dời `16,205` node con vào `DocumentFragment` ngoài DOM (và cất tạm các `<option>` ngoài mục đang chọn trên `4` thẻ `<select>` có `> 100` options trong drawer đóng, giữ nguyên `select.value` & không đụng các `<select>` lõi của ST/World Info).
+  - Bọc đồng bộ `showChatuSettingsPanel`, `#option_toggle_AN88`, FAB và `MutationObserver` để gắn lại DOM tức thì trước khi mở bảng cài đặt `st-chatu8`, rồi dọn lại sau khi đóng `600 ms`. Công tắc tắt: `globalThis.__ST_V9_DISABLE_LAZY_DOM__ = true`, khôi phục tay: `window.__ST_V9_RESTORE_ALL_LAZY_DOM__()`.
+- **`B2-v9` — `selectionchange` Throttle Guard (`templates/st-v9-selection-guard.js`, cập nhật `templates/st-v9-switch-guard.js`, móc `public/script.js`):**
+  - Tiết lưu riêng từng listener `selectionchange` trong trạng thái collapsed lặp lại lúc chuyển thẻ (`cooldownMs: 250`) nhưng đi qua ngay lập tức khi có vùng chọn văn bản thật hoặc chuyển từ đang chọn sang bỏ chọn. Công tắc tắt: `globalThis.__ST_V9_DISABLE_SELECTION_GUARD__ = true`.
+- **Sửa lỗi nền (phát hiện qua `P21`):**
+  - Sửa race condition trong `templates/st-v8-storage-engine.js` (`op === 'replace_tail'`): mở đích `.tmp` trước khi tạo `readline` stream trên file nguồn để tránh rớt dòng khi file nhỏ đọc xong trong lúc chờ mở file tạm.
+
+### Kết quả đo thực tế (`v9.0.0-wave1` → `v9.0.0-wave2` trên `D:\ST\SillyTavern`)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`39/39` PASS** (`0` fail/skip — bổ sung `P38` `S3-v9`, `P39` `S4-v9` 50 vòng, `P40` `A3-v9`, `P41` `B2-v9`).
+- **Live V8 CPU Profiler & Kiểm thử chức năng (`:8019` Chrome CDP):**
+  - **Boot & DOM (`S3-v9 + A3-v9`):** DOM lúc khởi động giảm **`37,528 → 20,478` nodes** (`-45.4%`); CPU `Vibrant.min.js`: **`327.6 ms → 174.4 ms`** (Cold) → **`1.5 ms`** (Warm, `vibrantHits: 49`, **`180×–218×`** nhanh hơn); `querySelectorAll`: `538.1 ms → 208.9–250.2 ms`; `GC`: `162–342 ms → 68.5–86.6 ms`.
+  - **`st-chatu8` (`A3-v9`):** `#ch-settings-modal` tự cất `16,205` node lúc đóng (`stV9Stashed: "1"`), bấm `#option_toggle_AN88` mở lại tức thì (`display: "grid"`, `afterOpenDom: 36,878`), chuyển tab `llm` bình thường (`llmActivated: true`), đóng xong tự cất lại (`20,677` nodes).
+  - **Worldbook Editor (`S4-v9` trên `Luan_Hoi_Lac_Vien_worldbook_fullv1`, `1,296` mục, `13,051` khóa):** API `/api/worldinfo/st-v9-page` (`25` mục) chỉ **`145.7 KB` trong `64.2 ms`** so với `/api/worldinfo/get` **`14.14 MB` (`402.7 ms`)** — nhẹ hơn **`97.1×`**; `st-v9-keys` chỉ **`991 bytes` (`4.4 ms`)**; mở editor ở cấu hình `1000/trang` tăng tốc **`2,653.8 ms → 346.2–880.7 ms`**, lọc tìm kiếm (`42` → `9` mục), mở rộng mục & hiển thị trường sửa chuẩn xác, file JSON gốc bất biến (`0` lỗi).
+  - **TavernHelper & `B2-v9` (Stress Test 3 chu kỳ × 3 thẻ):** **`9/9` lượt chuyển ổn định `286.6–761.6 ms`** (trung vị **`444.3 ms`**), **`35/35` `TH-script--*` iframes** (`withSrcdoc: 35`, `loadedBodies: 35`, `hasGlobalTH: true`), `B2-v9` chặn `105/106` bão `selectionchange` rỗng (`readSelection`: **`137.1 ms → 11.3 ms`**) trong khi chọn chữ thật vẫn nhận ngay ở lần đầu (`10` ký tự → `calls: 1`).
+
+---
+
+## v9.0.0-wave1 (2026-12-13) — Đợt 9.1 Nền Tảng Cốt Lõi (`P0.1 + S1-v9 + S2-v9 + A2-v9 + B1-v9`)
+
+Triển khai **Đợt 9.1** của `v9.0.0` (0 dependency ngoài, móc tối thiểu vào lõi ST, mỗi module đều có công tắc tắt nóng & `BackupSession` hoàn chỉnh):
+
+### Các phân hệ mới & sửa lỗi gốc
+- **`P0.1` — Zero-Layout DOM Quarantine (`templates/st-v8-dom-quarantine.js`):**
+  - Triệt tiêu **100%** các lời gọi Forced Synchronous Layout (`getClientRects`, `getBoundingClientRect`, `getComputedStyle`) từng tốn `144.6 ms` lúc Boot và `542.1 ms` khi đổi thẻ; tách riêng observer của `#top-settings-holder` và `#st-chatu8-settings` ở độ phức tạp `O(1)` thuần `classList`/`style`.
+- **`S1-v9` — Tường Lửa Chặn Rò Biến Chéo TMN & Nâng Cấp `B7` (`templates/st-v9-var-firewall.js`, `modules/chat-cleaner.mjs`, móc `src/endpoints/chats.js`):**
+  - Tự động phát hiện và tách các khóa ngoại lai chứa schema `dreamtalkHistory` / `capturedContents` / `dynamicProfiles` (kể cả khóa `"undefined"` và mốc giờ có dấu cách `"YYYY-M-D @HHh MMm SSs"`) ra khỏi dòng 0 `chat_metadata.variables` trước khi `trySaveChat` và `/st-save-stream` ghi xuống đĩa (lưu 1 bản sao nguyên tử sang `_v9_tmn_quarantine/`, giữ nguyên 100% biến của chat hiện tại). Công tắc tắt: `process.env.ST_V9_DISABLE_VAR_FIREWALL = '1'`.
+  - Mở rộng bộ quét `B7` (`scanForeignChatMetadata`) bắt đủ mọi định dạng rác TMN ngoại lai (tăng vùng phát hiện từ `770.07 MB` → **`1,636.65 MB`** trên `25/35` save; riêng `《Đạo Uyên》v5.2` lộ rõ **`109.91 MB` / `97.3%`** trên `38` khóa).
+- **`S2-v9` — Local CDN Cache Proxy + Deduplicator + ComfyUI Circuit Breaker (`templates/st-v9-cdn-cache.js` + `templates/st-v9-fetch-shield.js`, móc `src/server-main.js` & `public/script.js`):**
+  - Backend thêm `GET /api/st-v9/ext-cache` (whitelist nghiêm ngặt 7 host CDN/HF/GitHub/GitLab HTTPS, RAM LRU `32 MB` + cache đĩa `data/_cache/v9_cdn/` Stale-While-Revalidate 24h, khử trùng lặp in-flight) và bộ ngắt mạch ComfyUI (`cooldownMs: 300,000` cho `POST /api/sd/comfy/ping` khi cổng `8188` trả `500`).
+  - Frontend `installV9FetchShield()` tự động gộp `6` lượt gọi `huggingface.co/Xenova/t5-small` trùng nhau lúc Boot thành 1 qua proxy cục bộ (không bao giờ đụng API LLM hay proxy AI). Công tắc tắt: `globalThis.__ST_V9_DISABLE_FETCH_SHIELD__ = true`, `process.env.ST_V9_DISABLE_COMFY_BREAKER = '1'`.
+- **`A2-v9` — Abortable Card Switch Guard (`templates/st-v9-switch-guard.js`, móc `public/script.js`):**
+  - Theo dõi thế hệ tải chat (`generation++`) và `AbortController` trong `getChat()`, hủy ngay fetch/parse chat cũ khi bấm đổi thẻ liên tục mà không báo lỗi giả.
+- **`B1-v9` — Native Perf HUD Siêu Nhẹ & Cảnh Báo `ST-Pipeline-Profiler` (`extensions/ST-SpeedBoost/index.js`, `modules/scanner.mjs`, `modules/patcher.mjs`):**
+  - Tích hợp công tắc `perfHud` (tắt mặc định, `0` monkey-patch) theo dõi live FPS / LongTask / DOM / Heap / CDN hits, kèm tùy chọn `opt_disable_pipeline_profiler` để tắt `ST-Pipeline-Profiler` (`~133–215 ms` CPU) an toàn trong `settings.json`.
+
+### Kết quả đo thực tế (`v8.0.0` → `v9.0.0-wave1` trên `D:\ST\SillyTavern`)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`35/35` PASS** (`0` fail/skip — bổ sung P33 `P0.1`, P34 `S1-v9 + B7` 30 vòng, P35 `S2-v9` whitelist + dedup 6→1 + Comfy breaker, P36 `A2-v9` 50 chuỗi abort, P37 `B1-v9`).
+- **Live V8 CPU Profiler (`:8019` Chrome CDP):**
+  - `P0.1` `classifyQuarantineState` lúc Boot: **`144.6 ms → 0.0 ms`**; `getClientRects` trong Stress Test 3 chu kỳ: **`542.1 ms → 0.0 ms`** (`quarantineMs: 0`).
+  - `S2-v9` Fetch Shield & ComfyUI Breaker: Cold Boot **`cdnHits: 6, cdnDedups: 6, cdnFallbacks: 0`**; Warm Boot **`cdnHits: 4`**; `POST /api/sd/comfy/ping` lần 2 trả ngay `"ComfyUI ping circuit-breaker active (cached cooldown)"`.
+  - `A2-v9` Bấm đổi 3 thẻ liên tiếp cách nhau `15 ms`: **`abortedSwitches: 2`**, chuyển chuẩn tới `Luân Hồi Lạc Viên zod` (`0` lỗi).
+  - Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `zod` × 3): **`9/9` lượt chuyển ổn định trong `163.1–399.9 ms`** (hết hẳn đột biến `18.4s`), **`35/35` `TH-script--*` iframes nguyên vẹn**, `heapMB: 596.2 MB`, **`0` lỗi `st-v8/v9-*`**.
+- **Quét `B7` nâng cấp chỉ-đọc trên `D:\ST\SillyTavern`:** Phát hiện trọn vẹn **`1,636.65 MB`** rác biến ngoại lai trên `25/35` save (`9,782 ms`), riêng `《Đạo Uyên》v5.2` có **`109.91 MB` (`97.3%`)** trên `38` khóa (file gốc giữ nguyên).
+
+---
+
+## v8.0.0 (2026-12-13) — Đợt 4 Final Release (`A1 + A3 + A4 + A5 + A6 + B3 + S5` • Kiến Trúc Sidecar Toàn Diện)
+
+Hoàn tất **Đợt 4 (bản phát hành chính thức `v8.0.0`)**, khép lại toàn bộ lộ trình 4 đợt Sidecar cho `D:\ST\SillyTavern` (`v1.19.1`, 0 dependency ngoài, mỗi phân hệ có công tắc tắt nóng & backup/rollback riêng):
+
+### Các phân hệ mới trong Đợt 4 (`templates/` → `D:\ST\SillyTavern`)
+- **`A1` — Tiered Parallel Extension Loader (`templates/st-v8-ext-loader.js`, móc `public/scripts/extensions.js`):**
+  - `planExtensionActivationTiers()` xếp lịch kích hoạt theo DAG `manifest.dependencies` và từng tầng `loading_order`, chạy song song tối đa `6` extension đồng thời trong mỗi tầng (thay cho `await` tuần tự 44+ extension, tự phá vòng phụ thuộc nếu có). Công tắc tắt: `globalThis.__ST_V8_DISABLE_EXT_PARALLEL__ = true`.
+- **`A3` — Content-Hashed Asset Manifest & Service Worker (`templates/st-v8-sw.js` + mở rộng `templates/st-v8-http-engine.js`, móc `public/script.js`):**
+  - Xuất `/api/st-v8/asset-manifest` (`172` tài nguyên `.js`/`.css` lõi kèm `versionHash` theo `size-mtimeMs`) + `/st-v8-sw.js`: tự động cache Cache-Storage, tự dọn bucket cũ khi `versionHash` đổi, không bao giờ chạm `/api/*`. Công tắc tắt: `globalThis.__ST_V8_DISABLE_SW__ = true` (kèm helper `window.__stV8ClearSwCache()`).
+- **`A4` — Hidden-DOM Quarantine (`templates/st-v8-dom-quarantine.js`, móc `public/script.js`):**
+  - Tiêm `#st-v8-dom-quarantine-css` áp `content-visibility: hidden; contain: layout style paint` cho các `.drawer-content.closedDrawer` trong `#top-settings-holder` và `#st-chatu8-settings` khi đang đóng (nhả lại tức thì khi mở, không xóa DOM nên mọi selector jQuery vẫn hoạt động 100%). Công tắc tắt: `globalThis.__ST_V8_DISABLE_DOM_QUARANTINE__ = true`.
+- **`A5` — `CHAT_CHANGED` Event Lane Scheduler (`templates/st-v8-event-lanes.js`, móc `public/scripts/events.js`):**
+  - Giữ toàn bộ listener lõi, TavernHelper, ACU, Regex, World Info, st-chatu8 ở **Lane 0** (nhường nhịp nhẹ chỉ khi vượt ngưỡng `12 ms`) và đẩy các plugin trang trí/thống kê (`wordcount`, `vibrant`, `coloriz`, `pipeline-profiler`, `userStats`/`chatStats`) sang **Lane 1** sau `requestAnimationFrame`. Công tắc tắt: `globalThis.__ST_V8_DISABLE_EVENT_LANES__ = true`.
+- **`A6` — Structural Sharing Interning cho `variables` (`templates/st-v8-vars-intern.js`, móc `public/script.js`):**
+  - Khi tải lịch sử chat, khử trùng lặp các nhánh `msg.variables[slot][subKey]` (`>= 512` ký tự) ở tin nhắn cũ (bỏ qua dòng 0, lời chào đầu và 5 tin mới nhất), chia sẻ tham chiếu plain object giữ nguyên `JSON.stringify` & `structuredClone`. Công tắc tắt: `globalThis.__ST_V8_DISABLE_VARS_INTERN__ = true`.
+- **`B3` — Speculative Hover Pre-Warm (`templates/st-v8-hover-prewarm.js` + route `/api/chats/st-v8-prewarm` trong `templates/st-v8-storage-engine.js`, móc `src/endpoints/chats.js` & `public/script.js`):**
+  - Khi rê chuột `>= 120 ms` lên thẻ chưa mở (`.character_select`), gửi `POST /api/chats/st-v8-prewarm` đọc đệm sẵn chat `<= 64 MB` vào RAM server. Công tắc tắt: `globalThis.__ST_V8_DISABLE_HOVER_PREWARM__ = true`.
+- **`S5` — World Info Virtualization ngay từ `25/trang` (`public/scripts/world-info.js`):**
+  - Hạ ngưỡng ảo hóa `displayWorldEntries` từ `> 35` xuống `> 8` mục/trang để cấu hình mặc định `25/trang` luôn kích hoạt `_stWiVirtualCtrl` (`data-st-virtual="1"`).
+
+### Kết quả đo thực tế (`v8.0.0-wave3` → `v8.0.0`) & Tổng hợp toàn bộ 4 Đợt
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`30/30` PASS** (`0` fail, `0` skip — bổ sung P28 `A1` 50 đồ thị DAG + chu kỳ, P29 `A4+A5` Quarantine & Event Lanes, P30 `A6` 50 chat intern >50% + `structuredClone`, P31 `A3` manifest `mtime` + SW, P32 `B3` prewarm route + guard path traversal).
+- **Live Chrome CDP (`:8019`):**
+  - **`A3` SW & Manifest:** `/api/st-v8/asset-manifest` trả `200` (`172` assets), `/st-v8-sw.js` kích hoạt (`swReady: true`, `swController: true`); Warm Reload ghi nhận `swControlled: true`, `status304Count: 0` (chuyển sang Cache Storage, `coldReadyMs: 6,434.9 ms` / `warmReadyMs: 6,420.9 ms` do phần lớn thời gian nằm ở thực thi JS & 35 iframe bên thứ ba).
+  - **`A4` Quarantine:** `9` drawer đóng + `#st-chatu8-settings` đã được gắn `.st-v8-quarantined` tự động.
+  - **`S5` World Info `25/trang`:** Mở `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,296` mục) bật `data-st-virtual="1"` với đúng `25` hàng tóm tắt (`wiOpenMs: 2,653.8 ms` ở lượt đầu bao gồm tải HTTP `13.5 MB`).
+  - **`B3` Prewarm:** `POST /api/chats/st-v8-prewarm` trả `200` (`prewarmed: true`, `bytes: 470,745`).
+  - **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** `8/9` lượt chuyển `197.8–566 ms` (1 lượt `18,442.1 ms` khi nạp card zod nặng), **`35/35` `TH-script--*` iframes nguyên vẹn**, `domNodes: 42,902`, `heapMB: 643.5 MB` (giảm `186.1 MB` so với `829.6 MB` ở Wave 3), **`0` lỗi `st-v8-*`**.
+
+---
+
+## v8.0.0-wave3 (2026-12-13) — Đợt 3 Sidecar Boot, World Info UI, Media Blob LRU & HTTP Engine (`S5 + A4 + A6 + B6`)
+
+Triển khai **Đợt 3** của kiến trúc Sidecar `v8.0.0`, hoàn thiện tối ưu tải khởi động, tìm kiếm UI World Info quy mô lớn, giải phóng RAM ảnh chat Base64 và phục vụ tài nguyên tĩnh qua RAM/ETag/LAN pre-compress:
+
+### Các phân hệ mới (`templates/` → `D:\ST\SillyTavern`)
+- **`S5` — Batched Extension Manifest Indexer & Parallel Boot (`templates/st-v8-boot-engine.js`, móc `src/endpoints/extensions.js`, `public/scripts/extensions.js`, `public/script.js`):**
+  - Thêm route `GET /api/extensions/st-v8-manifests` gom toàn bộ danh sách extension (`system`, `local`, `global`) cùng `manifest.json` đã cache theo `mtimeMs + size` vào **1 HTTP request duy nhất** ở lúc khởi động.
+  - Song song hóa `getClientVersion() + initSecrets()→readSecretState() + initLocales()` và `getUserAvatars() + getCharacters() + getBackgrounds() + initTokenizers()` qua `Promise.all`; bỏ qua `DOMPurify.sanitize()` thừa trên tên thẻ không chứa ký tự `<>&`.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_BOOT_OPT__ = true`.
+- **`A4` — World Info UI Fast Search `O(N)`, Option Batching & Backfill Cache (`templates/st-v8-wi-ui-engine.js`, móc `public/scripts/filters.js`, `public/scripts/world-info.js`):**
+  - `fastSearchWorldInfoUI()`: đánh chỉ mục chữ thường từng mục bằng `WeakMap` (tự làm mới khi chiều dài/trường thay đổi), khớp đa từ khóa trong `O(N)` theo đúng trọng số (`key: 20, group: 15, comment: 10, keysecondary: 10, content: 3, uid/automationId: 1`), chỉ lùi về `Fuse.js` khi 0 kết quả khớp chính xác (và lọc lại bằng `Set` `O(N)` thay vì `.find()` `O(N²)`).
+  - `batchPopulateWorldInfoSelects()` dùng `DocumentFragment` và selector DOM chuẩn `option:not([value=""])`; `fastBackfillWorldInfoFields()` cache mô tả template thay cho `Object.entries` + `structuredClone` lặp lại trên từng mục.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_WI_UI__ = true`.
+- **`A6` — Chat Base64 Media → Blob URL LRU & Async Decode (`templates/st-v8-media-lru.js`, móc `public/script.js`):**
+  - `MediaBlobLru` (`maxEntries: 48`, `maxBytes: 64 MB`, ngưỡng `>= 16 KB`): theo dõi DOM `#chat` bằng `MutationObserver` gom nhịp `requestAnimationFrame`, chuyển `img[src^="data:image/"]` cỡ lớn sang `URL.createObjectURL(Blob)` + `decoding="async"` + `loading="lazy"` (không sửa mảng dữ liệu `chat`), và thu hồi Blob URL cũ khi `CHAT_CHANGED`.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_MEDIA_LRU__ = true`.
+- **`B6` — Static Asset RAM/ETag Cache, Pre-Compressed LAN & HTTP 103 Early Hints (`templates/st-v8-http-engine.js`, móc `src/server-main.js`):**
+  - Cache RAM tối đa `32 MB` cho các file tĩnh `.js`, `.mjs`, `.css`, `.woff2`, `.svg` (`<= 2 MB`, kiểm tra `mtimeMs` mỗi `1.5s`, chặn path traversal `..`/`%2e%2e`/null byte), phát `ETag` yếu trả `304 Not Modified` trực tiếp từ RAM, gửi buffer gốc `0`-gzip CPU cho `127.0.0.1`/`::1`, và nén trước `zstd`/`gzip` trong RAM cho máy LAN/điện thoại, kèm `writeEarlyHints` (`Link` preload `script.js`, `style.css`, `lib.js`) trên `GET /`.
+  - Công tắc tắt nhanh: `process.env.ST_V8_DISABLE_HTTP_OPT = '1'`.
+
+### Kết quả đo thực tế (`v8.0.0-wave2` → `v8.0.0-wave3` trên `D:\ST\SillyTavern`)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`25/25` PASS** (`0` fail/skip — bổ sung P24 `S5` độ ưu tiên manifest & cache `mtimeMs`, P25 `A4` 100 truy vấn ngẫu nhiên + selector chuẩn DOM `DocumentFragment` + backfill, P26 `A6` 50 URI Base64 + LRU giữ pin refCount, P27 `B6` chặn path traversal + ETag/zstd/gzip LAN parity).
+- **`A4` Tìm kiếm UI Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,296` mục, Chrome CDP `:8019`):**
+  - Tổng 3 truy vấn (`Giang Dật`, `Luân Hồi`, `cảnh giới`): `Fuse.js` gốc **`2,244.8 ms`** → `fastSearchWorldInfoUI` lạnh **`64.1 ms` (`35.0×`)** → ấm **`29.4 ms` (`76.4×`)** (`sampleHits: 282`), `updateWorldInfoList` `229` sách = `971 ms`.
+- **`B6` HTTP Loopback & Warm Reload (`/scripts/world-info.js`, `366,847 B`):**
+  - Loopback `Content-Encoding: null` (`0` CPU nén gzip), cấp `ETag` & trả **`304 Not Modified` trong `3.31 ms`** (`coldMs: 38.39 ms`); Warm Reload qua Chrome CDP ghi nhận **`73` lượt `304` + `89` browser cache hits** (`warmReadyMs: 5,682.5 ms` do thời gian thực thi JS 35 iframe khởi động).
+- **`S5` Cold Boot Chrome CDP:** `/api/extensions/st-v8-manifests` trả `200`, kéo số request `/manifest.json` lẻ xuống còn `2`, `coldReadyMs: 5,839.7 ms` (`109` thẻ, `111` DOM card).
+- **`A6` Live DOM Test:** Ảnh thử nghiệm `data:image/png;base64` (`24 KB`) trong `#chat` tự động chuyển sang `blob:` (`convertedToBlob: true`, `decoding: "async"`, `hasBlobKey: true`).
+- **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** **`35/35` `TH-script--*` iframes nguyên vẹn**, `46,521` DOM nodes, `heapMB: 829.6 MB`, **`0` lỗi `st-v8-*`**.
+
+---
+
+## v8.0.0-wave2 (2026-12-13) — Đợt 2 Sidecar Storage & Settings Delta Architecture (`S3` Chat Delta-Save + `S4` Settings Delta-Patch + `B7` Foreign Metadata Scanner)
+
+Triển khai **Đợt 2** của kiến trúc Sidecar `v8.0.0` tập trung vào đường dẫn ghi đĩa & mạng cho các save/settings nặng hàng chục MB:
+
+### Các phân hệ mới (`templates/` & Optimizer → `D:\ST\SillyTavern`)
+- **`S3` — Chat Delta-Save Engine + Verified Atomic Write (`templates/st-v8-storage-engine.js` + `templates/st-v8-chat-io.js`, móc `src/endpoints/chats.js` & `public/script.js`):**
+  - Thêm route `POST /api/chats/st-v8-delta` hỗ trợ `stat`, `append` (ghi nối cuối file `r+` + `fsync`, không parse/serialize lại các dòng cũ) và `replace_tail` (chép stream phần đầu + đuôi mới ra `.tmp` → `verifyAtomicChatTmp()` kiểm tra khớp số dòng, dòng 0 JSON header và dòng cuối → `rename` nguyên tử + hàng đợi ghi tuần tự theo từng file).
+  - Client `ChatDeltaTracker` tự đối chiếu hash Msg #0 + 5 lượt cuối và guard phần lịch sử cũ để chọn `noop` (`0 B`), `append` hoặc `replace_tail`; có đồng bộ `syncEpoch` chống race condition khi chuyển chat nhanh và tự lùi về full save nếu phát hiện sai lệch kích thước/dòng (`409`) hay sửa lịch sử cũ.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_DELTA_SAVE__ = true`.
+- **`S4` — Cooperative Sliced Settings Delta-Patch (`templates/st-v8-settings-engine.js` + `templates/st-v8-settings-client.js`, móc `src/endpoints/settings.js` & `public/script.js`):**
+  - **Backend:** Thêm route `POST /api/settings/st-v8-patch` giữ cache `parsedSettingsCache` theo `mtimeMs + size`, áp dụng `applySettingsDeltaPatch` (chặn tuyệt đối `__proto__`, `constructor`, `prototype`) rồi ghi qua `_stWriteSettingsCoalesced` + `triggerAutoSave`.
+  - **Frontend:** `saveSettingsWithDelta()` chia lát hashing `<= 4 ms` (hỗ trợ cả object và array lớn ở độ sâu `< 2`, tự nhường khi đang cuộn) để phân tách `noop` (`0 B`) hoặc chỉ gửi phần khóa thay đổi thay cho toàn bộ `24+ MB` `settings.json`; tự fallback toàn phần khi cần.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ = true`.
+- **`B7` — Quét & Dọn Khóa Ngoại Lai `chat_metadata.variables` An Toàn (`modules/chat-cleaner.mjs`, `app.mjs`, `public/index.html`):**
+  - Quét dòng 0 (bounded chunk read, không nạp toàn bộ file lời thoại) các save `>= 10 MB` để phát hiện khóa timestamp của chat khác nằm trong `chat_metadata.variables` (`scanForeignChatMetadata`), nối qua `/api/chat-clean/scan-foreign-meta` & `/api/chat-clean/clean-foreign-meta`.
+  - **Không bao giờ tự động xóa:** hiển thị checklist từng khóa kèm dung lượng để người dùng tự tích chọn; khi chạy `cleanForeignChatMetadata()` bắt buộc tạo bản sao lưu kiểm tra khớp **SHA-256** trước, chỉ viết lại dòng 0 và pipe nguyên từng byte dòng `1..EOF` ra `.tmp` rồi `rename` nguyên tử.
+
+### Kết quả đo thực tế (`v8.0.0-wave1` → `v8.0.0-wave2`)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`21/21` PASS** (`0` fail/skip, `3,566.55 ms` — bổ sung P21 `S3` 50 vòng ngẫu nhiên append/replace_tail/guard `400`/`409`, P22 `S4` 50 vòng patch giữ nguyên subtree nặng & chặn prototype pollution, P23 `B7` 20 file save ngẫu nhiên xác thực backup SHA-256 & khớp byte dòng `1..EOF`).
+- **`S3` Live Delta Benchmark (`5.58 MB` bản sao `Luân Hồi Lạc Viên zod` qua Chrome CDP `:8019`):**
+  - `append`: **`294 B`** / `15.5 ms` HTTP (`139.8 ms` tổng) vs `5,858,328 B` full stream save (**nhỏ hơn `19,926×`**).
+  - `replace_tail`: **`329 B`** / `63.1 ms` HTTP (`169.8 ms` tổng).
+  - `noop`: **`0` request HTTP (`0 B`)**, `108.9 ms`.
+- **`S4` Live Settings Delta-Patch (`25.45 MB` payload `settings.json`):**
+  - `noop`: **`0` request HTTP (`0 B`)**, `124.3 ms`.
+  - `patch` (`/api/settings/st-v8-patch`): `163,952 B` (~`155×` nhỏ hơn `25,452,158 B`), `146.2 ms` HTTP, **`0` Long Tasks** (`patchLongTasks: []`).
+- **`Generate('normal', {}, true)` (`dryRun`) trên `Luân Hồi Lạc Viên zod` sau Stress Test 3 chu kỳ:** **`2,364.4 ms`** (so với `3,231.1–8,269.2 ms` ở Wave 1); triệt tiêu 3 lượt `/api/chats/st-save-stream` thừa (`1,276.7 ms` trước đây), giữ nguyên **`35/35` `TH-script--*` iframes** và **`0` lỗi sidecar `st-v8-*`**.
+- **Quét `B7` chỉ-đọc trên `D:\ST\SillyTavern`:** Quét `35` save `>= 10 MB` trong `12,110 ms` → phát hiện **`25` file** dính **`770.07 MB`** khóa timestamp ngoại lai (ví dụ `《Đạo Uyên》v5.2` `112.9 MB` chứa **`40.22 MB` / `35.6%`** qua `13` khóa ngoại lai).
+
+---
+
+## v8.0.0-wave1 (2026-12-13) — Đợt 1 Drop-in Sidecar Architecture (`S1` World Info LRU + `S2` Batched/Prewarm Tokenizers + `A2` Incremental AI Streaming `O(T)`)
+
+Triển khai **Đợt 1** của kiến trúc Sidecar `v8.0.0` (0 dependency ngoài, tách logic vào 4 module sidecar độc lập, chỉ móc `1–3` dòng vào lõi SillyTavern để dễ bảo trì khi `git pull`, kèm công tắc tắt nóng toàn cục & backup/rollback đầy đủ):
+
+### Các phân hệ mới (`templates/` → `D:\ST\SillyTavern`)
+- **`S1` — World Info Multi-World LRU + Scan Memoization + `getScore()` `O(1)` (`templates/st-v8-wi-engine.js`, móc `public/scripts/world-info.js`):**
+  - Bộ đệm LRU 8 Worldbook tự động hóa Aho-Corasick không build lại khi chuyển thẻ/sách (`21.5 ms → 0.6 ms`), kết hợp LRU 64 kết quả quét buffer (`0.9 ms` lạnh → `0.0 ms` lặp lại) và đếm `priCount`/`secCount` chuẩn xác để hàm chấm điểm nhóm `WorldInfoBuffer.getScore()` chạy trong `0.4 ms` trên toàn bộ `1,282` mục (`14,310` từ khóa).
+  - Bảo toàn 100% ngữ nghĩa `matchWholeWords` (`_isAsciiWord` khớp `(?:^|\W)...(?:$|\W)`), `caseSensitive`, 4 chế độ `selectiveLogic`, `{{macro}}` và `/regex/` (kể cả phân biệt khóa chưa `.trim()` khi chấm `getScore`).
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_WI__ = true`.
+- **`S2` — Batched & Idle Pre-Warmed Token Counting (`templates/st-v8-token-engine.js` + `templates/st-v8-token-client.js`, móc `src/endpoints/tokenizers.js` & `public/scripts/tokenizers.js`):**
+  - **Backend:** Thêm route `POST /api/tokenizers/st-v8-batch-count` xử lý tối đa 500 mục/request, khử trùng lặp trong lô và dùng chung kho RAM LRU + SQLite `token_cache` với kết quả khớp 100% từng tokenizer (`tiktoken`, `claude`, `llama3`, `qwen2`, `deepseek`, `gemma`, `llama`, `mistral`...).
+  - **Frontend:** LRU liên chat `20,000` mục + bộ gom vi tác vụ `4 ms` (`batchCountOpenAIMessages` / `coalescedCountText`) gom các lượt gọi đồng thời thành **1 HTTP request**, tự fallback về route gốc nếu cần, cộng thêm **Idle Pre-Warmer** (`CHAT_CHANGED` / `MESSAGE_RECEIVED` qua `requestIdleCallback`) làm nóng trước 20 tin cuối.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_TOKEN_BATCH__ = true`.
+- **`A2` — Incremental Block + rAF-Coalesced AI Streaming (`templates/st-v8-stream-renderer.js`, móc `public/script.js`):**
+  - `splitSafeStreamBlocks()` phân tách tuyến tính `O(N)` theo ranh giới đoạn an toàn (không cắt ngang khối mã `` ``` `` / `~~~`, comment `<!-- -->`, inline backticks hay thẻ HTML/RPG mở như `<details>`, `<status>`, `<UpdateVariable>`).
+  - Đóng băng các đoạn đã xong trong `.st-v8-stream-block`, chỉ format & cập nhật phần đuôi đang stream trong `.st-v8-stream-tail` gom nhịp `requestAnimationFrame`; khi `isFinal = true` chạy 1 lượt `messageFormatting` đầy đủ cuối cùng để DOM cuối khớp **100% từng ký tự** với bản gốc.
+  - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_STREAM__ = true`.
+
+### Kết quả đo thực tế (`v7.0.0` → `v8.0.0-wave1` trên `D:\ST\SillyTavern`)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`18/18` PASS** (bổ sung P18 `S1` 500 tập ngẫu nhiên Việt/CJK/ASCII, P19 `S2` 50 lô ngẫu nhiên + gom 12 request thành 1 HTTP, P20 `A2` 200 tài liệu ngẫu nhiên + tính chất `O(T)` & khớp HTML 100%).
+- **`S1` Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,282` mục bật, `14,310` từ khóa):** `542.76 ms` quét tuyến tính (`v7` baseline đối chiếu) → **`0.9 ms` lạnh / `0.0 ms` memoized** (`21.5 ms` build lần đầu / `0.6 ms` hit LRU), `computeEntryScoreFast` cho cả `1,282` mục = **`0.4 ms`**.
+- **`S2` Đếm Token 15 tin đồng thời trên `Luân Hồi Lạc Viên zod` (`258,043` tokens):** `2,559.4 ms` → **`63.5 ms` lạnh (1 HTTP batch duy nhất — nhanh hơn `40.3×`)** và **`3.5 ms` ấm**, `parityOk: true`. Lưu ý: trong `Generate('normal', { dryRun: true })` thực tế, thời gian tổng giảm ở lượt đã làm nóng (`8,269.2 ms → 3,231.1 ms` ở lượt đo thứ 2), trong khi các hàm bên thứ 3/ST vẫn gọi `await` tuần tự từng tin nên phần ghi chat `/api/chats/st-save-stream` (`1,276.7 ms` cho 3 lượt) & `settings.json` (`257.7 ms`) là điểm nghẽn tiếp theo ở **Đợt 2 (`S3 + S4`)**.
+- **`A2` AI Streaming `17.1 KB` / `250` chunks trên `Bàn Tay Vàng` (`136` Regex):** `720.8 ms` → **`209.4 ms`** chế độ flush từng chunk (`3.4×`) và **`108.9 ms`** chế độ gom `rAF` (**`6.6×`**); tổng số ký tự phải format giảm **`2,137,500 → 49,081`** (**`43.5×` ít CPU hơn**), `finalDomParityOk: true`.
+- **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** `9/9` lượt chuyển thẻ thành công (`35/35` `TH-script--*` iframe nguyên vẹn qua cả 3 chu kỳ, `0` lỗi từ sidecar `st-v8-*`).
+
+---
+
+## v7.0.0 (2026-12-13) — Hyper-Performance & 120Hz+ Edition (Windowing Regex 19×, Popper Scroll Guard, Scroll-Aware Scheduler, In-Chat Iframe Hibernation & Save Load-Guard)
+
+Khảo sát lại toàn diện trên Chrome `140.0` CDP không giới hạn nhịp (`--disable-frame-rate-limit --disable-gpu-vsync`), bóc tách Flamegraph & Invalidation Tracking từ `v6.3.0` (PC thử nghiệm, Node `v26.14.0`, SillyTavern `v1.19.1`, `109` thẻ nhân vật):
+
+### Đột phá kiến trúc & Tối ưu P0 / P1 / P2
+- **P0.1 — Universal Hidden-Popper Scroll Guard (`extensions/ST-SpeedBoost/index.js`, `stable-diffusion/index.js`, `chats.js`, `_stPopperNoScrollV7`):**
+  - Triệt tiêu **1,419 ms** hàm `dn @ /lib.js:1` (`Popper.forceUpdate()` kích hoạt `3,190 ms` `UpdateLayoutTree` + `1,477 ms` `Layout` khi cuộn Drawer): tắt `scroll: false, resize: false` trong modifiers của Popper cho `#sd_dropdown` (`stable-diffusion/index.js`) & menu đính kèm (`chats.js`), kết hợp bọc Proxy `window.Popper.createPopper` toàn cục (`installHiddenPopperGuard`, an toàn tuyệt đối với getter ESM chỉ-đọc) để bỏ qua `update()`/`forceUpdate()` khi popover đang ẩn.
+- **P0.2 — Cửa sổ ảo Tab Regex `O(1)` (`≤ 28` dòng) + Slot Pool Không `childList` Mutation (`public/scripts/extensions/regex/index.js`, `extensions/ST-SpeedBoost/style.css`, `_stRegexVirtV7`):**
+  - Chuyển từ render tất cả `136+` dòng Regex (`9,825` DOM nodes, `1,496` listener) sang Virtual Window tối đa **`28` dòng** có spacer giữ chiều cao thực (`.st-rv-spacer-top` / `.st-rv-spacer-bot` + `min-height` khóa rung), nạp lười khi đóng `#rm_extensions_block`, ủy quyền sự kiện 1 gốc trên `#regex_container`, `Set _stBulkSelectedIds` giúp chọn hàng loạt toàn bộ 136 dòng tức thì `<0.1 ms` dù không mount hết DOM.
+  - **Slot Pool tái chế tại chỗ + Hysteresis căn giữa (`Text.nodeValue`):** Loại bỏ 3.865 DOM `childList` mutations khi cuộn và bỏ `content-visibility: auto` trên các bảng extension lân cận trong `#extensions_settings`/`#extensions_settings2` (chỉ giữ `contain: layout style`), giữ nguyên toàn bộ thao tác kéo-thả SortableJS (capture `mousedown` trên `.drag-handle` mở đủ dòng cùng chỗ bằng `_stMaterializeForDragInPlace` mà không tách node đang bấm, rồi tự thu gọn lại sau `mouseup`/`stop`).
+- **P0.3 — Scroll-Aware Cooperative Scheduler + Vá Lỗi Kẹt & Ghi Đè Chat Khi Đổi Thẻ (`extensions/ST-SpeedBoost/index.js`, `public/script.js`):**
+  - Xuất trạng thái cuộn toàn cục `window.__ST_IS_SCROLLING__` & `__ST_WAIT_SCROLL_IDLE__(ms)`; `_stSendStreamSave()` (`_stStreamSaveScrollAwareV7`) và `_stStringifyObjSliced()` (`_stSlicedSettingsSaveV7`) chia lát `6 ms` và tự nhường khi người dùng đang cuộn (`<= 1000 ms`).
+  - `selectCharacterById()` chờ tối đa `1800 ms` cho `isChatSaving` hoàn tất (`_stSelectCharWaitV7`) thay vì hủy ngang lúc đổi thẻ nhanh; bổ sung **`_stChatLoadSaveGuardV7`** chặn `saveChat()` ghi file `0 tin` lúc cửa sổ chuyển giao `clearChat() -> getChat()` khi extension gọi lưu nền (ngăn mất file save `Luân Hồi Lạc Viên zod` `32.62 MB` & `5.51 MB`).
+- **P0.4 — Cô Lập Drawer Đóng & Ngủ Đông Iframe Trong `#chat` An Toàn (`extensions/ST-SpeedBoost/style.css` & `index.js`):**
+  - `html.st-cv-auto .drawer-content.closedDrawer { content-visibility: hidden !important; contain: strict; }` + lưu chiều cao thật từ `IntersectionObserverEntry.boundingClientRect` (0 reflow) + tạm dừng animation của `.TH-render` / `.st-has-iframe` nằm **bên trong `#chat`** khi cuộn xa (`rootMargin: 450px`, chỉ khi `.closest('#chat') && !.last_mes`) — **giữ nguyên 100%** `36` iframe nền `body > iframe` (`TH-script--*`).
+- **P1.1 — Zero-Spawn Pure-FS `.git` Reader (`src/util.js`, `_stFastGitVersionV7`):** Đọc trực tiếp `.git/HEAD`, loose refs, `packed-refs` và `.git` worktree file thay cho 6 lần gọi `git.exe` (`881.4 ms → 3.4 ms`, **259× nhanh hơn**).
+- **P1.2 — Lazy `PromptManager.makeDraggable()` & Zero-Reflow `select_selected_character()` (`public/scripts/PromptManager.js`, `public/script.js`):** Hoãn `.sortable()` (~378 ms `compareDocumentPosition` lúc khởi động) cho đến khi mở/chạm `#left-nav-panel`; thay `.show()/.toggle()` bằng set `style.display` trực tiếp trên nút bảng nhân vật (giữ 100% các input `.value` đồng bộ ngay để không lỗi extension khác) và chỉ hoãn render HTML `#creator_notes_spoiler` đến khi mở `#right-nav-panel`.
+- **P1.3 — `a11y.js` (`_stA11yFastV7`) & `st-chatu8-dna/dna.js` (`_stDnaObsFixV7`):** Bỏ qua `querySelectorAll` cho node lá (`childElementCount === 0`), bỏ ghi trùng `role`, gom `MutationObserver` `a11y.js` vào `rAF` lát `≤ 5 ms`; lọc `addedNodes` & debounce `120 ms` cho `dna.js` (xóa ~325 ms `querySelector` toàn DOM).
+- **P2.1 – P2.3:** Tắt animation Toastr trong `ST-SmoothGPU/UltraLite` (`showDuration: 0, hideDuration: 0`), `redisplayChat()` lát `6 ms` dùng `scheduler.yield()`, và thêm banner cảnh báo chỉ-đọc trong `#alertsBox` khi phát hiện `ST-Pipeline-Profiler`.
+
+### Kết quả đo thực tế (`v6.3.0` → `v7.0.0`, Chrome `140.0` CDP không giới hạn 60Hz)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`15/15` pass** (bổ sung P13 Regex Windowing & Hysteresis, P14 Pure-FS `.git` Reader, P15 Popper Guard & `#chat`-only Iframe Guard, P16 `a11y`/`dna` Fast-Paths, P17 Integrity + Export + `_stChatLoadSaveGuardV7` trên `D:\ST\SillyTavern`), `0` fail, `0` skip.
+- **Endpoint `/version` & Boot `APP_READY`:** `/version` `881.4 ms` → **`3.4 ms`** (**`259×`**); `APP_READY` `6,689.4 ms` → **`4,180.7 ms`** (`-37.5%`), Boot TBT `1,545 ms` → **`517 ms`** (`3.0×` giảm đơ).
+- **Tab Regex (`136` dòng, `P0.2` verified):** `9.0 / 10.3 FPS` (`med = 96.9 ms`, `UpdateLayoutTree 3,190 ms`, `Layout 1,477 ms`, `TBT 2,397 ms`) → **`59.2 / 196.1 FPS`** có Tracing (`med = 5.1 ms` — **`19.0×`**, `UpdateLayoutTree 471.8 ms`, `Layout 70.0 ms`, `TBT 185 ms`, **`≤ 28` dòng DOM**) và **`84.4 / 250.0 FPS`** không Tracing (`med = 4.0 ms`). Kéo-thả Sortable (`mountedDuringDrag: 40 → mountedAfterUp: 28`, node bấm giữ `isConnected === true`) & Select-All theo cuộn (`28/28` checked) đều hoạt động chuẩn xác.
+- **`Luân Hồi Lạc Viên zod` (save `32.62 MB`, `43` tin, `75,258 px`, 36 `body > iframe` nguyên vẹn):** Cuộn `#chat` `18.5 / 36.2 FPS` (`med 27.6 ms`, `p95 175.8 ms`, `max 911.7 ms`, `TBT 1,746 ms`) → **`63.4 / 95.2 FPS`** (`med 10.5 ms`, **`p95 28.7 ms` (`6.1×`)**, `max 223.4 ms`, `TBT 159 ms` (**`11.0×` giảm đơ**)).
+- **`Bàn Tay Vàng` (`1,193 px` `#chat`):** `med = 3.1 ms` (`322.6 FPS`), `p95 = 41.4 ms`, `max = 111.9 ms` → **`med = 1.3 ms` (`769.2 FPS`)**, `p95 = 7.2 ms` (`5.75×`), `max = 18.5 ms` (`96.7%` khung `≤ 8.33 ms`).
+- **`《Đạo Uyên》`:** Mở thẻ `3,972.4 ms` (`TBT 2,106 ms`) → **`1,166.2 ms`** (**`3.4×`**, `TBT 303 ms` — **`6.95×`**); Cuộn `med 50.9 ms` (`19.6 FPS`) → **`med 3.5 ms` (`285.7 FPS` — `14.5×`)**, `p95 176.2 ms → 32.4 ms`.
+- **Stress Test 3 chu kỳ liên tiếp (`zod -> Bàn Tay Vàng -> Đạo Uyên` × 3):** `9/9` lượt chuyển thẻ thành công (`0` kẹt `isChatSaving`), `0` lỗi Popper/LagFix, hai file save `44` dòng (`32.62 MB`) & `20` dòng (`5.51 MB`) giữ nguyên **`100%`** sau stress test nhờ `_stChatLoadSaveGuardV7`.
+- *(Lưu ý đo đạc trung thực: `196–769 FPS` là tốc độ Main-Thread rAF không khóa vsync khi chạy headless Chrome CDP; trên màn hình thật, tốc độ hiển thị tối đa khóa theo tần số quét màn hình `60Hz / 120Hz / 144Hz`, nhưng `medFrameMs ≤ 8.33 ms` chứng minh CPU trình duyệt đủ nhanh để giữ mượt 120Hz. Ngoài ra `ST-Pipeline-Profiler` nếu người dùng tự bật vẫn chiếm ~200–350 ms nền và nên tắt khi chơi bình thường.)*
+
+---
+
+## v6.3.0 (2026-12-13) — Chẩn Đoán Trình Duyệt & GPU Toàn Diện, `.last_mes` Fix, Mượt Tab Regex, Quiet World Info Log & Property-Based Tests
+
+Thực hiện khảo sát, benchmark đa tầng và kiểm thử tự động trên môi trường thực tế (PC thử nghiệm, Node `v26.14.0`, Chrome `140.0` CDP, SillyTavern `v1.19.1` với 109 thẻ nhân vật):
+
+### Tính năng chẩn đoán & sửa lỗi Trình duyệt / GPU mới (`modules/browser-audit.mjs` + `app.mjs` + `public/index.html`)
+- **Card `🌐 Kiểm Tra Trình Duyệt & Tương Thích CPU/GPU`:**
+  - Live Probe nhận diện trình duyệt (`Chrome`, `Edge`, `Brave`, `Cốc Cốc`, `Firefox`, `Opera`, `Safari`, ưu tiên `navigator.userAgentData` + fallback UA), `WebGL UNMASKED_VENDOR/RENDERER` (tự gọi `WEBGL_lose_context()` chống rò rỉ context), JS Heap Limit, 32/64-bit đa tín hiệu và ước tính rAF Hz (gắn rõ giới hạn đo).
+  - Tự đối chiếu với GPU vật lý từ `system-info.mjs` (bổ sung `driverVersion`, `driverDate`, `status`, `isDiscrete` từ WMI với `0 ms` tốn thêm) và cấu hình đọc chỉ-đọc ở mức OS để phân loại **Critical / Warning / Info** kèm bằng chứng.
+- **Module `modules/browser-audit.mjs` (Read-Only OS Audit — Windows / macOS / Android):**
+  - **Windows:** Đọc `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` + allowlist khóa hiệu năng trong `Local State` / `Preferences` (`hardware_acceleration_mode`, `enabled_labs_experiments`, `edge.sleeping_tabs`, `performance_tuning`) — **tuyệt đối không chạm** Cookies, Passwords, History hay Auth Tokens.
+  - **macOS & Android:** Adapter tách biệt (`/Applications` + `~/Library/Application Support` trên macOS; Live Probe di động trên Android — không gọi `reg.exe` / PowerShell).
+- **Card `🔬 Phân Tích Chuyên Sâu chrome://gpu / edge://gpu`:**
+  - Có nút Copy nhanh `chrome://gpu` / `edge://gpu`, phân tích báo cáo 6 điểm (Phát hiện / Nguyên nhân / Mức độ / Ảnh hưởng ST / Khắc phục / Xác minh), nhận diện chính xác `disable_graphite_d3d11_delay_flush` là Driver Workaround advisory (`warning`) chứ không báo nhầm thành lỗi hỏng GPU.
+- **Hệ thống Fix an toàn có Backup & Rollback:**
+  - Nút **`⚡ Ép trình duyệt chạy GPU rời (High Performance)`** trên Windows: gộp an toàn `GpuPreference=2;` mà bảo toàn 100% token cũ (`AppStatus=...;`), sao lưu vào `_st_optimizer_browser_backups/gpu-prefs-backups.json`, có hộp xác nhận + nút **`↩️ Hoàn tác (Rollback)`**, không tự tắt iGPU.
+  - Tạo **`Mo-ST-Web-Muot.bat`** (Windows) / **`Mo-ST-Web-Muot.command`** (macOS) với profile tách biệt và các cờ cho phép bật/tắt có giải thích (`--disable-features=SkiaGraphite`, `--disable-smooth-scrolling`, `--disable-background-timer-throttling`), kèm hướng dẫn thủ công có nút Copy nhanh.
+
+### Sửa lỗi & Tối ưu hiệu năng từ Benchmark & Root Cause Analysis
+- **Vá selector `:last-child` bị `<div class="acu-wrapper">` vô hiệu hóa (`extensions/ST-SpeedBoost/style.css` & `index.js`):** Đổi `#chat > .mes:not(:last-child)` / `:last-child` sang `.not(.last_mes)` / `.last_mes` trong cả chế độ thường lẫn Siêu Đơn Giản, và tìm 2 tin `.mes` cuối chuẩn xác trong `applyLazyChatMedia()`.
+- **Tối ưu cuộn Tab Regex & Cô lập Extension (`extensions/ST-SpeedBoost/style.css` & `index.js`):** Khôi phục `content-visibility: auto; contain-intrinsic-block-size: auto 36px; contain: layout style;` (không dùng `contain: paint`) cho `#regex_container .regex-script-label:not(.ui-sortable-helper)`, cô lập `#extensions_settings > div:not(#regex_container)`, mở rộng pointer-events scroll lock cho `#rm_extensions_block.st-is-scrolling`, và dọn `IntersectionObserver` / timer ở `CHAT_CHANGED` + khi xóa `.mes`/`iframe`.
+- **Triệt tiêu `console.debug` vòng lặp nóng World Info (`modules/patcher.mjs`, `_stWiQuietLogV63`):** Thay closure `function log(...args)` + `console.debug(..., entry)` mỗi entry trong `public/scripts/world-info.js:6702` bằng `_stWiNoopLog` tĩnh khi tắt `window.__ST_WI_VERBOSE_LOG__`.
+- **Vá lỗi UI & Đồng bộ (`public/index.html`, `app.mjs`, `logger.mjs`):** Sửa lỗi checkbox `info_pipeline_profiler` thiếu badge & vẫn bấm được (`status === 'info'` nay bị khóa `disabled`), thêm `GET /favicon.ico` (`204 No Content`, hết lỗi Console 404), cập nhật `TOOL_VERSION = '6.3.0'` + 4 fingerprint.
+- **Bộ Kiểm Thử Tự Động `tests/property.test.mjs` (0 dependency, `node:test`):** 10 suite / 12 nhóm Property-Based Tests & Implicit Invariants biến mọi lỗi lịch sử (`saveSettings` mất `export`, TDZ `_chatMediaObs`, Ultra-Lite màu rìa, `:last-child` + `.acu-wrapper`, `info` checkbox, nén `.jsonl` TMN, FastClone + SlicedStringify, Browser/GPU Classifier, GPU Log Parser, 200 vòng Registry Backup/Rollback `rollback(apply(S)) === S`, Privacy & Cross-Platform) thành kiểm thử lặp lại tự động.
+
+### Kết quả đo thực tế (`v6.2.0` → `v6.3.0`, Chrome `140.0` CDP + 3 Card đại diện)
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`10/10` pass**, 0 lỗi, 0 skip.
+- **Optimizer Web UI (`port 8791`):** Scan UI `418.6 / 197.8 ms` → **`187.7 / 109.4 ms`**, DOM cố định `991` node qua 5 lần quét, `consoleErrors = []` (`0` lỗi 404).
+- **Khởi động SillyTavern (`APP_READY`):** `6,935.2 ms` → **`3,690.9 ms`** (`1.88×`).
+- **Card 1 — `《Đạo Uyên》v5.2` (save `112.90 MB`, `991.6 KB` Regex):** Mở thẻ `4,675.4 ms` → **`1,694.9 ms`** (**`2.76×`**); TBT `2,777 ms` → **`671 ms`** (`-75.8%`); Cuộn `#chat` `32.9 FPS` → **`64.9 FPS`**, `bottomDriftPx = 0`.
+- **Card 2 — `Hệ Thống Bàn Tay Vàng v0.15.14` (`37` Regex):** Mở thẻ `3,499.6 ms` → **`1,883.3 ms`**, Cuộn `#chat` `24.2 FPS` → **`62.0 FPS`**, Click-to-Paint `63.0 ms` → **`28.2 ms`**, Tab Regex (`136` dòng) `7.5–9.0 FPS` (`105–128 ms`) → **`15.2 FPS`** (`med = 57.0 ms`, Blink Layout/Paint giảm `2,551.9 → 1,498.1 ms`).
+- **Card 3 — `Luân Hồi Lạc Viên zod` (save `32.62 MB`, `15` TH scripts / `37` iframes, `9` WB ngoài):** Mở thẻ `8,119.6 ms` → **`3,645.1 ms`** (**`2.23×`**); Long Tasks `43` (`TBT 4,849 ms`) → **`16`** (`TBT 1,452 ms`, giảm `70.1%`); Cuộn `#chat` `13.1 FPS` (`max = 947.4 ms`) → **`30.6 FPS`** (`med = 14.0 ms`, `max = 184.7 ms`, `bottomDriftPx = 0`).
+- **World Info `log()` hot-loop (`world-info.js:6702`):** Biến mất hoàn toàn khỏi Top 15 V8 CPU hotspot.
+
+---
+
+## v6.2.0 (2026-12-12) — V8 Flamegraph Tuned: Fast Plain-JSON Clone `6.5×`, Zero-Alloc `getContext()`, Chia Lát `saveSettings()` & Vá Log 16 MB `st-chatu8`
+
+Phân tích V8 CPU Flamegraph trực tiếp trên Chrome (`12.6s` trace lúc mở thẻ `Luân Hồi Lạc Viên zod`) để bóc tách tiếp các nút thắt CPU phía trình duyệt sau `v6.1.0`:
+
+### Cải tiến cốt lõi
+- **Fast Plain-JSON Clone cho `StructuredCloneMap` (`public/scripts/util/StructuredCloneMap.js`, `_stFastCloneV62`):** Thay `structuredClone()` lặp gần `2.000` lần trên `worldInfoCache` bằng `_stFastCloneJson()` (tự lùi về `structuredClone()` cho prototype đặc biệt hoặc độ sâu `> 48`; đo đơn vị trên Worldbook `3.2 MB`: `5.21 ms → 0.80 ms`, nhanh gấp **`6.5×`**, khớp byte `100%` & cách ly tham chiếu).
+- **Zero-Alloc `getContext()` Singleton (`public/scripts/st-context.js`, `_stFastContextV62`):** Cấp phát tĩnh 1 lần toàn bộ `125+` hàm, class và `.bind(...)`, dùng `Object.defineProperties` getter `enumerable` cho ~23 biến trạng thái động (`chat`, `characters`, `chatMetadata`, `oai_settings`, v.v.).
+- **World Info Warmup Bất Đồng Bộ + Cache Hash/Decorator (`public/scripts/world-info.js`, `_stWiFastSortedV62`):** Đẩy `getSortedEntries()` ở `CHAT_CHANGED` ra `setTimeout(350 ms)` khỏi luồng mở thẻ chính, thêm `_stMapSortedEntriesFast()` so sánh nông `_stWiSnapMatch()` thay `JSON.stringify` + `getStringHash` lặp lại, và thay `structuredClone(entries)` bằng `_stFastCloneWi()`.
+- **Chia lát `saveSettings()` (`_stSlicedSettingsSaveV62`) & Progressive `redisplayChat()` (`_stProgressivePrintV62`) (`public/script.js`):**
+  - `_stStringifyObjSliced(payload, 'extension_settings', 8)` chia lát serialize `settings.json` (`25.43 MB`, khớp byte `100%` với `JSON.stringify`) và gộp gọi trùng khi đang lưu.
+  - `redisplayChat()` nhường luồng sau mỗi lát `14 ms` khi dựng tin dài; đồng thời đẩy `_stSnapChatSynced` sau `saveChat()` sang `setTimeout(..., 0)`.
+- **Vá `st-chatu8` in log `16.5 MB` JSON & Cảnh báo `ST-Pipeline-Profiler` (`modules/patcher.mjs` + `modules/scanner.mjs`):**
+  - Tắt lệnh `console.log("[WorldBook] Processed globalLore and charLore entries", JSON.stringify(data));` trong `st-chatu8/index.js` (`_stChatu8LogFixV62`, cắt hơn `511 ms` CPU/lượt + `16.5 MB` log rác Console).
+  - Thêm mục thông báo trong `scanner.mjs` khi phát hiện đang bật extension `ST-Pipeline-Profiler` (gây tốn thêm `~900–974 ms` CPU nền vì bọc mọi `JSON.stringify`/`JSON.parse`/`EventEmitter`).
+
+### Kết quả đo thực tế trên Chrome (`v6.1.0` → `v6.2.0`, thẻ `Luân Hồi Lạc Viên zod` / chat `32.62 MB`, `76,378 px`)
+- **Thời gian `window.structuredClone` trong lúc mở thẻ:** `846.1 ms` (`1,953` lần) → **`173.6 ms`** (**4.87× nhanh hơn**, tự thân `649.1 ms → 131.2 ms`)
+- **Long Tasks cực đại (`maxLongTaskMs`):** `1,759 ms` (`v6.0.0`) → `1,037 ms` (`v6.1.0`) → **`649 ms`** (**giảm 63.1%**)
+- **Tổng thời gian Long Tasks:** `13,743 ms` (`v6.0.0`) → `6,697 ms` (`v6.1.0`) → **`5,871 ms`** (`v6.2.0`)
+- **`worldinfo_entries_loaded`:** `950.7 ms` (`v6.1.0`) → **`352.3 ms`**
+- **`st-chatu8` `JSON.stringify(16.5 MB)` & `getContext()`:** **`511.2 ms` + `186.3 ms` → biến mất khỏi Top 20 CPU hotspot**, GC giảm `482.1 ms → 360.1 ms`
+- **Cuộn `#chat` (`75,793 px`):** **`91.5 FPS`** (`p95 = 18.7 ms`, `max = 24.7 ms`, **`0` khung >33.3 ms**, `0 px` giật đáy, vòng xoay ngoài `#chat` giữ nguyên `12s`/`17s`)
+
+---
+
+## v6.1.0 (2026-12-12) — Diệt Khựng 15–20s Khi Mở Thẻ Nặng & Hết Lag Cuộn Chat (`_stWiInFlightV61` + `_stSaveChatCoalesceV61` + Scoped In-Chat Anim Killer)
+
+Khắc phục triệt để nguyên nhân thực tế gây đơ 15–20 giây ngay lúc mở thẻ/chat nặng (`Luân Hồi Lạc Viên zod` `32.61 MB`) và khựng FPS khi cuộn chat:
+
+### Cải tiến cốt lõi
+- **Chống bão lưu chat 27 MB & No-Op Guard lúc mở thẻ (`public/script.js`, `_stSaveChatCoalesceV61`):**
+  - Theo dõi trạng thái đồng bộ gần nhất (`_stSnapChatSynced` / `_stIsMetaUnchanged`) ngay khi `getChatResult()` vừa nạp xong và sau mỗi lần `saveChat()` thành công; nếu `saveMetadata()` được extension gọi khi `chat_metadata` và tin nhắn không đổi → bỏ qua ngay (không bắn `POST /api/chats/save` `27 MB` vô ích).
+  - Trong cửa sổ `CHAT_CHANGED`, gộp các lệnh lưu hợp lệ thay vì chạy nối tiếp nhiều đợt; đồng thời nâng cấp `_stEstHeavy` trong `saveChat()` nhận diện thêm `variables` và `chat_metadata` lớn để dùng luồng NDJSON `_stSendStreamSave()` chia lát `12 ms` thay vì chặn main thread ~`650 ms`/lần bằng `_stLegacySave()`.
+- **Chống tải trùng song song `loadWorldInfo()` (`public/scripts/world-info.js`, `_stWiInFlightV61`):**
+  - Bổ sung `_stWiInFlight` (`Map`) trong `loadWorldInfo(name)`: khi nhiều extension gọi đồng thời cùng 1 Worldbook trước khi `worldInfoCache` kịp điền, tất cả cùng chờ chung **1 request `/api/worldinfo/get`** + `response.json()` duy nhất.
+- **Diệt animation & bóng đổ nặng bên trong `#chat .mes` + Ảo hóa phần trên `:last-child` (`extensions/ST-SpeedBoost/style.css`):**
+  - Tắt `animation-duration`, `transition-duration`, `box-shadow`, `text-shadow` bên trong `html.st-smooth-gpu #chat .mes *` (trừ `.fa-spin`, `.flash`, `.animated`, `.st-keep-anim`) và tạm dừng animation khi `#chat.st-is-scrolling`, nhưng **không đụng tới phần tử gắn ngoài `#chat` trên `body`** để vòng xoay / huy hiệu nổi của card vẫn xoay mượt.
+  - Mở rộng `content-visibility: auto; contain-intrinsic-block-size: auto 96px;` lên các khối phía trên của tin nhắn cuối cùng `:last-child` khổng lồ (giữ nguyên 4–6 khối cuối cùng luôn `visible` → vừa ảo hóa tin cuối hàng chục nghìn px vừa giữ `0 px` giật đáy), và tắt `filter: drop-shadow(...)` thừa trên `.prompt-manager-*-action`.
+
+### Kết quả đo thực tế trên Chrome (`v6.0.0` → `v6.1.0`, thẻ `Luân Hồi Lạc Viên zod` / chat `32.62 MB`, `43` tin, `76,474 px`)
+- **Sự kiện mở thẻ `chat_id_changed`:** `15,672.5 ms` → **`3,184.5 ms`** (**`4.92×`** nhanh hơn, giảm `79.7%`)
+- **Tổng thời gian treo Long Tasks lúc mở thẻ:** `13,743.0 ms` (`52` lượt, max `1,759.0 ms`) → **`6,697.0 ms`** (`41` lượt, max `1,037.0 ms`, giảm `51.3%`)
+- **Bão tải Worldbook `/api/worldinfo/get`:** `13` request (kèm nhiều request trùng `1,268–1,334 ms`) → **`9` request** duy nhất (`0` request trùng giữa các cuốn)
+- **Lưu chat lúc mở thẻ:** `3×` `/api/chats/save` đồng bộ (`4,847 ms` tổng) → chuyển sang `/api/chats/st-save-stream` chia lát `12 ms` (`685.2 ms` tổng 3 lần gọi sau mở thẻ — nhanh hơn **`7.07×`**)
+- **Hiệu ứng & Bóng đổ bên trong `#chat .mes`:** `37` animation + `53` `box-shadow` → **`0`** animation + **`0`** `box-shadow`, trong khi **vòng xoay / huy hiệu ngoài `#chat`** vẫn xoay bình thường (`lhlvSpin` `12s`/`17s`, `lhlvBreath` `3.6s`, `lhf-spin` `16s`)
+- **Cuộn mượt `#chat` (`75,889 px`):** **`92.4 FPS`** trung bình (`p95 = 18.3 ms`, `max = 25.9 ms`, **`0` khung >33.3 ms**, `0 px` giật đáy)
+
+---
+
+## v6.0.0 (2026-12-12) — Hyper Engine: World Info Aho-Corasick, Zero-Copy Buffer Response Caches, Parallel Boot & Compiled Regex
+
+Nâng cấp toàn stack (Optimizer CLI, World Info Engine, Back-end Node/Bun, Frontend + Regex Engine & `ST-SpeedBoost`), giữ nguyên **100%** hành vi API/Proxy, logic kích hoạt World Info, kết quả Regex, MVU/TavernHelper và dữ liệu chat người dùng:
+
+### Cải tiến cốt lõi
+- **World Info Engine `O(Haystack)` Aho-Corasick (`public/scripts/world-info.js`, `_stWiHyperEngineV6`):**
+  - Đổi vòng lặp đối chiếu từng entry/keyword tuần tự sang `_StAhoCorasick` với bảng chuyển root trực tiếp `Int32Array(65536)`, kiểm tra biên từ ASCII `_stHasWholeWord`, cache `WorldInfoBuffer.getBundle()` + `#depthBaseCache`, đánh giá chính xác `dynPri`/`dynSec` cho macro `{{` / `/regex/` và tính Token Budget tuyến tính `O(K)`.
+- **Zero-Copy `Buffer` Response Caches & `st_raw_settings_obj` (`settings.js`, `worldinfo.js`, `presets.js`, `characters.js`, `chats.js`, `public/script.js`):**
+  - Cache dữ liệu và toàn bộ HTTP response `Buffer` cho `/api/settings/get` (2 tầng Full + Tail theo 12 `mtimeMs` thư mục, hỗ trợ `st_raw_settings_obj: true` tránh double-parse 31+ MB trên trình duyệt), `/api/worldinfo/get` (`rawBuf`/`zBuf`), `/api/presets/st-get-openai`, `/api/characters/all`, `/api/chats/get` (`_stJsonlBufToJsonArrayBuf`).
+  - Gửi thẳng loopback bằng `res.end(buf)` (`Content-Length` chính xác) và giữ nguyên luồng nén `zstd` cho mạng LAN qua `res.send(buf)`.
+- **Khởi động Server Song Song (`server-main.js` + `settings.js`, `_stParallelBootV6`):**
+  - Chạy `getVersion()` chồng lấp cùng `checkForNewContent`, `diskCache.verify`, `settingsInit()` (`setImmediate`) và `statsInit()`.
+- **Regex Compiled Replace Plan, Fast-Guards & Mở khóa `@keyframes` Card (`regex/engine.js`, `public/script.js`, `ST-SpeedBoost/style.css`):**
+  - Biên dịch 1 lần kế hoạch thay thế (`_ST_REPL_PLAN_CACHE`), lọc `placement` trước `depth`/`runOnEdit`, fast-guard các regex đắt trong `messageFormatting()` (quote, `{align*}`, `<code>`, `<style>`), gộp `DocumentFragment` trong `printCharacters()`, và thu hẹp `animation-duration: 0.001ms` của `html.st-smooth-gpu` riêng cho khung UI SillyTavern để vòng xoay / animation của card hoạt động bình thường.
+- **Tăng tốc Optimizer (`system-info.mjs`, `scanner.mjs`, `png-utils.mjs`, `app.mjs`):**
+  - Gộp truy vấn GPU + Disk PowerShell chạy song song `detectBun()`, thêm `readCardJsonFastFromFile()` bỏ qua chunk `IDAT`, pool quét 16 luồng, và cache quét `mtimeMs` + `scan-cache`.
+
+### Kết quả đo thực tế (`v5.3.1` → `v6.0.0`)
+- **Optimizer (`D:\ST\SillyTavern`):**
+  - `getSystemInfo()`: `3,063.0 ms` → `1,845.6 ms`
+  - `scanSillyTavern()`: `6,677.9 ms` → `2,364.6 ms` (cold không cache) / `105.6 ms` (tiến trình mới đọc disk cache) / **`49.8 ms`** (warm RAM cache — **`134.1×`**, `healthScore = 100`)
+- **World Info Engine (`Luan_Hoi_Lac_Vien_worldbook_fullv1.json`, `1.282` entries đang bật / `14.310` keys, 4 lượt tới `178.427` ký tự):**
+  - `globalWW = true`: Stock `24,759.50 ms` → Cold `73.16 ms + 19.09 ms` (`268.4×`), Warm **`12.21 ms`** (**`2,027.8×`**, `0` diffs)
+  - `globalWW = false`: Stock `24,154.98 ms` → Cold `55.40 ms + 12.64 ms` (`355.0×`), Warm **`12.02 ms`** (**`2,009.6×`**, `0` diffs)
+- **Live Server API (`Node v26.14.0` & `Bun v1.4.5`, cổng `8019`, HTTP 200 + JSON hợp lệ + `24/24` key `settings_obj` khớp legacy + LAN `zstd` đạt chuẩn):**
+  - `POST /api/settings/get` (`31.38 MB` `raw_obj`): `381.9 ms / 159.4 ms` (`v5.3.1`) → `179.7 ms cold / 90.7 ms warm` (`Node`) | `404.8 ms cold / 101.1 ms warm` (`Bun`)
+  - `POST /api/worldinfo/get` (`16.76 MB`): `103.0 ms / 54.8 ms` → `63.8 ms cold / 33.1 ms warm` (`Node`) | `71.7 ms cold / 60.1 ms warm` (`Bun`)
+  - `POST /api/characters/all` (`109` cards): `53.2 ms / 17.0 ms` → `47.2 ms cold / 1.4 ms warm` (`Node`) | `47.3 ms cold / 1.7 ms warm` (`Bun`)
+  - `POST /api/chats/get` (`5.50 MB`): `17.3 ms cold / 14.4 ms warm` (`Node`) | `15.8 ms cold / 16.9 ms warm` (`Bun`)
+  - `GET /`: `8.3 ms` → `4.4 ms` (`Node`) | `9.0 ms` (`Bun`); `GET /api/extensions/discover`: `8.8 ms` → `3.9 ms` (`Node`) | `1.8 ms` (`Bun`)
+
+---
+
+## v5.3.1 (2026-12-10) — Hotfix Màn Hình Đen Sau Khi Vá `v5.3.0` (`saveSettings` Export & TDZ Observer)
+
+### Sửa lỗi khẩn cấp
+- **Vá triệt để lỗi màn hình đen không hiện giao diện (`modules/patcher.mjs` → `public/script.js`):**
+  - Ở `v5.3.0`, mẫu neo chèn `let _stLastSavedSettingsBody = null;` khớp vào `async function saveSettings(loopCounter = 0) {` bên trong `export async function saveSettings(...)`, vô tình biến dòng đầu thành `export let _stLastSavedSettingsBody = null;` và làm hàm `saveSettings` mất từ khóa `export` → trình duyệt báo `Uncaught SyntaxError: The requested module '../script.js' does not provide an export named 'saveSettings'` ở `/scripts/preset-manager.js:17`, dừng tải trước khi ẩn `#preloader`.
+  - Đã neo đúng vào `export async function saveSettings(loopCounter = 0) {` đồng thời **tự động phát hiện và sửa chữa lại** `public/script.js` nếu máy người dùng đã từng cài bản `v5.3.0`.
+- **Vá Temporal Dead Zone `_chatMediaObs` (`extensions/ST-SpeedBoost/index.js`):**
+  - Đưa khai báo `let _chatMediaObs = null;` và `let _chatMediaTimer = null;` lên đầu scope cùng `let mo = null;` (trước `syncLazyIframeObservers()`), loại bỏ hoàn toàn nguy cơ `ReferenceError` lúc khởi động.
+- **Đồng bộ phát hiện nâng cấp Launcher Android / macOS (`modules/scanner.mjs`):**
+  - Bổ sung kiểm tra dấu hiệu `BASH_SOURCE[0]` khi quét `start-fast.sh`, `Start-Fast-Node.command`, `start-bun.sh` và `Start-Bun.command` để máy Android Termux / macOS cũ tự nhận diện và báo nâng cấp bộ script mới của `v5.3.x`.
+
+---
+
+## v5.3.0 (2026-12-10) — Pre-Escaped Settings, Raw Save Pass-Through, SQLite Auto-Vacuum & VRAM Boost
+
+Áp dụng và đo kiểm trực tiếp theo quy trình benchmark trên dữ liệu thật (`~32 MB` `settings.json`, `113` OpenAI Preset, `108` Character, `st-lagfix-index.sqlite` `169.5 MB` trên cổng test `8011`), giữ nguyên **100%** hành vi API/Proxy, quét từ khóa World Info, Regex và extension người dùng:
+
+### Sửa lỗi & Cải tiến cốt lõi
+- **Vá phạm vi biến `_stSettingsEntry` + Pre-Escaped `/api/settings/get` (`src/endpoints/settings.js`)**:
+  - Đưa `let _stSettingsEntry = null` ra ngoài khối `try` để nhánh `st_lazy_openai` lấy thẳng tên preset OpenAI đang kích hoạt (`activeOpenAIName`) không còn bị fallback về `JSON.parse(~32 MB)` (`43.5 ms`).
+  - Cache sẵn chuỗi `escapedJson` của `settings.json` trong RAM và ghép JSON phản hồi trực tiếp (`_stPreEscapedSettingsV53`), loại bỏ lần `JSON.stringify(~32 MB)` khóa event-loop mỗi lần tải/F5 trang.
+- **Pass-Through Raw JSON `/api/settings/save` + No-Op Diff Guard (`src/server-main.js`, `settings.js`, `public/script.js`)**:
+  - Thêm middleware route-scoped `_stRawSettingsSaveV53` trước `bodyParser.json` cho request JSON không nén tới `POST /api/settings/save` (bỏ hoàn toàn việc parse rồi re-stringify `~32 MB` không cần thiết trên CPU/RAM; vẫn tự fallback về `bodyParser.json` cho payload nén `gzip`).
+  - Kiểm tra trùng trong `_stSettingsRamCache` trên server để bỏ qua ghi đĩa khi giống hệt RAM cache, đồng thời thêm `_stSettingsNoopGuardV53` trong `saveSettings()` phía trình duyệt để không gửi lại HTTP POST `~32 MB` khi cài đặt chưa đổi.
+- **SQLite L2 `INCREMENTAL` Auto-Vacuum + 3 Index còn thiếu (`templates/st-sqlite-store.js`)**:
+  - Tự động nâng cấp DB cũ sang `PRAGMA auto_vacuum = INCREMENTAL` (chạy `VACUUM;` 1 lần khi phát hiện `freelist_count >= 512`), gọi `PRAGMA incremental_vacuum(512)` sau mỗi đợt cắt tỉa `token_cache` / `backup_vault`, và chạy `PRAGMA optimize;` khi thoát.
+  - Bổ sung 3 index đã kiểm chứng bằng `EXPLAIN QUERY PLAN`: `idx_backup_vault_created` (`backup_vault(created_at DESC)`, bỏ `USE TEMP B-TREE`), partial index `idx_wi_meta_th` (`WHERE has_th_script = 1`), và covering index `idx_token_cache_lru_cov(last_used_at, cache_key)`.
+- **Scoped HTTP Static Cache & Async Cache cho `assets.js` / `sprites.js` (`src/server-main.js`, `assets.js`, `sprites.js`)**:
+  - Bật `Cache-Control: public, max-age=86400` + `ETag` riêng cho thư mục bất biến `/img/`, `/webfonts/`, `/lib/` (vẫn giữ `/script.js` và `/scripts/extensions/...` ở `public, max-age=0` để mọi bản vá/extension nhận ngay).
+  - Thêm cache theo `mtimeMs` + `fs.promises.readdir(..., { withFileTypes: true })` cho `/api/assets/character` và `/api/sprites/get` kèm tự động làm mới khi xóa/tải lên.
+- **Nhẹ VRAM GPU & Gộp `#chat` Observer (`extensions/ST-SpeedBoost/style.css` & `index.js`)**:
+  - Thu hẹp `will-change: scroll-position` chỉ gắn khi drawer/panel đang mở (`.openDrawer` / `#select_chat_div:not(:empty)`), giữ nguyên `contain: layout style` để tiết kiệm VRAM cho iGPU 4–8 GB RAM & điện thoại.
+  - Tinh gọn `#chat` `MutationObserver` chỉ quét `iframe` khi phần tử có con và chỉ gọi `scheduleChatRescan()` khi thêm/xóa `IFRAME` hoặc `.mes`, kiêm luôn kích hoạt `scheduleLazyChatMedia()` tránh gắn 2 observer song song lúc AI đang stream.
+- **Gia cố bộ Script khởi chạy macOS / Android Termux & Bun (`Chay-ST-Optimizer.sh`, `Chay-ST-Optimizer.command`, `start-fast.sh`, `start-bun.sh`)**:
+  - Thêm `set -uo pipefail`, `SCRIPT_DIR` dùng `BASH_SOURCE[0]` an toàn với symlink/tên thư mục có khoảng trắng, `${1+"$@"}` tương thích cả Bash 3.2 trên macOS, và in rõ phiên bản `Node` / `Bun` lúc khởi động.
+
+### Kết quả đo thực tế (`v5.2.0` vs `v5.3.0`)
+- **`POST /api/settings/get` (`st_lazy_openai: true`, `113` preset)**: **`291.42 – 307.9 ms` → `114.83 – 120.3 ms`** qua HTTP (**~2.54×** nhanh hơn; server `x-response-time`: **`56.77 – 61.16 ms`**), trả đúng preset kích hoạt (`4,295,969` ký tự, `112` preset ẩn = `null`).
+- **`POST /api/settings/save` (`~32 MB`)**: raw pass-through **`177.17 ms`** server (`209.1 ms` client) vs `389.09 ms` server trên nhánh parsed/stringify (`gzip` fallback), và `575.18 – 605.42 ms` ở v5.2.0; no-op skip trên server **`56.90 ms`** (`0` lần ghi đĩa); `0` file `.sttmp`.
+- **SQLite L2 (`st-lagfix-index.sqlite`)**: `auto_vacuum: 0 → 2 (INCREMENTAL)`, `freelist_count: 18,510 → 0` (giải phóng `72.3 MB` trang chết), `page_count: 43,392 → 25,883` trang (`101.11 MB` dữ liệu thực); cả 3 `EXPLAIN QUERY PLAN` đều dùng đúng index mới.
+- **Static Cache & Assets/Sprites**: `/img/` và `/webfonts/` trả `public, max-age=86400` + `ETag`, `/script.js` và extension giữ `public, max-age=0`; `/api/assets/character` (`0.79 ms`, server `0.325 ms`), `/api/sprites/get` (`0.72–0.73 ms`, server `0.312–0.323 ms`).
+
+---
+
+## v5.2.0 (2026-12-10) — Toàn Diện Back-End: Thuật Toán O(N), Async I/O & Vá Dead-Code 522 MB
+
+Tối ưu chuyên sâu toàn bộ back-end SillyTavern (kiểm chứng trên dữ liệu thật `107` Character, `219` Worldbook = `257.53 MB`, `113` OpenAI Preset = `149.48 MB`, `267` Chat = `2.60 GB`, `settings.json` = `31.77 MB` và save `522.32 MB` trên cổng test `8011`), giữ nguyên **100%** hành vi API/Proxy, quét từ khóa World Info, Regex và extension người dùng:
+
+### Vá 2 lỗi Dead-Code từ các bản trước
+- **Vá kích hoạt `_stScanLargeChatFile` trong `src/endpoints/chats.js`**: sửa điều kiện kiểm tra để `getChatInfo()` thực sự gọi hàm quét theo chunk `1 MB` (hạ ngưỡng từ `32 MB` xuống **`8 MB`**), triệt tiêu lỗi đọc nguyên tệp `522.32 MB` vào RAM.
+- **Vá kích hoạt `parsedDirFileCache` trong `src/endpoints/settings.js`**: sửa mẫu khớp `} catch {` trong `readAndParseFromDirectory`, loại bỏ đọc/parse lặp lại `99` file JSON mỗi lần mở `/api/settings/get`.
+
+### Nâng cấp Thuật Toán, Bộ Nhớ & Async I/O Back-End
+- **SQLite FTS Chunked Reader & Desktop `mmap` (`templates/st-sqlite-store.js`)**: Viết lại `extractChatTextForFts` sang đọc từng chunk `256 KB` (`fs.readSync`), dừng ngay khi đủ `MAX_CHAT_FTS_CHARS` (`524,288` ký tự), thoát hoàn toàn lỗi văng `ERR_STRING_TOO_LONG` trên save `>512 MiB`; bổ sung `PRAGMA mmap_size = 67108864;` trên máy tính (trừ Android).
+- **Tìm kiếm Chat O(M) & Quét Recent Song Song (`src/endpoints/chats.js`)**:
+  - Đổi matcher đa đoạn trong `/api/chats/search` sang `Set` tuyến tính `O(M)` + pool đồng thời `8` file; thay tuần tự trong `/api/chats/recent` bằng worker pool `16` + `Set` kiểm tra pinned `O(1)`.
+  - Bổ sung ghi nguyên tử tuần tự bất đồng bộ (`_stWriteChatAtomic`), backup nền bất đồng bộ (chỉ fallback sync khi `process.on('exit')`), đổi tên file tức thì bằng `fs.promises.rename` (fallback `EXDEV`), export chat bất đồng bộ không nối chuỗi trực tiếp, và tự động làm mới cache thống kê character khi save/import/rename/delete.
+- **Settings RAM Cache & Coalesced Atomic Save (`src/endpoints/settings.js`)**:
+  - Giữ `_stSettingsRamCache` trong RAM, trích tên preset OpenAI đang bật bằng regex nhanh (`_stExtractActiveOpenAIName`) thay cho `JSON.parse(31.77 MB)`, gộp nhiều lần `POST /api/settings/save` liên tiếp qua `_stWriteSettingsCoalesced`, và tính hash/backup user bằng SHA-256 bất đồng bộ không chặn event-loop.
+- **World Info, Presets & Characters (`worldinfo.js`, `presets.js`, `characters.js`)**:
+  - Cache LRU `2` Worldbook đã parse cho `/api/worldinfo/edit-entry` (`_stWiParsedCache`) + pool đồng thời `16` cho `/api/worldinfo/list`.
+  - Chuyển `POST /api/presets/save` sang ghi bất đồng bộ (`_stWritePresetAtomic`) + làm nóng `oaiPresetRamCache` ngay sau khi lưu.
+  - Cache thống kê dung lượng/số chat từng nhân vật TTL `30s` (`_stCharChatCacheV52`), gọi `statSync` 1 lần cho `getCacheKey`, và đổi thư mục nhân vật bằng `fs.renameSync` trước khi copy/xoá.
+- **Tokenizer Đếm Gia Tăng & Chống Nạp Trùng (`src/endpoints/tokenizers.js`)**:
+  - Chống nạp trùng cold-start (`#loadPromise`) + gắn `_stTokModel` định danh chuẩn; thêm cache từng trường chính xác cho `tiktoken` (`_stTikFieldCacheV52`) và đếm gia tăng từng tin nhắn nối `\n\n` cho `WebTokenizer` (`claude`, `llama3`, `qwen2`, `deepseek`, v.v.).
+- **Hạ Tầng Server, LRU, Backup, Thumbnail & Thống Kê (`util.js`, `thumbnails.js`, `stats.js`, `extensions.js`, `webpack-serve.js`, `users.js`)**:
+  - Cache `getVersion()` TTL `60s` + in-flight dedup (tránh gọi 6 tiến trình `git.exe` liên tiếp); nâng `MemoryLimitedMap` lên LRU `O(1)`; đổi `removeOldBackups` sang Schwartzian transform (giảm số lần `statSync` theo hàm mũ).
+  - Bổ sung header `ETag` + `Cache-Control` và trả **`HTTP 304 Not Modified`** cho `/thumbnail`; quét `/api/extensions/discover` bằng `withFileTypes: true` + `Set`; chuyển `/api/stats` sang streaming `readline` + pool `8`; cache `getPublicLibConfig()` ngoài hot path của `webpack-serve.js` và bỏ `fs.existsSync` sync thừa trước `res.sendFile` trong `users.js`.
+
+### Kết quả đo thực tế (v5.2.0 trên dữ liệu thật & save 522.32 MB)
+- **`getChatInfo(522.32 MB)`**: **`97.6 ms`** quét chunk lạnh (`1,373.5 ms` + `+523.3 MB` RSS trước đó), **`1.08 ms`** khi trúng cache SQLite (`+0.28 MB` RSS).
+- **Trích FTS `extractChatTextForFts(522.32 MB)`**: **`38.6 ms`** cho `524,288` ký tự (trước đó văng `ERR_STRING_TOO_LONG`).
+- **`POST /api/chats/search` (từ khoá không khớp)**: **`470.49 ms`** qua HTTP (so với `12,433.7 ms` matcher `O(M²)` cũ).
+- **`POST /api/tokenizers/openai/count` (`100` tin = `3.46 MB` + `1` tin mới)**: **`31.12 ms`** (`gpt-4o`) và **`31.65 ms`** (`claude`) qua HTTP (so với `499.6 ms` / `1,435.5 ms` chưa cache gia tăng).
+- **`GET /version` / `GET /thumbnail` / `POST /api/worldinfo/edit-entry` / `POST /api/presets/save`**: lần lượt **`0.96–2.28 ms`**, **`0.85 ms` (`304`)**, **`1.30–1.78 ms`**, **`1.31 ms`** (`0` file `.sttmp` sót lại).
+
+---
+
+## v5.1.0 (2026-12-10) — Stress-Tested Zero-Jitter Scroll, 94 FPS Chat & Save Guard
+
+Phát hành sau khi stress test cực hạn bản **v4.9.0 vs v5.0.0** trên save thật **522.32 MB** (559 tin nhắn, 111 Regex, 287 Prompt, 107 Character) và soi CDP/MutationObserver trực tiếp để triệt tiêu toàn bộ điểm nghẽn chỉ lộ ra khi tải nặng:
+
+### Sửa lỗi & Cải tiến cốt lõi
+- **Fix giật/tụt đáy khi rê chuột cuối chat (`bottomDriftPx: 3,415 px → 0 px`)**: Giới hạn `content-visibility: auto` trên `#chat` chỉ áp dụng `:not(:last-child)` trong cả chế độ thường và Siêu Đơn Giản, loại bỏ lỗi phình/nhảy chiều cao ở tin cuối khi nút mở rộng xuất hiện.
+- **Vá bão RecalcStyle (`<style>` No-Op Guard & Popper Scroll-Lock)**:
+  - Thêm `__ST_STYLE_NOOP_GUARD__` trên `HTMLStyleElement.prototype` (`textContent` / `innerHTML`) ngăn extension ngoài ghi đè chuỗi CSS giống hệt vào `<head>` mỗi khung hình (tránh invalidate hơn 13.000 rule CSS trên ~25.000 node).
+  - Tắt Popper scroll listener thừa cho các dropdown ẩn trong `public/script.js` (`optionsPopper`, `exportPopper`) và `public/scripts/extensions.js`.
+- **Tối ưu GPU Scroll & bỏ CV-Auto sai chỗ (Tab Regex, Chat History, Prompt Manager)**:
+  - Bỏ `content-visibility: auto` trên `.regex-script-label`, `#select_chat_div > .select_chat_block_wrapper`, `#completion_prompt_manager_list > li` (giữ `contain: layout style`), chuyển khóa hover `.st-is-scrolling` về đúng vùng cuộn thay vì gắn trên `<html>`, đồng thời bật GPU scroll cho `#left-nav-panel > .scrollableInner`, `#right-nav-panel > .scrollableInner`, `#rm_extensions_block`, `#select_chat_div`, `#rm_print_characters_block`.
+  - Tắt animation xuất hiện tin nhắn thừa trên `#chat .mes:not(.flash):not(.animated)` và filter sepia ảnh đại diện nặng máy.
+- **Prompt Manager Rapid-Toggle Coalescing (`public/scripts/PromptManager.js`)**: Gộp thao tác bật/tắt prompt liên tiếp với debounce `300 ms` + flush an toàn khi `pagehide`/`beforeunload`, giảm TBT từ **87,714 ms** (v4.9.0) / **19,824 ms** (v5.0.0) xuống còn **36 ms**.
+- **Keyboard Observer O(1) (`public/scripts/keyboard.js`)**: Gộp 28 lần `querySelectorAll` trong `MutationObserver` thành 1 selector cache kết hợp `attributeOldValue` + `Set` chống trùng.
+- **Nạp/Lưu Save 522 MB O(N) & Chống ghi đè mất save (`src/endpoints/chats.js`, `public/script.js`)**:
+  - Streaming cắt `mqzn_chat_data` trên server qua `readline` (`lineIdx >= 1`, >256 KB) không làm hỏng file gốc; reader client dùng `pendingParts[]` O(N) thay vì `chunk` concat, đưa RAM tăng khi mở save 522.32 MB từ **+902.36 MB** (v5.0.0) xuống **+56.39 MB**, thời gian lưu chat giảm xuống **1,167 ms** (v4.9.0: `7,367 ms`, v5.0.0: `2,178 ms`).
+  - Thêm `_stSafeGetChatGuard` chặn bug gốc của ST trong `catch` block (`getChat()` -> `saveChatConditional()`), tránh ghi đè file chat 522 MB bằng greeting 1 tin nhắn nếu gặp lỗi nạp.
+- **Kết quả đo thực tế (v5.1.0 trên save 522.32 MB)**:
+  - Cuộn `#chat`: **94.0 FPS** (`p50: 10.0 ms`, `layout: 37.38 ms`, `bottomDriftPx: 0`) so với `9.9 FPS` (v4.9.0) và `11.1 FPS` (v5.0.0).
+  - Cuộn Tab Regex (111 dòng): **51.9 FPS** (`ltCount: 2`, `layout: 150.55 ms`) so với `17.6 FPS` / `264 LT` (v4.9.0) và `18.8 FPS` / `352 LT` (v5.0.0).
+  - Mở Chat History (thấy file 522.32 MB): **232 ms** (`0` Long Task) so với `10,409 ms` (v4.9.0) và `2,308 ms` (v5.0.0).
+
+---
+
+## v5.0.0 (2026-12-10) — Full-UI 60/120Hz Boost & Mượt Tab Regex (0% ảnh hưởng API / Proxy / Keyword / Regex)
+- **Mượt Tab Regex (`ST-SpeedBoost/style.css` & `index.js`)**: Gắn `content-visibility: auto; contain-intrinsic-block-size: auto 34px; contain: layout style paint` cho từng dòng `.regex-script-label`; thay `filter: grayscale()` nặng trên các script tắt & icon `.regex-toggle-off` bằng `opacity: 0.55`; bật GPU scroll (`will-change: scroll-position`) & khóa `:hover` tạm `110 ms` lúc lăn chuột trên `#rm_extensions_block`.
+- **GPU Compositor & Ảo Hóa Toàn Bộ Bảng Dài**: Áp dụng cho `#select_chat_div` (kèm `DocumentFragment` batching trong `displayChats`), `#completion_prompt_manager_list`, `#rm_print_characters_block`, `#left-nav-panel`, `#right-nav-panel`; triệt tiêu `animation`/`transition` hover thừa trên danh sách thẻ & `.drawer-content` (giữ nguyên `.flash.animated`).
+- **Phản Hồi Tức Thì Toàn UI (`public/script.js` & `PromptManager.js` & `ST-SpeedBoost/index.js`)**:
+  - Mở tức thì `.inline-drawer-content` toàn hệ thống PC & Mobile (không chạy `slideToggle` 24 frame), bỏ `delay(animation_duration)` khi chuyển tab thanh trên (`_stInstantDrawerSwitch`) và mở menu `...` trên tin nhắn (`_stInstantExtraBtns`) trong `< 8 ms`.
+  - Bật/tắt công tắc Prompt tại chỗ (`_stFastPromptToggle` trong `PromptManager.js`) với `< 1 ms` cập nhật DOM + debounce `render()` `400 ms` (vẫn `saveServiceSettings()` ngay lập tức).
+  - Tắt `spellcheck` trên `#send_textarea` & `#curEditTextarea` + giới hạn `#curEditTextarea` ở `75vh` có cuộn GPU riêng.
+
+---
+
+## v4.9.0 (2026-12-10) — Ultra-FPS 60/120Hz Cuộn & Stream Boost
+- **Ảo hóa từng khối con (`Sub-Block content-visibility: auto`)** trong `ST-SpeedBoost/style.css`: chuyển từ khóa nguyên khối `.mes` (`80–150 KB/tin`) sang từng khối con `.mes_text > p, div:not(.st-has-iframe), table, details, blockquote, pre, ul, ol, section, article` (`~96px/khối`), xóa cú đứng `1–2 giây` khi lăn chuột chạm mép tin siêu dài.
+- **GPU Compositor `#chat` + Scroll Hover Lock (`120 ms`) + Scroll-Settle `180 ms` cho Lazy Iframe** (`ST-SpeedBoost/index.js` & `style.css`): tách luồng cuộn `#chat` lên GPU (`will-change: scroll-position`, `contain: layout style`), cách ly `#form_sheld`/`#send_form`, tắt `text-shadow` kế thừa & `filter` avatar lặp, khóa tạm `:hover` đúng lúc lăn chuột (mở tức thì khi `pointerdown`), và chỉ nạp `<iframe>` khi dừng cuộn trong vùng nhìn `180 ms`.
+- **Tối ưu nóng phía client (`public/script.js` & `public/scripts/extensions/regex/engine.js`)**:
+  - Gom `chatScrollHandler` chạy tối đa 1 lần/frame qua `requestAnimationFrame` (`_stChatScrollRafHandler`).
+  - Adaptive rAF Streaming Pacer (`_stBaseStreamInterval`) tự giãn nhịp render khi tin dài render quá `12 ms` và giảm `structuredClone(extra)` lặp giữa chừng xuống tối đa 1 lần/giây.
+  - Cache SVG icon model trong RAM (`_stSvgTextCache`) thay cho tải/inject lặp lại 50–100 lần lúc mở chat.
+  - Fast-path C++ trong `runRegexScript` (`_stFastRegexReplace`) bỏ callback/filter thừa cho regex tĩnh và `trimStrings` rỗng.
+
+---
+
+## v4.8.0 (2026-12-10) — Phá Trần Save >500 MB Khi Chơi/Lưu/Tải & Nén Cuốn Tự Động
+- **Streaming NDJSON Load & Save (`/api/chats/get` NDJSON + `/api/chats/st-save-stream`)**: phân mảnh thời gian tuần tự hóa (`Blob` + `yield 14 ms`) và parse từng dòng, vượt hoàn toàn giới hạn `500 MB` của Express `bodyParser`/`multer` và trần chuỗi `512 MiB` của V8.
+- **Quét `getChatInfo` theo đoạn `1 MB` (`_stScanLargeChatFile`) & Backup bất đồng bộ (`_stBackupLargeChatAsync`)** cho save lớn để không chặn event-loop.
+- **Nén cuốn tự động lúc chơi (`_stCompactChatArrayInPlace` + client compaction)**: giữ `100%` lời thoại (`mes`), `extra.reasoning`, multi-swipe (`swipes.length > 1`), `Msg #0`, `Minh Nguyệt Thu Thanh` dòng 0 và toàn bộ trạng thái 30 lượt mới nhất; tự dọn clone thừa & snapshot/cell cũ.
+
+---
+
+## v4.7.1 (2026-12-10) — Nút `⚡ Import >500MB` Ngay Trong SillyTavern
+- Thêm nút native **`⚡ Import >500MB`** ngay cạnh `Import Chat` trong hộp **Chat History** của SillyTavern (`ST-SpeedBoost`), stream nhị phân (`application/octet-stream`) thẳng tới **`POST /api/chats/st-import-large`** (`0 MB` RAM trình duyệt, tự dọn 2 lượt & giữ `Minh Nguyệt Thu Thanh` dòng 0).
+
+---
+
+## v4.7.0 (2026-12-10) — Nhập Save Local `>500 MB – 5 GB` & Bảo Vệ `Minh Nguyệt Thu Thanh`
+- Thêm **Antigravity / ST-LagFix Local Importer & Streaming Save Cleaner** (`modules/chat-cleaner.mjs`) đọc/dọn file `.jsonl` `500 MB – 5 GB` với `<50 MB` RAM mà vẫn giữ nguyên `Minh Nguyệt Thu Thanh (TMN)` dòng 0.
+- Thêm **Chống nhân bản `mqzn_chat_data` sống** khi lưu chat, **Zero-Parse Raw JSONL→Array** (`_stJsonlFileToJsonArray`), **Hot Chat Prewarm**, và **Bỏ gzip JS trên localhost** (`request-compression.js`).
+
+---
+
+## v4.6.0 (2026-12-10) — Chế Độ Thường Mượt Ngang Siêu Đơn Giản & Sửa Màu Rìa
+- Sửa lỗi mất màu 2 bên rìa chính văn trong `html.st-ultra-lite` (bỏ ghi đè màu nền cứng trên `#bg1, #bg_custom`).
+- Bật mặc định **Chế độ Mượt GPU (`st-smooth-gpu`)** & **Lazy Iframe** cho cả chế độ thường, tắt mặc định bộ ghi LagLog nền (`0` CPU nền), khôi phục `content-visibility: auto` và gỡ `prefetchTemplates` tranh chấp socket HTTP/1.1 lúc khởi động.
+
+---
+
+## v4.5.0 (2026-12-10) — Chế Độ Siêu Đơn Giản 1-Click & Sửa Treo EJS `0% CPU`
+- Sửa triệt để lỗi treo vô hạn `"đang chạy lệnh"` `0% CPU` trên card EJS nặng (như *Luân Hồi Lạc Viên zod*): giữ `EjsTemplate.cache_enabled = 2` và đặt `compile_workers = false`.
+- Thêm nút Bật/Tắt 1-Click **`🥔 Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)`** có đảo ngược an toàn trong cả Optimizer lẫn `ST-SpeedBoost`.
+
+---
+
+## v4.4.0 – v4.4.1 (2026-12-08) — Tối Ưu Lõi Frontend & Macro Văn Bản Lớn
+- Chuyển Matcher `Plaintext` (`MacroLexer.js`) và `{{trim}}` (`MacroEngine.js`) sang quét tuyến tính `O(N)` chống tràn ngăn xếp `RangeError` văn bản `2–8 MB` + LRU Cache CST (`MacroParser.js`).
+- Sửa tính depth chat `public/script.js` từ `O(N²)` → `O(depth)` 0-cấp-phát, gộp phục hồi HTML span Markdown `O(N)` (`showdown-patch.js`), và dựng lười DOM thư viện hình nền (`backgrounds.js`).
+
+---
+
+## v4.3.0 – v4.3.2 (2026-12-05) — SQLite L2, Virtualizer Worldbook 60 FPS & Hỗ Trợ macOS / Bun
+- Thêm **SQLite L2 Index + Contentless FTS5 + zstd Compressed Vault + Lá chắn Safety Guard** (`src/st-sqlite-store.js`), **Worldbook Virtualizer 60 FPS** (`public/scripts/world-info.js`), **Server RAM Bus tự co giãn theo RAM máy**, **Start-Bun** & bộ launcher `.command` / `.sh` cho **macOS / Android Termux**.

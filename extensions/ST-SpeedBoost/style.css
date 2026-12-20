@@ -1,0 +1,1017 @@
+/* ST-SpeedBoost & LagLog v7.0.0 — 120Hz+ Hyper-Performance Edition (Closed-Drawer Strict Isolation + True Regex Virtualizer Spacers + Offscreen In-Chat Iframe Hibernation + .last_mes Sub-Block CV-Auto + Open-Panel GPU Scroll + Worldbook Virtualizer v4.7) */
+
+/* 1. Sub-Block Virtualization for long & huge 80–150 KB messages (Chrome/Edge 85+)
+ *    Uses .last_mes instead of :last-child so trailing extension wrappers (e.g. .acu-wrapper) cannot break the selector!
+ */
+html.st-cv-auto #chat > .mes {
+    contain: layout style;
+    flex-shrink: 0;
+}
+
+html.st-cv-auto #chat > .mes:not(.last_mes):not(.st-mes-recent).st-mes-cv-virt {
+    content-visibility: auto;
+}
+
+@media print {
+    html.st-cv-auto #chat > .mes,
+    html.st-cv-auto #chat > .mes .mes_text > * {
+        content-visibility: visible !important;
+    }
+}
+
+html.st-cv-auto #chat > .mes.last_mes .st-v8-stream-block,
+html.st-cv-auto #chat > .mes.last_mes .st-v8-stream-tail,
+.st-v8-stream-block,
+.st-v8-stream-tail {
+    contain: layout style;
+}
+
+.mes_text .st-v8-stream-block:not(:last-child) > p:last-child,
+.mes_text .st-v8-stream-block:not(:last-child) > content > p:last-child,
+.mes_text .st-v8-stream-block:not(:last-child) > maintext > p:last-child,
+.mes_text .st-v8-stream-block:not(:last-child) > :is(story, response, prose) > p:last-child,
+.mes_text .st-v8-stream-block:not(:last-child) > div > p:last-child {
+    margin-bottom: 10px;
+}
+
+/* 1b. Character list speedup — use contain: layout style (NOT content-visibility: auto!) so flex items never collapse to 10px and card-import auto-scroll + golden flash highlight stay 100% exact */
+html.st-charlist-boost #rm_print_characters_block .character_select,
+html.st-charlist-boost #rm_print_characters_block .group_select {
+    contain: layout style;
+}
+
+/* 1c. Smooth GPU Mode (ON by default — keeps Windows ClearType text sharp and card table colors/glass intact) */
+html.st-smooth-gpu #bg1,
+html.st-smooth-gpu #bg_custom,
+html.st-smooth-gpu #top-bar,
+html.st-smooth-gpu #send_form,
+html.st-smooth-gpu #sheld,
+html.st-smooth-gpu #chat,
+html.st-smooth-gpu .drawer-content,
+html.st-smooth-gpu .popup {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* Scoped to ST chrome so card/extension GPU composite animations (e.g. rotating emblems) continue running smoothly */
+html.st-smooth-gpu,
+html.st-smooth-gpu #chat,
+html.st-smooth-gpu .drawer-content,
+html.st-smooth-gpu .scrollableInner {
+    scroll-behavior: auto !important;
+}
+
+html.st-smooth-gpu #chat .mes:not(.flash):not(.animated),
+html.st-smooth-gpu .drawer-content,
+html.st-smooth-gpu .popup,
+html.st-smooth-gpu #top-bar,
+html.st-smooth-gpu #send_form,
+html.st-smooth-gpu .menu_button,
+html.st-smooth-gpu .character_select:not(.flash):not(.animated),
+html.st-smooth-gpu .group_select:not(.flash):not(.animated),
+html.st-smooth-gpu .world_entry,
+html.st-smooth-gpu .regex-script-label,
+html.st-smooth-gpu .select_chat_block_wrapper {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+}
+
+html.st-smooth-gpu .drawer-content,
+html.st-smooth-gpu .popup,
+html.st-smooth-gpu #sheld,
+html.st-smooth-gpu #top-bar,
+html.st-smooth-gpu #send_form {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    will-change: auto !important;
+}
+
+html.st-smooth-gpu #chat .mes:not(.flash):not(.animated) {
+    animation: none !important;
+}
+
+html.st-smooth-gpu .prompt-manager-toggle-action,
+html.st-smooth-gpu .prompt-manager-edit-action,
+html.st-smooth-gpu .prompt-manager-detach-action {
+    filter: none !important;
+}
+
+html.st-smooth-gpu #chat {
+    contain: layout style;
+}
+
+html.st-smooth-gpu #form_sheld,
+html.st-smooth-gpu #send_form {
+    contain: layout style;
+}
+
+html.st-smooth-gpu .avatar img,
+html.st-smooth-gpu #chat .mes:hover .avatar img {
+    filter: none !important;
+}
+
+/* Closed-drawer containment is owned solely by ClosedDomLifecycle (st-v9-closed-dom.js) */
+.st-rv-spacer-top,
+.st-rv-spacer-bot {
+    pointer-events: none;
+    contain: strict;
+    width: 100%;
+    flex-shrink: 0;
+}
+
+.st-iframe-hibernated-wrap {
+    content-visibility: hidden !important;
+    contain: layout style paint;
+}
+
+html.st-cv-auto .regex-script-container .regex-script-label:not(.ui-sortable-helper) {
+    contain: layout style;
+}
+
+html.st-cv-auto #saved_regex_scripts,
+html.st-cv-auto #saved_scoped_scripts,
+html.st-cv-auto #saved_preset_scripts {
+    contain: layout style;
+    overflow-anchor: none;
+}
+
+html.st-smooth-gpu #rm_extensions_block,
+html.st-smooth-gpu #select_chat_div,
+html.st-smooth-gpu #left-nav-panel > .scrollableInner,
+html.st-smooth-gpu #right-nav-panel > .scrollableInner,
+html.st-smooth-gpu #rm_print_characters_block {
+    contain: layout style;
+    overflow-anchor: none;
+}
+
+html.st-smooth-gpu #rm_extensions_block.openDrawer,
+html.st-smooth-gpu #select_chat_div:not(:empty),
+html.st-smooth-gpu #left-nav-panel.openDrawer > .scrollableInner,
+html.st-smooth-gpu #right-nav-panel.openDrawer > .scrollableInner,
+html.st-smooth-gpu #right-nav-panel.openDrawer #rm_print_characters_block {
+    contain: layout style;
+}
+
+html.st-smooth-gpu #regex_container .regex_script_name,
+html.st-smooth-gpu #regex_container .regex-toggle-off {
+    filter: none !important;
+}
+
+html.st-cv-auto #select_chat_div > .select_chat_block_wrapper,
+html.st-cv-auto #completion_prompt_manager_list > li {
+    contain: layout style;
+}
+
+html.st-cv-auto #rm_extensions_block .extension_container {
+    contain: layout style;
+}
+
+html.st-smooth-gpu .drawer-content,
+html.st-smooth-gpu .drawer-content > *,
+html.st-smooth-gpu .character_select:not(.flash):not(.animated),
+html.st-smooth-gpu .character_select:not(.flash):not(.animated):hover,
+html.st-smooth-gpu .group_select:not(.flash):not(.animated),
+html.st-smooth-gpu .group_select:not(.flash):not(.animated):hover,
+html.st-smooth-gpu .menu_button:active {
+    animation: none !important;
+    transition: none !important;
+}
+
+html.st-smooth-gpu #curEditTextarea {
+    max-height: 75vh !important;
+    overflow-y: auto !important;
+    contain: layout style;
+}
+
+html.st-smooth-gpu #rm_extensions_block.st-is-scrolling .inline-drawer-content,
+html.st-smooth-gpu #rm_extensions_block.st-is-scrolling .regex-script-label,
+html.st-smooth-gpu #select_chat_div.st-is-scrolling .select_chat_block_wrapper,
+html.st-smooth-gpu #rm_print_characters_block.st-is-scrolling .character_select,
+html.st-smooth-gpu .scrollableInner.st-is-scrolling #completion_prompt_manager_list > li {
+    pointer-events: none !important;
+}
+
+/* 2. Optional GPU Lite Mode (auto on Android/mobile, toggleable on PC/laptop) */
+html.st-mobile-lite,
+html.st-mobile-lite * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+html.st-mobile-lite #chat .mes:not(.flash):not(.animated),
+html.st-mobile-lite .drawer-content,
+html.st-mobile-lite .popup,
+html.st-mobile-lite #sheld {
+    box-shadow: none !important;
+}
+
+html.st-mobile-lite feTurbulence,
+html.st-mobile-lite feDisplacementMap {
+    display: none !important;
+}
+
+/* 2a. Ultra-Lite Mode ("Chế Độ Siêu Đơn Giản" for weak PCs 4-8GB RAM / office laptops / low-end phones)
+ *     Drops heavy background-image textures while NEVER overriding outer theme margin colors! */
+html.st-ultra-lite #bg1,
+html.st-ultra-lite #bg_custom {
+    background-image: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+}
+
+html.st-ultra-lite *,
+html.st-ultra-lite *::before,
+html.st-ultra-lite *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+}
+
+html.st-ultra-lite #chat .mes,
+html.st-ultra-lite .drawer-content,
+html.st-ultra-lite .popup,
+html.st-ultra-lite #sheld,
+html.st-ultra-lite #top-bar,
+html.st-ultra-lite #send_form,
+html.st-ultra-lite .menu_button,
+html.st-ultra-lite .avatar,
+html.st-ultra-lite .character_select,
+html.st-ultra-lite .group_select {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    will-change: auto !important;
+}
+
+html.st-ultra-lite #chat .mes,
+html.st-ultra-lite .drawer-content,
+html.st-ultra-lite .popup,
+html.st-ultra-lite .world_entry.disabledWIEntry {
+    filter: none !important;
+}
+
+html.st-ultra-lite #chat > .mes {
+    contain: layout style;
+}
+
+html.st-ultra-lite #chat > .mes:not(.last_mes):not(.st-mes-recent).st-mes-cv-virt {
+    content-visibility: auto;
+}
+
+.st-sb-ultralite {
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    background: rgba(245, 158, 11, 0.09);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.st-sb-ultralite.is-active {
+    border-color: rgba(16, 185, 129, 0.6);
+    background: rgba(16, 185, 129, 0.12);
+}
+.st-sb-ultralite-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.9em;
+}
+.st-sb-ul-pill {
+    font-size: 0.78em;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.4);
+    background: rgba(30, 41, 59, 0.75);
+    color: #cbd5e1;
+}
+.st-sb-ul-pill.is-on {
+    border-color: rgba(16, 185, 129, 0.65);
+    background: rgba(16, 185, 129, 0.22);
+    color: #6ee7b7;
+}
+.st-sb-ultralite-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.st-sb-ul-toggle {
+    width: auto !important;
+    margin: 0 !important;
+    padding: 5px 12px !important;
+    font-size: 0.86em !important;
+    font-weight: 600 !important;
+    border: 1px solid rgba(245, 158, 11, 0.65) !important;
+    background: rgba(245, 158, 11, 0.22) !important;
+    color: #fde68a !important;
+}
+.st-sb-ultralite.is-active .st-sb-ul-toggle {
+    border-color: rgba(16, 185, 129, 0.65) !important;
+    background: rgba(16, 185, 129, 0.22) !important;
+    color: #a7f3d0 !important;
+}
+.st-sb-ul-msg {
+    font-size: 0.8em;
+    color: #a7f3d0;
+    line-height: 1.4;
+}
+
+/* Clean placeholder style for lazy-deferred offscreen iframes */
+iframe[data-st-lazy-deferred="1"] {
+    min-height: 40px;
+    background: rgba(148, 163, 184, 0.06);
+}
+
+/* 2b. Worldbook UI Enhancer — Full entry title + key auto-sizing + Active World(s) max height + Virtualizer v4.6 (60 FPS In-Place Isolation) */
+html.st-wb-ui-boost textarea[name="comment"] {
+    field-sizing: content !important;
+    min-height: 26px !important;
+    max-height: 150px !important;
+    overflow-y: auto !important;
+}
+
+html.st-wb-ui-boost .world_entry textarea.keyprimarytextpole,
+html.st-wb-ui-boost .world_entry textarea.keysecondarytextpole {
+    field-sizing: content;
+    min-height: 28px;
+}
+
+html.st-wb-ui-boost #world_info:not(.select2-hidden-accessible) {
+    height: 160px !important;
+    overflow-y: auto !important;
+}
+
+html.st-wb-ui-boost #world_info + .select2-container .select2-selection--multiple {
+    max-height: 160px !important;
+    overflow-y: auto !important;
+}
+
+/* Isolate heavy drawers & World Info list so opening/scrolling NEVER invalidates sibling panels or 32+ chat iframes */
+html.st-wb-ui-boost #rm_extensions_block,
+html.st-wb-ui-boost #left-nav-panel,
+html.st-wb-ui-boost #right-nav-panel,
+html.st-wb-ui-boost #world_popup,
+html.st-wb-ui-boost #world_popup_entries_list[data-st-virtual="1"] {
+    contain: layout style;
+}
+
+html.st-wb-ui-boost #WorldInfo.openDrawer {
+    contain: layout style paint;
+    overflow-anchor: none;
+}
+
+html.st-wb-ui-boost #world_popup_entries_list[data-st-virtual="1"] {
+    overflow-anchor: none;
+}
+
+html.st-wb-ui-boost #world_popup_entries_list .world_entry {
+    contain: layout style;
+    transition: none !important;
+}
+
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.st-wi-dormant:not(.st-wi-dormant-open) {
+    contain: layout style paint;
+}
+
+/* Fallback content-visibility ONLY when Virtualizer v4 is not active */
+html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 52px;
+    overflow-anchor: none;
+}
+
+@media (max-width: 1000px) {
+    html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child) {
+        contain-intrinsic-block-size: auto 118px;
+    }
+}
+
+/* Eliminate 500+ mobile GPU filter:grayscale(1) compositor layers on disabled entries */
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry {
+    filter: none !important;
+    opacity: 0.45 !important;
+}
+
+/* Restore stock behaviour: a disabled entry lights up to full opacity while it is hovered / being edited (focus inside) */
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:hover,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:focus-within,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry:hover,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry:focus-within {
+    opacity: 1 !important;
+}
+
+/* Virtualizer v4.2: True Real-Template Pool spacers (keeps all real <select> options -> 0.00px layout shift across every language & theme!) */
+#world_popup_entries_list .st-wi-spacer-top,
+#world_popup_entries_list .st-wi-spacer-bottom {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    pointer-events: none;
+    contain: strict;
+    flex-shrink: 0;
+    overflow-anchor: none;
+}
+
+#world_popup_entries_list .st-wi-dormant,
+#world_popup_entries_list .st-wi-dormant * {
+    transition: none !important;
+}
+
+/* 3. Regex & Script Editor Booster + Containment (v5.1.0: zero CV layout thrash on small rows!) */
+html.st-regex-boost #saved_regex_scripts,
+html.st-regex-boost #saved_scoped_scripts,
+html.st-regex-boost #saved_preset_scripts {
+    contain: layout style;
+}
+
+html.st-regex-boost .regex-script-label {
+    contain: layout style;
+}
+html.st-regex-boost dialog.popup:has(.regex_editor),
+html.st-regex-boost .popup:has(.regex_editor) {
+    width: min(94vw, 1220px) !important;
+    max-width: 96vw !important;
+}
+
+html.st-regex-boost .regex_editor .find_regex {
+    font-family: var(--monoFontFamily, Consolas, 'Cascadia Mono', monospace) !important;
+    font-size: 13px !important;
+}
+
+html.st-regex-boost .regex_editor textarea.regex_replace_string {
+    min-height: 280px !important;
+    height: 42vh !important;
+    max-height: 70vh !important;
+    resize: vertical !important;
+    font-family: var(--monoFontFamily, Consolas, 'Cascadia Mono', monospace) !important;
+    font-size: 13px !important;
+    line-height: 1.48 !important;
+    tab-size: 2;
+}
+
+html.st-regex-boost .TH-popup .popup:has(.TH-script-editor-container) {
+    width: min(92vw, 1140px) !important;
+    max-width: 96vw !important;
+}
+
+html.st-regex-boost .TH-script-editor-container textarea {
+    min-height: 220px !important;
+    height: 36vh !important;
+    resize: vertical !important;
+    font-size: 13px !important;
+    line-height: 1.45 !important;
+    tab-size: 2;
+}
+
+/* Fullscreen editor mode toggled from toolbar (higher specificity than .TH-popup .popup:has(...) + lifts Vue max-h-[80vh] cap on PC & Mobile!) */
+html.st-regex-boost .TH-popup.st-editor-fullscreen .vfm__content,
+.TH-popup.st-editor-fullscreen .vfm__content {
+    width: 98vw !important;
+    max-width: 98vw !important;
+    height: 95vh !important;
+    max-height: 95vh !important;
+}
+
+html.st-regex-boost .TH-popup .popup:has(.TH-script-editor-container).st-editor-fullscreen,
+html.st-regex-boost .TH-popup.st-editor-fullscreen .popup,
+html.st-regex-boost .TH-popup .popup.st-editor-fullscreen,
+html.st-regex-boost dialog.popup.st-editor-fullscreen,
+html.st-regex-boost .popup.st-editor-fullscreen,
+dialog.popup.st-editor-fullscreen,
+.popup.st-editor-fullscreen {
+    width: 98vw !important;
+    max-width: 98vw !important;
+    height: 95vh !important;
+    max-height: 95vh !important;
+}
+
+html.st-regex-boost .TH-popup.st-editor-fullscreen .popup > .overflow-y-auto,
+html.st-regex-boost .TH-popup .popup.st-editor-fullscreen > .overflow-y-auto,
+html.st-regex-boost .TH-popup.st-editor-fullscreen .popup .overflow-y-auto {
+    max-height: 86vh !important;
+    overflow-x: hidden !important;
+}
+
+html.st-regex-boost .TH-popup.st-editor-fullscreen .flex-col.flex-wrap,
+html.st-regex-boost .TH-popup .popup.st-editor-fullscreen .flex-col.flex-wrap {
+    flex-wrap: nowrap !important;
+    height: auto !important;
+}
+
+html.st-regex-boost .TH-popup.st-editor-fullscreen .TH-script-editor-container,
+html.st-regex-boost .TH-popup .popup.st-editor-fullscreen .TH-script-editor-container {
+    width: 100% !important;
+}
+
+html.st-regex-boost .TH-popup.st-editor-fullscreen .TH-script-editor-container textarea,
+html.st-regex-boost .TH-popup .popup.st-editor-fullscreen .TH-script-editor-container textarea,
+html.st-regex-boost .TH-popup.st-editor-fullscreen textarea.st-boosted-ta,
+html.st-regex-boost .popup.st-editor-fullscreen .regex_editor textarea.regex_replace_string,
+html.st-regex-boost .popup.st-editor-fullscreen .TH-script-editor-container textarea,
+html.st-regex-boost .popup.st-editor-fullscreen textarea.st-boosted-ta {
+    height: 66vh !important;
+    max-height: 76vh !important;
+}
+
+@media (max-width: 768px) {
+    html.st-regex-boost .TH-popup.st-editor-fullscreen .vfm__content,
+    html.st-regex-boost .TH-popup.st-editor-fullscreen .popup,
+    html.st-regex-boost .TH-popup .popup.st-editor-fullscreen,
+    html.st-regex-boost dialog.popup.st-editor-fullscreen,
+    html.st-regex-boost .popup.st-editor-fullscreen {
+        width: 98vw !important;
+        max-width: 98vw !important;
+        height: 96dvh !important;
+        max-height: 96dvh !important;
+    }
+    html.st-regex-boost .TH-popup.st-editor-fullscreen .TH-script-editor-container textarea,
+    html.st-regex-boost .TH-popup .popup.st-editor-fullscreen .TH-script-editor-container textarea,
+    html.st-regex-boost .TH-popup.st-editor-fullscreen textarea.st-boosted-ta,
+    html.st-regex-boost .popup.st-editor-fullscreen textarea.st-boosted-ta {
+        height: 58dvh !important;
+        max-height: 70dvh !important;
+    }
+}
+
+/* Zero-reflow mode for large textareas (eliminates soft-wrap freeze) */
+textarea.st-heavy-nowrap {
+    white-space: pre !important;
+    overflow-x: auto !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
+    word-wrap: normal !important;
+}
+
+textarea.st-preview-locked {
+    border-color: rgba(245, 158, 11, 0.65) !important;
+    background-color: rgba(245, 158, 11, 0.04) !important;
+}
+
+/* Compact Translator Toolbar injected above boosted textareas */
+.st-ed-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin: 4px 0 6px 0;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(15, 23, 42, 0.55);
+    font-size: 12px;
+    line-height: 1.3;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.st-ed-meta {
+    font-size: 11.5px;
+    color: #cbd5e1;
+    margin-right: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.st-ed-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.14);
+    color: #7dd3fc;
+}
+
+.st-ed-badge.is-b64 {
+    border-color: rgba(16, 185, 129, 0.5);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+}
+
+.st-ed-badge.is-warn {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.16);
+    color: #fcd34d;
+}
+
+.st-ed-btn {
+    padding: 3px 8px !important;
+    margin: 0 !important;
+    font-size: 11.5px !important;
+    line-height: 1.3 !important;
+    width: auto !important;
+    min-height: 24px !important;
+    border-radius: 5px !important;
+    border: 1px solid rgba(148, 163, 184, 0.32) !important;
+    background: rgba(30, 41, 59, 0.85) !important;
+    color: #e2e8f0 !important;
+    cursor: pointer !important;
+    white-space: nowrap !important;
+    transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.st-ed-btn:hover {
+    background: rgba(51, 65, 85, 0.95) !important;
+    border-color: rgba(148, 163, 184, 0.55) !important;
+}
+
+.st-ed-btn.is-active {
+    border-color: rgba(16, 185, 129, 0.65) !important;
+    background: rgba(16, 185, 129, 0.22) !important;
+    color: #a7f3d0 !important;
+}
+
+.st-ed-btn.is-primary {
+    border-color: rgba(245, 158, 11, 0.7) !important;
+    background: rgba(245, 158, 11, 0.2) !important;
+    color: #fde68a !important;
+    font-weight: 600 !important;
+}
+
+/* Inline zero-lag Find & Replace strip */
+.st-ed-findbar {
+    display: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding-top: 5px;
+    margin-top: 4px;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.st-ed-findbar.is-open {
+    display: flex;
+}
+
+.st-ed-findbar input[type="text"] {
+    flex: 1 1 160px;
+    min-width: 130px;
+    padding: 3px 7px !important;
+    margin: 0 !important;
+    height: 26px !important;
+    font-size: 12px !important;
+    border-radius: 5px !important;
+    border: 1px solid rgba(148, 163, 184, 0.35) !important;
+    background: rgba(2, 6, 23, 0.75) !important;
+    color: #f8fafc !important;
+}
+
+.st-ed-findbar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    cursor: pointer;
+    margin: 0 2px;
+}
+
+.st-ed-findstatus {
+    font-size: 11.5px;
+    color: #93c5fd;
+    margin-left: 4px;
+}
+
+/* Drawer panel formatting */
+.st-speedboost-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px 4px;
+}
+.st-speedboost-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 0.92em;
+    line-height: 1.4;
+}
+.st-speedboost-row input[type="checkbox"] {
+    margin-top: 3px;
+    flex-shrink: 0;
+}
+.st-speedboost-hint {
+    font-size: 0.82em;
+    opacity: 0.72;
+    display: block;
+    margin-top: 2px;
+}
+.st-speedboost-stats {
+    font-size: 0.82em;
+    opacity: 0.8;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.st-sb-hdr-badge {
+    font-size: 0.78em;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    margin-left: 6px;
+    vertical-align: middle;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.15);
+    color: #6ee7b7;
+}
+.st-sb-hdr-badge.is-hot {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.18);
+    color: #fca5a5;
+}
+.st-sb-laglog {
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.st-sb-laglog-status {
+    font-size: 0.85em;
+    line-height: 1.4;
+}
+.st-sb-laglog-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.st-sb-laglog-btns .menu_button {
+    width: auto;
+    padding: 4px 10px;
+    font-size: 0.84em;
+    margin: 0;
+}
+
+/* World Info RegExp Cache hardware-aware RAM calculator card */
+.st-sb-wicache {
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    background: rgba(15, 23, 42, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.st-sb-wicache-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.88em;
+}
+.st-sb-wicache-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.st-sb-wi-help-btn {
+    padding: 1px 7px !important;
+    margin: 0 !important;
+    width: auto !important;
+    min-height: 20px !important;
+    font-size: 0.78em !important;
+    line-height: 1.35 !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(148, 163, 184, 0.45) !important;
+    background: rgba(30, 41, 59, 0.75) !important;
+    color: #e2e8f0 !important;
+    cursor: pointer !important;
+}
+.st-sb-wi-help-btn:hover,
+.st-sb-wi-help-btn.is-open {
+    border-color: rgba(56, 189, 248, 0.7) !important;
+    background: rgba(56, 189, 248, 0.2) !important;
+    color: #bae6fd !important;
+}
+.st-sb-wi-help-box {
+    display: none;
+    font-size: 0.81em;
+    line-height: 1.5;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba(2, 6, 23, 0.55);
+    color: #dbeafe;
+}
+.st-sb-wi-help-box.is-open {
+    display: block;
+}
+.st-sb-wi-help-box ul {
+    margin: 4px 0 0 16px;
+    padding: 0;
+}
+.st-sb-wi-help-box li {
+    margin-bottom: 4px;
+}
+.st-sb-wicache-tier {
+    font-size: 0.78em;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    background: rgba(56, 189, 248, 0.14);
+    color: #7dd3fc;
+}
+.st-sb-wicache-ctrl {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.st-sb-wicache-ctrl input[type="range"] {
+    flex: 1 1 130px;
+    margin: 0;
+}
+.st-sb-wicache-ctrl input[type="number"] {
+    width: 82px !important;
+    padding: 2px 6px !important;
+    margin: 0 !important;
+    height: 26px !important;
+    font-size: 0.86em !important;
+    text-align: right;
+}
+.st-sb-wicache-ctrl .menu_button {
+    width: auto;
+    padding: 3px 8px;
+    font-size: 0.8em;
+    margin: 0;
+}
+.st-sb-wicache-ram {
+    font-size: 0.82em;
+    line-height: 1.48;
+    color: #cbd5e1;
+}
+.st-sb-wicache-warn {
+    display: none;
+    font-size: 0.8em;
+    line-height: 1.4;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.14);
+    color: #fde68a;
+}
+.st-sb-wicache-warn.is-show {
+    display: block;
+}
+.st-sb-wi-scan {
+    font-size: 0.8em;
+    line-height: 1.48;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px dashed rgba(56, 189, 248, 0.35);
+    background: rgba(2, 6, 23, 0.35);
+    color: #cbd5e1;
+}
+.st-sb-wi-scan-books {
+    opacity: 0.78;
+    font-size: 0.94em;
+}
+.st-sb-wi-fit-btn {
+    padding: 1px 7px !important;
+    margin: 0 0 0 6px !important;
+    width: auto !important;
+    min-height: 20px !important;
+    font-size: 0.92em !important;
+    border-radius: 5px !important;
+    border: 1px solid rgba(16, 185, 129, 0.6) !important;
+    background: rgba(16, 185, 129, 0.2) !important;
+    color: #a7f3d0 !important;
+    cursor: pointer !important;
+}
+
+/* Server RAM & 5-Cache Live Control Card (Emerald accent — 0 MB browser RAM) */
+.st-sb-srvram {
+    border-color: rgba(16, 185, 129, 0.34);
+    background: rgba(6, 24, 28, 0.45);
+}
+.st-sb-srvram .st-sb-wicache-tier {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.14);
+    color: #6ee7b7;
+}
+.st-sb-srvram .st-sb-wi-scan {
+    border-color: rgba(16, 185, 129, 0.35);
+}
+.st-sb-srv-apply-btn.is-dirty {
+    border-color: rgba(16, 185, 129, 0.78) !important;
+    background: rgba(16, 185, 129, 0.26) !important;
+    color: #a7f3d0 !important;
+    font-weight: 600 !important;
+}
+.st-sb-srv-cache-list {
+    margin: 4px 0 2px 2px;
+    padding-left: 8px;
+    border-left: 2px solid rgba(16, 185, 129, 0.3);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.8em;
+    color: #cbd5e1;
+}
+.st-sb-srv-mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.8em;
+    color: #a7f3d0;
+    margin-top: 2px;
+}
+.st-sb-srv-auto-btn {
+    padding: 1px 7px !important;
+    margin: 0 !important;
+    width: auto !important;
+    min-height: 20px !important;
+    font-size: 0.92em !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(16, 185, 129, 0.5) !important;
+    background: rgba(16, 185, 129, 0.16) !important;
+    color: #a7f3d0 !important;
+    cursor: pointer !important;
+}
+.st-sb-srv-cache-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.st-sb-srv-cache-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.st-sb-srv-cache-ctrl input[type="range"] {
+    flex: 1 1 110px;
+    margin: 0;
+    height: 14px;
+}
+.st-sb-srv-cache-ctrl input[type="number"] {
+    width: 68px !important;
+    padding: 1px 5px !important;
+    margin: 0 !important;
+    height: 22px !important;
+    font-size: 0.92em !important;
+    text-align: right;
+}
+.st-sb-srv-unit {
+    min-width: 30px;
+    font-size: 0.9em;
+    opacity: 0.78;
+}
+.st-sb-wicache-warn.is-ok {
+    border-color: rgba(16, 185, 129, 0.55);
+    background: rgba(16, 185, 129, 0.14);
+    color: #a7f3d0;
+}
+
+/* Native Chat History "⚡ Import >500MB" button (v4.7.1) */
+.st-import-large-btn {
+    border-color: rgba(56, 189, 248, 0.55) !important;
+    background: rgba(14, 116, 144, 0.24) !important;
+    color: #bae6fd !important;
+    gap: 5px;
+    white-space: nowrap;
+}
+.st-import-large-btn:hover {
+    border-color: rgba(56, 189, 248, 0.85) !important;
+    background: rgba(14, 116, 144, 0.42) !important;
+    color: #f0f9ff !important;
+}
+.st-import-large-btn.is-busy {
+    opacity: 0.68;
+    pointer-events: none;
+}
+
+#extensions_settings,
+#extensions_settings2,
+#regex_container,
+#regex_container .inline-drawer,
+#regex_container .inline-drawer-content,
+#regex_container .regex-script-container,
+#regex_container .regex-script-label {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+#regex_container .regex-script-label .regex_script_name {
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}

@@ -1,0 +1,182 @@
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { Buffer } from 'node:buffer';
+
+import encode from './png/encode.js';
+
+const hasNativeCrc32 = typeof zlib.crc32 === 'function';
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+let _crcTable = null;
+function fallbackCrc32(buf) {
+    if (!_crcTable) {
+        _crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            _crcTable[n] = c >>> 0;
+        }
+    }
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < buf.length; i++) c = _crcTable[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+/**
+ * Extracts PNG chunks with zero-copy Buffer slices and native SIMD CRC32 verification.
+ * @param {Buffer|Uint8Array} image PNG image bytes
+ * @returns {Array<{ name: string; data: Buffer }>} Extracted chunks
+ */
+function extractChunksFast(image) {
+    const buf = Buffer.isBuffer(image)
+        ? image
+        : Buffer.from(image.buffer, image.byteOffset, image.byteLength);
+
+    if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+        throw new Error('Invalid .png file header');
+    }
+
+    const chunks = [];
+    let idx = 8;
+    let ended = false;
+
+    while (idx < buf.length) {
+        if (idx + 8 > buf.length) {
+            throw new Error('PNG ended prematurely, missing chunk header');
+        }
+        const length = buf.readUInt32BE(idx);
+        const typeStart = idx + 4;
+        const dataStart = idx + 8;
+        const dataEnd = dataStart + length;
+        const crcEnd = dataEnd + 4;
+
+        if (crcEnd > buf.length) {
+            throw new Error('PNG ended prematurely, missing chunk data');
+        }
+
+        const name = buf.toString('ascii', typeStart, dataStart);
+        if (chunks.length === 0 && name !== 'IHDR') {
+            throw new Error('IHDR header missing');
+        }
+
+        const expectedCrc = buf.readUInt32BE(dataEnd);
+        const crcSlice = buf.subarray(typeStart, dataEnd);
+        const actualCrc = hasNativeCrc32 ? (zlib.crc32(crcSlice) >>> 0) : fallbackCrc32(crcSlice);
+
+        if (expectedCrc !== actualCrc) {
+            throw new Error(`CRC for "${name}" header is invalid, file is likely corrupted`);
+        }
+
+        chunks.push({ name, data: buf.subarray(dataStart, dataEnd) });
+        idx = crcEnd;
+
+        if (name === 'IEND') {
+            ended = true;
+            break;
+        }
+    }
+
+    if (!ended) {
+        throw new Error('.png file ended prematurely: no IEND header was found');
+    }
+
+    return chunks;
+}
+
+function getTextChunkKeyword(chunkData) {
+    const nulIdx = chunkData.indexOf(0);
+    if (nulIdx === -1) return '';
+    return chunkData.toString('latin1', 0, nulIdx);
+}
+
+function decodeTextChunkValue(chunkData) {
+    const nulIdx = chunkData.indexOf(0);
+    if (nulIdx === -1) return '';
+    if (chunkData.indexOf(0, nulIdx + 1) !== -1) {
+        throw new Error('Invalid NULL character found. 0x00 character is not permitted in tEXt content');
+    }
+    return chunkData.toString('latin1', nulIdx + 1);
+}
+
+function encodeTextChunkFast(keyword, content) {
+    const kwBuf = Buffer.from(keyword, 'latin1');
+    const contentBuf = Buffer.from(content, 'latin1');
+    const out = Buffer.allocUnsafe(kwBuf.length + 1 + contentBuf.length);
+    kwBuf.copy(out, 0);
+    out[kwBuf.length] = 0;
+    contentBuf.copy(out, kwBuf.length + 1);
+    return { name: 'tEXt', data: out };
+}
+
+export const write = (image, data) => {
+    const chunks = extractChunksFast(image);
+
+    for (let i = chunks.length - 1; i >= 0; i--) {
+        if (chunks[i].name === 'tEXt') {
+            const kw = getTextChunkKeyword(chunks[i].data).toLowerCase();
+            if (kw === 'chara' || kw === 'ccv3') {
+                chunks.splice(i, 1);
+            }
+        }
+    }
+
+    const base64EncodedData = Buffer.from(data, 'utf8').toString('base64');
+    chunks.splice(-1, 0, encodeTextChunkFast('chara', base64EncodedData));
+
+    try {
+        const v3Data = JSON.parse(data);
+        v3Data.spec = 'chara_card_v3';
+        v3Data.spec_version = '3.0';
+
+        const base64EncodedV3Data = Buffer.from(JSON.stringify(v3Data), 'utf8').toString('base64');
+        chunks.splice(-1, 0, encodeTextChunkFast('ccv3', base64EncodedV3Data));
+    } catch (error) {
+        // Ignore errors when adding v3 chunk
+    }
+
+    return encode(chunks);
+};
+
+export const read = (image) => {
+    const chunks = extractChunksFast(image);
+    const textChunks = chunks.filter((chunk) => chunk.name === 'tEXt');
+
+    if (textChunks.length === 0) {
+        console.error('PNG metadata does not contain any text chunks.');
+        throw new Error('No PNG metadata.');
+    }
+
+    let ccv3Chunk = null;
+    let charaChunk = null;
+
+    for (const chunk of textChunks) {
+        const kw = getTextChunkKeyword(chunk.data).toLowerCase();
+        if (!ccv3Chunk && kw === 'ccv3') {
+            ccv3Chunk = chunk;
+            break;
+        }
+        if (!charaChunk && kw === 'chara') {
+            charaChunk = chunk;
+        }
+    }
+
+    const targetChunk = ccv3Chunk || charaChunk;
+    if (targetChunk) {
+        return Buffer.from(decodeTextChunkValue(targetChunk.data), 'base64').toString('utf8');
+    }
+
+    console.error('PNG metadata does not contain any character data.');
+    throw new Error('No PNG metadata.');
+};
+
+export const parse = async (cardUrl, format) => {
+    let fileFormat = format === undefined ? 'png' : format;
+
+    switch (fileFormat) {
+        case 'png': {
+            const buffer = fs.readFileSync(cardUrl);
+            return read(buffer);
+        }
+    }
+
+    throw new Error('Unsupported format');
+};

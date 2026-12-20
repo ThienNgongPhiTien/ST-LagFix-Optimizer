@@ -1,0 +1,177 @@
+# ⚡ ST-LagFix Optimizer — Công Cụ Tối Ưu Toàn Diện SillyTavern
+
+> **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
+> **Phiên bản hiện tại:** `v11.4.9` · **Giấy phép:** [`CC BY-NC 4.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
+
+> [!CAUTION]
+> **ĐỌC KỸ TRƯỚC KHI TẢI — ĐÂY LÀ CÔNG CỤ CHẠY ĐỘC LẬP, KHÔNG PHẢI EXTENSION SILLYTAVERN!**
+>
+> - **BẮT BUỘC** tải file **`.zip`** ở mục [**Releases**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) rồi giải nén vào một **thư mục RIÊNG** trên máy (chạy `Chay-ST-Optimizer.bat` / `Chay-ST-Optimizer.sh`).
+> - **KHÔNG giải nén đè** vào bên trong thư mục **SillyTavern**!
+> - **KHÔNG dán link GitHub này vào mục cài Extension của SillyTavern** *(cài kiểu đó sẽ không chạy được hoặc gây lỗi!)*.
+
+Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD/HDD**) và tối ưu toàn diện **SillyTavern** — **0 cần cài thêm thư viện (`npm install`)**, tự sao lưu 100% file gốc, có **Khôi Phục 1-Click**, và **tuyệt đối không đụng API Key (`secrets.json`) hay nội dung chat**.
+
+> [!TIP]
+> **Bản mới nhất** luôn nằm ở mục [**Releases trên GitHub**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) hoặc bài **GHIM** trên Discord.  
+> Để xem chi tiết thay đổi qua từng phiên bản, xem riêng tại [**`CHANGELOG.md`**](CHANGELOG.md).
+
+---
+
+> [!IMPORTANT]
+> **【𝕯𝖎𝖘𝖈𝖑𝖆𝖎𝖒𝖊𝖗】**
+>
+> - **Tự chịu trách nhiệm:** Bằng việc sử dụng công cụ và làm theo hướng dẫn này, bạn mặc định xác nhận đã đọc, hiểu các thông tin, lưu ý và tự chịu trách nhiệm đối với những thao tác do mình thực hiện. Ngỗng cùng các thành viên tham gia đóng góp không chịu trách nhiệm đối với thiệt hại, tổn thất hoặc sự cố phát sinh từ việc sử dụng sai hướng dẫn, cấu hình không phù hợp hoặc các yếu tố nằm ngoài phạm vi kiểm soát.
+> - **Bản quyền & phi thương mại ([`CC BY-NC 4.0`](LICENSE)):** Nội dung hướng dẫn, tài liệu biên soạn, hình ảnh minh họa và mã nguồn trong dự án là thành quả đóng góp của Ngỗng cùng anh em trong cộng đồng. **Nghiêm cấm thương mại hóa (bán, thu phí, gắn tường phí)** và tôn trọng tác giả bằng cách **không tự ý re-up** hoặc sao chép nguyên bản khi chưa ghi rõ nguồn / chưa có sự đồng ý của những người có liên quan.
+> - **Không liên kết chính thức:** **ST-LagFix Optimizer** là công cụ cộng đồng độc lập, **không phải sản phẩm chính thức** và **không liên kết** với đội ngũ phát triển SillyTavern.
+> - **Quyền sở hữu bên thứ ba:** Mọi tên dự án, runtime và extension được nhắc tới (`SillyTavern`, `Node.js`, `Bun`, `TavernHelper`, `st-chatu8`, `Minh Nguyệt Thu Thanh`...) **đều thuộc quyền sở hữu của các tác giả và nhóm phát triển tương ứng** *(không thuộc quyền sở hữu của dự án này)*. Repo này **chỉ tương tác cục bộ trên máy người dùng**, không mạo danh và không phân phối lại mã nguồn của các bên đó.
+> - **Hỗ trợ:** Nếu gặp thắc mắc, lỗi kỹ thuật hoặc vấn đề phát sinh trong quá trình cài đặt và sử dụng, vui lòng liên hệ trực tiếp **@Thiên Ngỗng Phi Tiên** (Discord ID: `761975020444319814`) — người đại diện tiếp nhận câu hỏi và phối hợp cùng các thành viên đóng góp để hỗ trợ giải quyết.
+> - **Phạm vi hỗ trợ:** Chỉ áp dụng đối với nội dung hướng dẫn gốc và những cấu hình được trình bày trong repo. Các lỗi phát sinh từ việc tự ý chỉnh sửa, sử dụng extension bên thứ ba, cài đặt không tương thích hoặc áp dụng phương pháp ngoài phạm vi hướng dẫn sẽ không thuộc trách nhiệm hỗ trợ của nhóm đóng góp.
+
+---
+
+> [!WARNING]
+> **LƯU Ý TRƯỚC KHI CÀI:**
+> - **Cập nhật tất cả các Extension** trên SillyTavern trước khi tải và chạy **ST-LagFix Optimizer**.
+> - **Nên cập nhật Node.js lên `v26` (`v26.14.0+`)** tại [nodejs.org](https://nodejs.org) — khi chạy **Node.js v26**, **`Start-Fast-Node.bat` nhanh hơn cả Bun** và tương thích 100% mọi extension/plugin *(trên Android Termux: chạy `pkg upgrade nodejs-lts`)*.
+
+---
+
+## 1. Cách cài & chạy lần đầu
+
+### 💻 Trên Windows (PC / Laptop)
+
+1. Giải nén thư mục **`ST-LagFix-Optimizer`** ra một thư mục riêng trên máy.  
+   > [!CAUTION]
+   > **KHÔNG GIẢI NÉN ĐÈ VÀO THƯ MỤC SILLY TAVERN!**
+2. **Đóng SillyTavern trước** (nếu đang mở).
+3. Bấm đúp file **`Chay-ST-Optimizer.bat`** → trình duyệt sẽ tự mở giao diện tiếng Việt.
+4. Chọn thư mục **SillyTavern** → bấm **🔍 Quét Chẩn Đoán** → bấm **⚡ Áp Dụng Tối Ưu Ngay**.
+
+*(Nếu dùng macOS: chạy `Chay-ST-Optimizer.command` hoặc `bash Chay-ST-Optimizer.sh`.)*
+
+---
+
+### 📱 Trên Android (Termux)
+
+1. Tải **`ST-LagFix-Optimizer.zip`** về máy, mở **Termux** và giải nén vào bộ nhớ gốc *(chỉ cần chạy 1 lần)*:
+   ```bash
+   termux-setup-storage
+   pkg install unzip -y
+   unzip /sdcard/Download/ST-LagFix-Optimizer*.zip -d ~/
+   ```
+   *(Nếu bạn đã tự giải nén sẵn vào `~/ST-LagFix-Optimizer` thì bỏ qua bước này.)*
+
+2. **Tắt SillyTavern** nếu đang chạy (`Ctrl + C`), rồi chạy tool tối ưu:
+   ```bash
+   cd ~/ST-LagFix-Optimizer
+   bash Chay-ST-Optimizer.sh
+   ```
+
+3. Mở Chrome / Edge vào địa chỉ **`http://127.0.0.1:8787`**:
+   - Chạm **Chọn Thư Mục...** → chọn thư mục **SillyTavern**.
+   - Bấm **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay**.
+   - Xong thì bấm **⏻ Tắt Tool** *(hoặc `Ctrl + C` trong Termux)*.
+
+4. **BẮT BUỘC** mở lại SillyTavern bằng **`bash start-fast.sh`** *(KHÔNG dùng `./start.sh` cũ)*:
+   ```bash
+   cd ~/SillyTavern
+   bash start-fast.sh
+   ```
+
+5. Tải lại trang SillyTavern trên trình duyệt → vào **Extensions → ⚡ ST-SpeedBoost** để chỉnh **Trần RAM**, kéo riêng **5 kho cache**, hoặc bấm **📊 Quét kho → ⚡ Chia vừa khít 100% từng kho**.
+
+> [!TIP]
+> **Mẹo Android 12–15:** Vào **Cài đặt → Ứng dụng → Termux → Pin → Không hạn chế (`Unrestricted`)** để Android không tự tắt server khi khóa màn hình hoặc chuyển app. Luôn đặt SillyTavern ở `~/SillyTavern` *(tránh `/sdcard/`)*.
+
+**🎬 Video hướng dẫn cài cho Android** *(kênh **Chim cút** — có chỗ nào chưa hiểu cứ ném lên AI cho nó chỉ từng bước)*:
+- YouTube Shorts: https://youtube.com/shorts/n8tRDzUrvjs?feature=share
+- Video đầy đủ: [Hướng dẫn cài ST-LagFix trên Android](https://www.youtube.com/watch?v=n8tRDzUrvjs)
+
+---
+
+## 2. Mỗi khi chơi cần mở file nào? (RẤT QUAN TRỌNG!)
+
+### Trên Windows
+**BẮT BUỘC** mở SillyTavern bằng 1 trong 2 file mới nằm trong thư mục gốc **SillyTavern**:
+
+| File mở | Mô tả |
+| :--- | :--- |
+| **`Start-Fast-Node.bat`** *(khuyên dùng mặc định)* | **Nhanh nhất khi dùng Node.js `v26+` (nhanh hơn cả Bun)** và tương thích **100%** mọi plugin / extension |
+| **`Start-Bun.bat`** *(tùy chọn phụ)* | Dùng chung 100% dữ liệu chat/card/preset với Node — dành cho máy muốn thử thêm hoặc chưa nâng cấp lên Node.js v26 |
+
+> [!IMPORTANT]
+> **KHÔNG dùng file `Start.bat` cũ hay shortcut cũ** (dùng file cũ sẽ mất chế độ `NODE_ENV=production` và đa luồng `UV_THREADPOOL_SIZE` tự tối ưu theo CPU).
+
+### Trên Android (Termux)
+Luôn chạy lệnh sau trong thư mục **SillyTavern** *(có sẵn `termux-wake-lock` + trần RAM V8 chống Android tắt ngầm)*:
+```bash
+cd ~/SillyTavern
+bash start-fast.sh
+```
+
+> Sau lần tối ưu đầu tiên, nhớ bấm **`Ctrl + F5`** trên trình duyệt để nạp sạch cache cũ.
+
+---
+
+## 3. Cần làm gì mỗi khi có cập nhật mới?
+
+### Khi có bản cập nhật mới của ST-LagFix Optimizer
+**Không cần khôi phục backup hay gỡ gì cả!**
+1. Đóng SillyTavern.
+2. Giải nén bản tool mới ra thư mục riêng.
+3. Chạy **`Chay-ST-Optimizer.bat`** *(hoặc `bash Chay-ST-Optimizer.sh` trên Android)* → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** — tool tự nhận các mục mới / bản vá mới và nâng cấp gọn gàng.
+4. Mở lại SillyTavern bằng `Start-Fast-Node.bat` *(hoặc `start-fast.sh`)* → bấm **`Ctrl + F5`**.
+
+### Khi bạn cập nhật SillyTavern (`git pull` / `Update.bat` / Launcher update)
+1. **Trước khi update ST:** Nếu `git pull` báo xung đột ở file đã vá, mở **ST-LagFix Optimizer → ↩️ Khôi Phục Backup (1-Click)** để trả file lõi về nguyên bản rồi hãy update ST.
+2. **Sau khi update ST xong:** Đóng ST → chạy lại **`Chay-ST-Optimizer.bat`** → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** một lần nữa để áp lại các bản vá lên phiên bản ST mới *(tool tự kiểm tra cú pháp và bỏ qua an toàn nếu đoạn code nào ST đã đổi)*.
+
+---
+
+## 4. Những điều cần lưu ý
+
+- **Luôn tắt hẳn cửa sổ SillyTavern** trước khi bấm **Áp Dụng Tối Ưu Ngay** *(tránh ST đang chạy ghi đè ngược lại `settings.json`)*.
+- **Tự động sao lưu & Khôi phục 1-Click:**
+  - File gốc của từng lần vá được lưu tại **`_st_optimizer_backups/`** trong thư mục SillyTavern.
+  - Các mốc sao lưu vĩnh viễn nằm tại **`_st_permanent_backups/`** *(mặc định bật, không bao giờ tự xóa trừ khi bạn chủ động xóa)*.
+  - Gặp bất kỳ vấn đề gì chỉ cần mở tool → bấm **↩️ Khôi Phục Backup** là quay về nguyên trạng ban đầu.
+- **Nếu máy gặp thẻ cực nặng hoặc vẫn bị đứng:**
+  - Vào mục **Extensions → ⚡ ST-SpeedBoost (Tối Ưu Mượt)**, thử tick bật **Dựng lười `<iframe>` ngoài màn hình** *(hoặc **Chế độ Lite GPU** nếu dùng laptop yếu / điện thoại)*.
+  - Nếu cần hỗ trợ chẩn đoán chính xác: gửi kèm **2 file `.log`** theo hướng dẫn ở mục 5 bên dưới lên thread để hỗ trợ nhanh nhất!
+
+---
+
+## 5. Gặp lỗi hoặc vẫn bị đơ? Cách xuất Log gửi tác giả
+
+Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào đó vẫn bị đơ/giật, hãy xuất file `.log` gửi cho tác giả *(kèm mô tả ngắn bạn đang làm gì / mở thẻ nào)* để kiểm tra và vá chính xác!
+
+> [!NOTE]
+> **Bảo mật 100%:** Cả 2 loại file log đều **KHÔNG lưu API Key (`secrets.json`), nội dung chat hay prompt** — chỉ lưu cấu hình phần cứng, GPU trình duyệt, API chậm và hàm JS gây đứng.
+
+### Loại 1: Log của Tool tối ưu (`ST-LagFix-Log-*.log`)
+*Gửi khi tool báo lỗi / quét không khớp phiên bản ST.*
+- **Cách 1 (trong giao diện tool):** Bấm nút **📄 Nhật Ký Log** ở góc phải trên *(hoặc nút **⬇️ Tải file Log** ngay dưới khung kết quả sau khi chạy xong)* → bấm **⬇️ Tải file `.log`**.
+- **Cách 2 (lấy trực tiếp trên máy):** Mở thư mục **`ST-LagFix-Optimizer\logs\`** *(nằm ngay cạnh file `Chay-ST-Optimizer.bat`)* và gửi file `.log` mới nhất.
+
+### Loại 2: Log đo đơ / lag trực tiếp trong SillyTavern (`ST-LiveLag-Report-*.log`)
+*Gửi khi chơi / mở thẻ vẫn bị đơ hoặc giật.*
+1. Mở **ST-LagFix Optimizer** → **Quét thư mục ST** → nếu dùng bản cũ thì cài **📡 Bộ Ghi Log Lag Trực Tiếp (`ST-LagProfiler`)** *(từ các bản mới, bộ ghi LagLog đã được **tích hợp sẵn** trong `ST-SpeedBoost & LagLog`)*.
+2. Mở lại SillyTavern *(bằng `Start-Fast-Node.bat` / `Start-Bun.bat`)*, bấm **`Ctrl + F5`** rồi thao tác đúng chỗ bị lag/đơ *(bộ ghi chạy ngầm hoàn toàn, tự ẩn khi mượt)*.
+3. Xuất file log bằng **1 trong 2 cách**:
+   - **Ngay khi vừa bị đơ ≥ 500 ms:** Bấm vào thông báo nhỏ **📊 LagLog** vừa hiện ở góc phải dưới *(tự ẩn sau 90 giây)* → bấm **⬇️ Tải Log Lag (`.log`)**.
+   - **Bất cứ lúc nào *(kể cả khi thông báo đã ẩn)*:** Vào mục **Extensions** trong SillyTavern → mở thanh **⚡ ST-SpeedBoost (Tối Ưu Mượt)** → bấm **⬇️ Tải Log (`.log`)** *(hoặc **📊 Xem chi tiết LagLog**)*.
+4. Gửi file `.log` đó cho tác giả **`@Thiên Ngỗng Phi Tiên`**. *(Đo xong có thể tắt hoặc gỡ bộ ghi bất cứ lúc nào.)*
+
+---
+
+## 6. Tài liệu khác trong repo
+
+- [**`CHANGELOG.md`**](CHANGELOG.md) — Lịch sử chi tiết toàn bộ các bản cập nhật.
+- [**`LICENSE`**](LICENSE) — Giấy phép sử dụng **Creative Commons Attribution-NonCommercial 4.0 (`CC BY-NC 4.0`)**.
+- [**`SECURITY.md`**](SECURITY.md) — Cam kết bảo mật, quyền riêng tư & cách tự kiểm tra mã `SHA-256`.
+- [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Hướng dẫn chia branch & gửi Pull Request cho cộng tác viên.
+- [**`SAVE-SAFETY-INVARIANTS.md`**](SAVE-SAFETY-INVARIANTS.md) — Các nguyên tắc bảo vệ file save chat & chống mất dữ liệu.
+- [**`GLOSSARY.md`**](GLOSSARY.md) — Thuật ngữ kiến trúc nội bộ dành cho người đóng góp code.
+- **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.

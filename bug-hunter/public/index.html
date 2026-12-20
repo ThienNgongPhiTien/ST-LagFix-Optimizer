@@ -1,0 +1,1455 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ST-LagFix Bug Hunter — Săn Bug Thực Tế Trên SillyTavern</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-card: #121a30;
+    --bg-card-2: #17213d;
+    --border: #253358;
+    --text: #eaf0ff;
+    --text-dim: #9aa9cc;
+    --accent: #6366f1;
+    --accent-2: #8b5cf6;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --cyan: #06b6d4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 15% 0%, #1a2448 0%, var(--bg) 45%);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.5;
+    padding-bottom: 60px;
+  }
+  .container { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 22px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 14px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; font-size: 24px;
+    box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+  }
+  .brand h1 { font-size: 21px; font-weight: 700; }
+  .brand p { font-size: 13px; color: var(--text-dim); }
+  .card {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px; margin-bottom: 18px;
+  }
+  .card-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  input[type="text"], input[type="number"], select {
+    padding: 10px 14px; border-radius: 10px;
+    border: 1px solid var(--border); background: #0c1224; color: var(--text);
+    font-size: 13.5px; outline: none; font-family: inherit;
+  }
+  input[type="text"], select { flex: 1; min-width: 240px; }
+  input[type="number"] { width: 92px; }
+  input:focus, select:focus { border-color: var(--accent); }
+  button {
+    font-family: inherit; cursor: pointer; border: none; border-radius: 10px;
+    font-weight: 600; font-size: 13.5px; padding: 10px 15px; transition: all 0.16s ease;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, #059669, #10b981); color: #fff; box-shadow: 0 5px 18px rgba(16, 185, 129, 0.28); }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-amber { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.45); }
+  .btn-ghost { background: var(--bg-card-2); color: var(--text); border: 1px solid var(--border); }
+  .btn-ghost:hover:not(:disabled) { border-color: var(--accent); }
+  .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+  .sub-panel {
+    margin-top: 14px; padding: 14px; border-radius: 12px;
+    background: #0e162b; border: 1px solid var(--border);
+  }
+  .sub-label { font-size: 12.5px; font-weight: 700; color: #c7d2fe; margin-bottom: 8px; display: block; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    padding: 7px 13px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    background: var(--bg-card-2); border: 1px solid var(--border); color: var(--text-dim); user-select: none;
+  }
+  .chip.active { background: rgba(99, 102, 241, 0.22); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .six-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px; margin-top: 10px;
+  }
+  .six-pill {
+    padding: 7px 10px; border-radius: 9px; font-size: 12px;
+    background: var(--bg-card-2); border: 1px solid var(--border);
+  }
+  .six-pill.missing { opacity: 0.68; border-style: dashed; }
+  .six-pill .k { color: var(--text-dim); font-size: 11px; }
+  .six-pill .v { font-weight: 600; color: #e2e8f0; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .warn-box {
+    margin-top: 10px; padding: 10px 13px; border-radius: 10px; font-size: 12.8px;
+    background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a;
+  }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; }
+  .stat-box .label { font-size: 12px; color: var(--text-dim); }
+  .stat-box .val { font-size: 24px; font-weight: 700; margin-top: 2px; }
+  .progress-wrap { height: 8px; border-radius: 999px; background: #0c1224; overflow: hidden; margin-top: 10px; border: 1px solid var(--border); }
+  .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.25s ease; }
+  .item {
+    border: 1px solid var(--border); background: var(--bg-card-2); border-radius: 12px;
+    padding: 13px 15px; margin-bottom: 10px; display: flex; gap: 12px; align-items: flex-start;
+  }
+  .item.fail { border-color: rgba(239, 68, 68, 0.65); background: rgba(127, 29, 29, 0.22); }
+  .item.pass { border-color: rgba(16, 185, 129, 0.35); }
+  .pill { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+  .pill-pass { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+  .pill-fail { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+  .pill-skip { background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+  .pill-wait { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+  .pill-run { background: rgba(99, 102, 241, 0.25); color: #c7d2fe; }
+  .item-body { flex: 1; min-width: 0; }
+  .item-title { font-weight: 600; font-size: 14px; }
+  .item-meta { font-size: 12px; color: var(--text-dim); margin-top: 2px; font-family: ui-monospace, monospace; }
+  .item-msg { font-size: 12.8px; color: #cbd5e1; margin-top: 5px; white-space: pre-wrap; word-break: break-word; }
+  .item.fail .item-msg { color: #fecaca; }
+  .safe-note {
+    margin-top: 12px; padding: 10px 14px; border-radius: 10px; font-size: 12.8px;
+    background: rgba(16, 185, 129, 0.11); border: 1px solid rgba(16, 185, 129, 0.3); color: #a7f3d0;
+  }
+  .mini-table { width: 100%; border-collapse: collapse; margin-top: 9px; font-size: 12px; background: #0d1426; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .mini-table th, .mini-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .mini-table th { color: var(--text-dim); font-size: 11px; text-transform: uppercase; }
+  .shot-box { margin-top: 9px; }
+  .shot-thumb {
+    max-width: 360px; width: 100%; border-radius: 8px; border: 1px solid rgba(239, 68, 68, 0.65);
+    cursor: zoom-in; display: block; margin-top: 4px;
+  }
+  .diag-box {
+    margin-top: 7px; padding: 7px 10px; border-radius: 8px; background: #0c1224;
+    border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 11.5px; color: #cbd5e1;
+    word-break: break-word;
+  }
+  .perm-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 9px 12px; border-radius: 10px; background: var(--bg-card-2); border: 1px solid var(--border); margin-top: 8px;
+  }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.85); display: none;
+    place-items: center; z-index: 9999; padding: 20px;
+  }
+  .modal-backdrop.open { display: grid; }
+  .modal-backdrop img { max-width: 95vw; max-height: 90vh; border-radius: 10px; border: 1px solid var(--border); }
+  .glossary-card {
+    width: min(820px, 95vw); max-height: 85vh; overflow: auto;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px;
+  }
+  button.qmark, .qmark {
+    display: inline-grid; place-items: center; width: 18px; height: 18px; min-width: 18px;
+    padding: 0; line-height: 1; border-radius: 999px; flex-shrink: 0;
+    background: rgba(99, 102, 241, 0.25); color: #c7d2fe; font-size: 11px; font-weight: 700;
+    cursor: pointer; border: 1px solid rgba(99, 102, 241, 0.45); margin-left: 5px; vertical-align: middle;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <div class="logo">🐞</div>
+      <div>
+        <h1>ST-LagFix Bug Hunter <span id="verTag" style="font-size:13px;color:#a5b4fc;font-weight:600;"></span></h1>
+        <p>Tự kiểm tra SillyTavern sau khi tối ưu: mở thẻ, tất cả Extension đang bật, nhập/xóa &amp; chống mất Save</p>
+      </div>
+    </div>
+    <div class="row">
+      <button id="btnOpenGlossary" class="btn-ghost" type="button">📖 Giải thích thuật ngữ</button>
+      <button id="btnCloseDebugSession" class="btn-amber hidden" type="button">🧹 Đóng cửa sổ test (CMD + Trình duyệt)</button>
+      <button id="btnDownloadLog" class="btn-ghost" type="button">📝 Tải Log Lỗi (.log)</button>
+      <button id="btnHtmlReport" class="btn-ghost" type="button">📄 Báo Cáo HTML</button>
+      <button id="btnCopySummary" class="btn-ghost" type="button">📋 Copy Tóm Tắt</button>
+      <button id="btnShutdown" class="btn-danger" type="button">⏻ Tắt Tool</button>
+    </div>
+  </header>
+
+  <div class="safe-note" id="topSafetyNotice" style="margin-bottom:16px;padding:13px 16px;border-width:1.5px;border-color:rgba(34,197,94,0.45);background:rgba(34,197,94,0.1);line-height:1.55;">
+    <b>🛡️ Cam kết an toàn — Chạy kiểm tra hoàn toàn KHÔNG ảnh hưởng SillyTavern gốc của bạn:</b>
+    <ul style="margin:6px 0 0 18px;padding:0;font-size:12.8px;color:#d1fae5;">
+      <li><b>Không đụng thư mục <code>data/</code> thật:</b> Bug Hunter tự chép dữ liệu sang <b>hộp cát tạm (<code>--dataRoot</code> riêng trong <code>%TEMP%</code>)</b> và mở server ở <b>cổng tạm ngẫu nhiên</b> (có khóa cứng chặn mọi ghi vào dữ liệu gốc).</li>
+      <li><b>Thao tác Xóa Card / Lorebook / Preset / Extension chỉ chạy trong hộp cát:</b> Tất cả các bài test nhập, sửa, xóa hay giả lập đứt lưu đều diễn ra trên bản tạm rồi tự dọn sạch sau khi xong — nhân vật, chat và cài đặt thật của bạn còn nguyên 100%.</li>
+      <li><b>Luôn sao lưu Backup Vĩnh Viễn trước khi chạy:</b> Mặc định không bao giờ tự xóa các mốc Backup Vĩnh Viễn (chỉ xoay vòng nếu bạn chủ động đặt giới hạn số mốc &gt; 0).</li>
+    </ul>
+  </div>
+
+  <section class="card">
+    <div class="card-title">1. Thư mục SillyTavern, Thẻ Test &amp; Độ Chịu Tải Máy</div>
+    <div class="row">
+      <input id="stPathInput" type="text" placeholder="Ví dụ: D:\ST\SillyTavern" />
+      <button id="btnDetectSt" class="btn-ghost" type="button">🔍 Tự tìm ST</button>
+      <button id="btnRunHunt" class="btn-primary" type="button">▶️ Bắt đầu Săn Bug</button>
+      <button id="btnStopHunt" class="btn-amber hidden" type="button">⏹️ Dừng an toàn</button>
+    </div>
+
+    <div class="sub-panel">
+      <span class="sub-label">Chế độ kịch bản</span>
+      <div class="chips" id="modeChips">
+        <div class="chip active" data-mode="full">🚀 Toàn diện (41 kịch bản + UI thật + 2 vòng chuột)</div>
+        <div class="chip" data-mode="crud">📦 Chỉ thử Nhập/Xóa Card, Lorebook, Preset</div>
+        <div class="chip" data-mode="save-lag">🛡️ Chỉ kiểm tra Save, Chống mất Save &amp; Lag</div>
+        <div class="chip" data-mode="offline">⚡ Chạy nhanh Offline (không mở ST sống)</div>
+      </div>
+    </div>
+
+    <div class="sub-panel">
+      <span class="sub-label">Chạy nhanh theo khoảng / kịch bản cụ thể (dùng để test lại nhanh sau khi sửa lỗi)</span>
+      <div class="row">
+        <span style="font-size:12.5px;color:var(--text-dim);">Từ bài:</span>
+        <input id="rangeFromInput" type="number" min="1" max="41" step="1" placeholder="VD: 31" style="width:82px;" />
+        <span style="font-size:12.5px;color:var(--text-dim);">đến bài:</span>
+        <input id="rangeToInput" type="number" min="1" max="41" step="1" placeholder="VD: 35" style="width:82px;" />
+        <span style="font-size:12.5px;color:var(--text-dim);">Hoặc nhập lẻ/khoảng:</span>
+        <input id="casesSpecInput" type="text" placeholder="VD: 31 hoặc 12,31-35,38" style="min-width:205px;" />
+        <button id="btnRunFailedOnly" class="btn-amber hidden" type="button" style="padding:7px 12px;font-size:12.5px;">🔁 Chạy lại các bài LỖI vừa rồi</button>
+        <button id="btnClearRangeFilter" class="btn-ghost" type="button" style="padding:7px 12px;font-size:12.5px;">🧹 Xóa lọc (Chạy Full 41 bài)</button>
+      </div>
+      <div id="rangePreviewNote" style="font-size:12px;color:var(--text-dim);margin-top:7px;">
+        🚀 Đang chọn chạy ĐẦY ĐỦ 41 kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).
+      </div>
+    </div>
+
+    <div class="sub-panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <span class="sub-label" style="margin:0;">Chọn Card dùng để test thật (Bài 12 sẽ mở đúng Card + Save + Worldbook liên kết trong sandbox cách ly)</span>
+        <button id="btnRefreshCards" class="btn-ghost" type="button" style="padding:5px 10px;font-size:12px;">🔄 Quét lại kho thẻ</button>
+      </div>
+      <div class="row">
+        <select id="cardSelect">
+          <option value="auto6">Tự động test đủ 6 loại thẻ (Nặng nhất / Nhẹ nhất / Thuần text / MVU-Zod / EJS+MVU / Frontend)</option>
+        </select>
+      </div>
+      <div class="warn-box hidden" id="allCardsWarningBox"></div>
+      <div class="six-grid" id="autoSixPreview"></div>
+    </div>
+
+    <div class="sub-panel">
+      <span class="sub-label">Hệ số Timeout (chỉnh tăng nếu máy yếu hoặc đang mở Save siêu nặng)</span>
+      <div class="row">
+        <div class="chips" id="timeoutChips">
+          <div class="chip" data-scale="1">1× Chuẩn (máy mạnh)</div>
+          <div class="chip active" data-scale="1.5">1.5× Máy vừa (Mặc định)</div>
+          <div class="chip" data-scale="2.5">2.5× Máy yếu / Save nặng</div>
+        </div>
+        <span style="font-size:12.5px;color:var(--text-dim);">Hoặc nhập tay:</span>
+        <input id="timeoutInput" type="number" min="0.5" max="5" step="0.1" value="1.5" />
+        <span style="font-size:12.5px;color:var(--text-dim);">×</span>
+      </div>
+    </div>
+
+    <div class="sub-panel">
+      <span class="sub-label">Tùy chọn kiểm tra toàn bộ kho Extension đang cài trong máy (Bài 39)</span>
+      <div class="row">
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input id="chkTestAllExt" type="checkbox" style="width:16px;height:16px;accent-color:var(--accent);" />
+          <span>📦 Quét cài đặt → Cập nhật → Xóa sạch toàn bộ Extension Git có trên máy (trong sandbox)</span>
+        </label>
+        <select id="allExtSourceSelect" style="min-width:240px;">
+          <option value="local-mirror">Nguồn bản sao Git cục bộ trên máy (Nhanh ~30–60s, không cần Internet)</option>
+          <option value="github">Nguồn GitHub gốc ngoài Internet (Chậm 2–5 phút, cần mạng ổn định)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="sub-panel">
+      <span class="sub-label">💾 Ổ đĩa chứa file tạm &amp; Dọn dẹp dữ liệu tạm (%TEMP%)</span>
+      <div id="diskHealthBanner" class="safe-note" style="margin-top:0;margin-bottom:8px;">
+        ⏳ Đang kiểm tra dung lượng ổ đĩa chứa file tạm...
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <span style="font-size:12.5px;color:var(--text-dim);">Chọn nhanh ổ đĩa:</span>
+        <div class="chips" id="driveQuickChips"></div>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <span style="font-size:12.5px;color:var(--text-dim);">Thư mục tạm (để trống = %TEMP% mặc định):</span>
+        <input id="tempDirInput" type="text" placeholder="Để trống = %TEMP% mặc định (hoặc D:\ST-BugHunter-Temp)" style="flex:1;min-width:220px;" />
+        <button id="btnRefreshStorage" class="btn-ghost" type="button" style="padding:7px 12px;font-size:12.5px;">🔄 Quét ổ đĩa &amp; file tạm</button>
+      </div>
+      <div id="tempStatsSummary" style="font-size:12.5px;color:var(--text-dim);margin-bottom:8px;">
+        Mặc định sau mỗi lần chạy, thư mục tạm được giữ lại để bạn tự kiểm tra hoặc dọn khi muốn (không chạm SillyTavern gốc hay Kho Backup Vĩnh Viễn).
+      </div>
+      <div class="row">
+        <button id="btnTrashTemp" class="btn-amber" type="button" style="padding:7px 12px;font-size:12.5px;">🗂️ Chuyển vào Thùng rác tạm (khôi phục được)</button>
+        <button id="btnPurgeTempActive" class="btn-danger" type="button" style="padding:7px 12px;font-size:12.5px;">🗑️ Xóa hẳn file tạm ngay (giải phóng ổ đĩa)</button>
+      </div>
+      <div id="tempTrashWrap" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <span style="font-size:12.5px;font-weight:700;color:#fde68a;" id="tempTrashHeader">♻️ Thùng rác tạm Bug Hunter (có thể khôi phục)</span>
+          <div class="row">
+            <button id="btnRestoreAllTemp" class="btn-ghost" type="button" style="padding:5px 10px;font-size:12px;">↩️ Khôi phục tất cả</button>
+            <button id="btnPurgeTempTrash" class="btn-danger" type="button" style="padding:5px 10px;font-size:12px;">🔥 Dọn sạch Thùng rác</button>
+          </div>
+        </div>
+        <div id="tempTrashList"></div>
+      </div>
+    </div>
+
+    <div class="safe-note" id="envNote">
+      🛡️ <b>An toàn &amp; Nhìn thấy trực tiếp:</b> Khi chạy thử, Bug Hunter tự sao lưu 1 mốc <b>Backup Vĩnh Viễn (&le; 500 MB)</b> trong <code>_st_permanent_backups/</code>, rồi mở cửa sổ <b>CMD <code>Start-Fast-Node.bat</code> thật</b> + <b>Chrome/Edge thật có GPU</b> trên thư mục <code>--dataRoot</code> cách ly và bấm/cuộn 2 vòng (vừa mắt &amp; tốc độ tối đa). Nếu đạt 100% sẽ tự đóng sạch cửa sổ; thư mục tạm giữ lại ở khu vực phía trên để bạn tự dọn hoặc khôi phục khi cần.
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span>🛡️ Kho Backup Vĩnh Viễn (Mặc định 500 MB/mốc — Không bao giờ tự xóa)</span>
+      <button id="btnCreatePermBackup" class="btn-ghost" type="button" style="margin-left:auto;padding:6px 12px;font-size:12.5px;">➕ Tạo Backup Vĩnh Viễn ngay</button>
+    </div>
+    <p style="font-size:12.8px;color:var(--text-dim);margin-bottom:8px;">
+      Tự động lưu <code>settings.json</code>, <code>config.yaml</code>, <code>secrets.json</code> + Save/Worldbook/Preset mới nhất. Không công cụ nào tự ý xóa các mốc này trừ khi bạn bấm nút Xóa thủ công.
+    </p>
+    <div class="sub-panel" style="margin-top:6px;margin-bottom:10px;">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+        <input id="chkAutoPermBackup" type="checkbox" checked style="width:17px;height:17px;accent-color:#10b981;cursor:pointer;" />
+        <span><strong>🛡️ Tự động lưu Backup Vĩnh Viễn trước khi chạy Săn Bug</strong> <span style="color:var(--text-dim);font-size:12px;">(Mặc định: BẬT)</span></span>
+      </label>
+      <div id="permAutoOffWarn" class="warn-box hidden" style="margin-top:8px;">⚠️ Bạn đang TẮT tự động tạo Backup Vĩnh Viễn trước khi chạy. Sandbox vẫn chạy tách biệt không đụng Save gốc, nhưng bạn vẫn có thể bấm nút Tạo Backup thủ công bất cứ lúc nào.</div>
+    </div>
+    <div class="sub-panel" style="margin-top:6px;margin-bottom:10px;">
+      <span class="sub-label">Giới hạn dung lượng mỗi mốc Backup Vĩnh Viễn (Mặc định: 500 MB)</span>
+      <div class="row">
+        <div class="chips" id="permCapChips">
+          <div class="chip" data-cap="250">250 MB</div>
+          <div class="chip active" data-cap="500">500 MB (Mặc định)</div>
+          <div class="chip" data-cap="1024">1 GB</div>
+          <div class="chip" data-cap="2048">2 GB</div>
+          <div class="chip" data-cap="0">∞ Không giới hạn</div>
+        </div>
+        <span style="font-size:12.5px;color:var(--text-dim);">Hoặc nhập tay:</span>
+        <input id="permCapInput" type="number" min="0" step="50" value="500" style="width:92px;" />
+        <span style="font-size:12.5px;color:var(--text-dim);">MB (0 = ∞)</span>
+      </div>
+      <div id="permCapWarn" class="warn-box hidden" style="margin-top:8px;">⚠️ Chế độ <b>Không giới hạn (0)</b> sẽ chép cả file Save/Worldbook rất lớn — hãy đảm bảo ổ đĩa còn đủ dung lượng trống.</div>
+    </div>
+    <div class="sub-panel" style="margin-top:6px;margin-bottom:10px;">
+      <span class="sub-label">Số lượng mốc Backup Vĩnh Viễn tối đa (Mặc định: 0 = Không giới hạn)</span>
+      <div class="row">
+        <div class="chips" id="permMaxCountChips">
+          <div class="chip active" data-count="0">∞ Không giới hạn (0)</div>
+          <div class="chip" data-count="3">3 mốc</div>
+          <div class="chip" data-count="5">5 mốc</div>
+          <div class="chip" data-count="10">10 mốc</div>
+          <div class="chip" data-count="20">20 mốc</div>
+        </div>
+        <span style="font-size:12.5px;color:var(--text-dim);">Hoặc nhập tay:</span>
+        <input id="permMaxCountInput" type="number" min="0" step="1" value="0" style="width:82px;" />
+        <span style="font-size:12.5px;color:var(--text-dim);">mốc (0 = giữ tất cả)</span>
+      </div>
+      <div id="permMaxCountNote" style="font-size:12px;color:var(--text-dim);margin-top:6px;">
+        Khi đặt số &gt; 0 (VD: 5), nếu tạo thêm mốc mới vượt quá giới hạn, tool sẽ tự xoay vòng xóa bớt mốc cũ nhất. Đặt <b>0</b> để không bao giờ tự xóa.
+      </div>
+    </div>
+    <div id="permBackupList"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">2. Kết quả kiểm tra trực tiếp <span id="runStatusText" style="font-size:13px;font-weight:400;color:var(--text-dim);margin-left:auto;">Sẵn sàng</span></div>
+    <div class="stats-grid">
+      <div class="stat-box"><div class="label">Tổng kịch bản</div><div class="val" id="statTotal">0</div></div>
+      <div class="stat-box"><div class="label">Đạt (PASS)</div><div class="val" id="statPass" style="color:var(--green);">0</div></div>
+      <div class="stat-box"><div class="label">Phát hiện Lỗi (FAIL)</div><div class="val" id="statFail" style="color:var(--red);">0</div></div>
+      <div class="stat-box"><div class="label">Bỏ qua / Thời gian</div><div class="val" id="statSkip" style="font-size:20px;">0 • 0s</div></div>
+    </div>
+    <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+    <div id="perfSectionWrap" class="hidden" style="margin-top:16px;">
+      <div class="sub-panel" style="margin-top:0;">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <span class="sub-label" style="margin:0;">📊 Thông Số Hiệu Năng Đo Thực Tế <span id="perfGradePill"></span></span>
+        </div>
+        <div class="stats-grid" id="perfMetricsGrid" style="margin-bottom:0;"></div>
+      </div>
+    </div>
+    <div id="suggestionsWrap" class="hidden" style="margin-top:12px;">
+      <div class="sub-panel" style="margin-top:0;">
+        <span class="sub-label">💡 Gợi ý sửa ngay (dựa trên kết quả thực tế)</span>
+        <div id="suggestionsList" style="display:grid;gap:8px;"></div>
+      </div>
+    </div>
+    <div id="scenarioList" style="margin-top:16px;"></div>
+  </section>
+
+  <section class="card" id="historyDiffCard">
+    <div class="card-title">
+      <span>📊 So sánh Trước / Sau (Regression Diff)</span>
+      <div class="row" style="margin-left:auto;">
+        <select id="historyBaselineSelect" style="min-width:250px;padding:6px 10px;font-size:12.5px;">
+          <option value="">Chọn mốc trước để so sánh...</option>
+        </select>
+        <button id="btnRefreshHistory" class="btn-ghost" type="button" style="padding:6px 11px;font-size:12px;">🔄 Tải lại</button>
+      </div>
+    </div>
+    <div id="historyDiffBody" style="font-size:13px;color:var(--text-dim);">Chưa đủ 2 lần chạy để so sánh Trước / Sau.</div>
+  </section>
+</div>
+
+<div class="modal-backdrop" id="shotModal">
+  <img id="shotModalImg" src="" alt="Ảnh phóng to" />
+</div>
+
+<div class="modal-backdrop" id="glossaryModal">
+  <div class="glossary-card" onclick="event.stopPropagation()">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+      <div style="font-weight:700;font-size:16px;">📖 Giải Thích Thông Số &amp; Thuật Ngữ (Dành Cho Người Mới)</div>
+      <button id="btnCloseGlossary" class="btn-ghost" type="button" style="padding:5px 11px;">✕ Đóng</button>
+    </div>
+    <p style="font-size:12.6px;color:var(--text-dim);margin-bottom:10px;">Giải thích dễ hiểu từng thông số FPS, Frame Time, Long Task, TBT, RAM JS Heap, DOM, GPU, Delta-Patch và cách xử lý khi gặp cảnh báo.</p>
+    <input id="glossarySearchInput" type="search" placeholder="Tìm nhanh (FPS, RAM, GPU, Delta, Zstd, Backup...)" style="width:100%;margin-bottom:12px;" />
+    <div id="glossaryModalBody" style="display:grid;gap:10px;"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let scenariosCatalog = [];
+  let selectedMode = 'full';
+  let pollTimer = null;
+  let lastSnapshot = null;
+  let catalogInfo = { totalCards: 0, estimatedAllSec: 0, allCardsWarning: '' };
+
+  function esc(str) {
+    return String(str ?? '').replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+  }
+
+  function renderDetailsTable(rows) {
+    if (!Array.isArray(rows) || !rows.length) return '';
+    const isExtTable = /Extension|Ngăn cài đặt|Kho Git Ext/i.test(rows[0]?.category || '');
+    const trs = rows.map(r => {
+      const badge = r.status === 'pass'
+        ? '<span class="pill pill-pass">ĐẠT</span>'
+        : (r.status === 'warn'
+          ? '<span class="pill pill-skip">CẢNH BÁO</span>'
+          : (r.status === 'missing' ? '<span class="pill pill-wait">CHƯA CÓ</span>' : '<span class="pill pill-fail">LỖI</span>'));
+      return `
+        <tr>
+          <td>${esc(r.category)}</td>
+          <td>${esc(r.cardName || '—')}</td>
+          <td>${r.sizeMB !== undefined && r.sizeMB !== '—' ? esc(r.sizeMB + ' MB') : '—'}</td>
+          <td>${r.openMs ? esc(r.openMs + ' ms') : '—'}</td>
+          <td>${r.mesCount ? esc(String(r.mesCount)) : '0'}</td>
+          <td>${esc(r.scrollText || '—')}</td>
+          <td>${badge}${r.note ? ' <span style="color:#9aa9cc;">' + esc(r.note) + '</span>' : ''}</td>
+        </tr>
+      `;
+    }).join('');
+    return `
+      <table class="mini-table">
+        <thead><tr>
+          <th>${isExtTable ? 'Loại' : 'Loại thẻ'}</th>
+          <th>${isExtTable ? 'Tên Extension' : 'Tên thẻ'}</th>
+          <th>Dung lượng</th>
+          <th>Mở</th>
+          <th>${isExtTable ? 'Ngăn' : 'Tin'}</th>
+          <th>${isExtTable ? 'Kiểm tra UI' : 'Cuộn'}</th>
+          <th>Trạng thái</th>
+        </tr></thead>
+        <tbody>${trs}</tbody>
+      </table>
+    `;
+  }
+
+  function getScenarioNum(sc) {
+    if (Number.isFinite(Number(sc?.num)) && Number(sc.num) > 0) return Number(sc.num);
+    const m = /^\s*0*(\d+)/.exec(String(sc?.id || sc?.file || ''));
+    return m ? Number.parseInt(m[1], 10) : null;
+  }
+
+  function parseClientRangeSelection() {
+    const parseIntPos = (v) => {
+      const s = String(v ?? '').trim();
+      if (!/^\d+$/.test(s)) return null;
+      const n = Number.parseInt(s, 10);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    let from = parseIntPos($('rangeFromInput')?.value);
+    let to = parseIntPos($('rangeToInput')?.value);
+    if (from !== null && to !== null && from > to) [from, to] = [to, from];
+
+    const rawCasesStr = String($('casesSpecInput')?.value || '').trim();
+    const tokens = rawCasesStr ? rawCasesStr.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean) : [];
+    const caseSet = new Set();
+    for (const tok of tokens) {
+      const rm = /^0*(\d+)\s*(?:-|\.\.|–|→)\s*0*(\d+)$/.exec(tok);
+      if (rm) {
+        let a = Number.parseInt(rm[1], 10);
+        let b = Number.parseInt(rm[2], 10);
+        if (a > b) [a, b] = [b, a];
+        if (a > 0 && b - a <= 500) {
+          for (let n = a; n <= b; n++) caseSet.add(n);
+        }
+        continue;
+      }
+      const single = parseIntPos(tok);
+      if (single !== null) caseSet.add(single);
+    }
+    const invalid = tokens.length > 0 && caseSet.size === 0 && from === null && to === null;
+    const active = Boolean(from !== null || to !== null || tokens.length > 0);
+    return { active, invalid, from, to, caseSet };
+  }
+
+  function matchesClientRange(sc, sel) {
+    if (!sel?.active) return true;
+    if (sel.invalid) return false;
+    const num = getScenarioNum(sc);
+    if (num === null) return false;
+    const hasRange = sel.from !== null || sel.to !== null;
+    const inRange = hasRange && (sel.from === null || num >= sel.from) && (sel.to === null || num <= sel.to);
+    const inSet = sel.caseSet && sel.caseSet.has(num);
+    return Boolean(inRange || inSet);
+  }
+
+  let latestHistoryFailedNums = [];
+  function getFailedNumsForQuickRerun(statusData = null) {
+    const liveFailed = (statusData?.results || lastSnapshot?.results || [])
+      .filter(r => r.status === 'fail')
+      .map(r => getScenarioNum(r))
+      .filter(n => n !== null);
+    if (liveFailed.length > 0) return [...new Set(liveFailed)].sort((a, b) => a - b);
+    return latestHistoryFailedNums;
+  }
+
+  function renderList(statusData = null) {
+    const listEl = $('scenarioList');
+    const results = statusData?.results || [];
+    const byId = new Map(results.map(r => [r.id, r]));
+    const curId = statusData?.currentScenario?.id || null;
+    const rangeSel = parseClientRangeSelection();
+
+    const filterFn = (s) => {
+      if (selectedMode === 'crud' && s.group !== 'crud') return false;
+      if (selectedMode === 'save-lag' && s.group !== 'save-lag') return false;
+      if (!matchesClientRange(s, rangeSel)) return false;
+      return true;
+    };
+    const items = scenariosCatalog.filter(filterFn);
+    const total = statusData?.total || items.length;
+    const passed = results.filter(r => r.status === 'pass').length;
+    const failed = results.filter(r => r.status === 'fail').length;
+    const skipped = results.filter(r => r.status === 'skip').length;
+    const durSec = statusData?.lastReport?.durationMs ? (statusData.lastReport.durationMs / 1000).toFixed(1) : '0.0';
+
+    const noteEl = $('rangePreviewNote');
+    if (noteEl) {
+      if (rangeSel.active) {
+        if (items.length === 0) {
+          noteEl.innerHTML = `<span style="color:#fca5a5;">⚠️ Không khớp kịch bản nào với bộ lọc hiện tại — hãy nhập số từ <b>1</b> đến <b>${scenariosCatalog.length || 41}</b> (VD: <code>31</code> hoặc <code>31-35</code>).</span>`;
+        } else {
+          const previewNums = items.map(s => '#' + (getScenarioNum(s) ?? '?')).slice(0, 12).join(', ') + (items.length > 12 ? ', ...' : '');
+          noteEl.innerHTML = `<span style="color:#fde68a;">⚡ Đang chọn chạy nhanh <b>${items.length}/${scenariosCatalog.length || 41}</b> kịch bản (${esc(previewNums)}). Chế độ lọc nhanh không ghi đè mốc lịch sử Full; khi cập nhật chính thức hãy bấm <b>Xóa lọc</b> để chạy đủ 41 bài.</span>`;
+        }
+      } else {
+        noteEl.textContent = `🚀 Đang chọn chạy ĐẦY ĐỦ ${items.length || scenariosCatalog.length || 41} kịch bản (khuyên dùng mỗi lần cập nhật hoặc kiểm tra tổng thể).`;
+      }
+    }
+
+    const failedNums = getFailedNumsForQuickRerun(statusData);
+    const btnFailed = $('btnRunFailedOnly');
+    if (btnFailed) {
+      if (failedNums.length > 0) {
+        btnFailed.classList.remove('hidden');
+        btnFailed.disabled = Boolean(statusData?.running);
+        btnFailed.textContent = `🔁 Chạy lại ${failedNums.length} bài LỖI (#${failedNums.join(', #')})`;
+      } else {
+        btnFailed.classList.add('hidden');
+      }
+    }
+
+    $('statTotal').textContent = String(total);
+    $('statPass').textContent = String(passed);
+    $('statFail').textContent = String(failed);
+    $('statSkip').textContent = `${skipped} • ${durSec}s`;
+    $('progressBar').style.width = total > 0 ? `${Math.round((results.length / total) * 100)}%` : '0%';
+
+    const isBusy = Boolean(statusData?.running);
+    listEl.innerHTML = items.map(sc => {
+      const scNum = getScenarioNum(sc);
+      const res = byId.get(sc.id);
+      let cls = '';
+      let pill = '<span class="pill pill-wait">Chờ</span>';
+      let msg = 'Chưa chạy';
+      let msText = '';
+      let extraHtml = '';
+      if (res) {
+        cls = res.status;
+        pill = res.status === 'pass'
+          ? '<span class="pill pill-pass">ĐẠT</span>'
+          : (res.status === 'fail' ? '<span class="pill pill-fail">LỖI</span>' : '<span class="pill pill-skip">BỎ QUA</span>');
+        msg = res.message || '';
+        msText = ` • ${res.durationMs || 0} ms`;
+        if (res.detailsTable) extraHtml += renderDetailsTable(res.detailsTable);
+        if (res.diagnostics) extraHtml += `<div class="diag-box">${esc(JSON.stringify(res.diagnostics))}</div>`;
+        if (res.screenshot) {
+          extraHtml += `<div class="shot-box"><span style="font-size:11.5px;color:#fca5a5;">Ảnh chụp lúc xảy ra lỗi (bấm để phóng to):</span><img class="shot-thumb" src="${esc(res.screenshot)}" alt="Screenshot lỗi" /></div>`;
+        }
+      } else if (curId === sc.id) {
+        pill = '<span class="pill pill-run">Đang chạy...</span>';
+        msg = statusData?.progressMessage || 'Đang thực thi kiểm tra trực tiếp...';
+      }
+      const runOneBtn = scNum !== null
+        ? `<button class="btn-ghost btn-run-one" data-num="${scNum}" type="button" ${isBusy ? 'disabled' : ''} style="padding:3px 9px;font-size:11.5px;margin-left:auto;">⚡ Chạy riêng #${scNum}</button>`
+        : '';
+      return `
+        <div class="item ${cls}">
+          ${pill}
+          <div class="item-body">
+            <div class="item-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>${esc(sc.title)}</span>
+              ${runOneBtn}
+            </div>
+            <div class="item-meta">${esc(sc.id)} (${esc(sc.group)})${msText}</div>
+            <div class="item-msg">${esc(msg)}</div>
+            ${extraHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function updateCardModeWarning() {
+    const val = $('cardSelect').value;
+    const warnBox = $('allCardsWarningBox');
+    const preview = $('autoSixPreview');
+    if (val === 'all') {
+      warnBox.innerHTML = `${esc(catalogInfo.allCardsWarning || '⚠️ Chế độ Test TẤT CẢ Card chỉ dành cho máy mạnh và sẽ chạy rất lâu.')}<br>Bạn có thể bấm <b>⏹️ Dừng an toàn</b> bất cứ lúc nào nếu muốn kết thúc sớm.`;
+      warnBox.classList.remove('hidden');
+      preview.classList.add('hidden');
+    } else if (val === 'auto6') {
+      warnBox.classList.add('hidden');
+      preview.classList.remove('hidden');
+    } else {
+      warnBox.classList.add('hidden');
+      preview.classList.add('hidden');
+    }
+  }
+
+  async function refreshPermanentBackups() {
+    const stPath = $('stPathInput').value.trim();
+    const res = await fetch('/api/permanent-backups?stPath=' + encodeURIComponent(stPath));
+    const data = await res.json();
+    const el = $('permBackupList');
+    const list = data.permanentBackups || [];
+    if (!list.length) {
+      el.innerHTML = '<div style="font-size:12.8px;color:var(--text-dim);">Chưa có mốc Backup Vĩnh Viễn nào — sẽ tự tạo ngay khi bạn bấm Săn Bug.</div>';
+      return;
+    }
+    el.innerHTML = list.map(b => {
+      const capLabel = (b.unlimited || b.capMB === 0) ? 'Trần ∞' : `Trần ${esc(b.capMB || 500)} MB`;
+      return `
+      <div class="perm-row">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;">🛡️ Mốc ${esc(b.id)} <span style="color:#6ee7b7;font-size:12px;">(${esc(b.totalMB)} MB • ${b.fileCount} file • ${capLabel})</span></div>
+          <div style="font-size:12px;color:var(--text-dim);">${new Date(b.createdAt).toLocaleString('vi-VN')} • Nguồn: ${esc(b.source || 'auto')}</div>
+        </div>
+        <div class="row">
+          <button class="btn-ghost btn-perm-restore" data-id="${esc(b.id)}" type="button" style="padding:6px 11px;font-size:12.5px;">↩️ Khôi phục</button>
+          <button class="btn-danger btn-perm-delete" data-id="${esc(b.id)}" type="button" style="padding:6px 11px;font-size:12.5px;">🗑️ Xóa thủ công</button>
+        </div>
+      </div>
+    `;
+    }).join('');
+  }
+
+  async function refreshCards() {
+    const stPath = $('stPathInput').value.trim();
+    const res = await fetch('/api/cards?stPath=' + encodeURIComponent(stPath));
+    const data = await res.json();
+    catalogInfo = {
+      totalCards: data.totalCards || 0,
+      estimatedAllSec: data.estimatedAllSec || 0,
+      allCardsWarning: data.allCardsWarning || '',
+    };
+    const sel = $('cardSelect');
+    const prevVal = sel.value;
+    const autoOpt = `<option value="auto6">Tự động test đủ 6 loại thẻ (Nặng nhất / Nhẹ nhất / Thuần text / MVU-Zod / EJS+MVU / Frontend)</option>`;
+    const estText = catalogInfo.estimatedAllSec >= 60
+      ? `~${(catalogInfo.estimatedAllSec / 60).toFixed(1)} phút`
+      : `~${catalogInfo.estimatedAllSec || 30} giây`;
+    const allOpt = `<option value="all">🔥 Test TẤT CẢ ${catalogInfo.totalCards || 0} Card trong máy (Chỉ dành cho máy mạnh — dự tính ${estText})</option>`;
+    const cardOpts = (data.cards || []).map(c => {
+      const tags = (c.tags || []).join(', ');
+      return `<option value="${esc(c.fileName)}">${esc(c.name)} — ${c.totalMB} MB (save ${c.latestChatMB} MB) [${esc(tags)}]</option>`;
+    }).join('');
+    sel.innerHTML = autoOpt + allOpt + cardOpts;
+    if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) sel.value = prevVal;
+
+    const preview = $('autoSixPreview');
+    const slots = data.autoSix || [];
+    preview.innerHTML = slots.map(s => {
+      if (s.missing || !s.card) {
+        return `<div class="six-pill missing"><div class="k">${esc(s.label)}</div><div class="v">Không có thẻ loại này trong kho</div></div>`;
+      }
+      return `<div class="six-pill"><div class="k">${esc(s.label)}</div><div class="v" title="${esc(s.card.name)}">${esc(s.card.name)} (${s.card.totalMB} MB)</div></div>`;
+    }).join('');
+    updateCardModeWarning();
+    await refreshPermanentBackups();
+    await refreshStorageStatus().catch(() => {});
+  }
+
+  async function refreshInfo() {
+    const res = await fetch('/api/info');
+    const data = await res.json();
+    $('verTag').textContent = `v${data.version || '11.4.5'}`;
+    if (data.stPath && !$('stPathInput').value) {
+      $('stPathInput').value = data.stPath;
+    }
+    scenariosCatalog = data.scenarios || [];
+    if (!data.browserFound) {
+      $('envNote').innerHTML += '<br>⚠️ Không thấy Chrome/Edge trên máy: các kịch bản trình duyệt thật sẽ tự bỏ qua an toàn.';
+    }
+    renderList();
+    await refreshCards();
+    await refreshHistoryDiff().catch(() => {});
+  }
+
+  async function refreshHistoryDiff(baselineId) {
+    const q = baselineId ? ('?baselineId=' + encodeURIComponent(baselineId)) : '';
+    const res = await fetch('/api/history' + q);
+    const data = await res.json();
+    const sel = $('historyBaselineSelect');
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const curId = data.current?.id || '';
+    const histFailed = Array.isArray(data.current?.failedIds)
+      ? data.current.failedIds.map(id => getScenarioNum(id)).filter(n => n !== null)
+      : [];
+    latestHistoryFailedNums = [...new Set(histFailed)].sort((a, b) => a - b);
+    renderList(lastSnapshot);
+    const prevSel = baselineId || sel.value;
+
+    const optsHtml = entries
+      .filter((e) => e.id !== curId || entries.length <= 1)
+      .map((e) => {
+        const dt = new Date(e.timestamp).toLocaleString('vi-VN');
+        const label = `v${e.version || '?'} • ${dt} (${e.summary?.passed || 0}/${e.summary?.total || 0} PASS, ${(e.totalMs / 1000).toFixed(1)}s)`;
+        return `<option value="${esc(e.id)}">${esc(label)}</option>`;
+      }).join('');
+    sel.innerHTML = optsHtml || '<option value="">Chưa có mốc lịch sử</option>';
+    if (data.baseline?.id && Array.from(sel.options).some(o => o.value === data.baseline.id)) {
+      sel.value = data.baseline.id;
+    } else if (prevSel && Array.from(sel.options).some(o => o.value === prevSel)) {
+      sel.value = prevSel;
+    }
+
+    const body = $('historyDiffBody');
+    const diff = data.diff;
+    if (!diff) {
+      body.innerHTML = `<div style="color:var(--text-dim);">Hiện có <b>${entries.length}</b> mốc lịch sử trong <code>logs/bughunter-history.json</code>. Cần ít nhất 2 lần chạy để so sánh Trước / Sau.</div>`;
+      return;
+    }
+
+    const verdictPill = diff.verdict === 'regression'
+      ? '<span class="pill pill-fail">⚠️ CÓ LỖI MỚI (REGRESSION)</span>'
+      : (diff.verdict === 'improved'
+        ? '<span class="pill pill-pass">🚀 CẢI THIỆN / NHANH HƠN</span>'
+        : '<span class="pill pill-pass">✅ ỔN ĐỊNH</span>');
+    const deltaSign = diff.deltaTotalMs >= 0 ? '+' : '';
+    const pd = diff.perfDelta || null;
+    const perfPills = pd ? [
+      pd.deltaScrollFpsMed !== null ? `<span class="pill ${pd.fpsRegressed ? 'pill-fail' : (pd.deltaScrollFpsMed >= 5 ? 'pill-pass' : 'pill-wait')}">ΔFPS cuộn: ${pd.deltaScrollFpsMed >= 0 ? '+' : ''}${pd.deltaScrollFpsMed} FPS</span>` : '',
+      pd.deltaTbtMs !== null ? `<span class="pill ${pd.deltaTbtMs > 80 ? 'pill-skip' : 'pill-wait'}">ΔTBT: ${pd.deltaTbtMs >= 0 ? '+' : ''}${pd.deltaTbtMs} ms</span>` : '',
+      pd.deltaHeapMB !== null ? `<span class="pill ${pd.ramRegressed ? 'pill-fail' : 'pill-wait'}">ΔRAM Heap: ${pd.deltaHeapMB >= 0 ? '+' : ''}${pd.deltaHeapMB} MB</span>` : '',
+    ].filter(Boolean).join('') : '';
+    const changedRows = (diff.deltas || []).filter(d => d.kind !== 'same' || Math.abs(d.deltaMs) >= 150).slice(0, 12);
+    const rowsHtml = changedRows.map(d => {
+      const tag = d.kind === 'regression'
+        ? '<span class="pill pill-fail">REGRESSION</span>'
+        : (d.kind === 'fixed'
+          ? '<span class="pill pill-pass">ĐÃ SỬA</span>'
+          : (d.deltaMs > 150 ? '<span class="pill pill-skip">CHẬM HƠN</span>' : '<span class="pill pill-pass">NHANH HƠN</span>'));
+      const ds = d.deltaMs >= 0 ? `+${d.deltaMs}` : `${d.deltaMs}`;
+      return `<tr>
+        <td>${tag}</td>
+        <td style="font-family:ui-monospace,monospace;">${esc(d.id)}</td>
+        <td>${esc(d.prevStatus)} → ${esc(d.currStatus)}</td>
+        <td>${d.prevMs}ms → ${d.currMs}ms (<b>${ds}ms</b>)</td>
+      </tr>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="row" style="margin-bottom:10px;">
+        ${verdictPill}
+        <span class="pill pill-fail">Regression: ${diff.regressions.length}</span>
+        <span class="pill pill-pass">Đã sửa: ${diff.fixed.length}</span>
+        <span class="pill pill-wait">Chênh tổng thời gian: ${deltaSign}${(diff.deltaTotalMs / 1000).toFixed(2)}s</span>
+        ${perfPills}
+      </div>
+      ${rowsHtml ? `<table class="mini-table"><thead><tr><th>Biến động</th><th>Kịch bản</th><th>Trạng thái</th><th>Thời gian</th></tr></thead><tbody>${rowsHtml}</tbody></table>` : '<div style="color:#a7f3d0;">Không có kịch bản nào đổi trạng thái hoặc chênh lệch thời gian đáng kể (&ge; 150ms).</div>'}
+    `;
+  }
+
+  async function pollStatus() {
+    const res = await fetch('/api/status');
+    const st = await res.json();
+    lastSnapshot = st;
+    renderList(st);
+    $('btnCloseDebugSession').classList.toggle('hidden', !st.hasOpenDebugSession);
+    if (st.running) {
+      $('btnStopHunt').classList.remove('hidden');
+      $('btnStopHunt').disabled = Boolean(st.stopping);
+      $('runStatusText').textContent = st.progressMessage
+        ? `${st.progressMessage} (${st.completed}/${st.total || scenariosCatalog.length})`
+        : `Đang chạy ${st.completed}/${st.total || scenariosCatalog.length}...`;
+      pollTimer = setTimeout(pollStatus, 350);
+    } else {
+      $('btnStopHunt').classList.add('hidden');
+      $('btnRunHunt').disabled = false;
+      $('btnRunHunt').textContent = '▶️ Chạy lại Săn Bug';
+      const rep = st.lastReport;
+      const savedLogHint = st.lastLogFile ? ` • Đã tự lưu logs/${st.lastLogFile}` : '';
+      $('runStatusText').textContent = rep
+        ? (rep.aborted
+          ? `⏹️ Đã dừng an toàn (${rep.passed}/${rep.total} hoàn tất trước khi dừng)${savedLogHint}`
+          : (rep.failed > 0 ? `❌ Phát hiện ${rep.failed} lỗi (${(rep.durationMs / 1000).toFixed(1)}s)${rep.keptOpenForDebug ? ' — Đang giữ cửa sổ CMD/Trình duyệt để bạn xem' : ''}${savedLogHint}` : `✅ Sạch lỗi (${rep.passed}/${rep.total} đạt trong ${(rep.durationMs / 1000).toFixed(1)}s)${savedLogHint}`))
+        : (st.lastError ? `Lỗi: ${st.lastError}` : 'Hoàn tất');
+      refreshPermanentBackups().catch(() => {});
+      refreshHistoryDiff().catch(() => {});
+      refreshStorageStatus().catch(() => {});
+      renderPerfAndSuggestions(rep);
+    }
+  }
+
+  let cachedGlossaryTerms = null;
+  async function openGlossaryModal(focusTermId = '') {
+    $('glossaryModal').classList.add('open');
+    if (!cachedGlossaryTerms) {
+      $('glossaryModalBody').innerHTML = '<div style="color:var(--text-dim);">Đang tải giải thích...</div>';
+      const res = await fetch('/api/glossary');
+      const d = await res.json();
+      cachedGlossaryTerms = d.terms || [];
+    }
+    const qInput = $('glossarySearchInput');
+    if (focusTermId) {
+      const hit = cachedGlossaryTerms.find((t) => t.id === focusTermId);
+      qInput.value = hit ? hit.term.split(' ')[0] : '';
+    }
+    renderGlossaryTerms(qInput.value);
+  }
+  function renderGlossaryTerms(query = '') {
+    const q = String(query || '').trim().toLowerCase();
+    const list = (cachedGlossaryTerms || []).filter((t) => !q || `${t.term} ${t.shortTitle} ${t.meaning} ${t.analogy} ${t.howToFix}`.toLowerCase().includes(q));
+    $('glossaryModalBody').innerHTML = list.length
+      ? list.map((t) => `
+        <div style="padding:11px 13px;background:var(--bg-card-2);border:1px solid var(--border);border-radius:11px;">
+          <div style="font-weight:700;color:#a5b4fc;">${esc(t.term)} <span style="font-weight:500;color:var(--text-dim);">— ${esc(t.shortTitle)}</span></div>
+          <div style="font-size:12.6px;color:#e2e8f0;margin-top:4px;">${esc(t.meaning)}</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-top:3px;"><i>Ví dụ:</i> ${esc(t.analogy)}</div>
+          <div style="font-size:12px;margin-top:4px;"><span style="color:#6ee7b7;"><b>Tốt:</b> ${esc(t.goodRange)}</span> • <span style="color:#fde68a;"><b>Cảnh báo:</b> ${esc(t.warnRange)}</span></div>
+          <div style="font-size:12px;color:#c7d2fe;margin-top:3px;"><b>Cách xử lý:</b> ${esc(t.howToFix)}</div>
+        </div>
+      `).join('')
+      : '<div style="color:var(--text-dim);">Không tìm thấy thuật ngữ phù hợp.</div>';
+  }
+  function renderPerfAndSuggestions(rep) {
+    const perf = rep?.perfMetrics || null;
+    if (perf) {
+      $('perfSectionWrap').classList.remove('hidden');
+      const g = rep?.perfGrade || {};
+      const gCls = g.grade === 'poor' ? 'pill-fail' : (g.grade === 'warn' ? 'pill-skip' : 'pill-pass');
+      $('perfGradePill').innerHTML = g.label ? `<span class="pill ${gCls}">${esc(g.label)}</span>` : '';
+      const tile = (label, val, termId, color = '') => `
+        <div class="stat-box" style="padding:10px 12px;">
+          <div class="label">${esc(label)} <button type="button" class="qmark" data-term="${esc(termId)}" title="Xem giải thích">?</button></div>
+          <div class="val" style="font-size:18px;${color ? 'color:' + color + ';' : ''}">${esc(val)}</div>
+        </div>`;
+      $('perfMetricsGrid').innerHTML = [
+        tile('Mở ST (Boot)', perf.bootMs !== undefined && perf.bootMs !== null ? `${perf.bootMs} ms` : '—', 'boot_ms'),
+        tile('FPS cuộn (Med / Min)', perf.scrollFpsMed ? `${perf.scrollFpsMed} / ${perf.scrollFpsMin ?? '—'} FPS` : '—', 'fps', perf.scrollFpsMed >= 60 ? '#6ee7b7' : (perf.scrollFpsMed < 45 ? '#fca5a5' : '')),
+        tile('Frame Time (Med/P95/Max)', perf.medFrameMs !== undefined && perf.medFrameMs !== null ? `${perf.medFrameMs}/${perf.p95FrameMs ?? '—'}/${perf.maxFrameMs ?? '—'} ms` : '—', 'frame_time'),
+        tile('TBT / Long Tasks', `${perf.tbtMs ?? 0} ms (${perf.longTaskCount ?? 0})`, 'tbt', (perf.tbtMs || 0) > 300 ? '#fde68a' : ''),
+        tile('RAM JS Heap', perf.heapMB ? `${perf.heapMB} MB` : '—', 'js_heap', (perf.heapMB || 0) > 900 ? '#fde68a' : ''),
+        tile('DOM Nodes / Iframes', `${perf.domNodes ?? '—'} / ${perf.iframes ?? '—'}`, 'dom_nodes'),
+        tile('GPU WebGL', perf.gpuType === 'software' ? 'Software Rendering ⚠️' : (perf.gpuType === 'hardware' ? 'GPU Phần Cứng ✅' : '—'), 'gpu_webgl', perf.gpuType === 'software' ? '#fca5a5' : '#6ee7b7'),
+      ].join('');
+    } else {
+      $('perfSectionWrap').classList.add('hidden');
+    }
+
+    const suggs = Array.isArray(rep?.suggestions) ? rep.suggestions : [];
+    if (suggs.length) {
+      $('suggestionsWrap').classList.remove('hidden');
+      $('suggestionsList').innerHTML = suggs.map((s) => {
+        const border = s.severity === 'critical' ? 'rgba(239,68,68,0.55)' : (s.severity === 'warn' ? 'rgba(245,158,11,0.5)' : 'rgba(16,185,129,0.45)');
+        return `
+          <div style="padding:10px 12px;border-radius:10px;background:var(--bg-card-2);border:1px solid ${border};">
+            <div style="font-weight:700;font-size:13.2px;">${esc(s.title)}</div>
+            <div style="font-size:12.4px;color:#cbd5e1;margin-top:3px;">${esc(s.reason)}</div>
+            <div style="font-size:12.4px;color:#a7f3d0;margin-top:3px;">👉 ${esc(s.action)}</div>
+          </div>`;
+      }).join('');
+    } else {
+      $('suggestionsWrap').classList.add('hidden');
+    }
+  }
+
+  const TEMP_DIR_KEY = 'st_bh_temp_dir';
+  let latestStorageStatus = null;
+  try {
+    const savedTempDir = localStorage.getItem(TEMP_DIR_KEY);
+    if (savedTempDir && $('tempDirInput')) $('tempDirInput').value = savedTempDir;
+  } catch {}
+
+  function renderStorageStatus(data) {
+    latestStorageStatus = data;
+    const banner = $('diskHealthBanner');
+    const dh = data?.diskHealth;
+    if (banner) {
+      if (!data?.ok) {
+        banner.style.borderColor = 'rgba(239,68,68,0.55)';
+        banner.style.background = 'rgba(239,68,68,0.12)';
+        banner.style.color = '#fecaca';
+        banner.textContent = `❌ ${data?.error || 'Đường dẫn thư mục tạm không hợp lệ'}`;
+      } else if (dh?.status === 'critical') {
+        banner.style.borderColor = 'rgba(239,68,68,0.6)';
+        banner.style.background = 'rgba(239,68,68,0.14)';
+        banner.style.color = '#fecaca';
+        banner.innerHTML = `🚨 <b>${esc(dh.message)}</b>`;
+      } else if (dh?.status === 'warn') {
+        banner.style.borderColor = 'rgba(245,158,11,0.55)';
+        banner.style.background = 'rgba(245,158,11,0.12)';
+        banner.style.color = '#fde68a';
+        banner.innerHTML = `⚠️ <b>${esc(dh.message)}</b>`;
+      } else {
+        banner.style.borderColor = 'rgba(16,185,129,0.45)';
+        banner.style.background = 'rgba(16,185,129,0.1)';
+        banner.style.color = '#d1fae5';
+        banner.innerHTML = `✅ ${esc(dh?.message || 'Ổ đĩa đủ dung lượng trống.')}`;
+      }
+    }
+
+    const drives = Array.isArray(dh?.drives) ? dh.drives : [];
+    const curTemp = $('tempDirInput')?.value?.trim() || '';
+    const chipsEl = $('driveQuickChips');
+    if (chipsEl) {
+      chipsEl.innerHTML = drives.map((d) => {
+        const val = d.isDefaultTempDrive ? '' : d.suggestedTempDir;
+        const isSel = (!curTemp && d.isDefaultTempDrive) || (curTemp && d.isCurrent);
+        const lowTag = d.freeGB < 1.5 ? ' 🔴' : (d.freeGB < 3 ? ' 🟡' : '');
+        return `<div class="chip ${isSel ? 'active' : ''}" data-tempdir="${esc(val)}" title="${esc(d.suggestedTempDir)}">${esc(d.drive)} (${d.freeGB} GB trống${lowTag})</div>`;
+      }).join('');
+    }
+
+    const scan = data?.tempScan || {};
+    const activeCount = scan.activeCount || 0;
+    const activeMB = scan.activeTotalMB || 0;
+    const trashCount = scan.trashCount || 0;
+    const trashMB = scan.trashTotalMB || 0;
+    const sumEl = $('tempStatsSummary');
+    if (sumEl) {
+      sumEl.innerHTML = `Đang có <b>${activeCount}</b> mục tạm Bug Hunter (<b>${activeMB} MB</b>) và <b>${trashCount}</b> gói trong Thùng rác tạm (<b>${trashMB} MB</b>). <span style="color:#a7f3d0;">(Chỉ quét &amp; xóa dữ liệu tạm của Bug Hunter — không đụng SillyTavern gốc hay Kho Backup Vĩnh Viễn.)</span>`;
+    }
+    if ($('btnTrashTemp')) $('btnTrashTemp').disabled = activeCount === 0;
+    if ($('btnPurgeTempActive')) $('btnPurgeTempActive').disabled = activeCount === 0;
+
+    const trashWrap = $('tempTrashWrap');
+    const trashList = $('tempTrashList');
+    if (trashWrap && trashList) {
+      const tItems = Array.isArray(scan.trashItems) ? scan.trashItems : [];
+      trashWrap.classList.toggle('hidden', tItems.length === 0);
+      if (tItems.length > 0) {
+        if ($('tempTrashHeader')) {
+          $('tempTrashHeader').textContent = `♻️ Thùng rác tạm Bug Hunter (${tItems.length} gói • ${trashMB} MB — có thể khôi phục)`;
+        }
+        trashList.innerHTML = tItems.map((b) => `
+          <div class="perm-row" style="padding:8px 10px;">
+            <div>
+              <div style="font-size:12.8px;font-weight:700;">📦 ${esc(b.trashId)} <span style="color:#fde68a;">(${b.itemCount} mục • ${b.sizeMB} MB)</span></div>
+              <div style="font-size:11.6px;color:var(--text-dim);">${b.trashedAt ? new Date(b.trashedAt).toLocaleString('vi-VN') : ''} • ${esc((b.names || []).slice(0, 4).join(', '))}${(b.names || []).length > 4 ? '...' : ''}</div>
+            </div>
+            <div class="row">
+              <button class="btn-ghost btn-temp-restore" data-trashid="${esc(b.trashId)}" type="button" style="padding:5px 10px;font-size:12px;">↩️ Khôi phục lại</button>
+              <button class="btn-danger btn-temp-purge-one" data-trashid="${esc(b.trashId)}" type="button" style="padding:5px 10px;font-size:12px;">🗑️ Xóa hẳn</button>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        trashList.innerHTML = '';
+      }
+    }
+  }
+
+  async function refreshStorageStatus() {
+    const stPath = $('stPathInput')?.value?.trim() || '';
+    const tempDir = $('tempDirInput')?.value?.trim() || '';
+    const selectedCard = $('cardSelect')?.value || 'auto6';
+    const qs = new URLSearchParams({ stPath, tempDir, selectedCard }).toString();
+    const res = await fetch('/api/storage-status?' + qs);
+    const d = await res.json();
+    renderStorageStatus(d);
+    return d;
+  }
+
+  $('driveQuickChips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    const dir = chip.dataset.tempdir || '';
+    $('tempDirInput').value = dir;
+    try { localStorage.setItem(TEMP_DIR_KEY, dir); } catch {}
+    refreshStorageStatus().catch(() => {});
+  });
+  $('tempDirInput')?.addEventListener('change', () => {
+    const dir = $('tempDirInput').value.trim();
+    try { localStorage.setItem(TEMP_DIR_KEY, dir); } catch {}
+    refreshStorageStatus().catch(() => {});
+  });
+  $('btnRefreshStorage')?.addEventListener('click', () => refreshStorageStatus().catch(() => {}));
+
+  $('btnTrashTemp')?.addEventListener('click', async () => {
+    const res = await fetch('/api/temp/trash', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stPath: $('stPathInput')?.value?.trim() || '',
+        tempDir: $('tempDirInput')?.value?.trim() || '',
+        selectedCard: $('cardSelect')?.value || 'auto6',
+      }),
+    });
+    const d = await res.json();
+    renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+    const lockMsg = d.lockedItems?.length ? `\n⚠️ Có ${d.lockedItems.length} mục đang bị cửa sổ test khóa (hãy bấm "🧹 Đóng cửa sổ test" trước).` : '';
+    alert(d.ok ? `Đã chuyển ${d.movedCount} mục (${d.movedMB} MB) vào Thùng rác tạm — bạn vẫn có thể bấm Khôi phục bất cứ lúc nào.${lockMsg}` : (d.error || 'Lỗi chuyển Thùng rác tạm'));
+  });
+
+  $('btnPurgeTempActive')?.addEventListener('click', async () => {
+    if (!confirm('Xóa HẲN các file/thư mục tạm của Bug Hunter ngay bây giờ để giải phóng dung lượng ổ đĩa?\n(Chỉ xóa file tạm test trong %TEMP%/thư mục tạm đã chọn, không đụng SillyTavern gốc hay Backup Vĩnh Viễn)')) return;
+    const res = await fetch('/api/temp/purge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stPath: $('stPathInput')?.value?.trim() || '',
+        tempDir: $('tempDirInput')?.value?.trim() || '',
+        selectedCard: $('cardSelect')?.value || 'auto6',
+        scope: 'active',
+        confirm: true,
+      }),
+    });
+    const d = await res.json();
+    renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+    const lockMsg = d.lockedItems?.length ? `\n⚠️ Có ${d.lockedItems.length} mục đang bị khóa (hãy đóng cửa sổ test đang mở rồi thử lại).` : '';
+    alert(d.ok ? `Đã xóa hẳn ${d.deletedCount} mục tạm và giải phóng ${d.freedMB} MB.${lockMsg}` : (d.error || 'Lỗi xóa file tạm'));
+  });
+
+  $('btnRestoreAllTemp')?.addEventListener('click', async () => {
+    const res = await fetch('/api/temp/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stPath: $('stPathInput')?.value?.trim() || '',
+        tempDir: $('tempDirInput')?.value?.trim() || '',
+        selectedCard: $('cardSelect')?.value || 'auto6',
+      }),
+    });
+    const d = await res.json();
+    renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+    alert(`Đã khôi phục ${d.restoredCount} mục (${d.restoredMB} MB) về vị trí ban đầu.`);
+  });
+
+  $('btnPurgeTempTrash')?.addEventListener('click', async () => {
+    if (!confirm('Xóa VĨNH VIỄN toàn bộ gói trong Thùng rác tạm để lấy lại dung lượng ổ đĩa?')) return;
+    const res = await fetch('/api/temp/purge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stPath: $('stPathInput')?.value?.trim() || '',
+        tempDir: $('tempDirInput')?.value?.trim() || '',
+        selectedCard: $('cardSelect')?.value || 'auto6',
+        scope: 'trash',
+        confirm: true,
+      }),
+    });
+    const d = await res.json();
+    renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+    alert(`Đã dọn sạch Thùng rác tạm (giải phóng ${d.freedMB} MB).`);
+  });
+
+  $('tempTrashList')?.addEventListener('click', async (e) => {
+    const btnR = e.target.closest('.btn-temp-restore');
+    const btnP = e.target.closest('.btn-temp-purge-one');
+    if (btnR) {
+      const res = await fetch('/api/temp/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stPath: $('stPathInput')?.value?.trim() || '',
+          tempDir: $('tempDirInput')?.value?.trim() || '',
+          trashId: btnR.dataset.trashid,
+        }),
+      });
+      const d = await res.json();
+      renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+      alert(`Đã khôi phục ${d.restoredCount} mục (${d.restoredMB} MB).`);
+    } else if (btnP) {
+      if (!confirm('Xóa hẳn gói tạm này khỏi Thùng rác?')) return;
+      const res = await fetch('/api/temp/purge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stPath: $('stPathInput')?.value?.trim() || '',
+          tempDir: $('tempDirInput')?.value?.trim() || '',
+          scope: 'trash',
+          trashId: btnP.dataset.trashid,
+          confirm: true,
+        }),
+      });
+      const d = await res.json();
+      renderStorageStatus({ ok: d.ok, diskHealth: d.diskHealth, tempScan: d.tempScan, error: d.error });
+    }
+  });
+
+  $('scenarioList').addEventListener('click', (e) => {
+    const btnOne = e.target.closest('.btn-run-one');
+    if (btnOne && !$('btnRunHunt').disabled) {
+      const num = btnOne.dataset.num;
+      if (num) {
+        $('rangeFromInput').value = '';
+        $('rangeToInput').value = '';
+        $('casesSpecInput').value = num;
+        renderList(lastSnapshot);
+        $('btnRunHunt').click();
+      }
+      return;
+    }
+    const img = e.target.closest('.shot-thumb');
+    if (!img) return;
+    $('shotModalImg').src = img.src;
+    $('shotModal').classList.add('open');
+  });
+  $('shotModal').addEventListener('click', () => $('shotModal').classList.remove('open'));
+  $('cardSelect').addEventListener('change', () => {
+    updateCardModeWarning();
+    refreshStorageStatus().catch(() => {});
+  });
+
+  ['rangeFromInput', 'rangeToInput', 'casesSpecInput'].forEach((id) => {
+    $(id)?.addEventListener('input', () => renderList(lastSnapshot));
+  });
+  $('btnClearRangeFilter').addEventListener('click', () => {
+    if ($('btnRunHunt').disabled) return;
+    $('rangeFromInput').value = '';
+    $('rangeToInput').value = '';
+    $('casesSpecInput').value = '';
+    renderList(lastSnapshot);
+  });
+  $('btnRunFailedOnly').addEventListener('click', () => {
+    if ($('btnRunHunt').disabled) return;
+    const nums = getFailedNumsForQuickRerun(lastSnapshot);
+    if (!nums.length) return;
+    $('rangeFromInput').value = '';
+    $('rangeToInput').value = '';
+    $('casesSpecInput').value = nums.join(',');
+    renderList(lastSnapshot);
+    $('btnRunHunt').click();
+  });
+
+  $('modeChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip || $('btnRunHunt').disabled) return;
+    selectedMode = chip.dataset.mode || 'full';
+    document.querySelectorAll('#modeChips .chip').forEach(c => c.classList.toggle('active', c === chip));
+    renderList(lastSnapshot);
+  });
+
+  const PERM_ENABLED_KEY = 'st_bh_perm_enabled';
+  function getAutoPermBackupEnabled() {
+    return $('chkAutoPermBackup') ? Boolean($('chkAutoPermBackup').checked) : true;
+  }
+  function syncAutoPermBackupUi(enabled) {
+    const on = Boolean(enabled);
+    if ($('chkAutoPermBackup')) $('chkAutoPermBackup').checked = on;
+    if ($('permAutoOffWarn')) $('permAutoOffWarn').classList.toggle('hidden', on);
+    try { localStorage.setItem(PERM_ENABLED_KEY, on ? '1' : '0'); } catch {}
+    return on;
+  }
+  try {
+    const savedPermEnabled = localStorage.getItem(PERM_ENABLED_KEY);
+    if (savedPermEnabled === '0' || savedPermEnabled === 'false') syncAutoPermBackupUi(false);
+    else syncAutoPermBackupUi(true);
+  } catch {}
+  $('chkAutoPermBackup')?.addEventListener('change', () => {
+    syncAutoPermBackupUi($('chkAutoPermBackup').checked);
+  });
+
+  const PERM_CAP_KEY = 'st_bh_perm_cap_mb';
+  function getPermCapMB() {
+    const n = Number($('permCapInput').value);
+    if (Number.isFinite(n) && n === 0) return 0;
+    if (Number.isFinite(n) && n > 0) return Math.max(1, Math.round(n));
+    return 500;
+  }
+  function syncPermCapUi(val) {
+    const raw = Number(val);
+    const norm = (Number.isFinite(raw) && raw === 0) ? 0 : (Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.round(raw)) : 500);
+    $('permCapInput').value = String(norm);
+    document.querySelectorAll('#permCapChips .chip').forEach(c => c.classList.toggle('active', Number(c.dataset.cap) === norm));
+    $('permCapWarn').classList.toggle('hidden', norm !== 0);
+    try { localStorage.setItem(PERM_CAP_KEY, String(norm)); } catch {}
+    return norm;
+  }
+  try {
+    const savedCap = localStorage.getItem(PERM_CAP_KEY);
+    if (savedCap !== null && savedCap !== '') syncPermCapUi(savedCap);
+  } catch {}
+  $('permCapChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    syncPermCapUi(chip.dataset.cap);
+  });
+  $('permCapInput').addEventListener('input', () => {
+    syncPermCapUi($('permCapInput').value);
+  });
+
+  const PERM_COUNT_KEY = 'st_bh_perm_max_count';
+  function getPermMaxCount() {
+    const n = Number($('permMaxCountInput').value);
+    if (Number.isFinite(n) && n > 0) return Math.max(1, Math.floor(n));
+    return 0;
+  }
+  function syncPermMaxCountUi(val) {
+    const raw = Number(val);
+    const norm = (Number.isFinite(raw) && raw > 0) ? Math.max(1, Math.floor(raw)) : 0;
+    $('permMaxCountInput').value = String(norm);
+    document.querySelectorAll('#permMaxCountChips .chip').forEach(c => c.classList.toggle('active', Number(c.dataset.count) === norm));
+    try { localStorage.setItem(PERM_COUNT_KEY, String(norm)); } catch {}
+    return norm;
+  }
+  try {
+    const savedCount = localStorage.getItem(PERM_COUNT_KEY);
+    if (savedCount !== null && savedCount !== '') syncPermMaxCountUi(savedCount);
+  } catch {}
+  $('permMaxCountChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    syncPermMaxCountUi(chip.dataset.count);
+  });
+  $('permMaxCountInput').addEventListener('input', () => {
+    syncPermMaxCountUi($('permMaxCountInput').value);
+  });
+
+  $('timeoutChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    const scale = chip.dataset.scale || '1.5';
+    $('timeoutInput').value = scale;
+    document.querySelectorAll('#timeoutChips .chip').forEach(c => c.classList.toggle('active', c === chip));
+  });
+  $('timeoutInput').addEventListener('input', () => {
+    const val = String($('timeoutInput').value);
+    document.querySelectorAll('#timeoutChips .chip').forEach(c => c.classList.toggle('active', c.dataset.scale === val));
+  });
+
+  $('btnDetectSt').addEventListener('click', async () => {
+    const res = await fetch('/api/detect-st', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stPath: $('stPathInput').value.trim() }),
+    });
+    const d = await res.json();
+    if (d.stPath) {
+      $('stPathInput').value = d.stPath;
+      await refreshCards();
+    } else {
+      alert('Không tìm thấy thư mục SillyTavern (cần có file server.js). Hãy dán đường dẫn vào ô.');
+    }
+  });
+
+  $('btnRefreshCards').addEventListener('click', refreshCards);
+  $('stPathInput').addEventListener('change', refreshCards);
+  $('btnRefreshHistory').addEventListener('click', () => refreshHistoryDiff($('historyBaselineSelect').value));
+  $('historyBaselineSelect').addEventListener('change', () => refreshHistoryDiff($('historyBaselineSelect').value));
+
+  $('btnCreatePermBackup').addEventListener('click', async () => {
+    const btn = $('btnCreatePermBackup');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang sao lưu...';
+    try {
+      const capMB = getPermCapMB();
+      const maxCount = getPermMaxCount();
+      const res = await fetch('/api/permanent-backups/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stPath: $('stPathInput').value.trim(), force: true, maxMB: capMB, maxCount }),
+      });
+      const d = await res.json();
+      if (d.ok) {
+        const capText = (d.unlimited || d.capMB === 0) ? 'Không giới hạn' : `trần ${d.capMB} MB`;
+        const prunedText = (d.prunedIds?.length > 0) ? ` Đã xoay vòng xóa ${d.prunedIds.length} mốc cũ vượt trần ${maxCount} mốc.` : '';
+        alert(`Đã tạo Backup Vĩnh Viễn (${d.totalMB} MB • ${d.fileCount} file • ${capText}) trong _st_permanent_backups/.${prunedText}`);
+        await refreshPermanentBackups();
+      } else {
+        alert(d.error || 'Tạo Backup Vĩnh Viễn thất bại');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '➕ Tạo Backup Vĩnh Viễn ngay';
+    }
+  });
+
+  $('permBackupList').addEventListener('click', async (e) => {
+    const btnR = e.target.closest('.btn-perm-restore');
+    const btnD = e.target.closest('.btn-perm-delete');
+    const stPath = $('stPathInput').value.trim();
+    if (btnR) {
+      const id = btnR.dataset.id;
+      if (!confirm(`Khôi phục dữ liệu quan trọng về mốc Backup Vĩnh Viễn ${id}?`)) return;
+      const res = await fetch('/api/permanent-backups/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stPath, backupId: id }),
+      });
+      const d = await res.json();
+      alert(d.ok ? `Đã khôi phục thành công ${d.restoredCount} file!` : (d.error || 'Khôi phục lỗi'));
+    } else if (btnD) {
+      const id = btnD.dataset.id;
+      if (!confirm(`Xác nhận xóa THỦ CÔNG mốc Backup Vĩnh Viễn ${id}?\n(Bug Hunter không bao giờ tự xóa kho này trừ khi chính bạn bấm OK)`)) return;
+      const res = await fetch('/api/permanent-backups/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stPath, backupId: id, confirm: true }),
+      });
+      if (res.ok) await refreshPermanentBackups();
+    }
+  });
+
+  $('btnRunHunt').addEventListener('click', async () => {
+    const rangeSel = parseClientRangeSelection();
+    const matchedCount = scenariosCatalog.filter((s) => {
+      if (selectedMode === 'crud' && s.group !== 'crud') return false;
+      if (selectedMode === 'save-lag' && s.group !== 'save-lag') return false;
+      return matchesClientRange(s, rangeSel);
+    }).length;
+    if (rangeSel.active && matchedCount === 0) {
+      alert(`Không có kịch bản nào khớp khoảng/danh sách bạn vừa nhập. Hãy nhập số từ 1 đến ${scenariosCatalog.length || 40} (VD: 31 hoặc 31-35).`);
+      return;
+    }
+
+    const selectedCard = $('cardSelect').value || 'auto6';
+    if (selectedMode !== 'offline') {
+      const storageSnap = await refreshStorageStatus().catch(() => latestStorageStatus);
+      if (storageSnap && !storageSnap.ok) {
+        alert(storageSnap.error || 'Đường dẫn thư mục tạm không hợp lệ — hãy chọn thư mục khác.');
+        return;
+      }
+      if (storageSnap?.diskHealth?.status === 'critical') {
+        const rec = storageSnap.diskHealth.recommendedDrive;
+        const switchHint = rec ? `\n💡 Gợi ý: Bấm Hủy và chọn ${rec.drive} (còn ${rec.freeGB} GB trống).` : '';
+        const okLow = confirm(`🚨 ${storageSnap.diskHealth.message}${switchHint}\n\nBạn vẫn muốn tiếp tục chạy trên ổ hiện tại?`);
+        if (!okLow) return;
+      }
+    }
+    if (selectedCard === 'all' && selectedMode !== 'offline' && selectedMode !== 'crud') {
+      const ok = confirm(
+        `${catalogInfo.allCardsWarning || 'Chế độ Test TẤT CẢ Card chỉ dành cho máy mạnh và sẽ chạy lâu.'}\n\nBạn chắc chắn muốn chạy kiểm tra toàn bộ ${catalogInfo.totalCards || ''} thẻ ngay bây giờ?`
+      );
+      if (!ok) return;
+    }
+
+    const autoPermEnabled = getAutoPermBackupEnabled();
+    $('btnRunHunt').disabled = true;
+    $('btnRunHunt').textContent = '⏳ Đang săn bug...';
+    $('btnStopHunt').classList.remove('hidden');
+    $('btnStopHunt').disabled = false;
+    $('runStatusText').textContent = autoPermEnabled
+      ? 'Đang tạo Backup Vĩnh Viễn & khởi tạo sandbox cách ly...'
+      : 'Đang khởi tạo sandbox cách ly (đã tắt tự động Backup Vĩnh Viễn)...';
+    const scale = Math.max(0.5, Math.min(5, Number($('timeoutInput').value) || 1.5));
+    const fromVal = $('rangeFromInput')?.value?.trim() || '';
+    const toVal = $('rangeToInput')?.value?.trim() || '';
+    const casesVal = $('casesSpecInput')?.value?.trim() || '';
+    const payload = {
+      stPath: $('stPathInput').value.trim(),
+      offline: selectedMode === 'offline',
+      group: (selectedMode === 'crud' || selectedMode === 'save-lag') ? selectedMode : '',
+      from: fromVal || null,
+      to: toVal || null,
+      cases: casesVal,
+      tempBaseDir: $('tempDirInput')?.value?.trim() || '',
+      keepTemp: true,
+      selectedCard,
+      timeoutScale: scale,
+      skipPermanentBackup: !autoPermEnabled,
+      backupCapMB: getPermCapMB(),
+      backupMaxCount: getPermMaxCount(),
+      testAllExtensions: Boolean($('chkTestAllExt')?.checked),
+      allExtSource: $('allExtSourceSelect')?.value || 'local-mirror',
+    };
+    const res = await fetch('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await res.json();
+    if (!d.ok) {
+      alert(d.error || 'Không chạy được');
+      $('btnRunHunt').disabled = false;
+      $('btnRunHunt').textContent = '▶️ Bắt đầu Săn Bug';
+      $('btnStopHunt').classList.add('hidden');
+      return;
+    }
+    if (pollTimer) clearTimeout(pollTimer);
+    pollStatus();
+  });
+
+  $('btnStopHunt').addEventListener('click', async () => {
+    $('btnStopHunt').disabled = true;
+    await fetch('/api/stop', { method: 'POST' }).catch(() => {});
+  });
+
+  $('btnCloseDebugSession').addEventListener('click', async () => {
+    $('btnCloseDebugSession').disabled = true;
+    await fetch('/api/close-session', { method: 'POST' }).catch(() => {});
+    $('btnCloseDebugSession').disabled = false;
+    $('btnCloseDebugSession').classList.add('hidden');
+  });
+
+  $('btnDownloadLog').addEventListener('click', () => {
+    window.location.href = '/api/report.log?download=1';
+  });
+
+  $('btnHtmlReport').addEventListener('click', () => {
+    window.open('/api/report.html', '_blank');
+  });
+
+  $('btnCopySummary').addEventListener('click', async () => {
+    const rep = lastSnapshot?.lastReport;
+    const rows = (rep?.results || lastSnapshot?.results || [])
+      .map(r => `[${r.status.toUpperCase()}] ${r.id}: ${r.message}`)
+      .join('\n');
+    const text = `ST-LagFix Bug Hunter (${$('verTag').textContent})\nST: ${$('stPathInput').value}\n${rows || 'Chưa chạy kiểm tra.'}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      $('btnCopySummary').textContent = '✅ Đã Copy!';
+      setTimeout(() => { $('btnCopySummary').textContent = '📋 Copy Tóm Tắt'; }, 1500);
+    } catch {
+      alert(text);
+    }
+  });
+
+  $('btnShutdown').addEventListener('click', async () => {
+    await fetch('/api/shutdown', { method: 'POST' }).catch(() => {});
+    document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#9aa9cc;font-family:sans-serif;"><h2>🛑 Đã tắt ST-LagFix Bug Hunter an toàn.</h2><p>Bạn có thể đóng tab trình duyệt này.</p></div>';
+  });
+
+  $('btnOpenGlossary').addEventListener('click', () => openGlossaryModal(''));
+  $('btnCloseGlossary').addEventListener('click', () => $('glossaryModal').classList.remove('open'));
+  $('glossaryModal').addEventListener('click', () => $('glossaryModal').classList.remove('open'));
+  $('glossarySearchInput').addEventListener('input', () => renderGlossaryTerms($('glossarySearchInput').value));
+  $('perfMetricsGrid').addEventListener('click', (e) => {
+    const q = e.target.closest('.qmark');
+    if (q) openGlossaryModal(q.dataset.term || '');
+  });
+
+  refreshInfo();
+})();
+</script>
+</body>
+</html>

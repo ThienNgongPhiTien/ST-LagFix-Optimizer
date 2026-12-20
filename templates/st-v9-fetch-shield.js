@@ -1,0 +1,108 @@
+const PROXY_RULES = [
+    /^https:\/\/huggingface\.co\/Xenova\//i,
+    /^https:\/\/(?:cdn|fastly|testingcf)\.jsdelivr\.net\/npm\//i,
+    /^https:\/\/(?:cdn|fastly|testingcf)\.jsdelivr\.net\/gh\/Adidadad\/lhnv-remote-scripts(?:@[^/]+)?\//i,
+    /^https:\/\/(?:cdn|fastly|testingcf)\.jsdelivr\.net\/gh\/[^/]+\/[^/]+(?:@[^/]+)?\/(?:manifest|channels)\.json(?:\?.*)?$/i,
+    /^https:\/\/raw\.githubusercontent\.com\/Adidadad\/lhnv-remote-scripts\//i,
+    /^https:\/\/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/[^/]+\/(?:manifest|channels)\.json(?:\?.*)?$/i,
+    /^https:\/\/gitlab\.com\/api\/v4\/projects\/[^/]+\/repository\/files\/manifest\.json\/raw/i,
+];
+
+const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
+
+export function normalizeCacheUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
+    try {
+        const u = new URL(rawUrl);
+        if (!/(?:\/|^)(?:manifest|channels)\.json(?:\/raw)?$/i.test(u.pathname)) {
+            return rawUrl;
+        }
+        let changed = false;
+        for (const [k, v] of Array.from(u.searchParams.entries())) {
+            const lk = k.toLowerCase();
+            if (CACHE_BUSTER_PARAMS.has(lk) && (v === '' || /^[0-9a-f]{4,}$/i.test(v) || /^\d+$/.test(v))) {
+                u.searchParams.delete(k);
+                changed = true;
+            }
+        }
+        return changed ? u.toString() : rawUrl;
+    } catch {
+        return rawUrl;
+    }
+}
+
+export function shouldProxyExternalGet(urlStr, method = 'GET') {
+    if (String(method || 'GET').toUpperCase() !== 'GET') return false;
+    if (typeof urlStr !== 'string' || !urlStr.startsWith('https://')) return false;
+    for (let i = 0; i < PROXY_RULES.length; i++) {
+        if (PROXY_RULES[i].test(urlStr)) return true;
+    }
+    return false;
+}
+
+let shieldInstalled = false;
+
+export function installV9FetchShield() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function' || shieldInstalled) {
+        return false;
+    }
+    shieldInstalled = true;
+
+    const telemetry = (globalThis.__ST_V9_TELEMETRY__ ||= {
+        cdnHits: 0,
+        cdnDedups: 0,
+        cdnFallbacks: 0,
+        abortedSwitches: 0,
+    });
+
+    const origFetch = window.fetch.bind(window);
+    const inFlight = new Map();
+
+    const proxyCdnFetch = async (input, init, urlStr) => {
+        const canonicalUrl = normalizeCacheUrl(urlStr);
+        const dedupKey = canonicalUrl;
+        if (inFlight.has(dedupKey)) {
+            telemetry.cdnDedups++;
+            const shared = await inFlight.get(dedupKey);
+            return shared.clone();
+        }
+
+        const job = (async () => {
+            try {
+                const proxiedUrl = `/api/st-v9/ext-cache?url=${encodeURIComponent(canonicalUrl)}`;
+                const res = await origFetch(proxiedUrl, { method: 'GET' });
+                if (res && res.ok) {
+                    telemetry.cdnHits++;
+                    return res;
+                }
+            } catch {}
+            telemetry.cdnFallbacks++;
+            return origFetch(input, init);
+        })().finally(() => {
+            if (inFlight.get(dedupKey) === job) {
+                inFlight.delete(dedupKey);
+            }
+        });
+
+        inFlight.set(dedupKey, job);
+        const result = await job;
+        return result.clone();
+    };
+
+    window.fetch = function stV9FetchShield(input, init) {
+        if (globalThis.__ST_V9_DISABLE_FETCH_SHIELD__ === true) {
+            return origFetch(input, init);
+        }
+        const urlStr = typeof input === 'string' ? input : (input?.url || '');
+        if (!urlStr || urlStr.charCodeAt(0) !== 104 || !urlStr.startsWith('https://')) {
+            return origFetch(input, init);
+        }
+        const method = init?.method || (typeof input === 'object' && input?.method) || 'GET';
+        if (!shouldProxyExternalGet(urlStr, method)) {
+            return origFetch(input, init);
+        }
+        return proxyCdnFetch(input, init, urlStr);
+    };
+
+    return true;
+}

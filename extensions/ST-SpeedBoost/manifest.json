@@ -1,0 +1,12 @@
+{
+    "display_name": "ST-SpeedBoost & LagLog (ST-LagFix)",
+    "loading_order": 1,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)",
+    "version": "11.4.9",
+    "homePage": "local",
+    "auto_update": false
+}

@@ -1,0 +1,296 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const ALLOWED_CDN_HOSTS = new Set([
+    'huggingface.co',
+    'cdn.jsdelivr.net',
+    'fastly.jsdelivr.net',
+    'testingcf.jsdelivr.net',
+    'raw.githubusercontent.com',
+    'gitlab.com',
+    'auto-database.pages.dev',
+    'unpkg.com',
+    'cdnjs.cloudflare.com',
+]);
+
+const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
+
+export function normalizeCdnCacheUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
+    try {
+        const u = new URL(rawUrl);
+        if (!/(?:\/|^)(?:manifest|channels)\.json(?:\/raw)?$/i.test(u.pathname)) {
+            return rawUrl;
+        }
+        let changed = false;
+        for (const [k, v] of Array.from(u.searchParams.entries())) {
+            const lk = k.toLowerCase();
+            if (CACHE_BUSTER_PARAMS.has(lk) && (v === '' || /^[0-9a-f]{4,}$/i.test(v) || /^\d+$/.test(v))) {
+                u.searchParams.delete(k);
+                changed = true;
+            }
+        }
+        return changed ? u.toString() : rawUrl;
+    } catch {
+        return rawUrl;
+    }
+}
+
+export function validateCacheableUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 1024) return null;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_CDN_HOSTS.has(host)) return null;
+    return parsed.toString();
+}
+
+export function createCdnCacheStore({
+    cacheDir,
+    maxRamBytes = 32 * 1024 * 1024,
+    maxDiskBytes = 128 * 1024 * 1024,
+    maxFileBytes = 16 * 1024 * 1024,
+    ttlMs = 24 * 3600 * 1000,
+} = {}) {
+    const ram = new Map();
+    const inFlight = new Map();
+    let ramBytes = 0;
+    let diskPruneInFlight = false;
+
+    function evictRamIfNeeded() {
+        while (ramBytes > maxRamBytes && ram.size > 0) {
+            const oldest = ram.keys().next().value;
+            const entry = ram.get(oldest);
+            ram.delete(oldest);
+            if (entry) ramBytes = Math.max(0, ramBytes - entry.buf.length);
+        }
+    }
+
+    function putRam(key, entry) {
+        if (ram.has(key)) {
+            const old = ram.get(key);
+            ram.delete(key);
+            ramBytes = Math.max(0, ramBytes - old.buf.length);
+        }
+        if (entry.buf.length <= maxFileBytes && entry.buf.length <= maxRamBytes * 0.5) {
+            ram.set(key, entry);
+            ramBytes += entry.buf.length;
+            evictRamIfNeeded();
+        }
+    }
+
+    async function pruneDiskIfNeeded() {
+        if (!cacheDir || !Number.isFinite(maxDiskBytes) || maxDiskBytes <= 0 || diskPruneInFlight) return;
+        diskPruneInFlight = true;
+        try {
+            const ents = await fs.promises.readdir(cacheDir, { withFileTypes: true }).catch(() => []);
+            const bins = [];
+            let total = 0;
+            for (const ent of ents) {
+                if (!ent.isFile() || !ent.name.endsWith('.bin')) continue;
+                const binPath = path.join(cacheDir, ent.name);
+                try {
+                    const st = await fs.promises.stat(binPath);
+                    total += st.size;
+                    bins.push({ key: ent.name.slice(0, -4), binPath, size: st.size, mtimeMs: st.mtimeMs });
+                } catch {}
+            }
+            if (total <= maxDiskBytes) return;
+            bins.sort((a, b) => a.mtimeMs - b.mtimeMs);
+            for (const item of bins) {
+                if (total <= maxDiskBytes) break;
+                try { await fs.promises.unlink(item.binPath); } catch {}
+                try { await fs.promises.unlink(path.join(cacheDir, `${item.key}.meta.json`)); } catch {}
+                total -= item.size;
+            }
+        } finally {
+            diskPruneInFlight = false;
+        }
+    }
+
+    async function writeDiskAsync(key, entry) {
+        if (!cacheDir) return;
+        try {
+            await fs.promises.mkdir(cacheDir, { recursive: true });
+            const binPath = path.join(cacheDir, `${key}.bin`);
+            const metaPath = path.join(cacheDir, `${key}.meta.json`);
+            const tmpBin = `${binPath}.tmp.${process.pid}`;
+            const tmpMeta = `${metaPath}.tmp.${process.pid}`;
+            await fs.promises.writeFile(tmpBin, entry.buf);
+            await fs.promises.rename(tmpBin, binPath);
+            await fs.promises.writeFile(tmpMeta, JSON.stringify({
+                url: entry.url,
+                contentType: entry.contentType,
+                fetchedAt: entry.fetchedAt,
+                size: entry.buf.length,
+            }), 'utf8');
+            await fs.promises.rename(tmpMeta, metaPath);
+            await pruneDiskIfNeeded();
+        } catch {}
+    }
+
+    async function readDiskAsync(key) {
+        if (!cacheDir) return null;
+        try {
+            const metaPath = path.join(cacheDir, `${key}.meta.json`);
+            const binPath = path.join(cacheDir, `${key}.bin`);
+            const [metaRaw, buf] = await Promise.all([
+                fs.promises.readFile(metaPath, 'utf8'),
+                fs.promises.readFile(binPath),
+            ]);
+            const meta = JSON.parse(metaRaw);
+            if (!buf || buf.length === 0 || buf.length > maxFileBytes) return null;
+            return {
+                url: meta.url || '',
+                contentType: meta.contentType || 'application/octet-stream',
+                fetchedAt: Number(meta.fetchedAt) || 0,
+                buf,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    async function fetchAndStore(safeUrl, key, fetchFn) {
+        const res = await fetchFn(safeUrl);
+        if (!res || !res.ok) {
+            throw new Error(`Upstream HTTP ${res?.status || 'ERR'}`);
+        }
+        const ab = await res.arrayBuffer();
+        const buf = Buffer.from(ab);
+        if (buf.length > maxFileBytes) {
+            throw new Error('Cached asset exceeds limit');
+        }
+        const contentType = res.headers?.get?.('content-type') || 'application/octet-stream';
+        const entry = { url: safeUrl, contentType, fetchedAt: Date.now(), buf };
+        putRam(key, entry);
+        await writeDiskAsync(key, entry);
+        return entry;
+    }
+
+    async function getOrFetch(rawUrl, fetchFn = globalThis.fetch) {
+        const safeUrl = validateCacheableUrl(rawUrl);
+        if (!safeUrl) return { ok: false, status: 400, error: 'Host not allowlisted' };
+
+        const canonicalUrl = normalizeCdnCacheUrl(safeUrl);
+        const key = crypto.createHash('sha1').update(canonicalUrl, 'utf8').digest('hex');
+        const now = Date.now();
+
+        const ramHit = ram.get(key);
+        if (ramHit) {
+            ram.delete(key);
+            ram.set(key, ramHit);
+            if ((now - ramHit.fetchedAt) >= ttlMs && !inFlight.has(key)) {
+                const bg = fetchAndStore(safeUrl, key, fetchFn).catch(() => {}).finally(() => inFlight.delete(key));
+                inFlight.set(key, bg);
+            }
+            return { ok: true, source: 'ram', contentType: ramHit.contentType, buf: ramHit.buf };
+        }
+
+        const diskHit = await readDiskAsync(key);
+        if (diskHit) {
+            putRam(key, diskHit);
+            if ((now - diskHit.fetchedAt) >= ttlMs && !inFlight.has(key)) {
+                const bg = fetchAndStore(safeUrl, key, fetchFn).catch(() => {}).finally(() => inFlight.delete(key));
+                inFlight.set(key, bg);
+            }
+            return { ok: true, source: 'disk', contentType: diskHit.contentType, buf: diskHit.buf };
+        }
+
+        let job = inFlight.get(key);
+        if (!job) {
+            job = fetchAndStore(safeUrl, key, fetchFn).finally(() => {
+                if (inFlight.get(key) === job) inFlight.delete(key);
+            });
+            inFlight.set(key, job);
+        }
+        const fresh = await job;
+        return { ok: true, source: 'network', contentType: fresh.contentType, buf: fresh.buf };
+    }
+
+    return {
+        getOrFetch,
+        stats: () => ({ ramEntries: ram.size, ramBytes, inFlight: inFlight.size }),
+        clear: () => { ram.clear(); ramBytes = 0; },
+    };
+}
+
+export function createComfyCircuitBreaker({ cooldownMs = 300000 } = {}) {
+    let trippedUrl = null;
+    let trippedAt = 0;
+
+    return {
+        reset() {
+            trippedUrl = null;
+            trippedAt = 0;
+        },
+        getState() {
+            return { trippedUrl, trippedAt };
+        },
+        middleware(req, res, next) {
+            if (process.env.ST_V9_DISABLE_COMFY_BREAKER === '1') return next();
+            const comfyUrl = String(req.body?.comfy_url || '');
+            const now = Date.now();
+            if (trippedUrl !== null && comfyUrl === trippedUrl && (now - trippedAt) < cooldownMs) {
+                return res.status(500).json({ error: 'ComfyUI ping circuit-breaker active (cached cooldown)' });
+            }
+            const origEnd = res.end.bind(res);
+            res.end = function wrappedComfyEnd(...args) {
+                if (res.statusCode >= 500) {
+                    trippedUrl = comfyUrl;
+                    trippedAt = Date.now();
+                } else if (res.statusCode >= 200 && res.statusCode < 400) {
+                    trippedUrl = null;
+                    trippedAt = 0;
+                }
+                return origEnd(...args);
+            };
+            return next();
+        },
+    };
+}
+
+export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cache', parseBody = null } = {}) {
+    return async (req, res) => {
+        try {
+            let rawUrl = String(req.query?.url || '');
+            if (!rawUrl && req.method === 'POST' && typeof parseBody === 'function') {
+                const body = await parseBody(req);
+                rawUrl = String(body?.url || '');
+            }
+            const out = await store.getOrFetch(rawUrl);
+            if (!out.ok) {
+                return res.status(out.status || 400).json({ error: out.error });
+            }
+            res.setHeader?.('Content-Type', out.contentType);
+            res.setHeader?.('Cache-Control', 'public, max-age=86400');
+            res.setHeader?.(cacheHeader, out.source);
+            return res.status(200).end(out.buf);
+        } catch (err) {
+            return res.status(502).json({ error: err?.message || 'CDN proxy error' });
+        }
+    };
+}
+
+export function registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot } = {}) {
+    if (!app || typeof app.get !== 'function') return null;
+
+    const baseData = dataRoot || path.join(serverDirectory || process.cwd(), 'data');
+    const cacheDir = path.join(baseData, '_cache', 'v9_cdn');
+    const store = createCdnCacheStore({ cacheDir });
+    const comfyBreaker = createComfyCircuitBreaker({ cooldownMs: 300000 });
+
+    app.get('/api/st-v9/ext-cache', createCdnCacheRequestHandler(store, { cacheHeader: 'X-ST-V9-Cache' }));
+
+    if (typeof app.use === 'function') {
+        app.use('/api/sd/comfy/ping', (req, res, next) => comfyBreaker.middleware(req, res, next));
+    }
+
+    return { store, comfyBreaker };
+}

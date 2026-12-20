@@ -1,0 +1,331 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { assertInsideRoot, BACKUP_ROOT_NAME, writeFileAtomic } from './patch-primitives.mjs';
+
+export const VANILLA_BASELINE_DIR = '_st_vanilla_baseline';
+export const LAGFIX_STATE_FILE = '_st_lagfix_state.json';
+
+const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle/;
+
+export function normalizeCoreRelPath(relPath) {
+    return String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+/**
+ * Allows ONLY SillyTavern core JS/MJS source files — never user `data/`, backups, logs, third-party extensions, or sidecars.
+ */
+export function isSafeCoreCodeRelPath(relPath) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!norm || norm.includes('..') || norm.includes('*')) return false;
+    if (/^(?:data|_st_|backups|logs|plugins|cache|node_modules)\//i.test(norm)) return false;
+    if (/^public\/scripts\/extensions\/third-party\//i.test(norm)) return false;
+    const base = path.posix.basename(norm);
+    if (/^st-(?:sqlite-store|v8-|v9-|v10-)/i.test(base)) return false;
+    if (norm === 'src/png/card-worker.js') return false;
+    if (norm === 'server.js') return true;
+    return /^(?:src|public)\/.*\.(?:js|mjs)$/i.test(norm);
+}
+
+export function sha256Normalized(text) {
+    return crypto.createHash('sha256').update(String(text || '').replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+}
+
+export function isLikelyStLagFixModified(text) {
+    return ST_LAGFIX_CORE_MARKER_RE.test(String(text || ''));
+}
+
+export function hasGitRepo(stPath) {
+    try {
+        return fs.existsSync(path.join(path.resolve(String(stPath || '')), '.git'));
+    } catch {
+        return false;
+    }
+}
+
+export function readStPackageVersion(stPath) {
+    try {
+        const pkgPath = path.join(path.resolve(String(stPath || '')), 'package.json');
+        if (!fs.existsSync(pkgPath)) return '';
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return typeof parsed?.version === 'string' ? parsed.version.trim() : '';
+    } catch {
+        return '';
+    }
+}
+
+export function readGitHeadFile(stPath, relPath) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!isSafeCoreCodeRelPath(norm) || !hasGitRepo(stPath)) return null;
+    try {
+        const out = execFileSync('git', ['show', `HEAD:${norm}`], {
+            cwd: path.resolve(String(stPath)),
+            encoding: 'utf8',
+            maxBuffer: 32 * 1024 * 1024,
+            timeout: 4000,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        return typeof out === 'string' && out.length > 0 ? out : null;
+    } catch {
+        return null;
+    }
+}
+
+export function loadLagFixState(stPath) {
+    const absRoot = path.resolve(String(stPath || ''));
+    const statePath = path.join(absRoot, LAGFIX_STATE_FILE);
+    try {
+        if (!fs.existsSync(statePath)) return { version: 1, toolVersion: '', updatedAt: '', files: {} };
+        const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        return {
+            version: 1,
+            toolVersion: String(parsed?.toolVersion || ''),
+            updatedAt: String(parsed?.updatedAt || ''),
+            files: parsed?.files && typeof parsed.files === 'object' ? parsed.files : {},
+        };
+    } catch {
+        return { version: 1, toolVersion: '', updatedAt: '', files: {} };
+    }
+}
+
+export function saveLagFixState(stPath, nextState) {
+    const absRoot = path.resolve(String(stPath || ''));
+    const statePath = path.join(absRoot, LAGFIX_STATE_FILE);
+    assertInsideRoot(absRoot, statePath);
+    writeFileAtomic(statePath, JSON.stringify({
+        version: 1,
+        toolVersion: String(nextState?.toolVersion || ''),
+        stVersion: String(nextState?.stVersion || readStPackageVersion(absRoot)),
+        updatedAt: String(nextState?.updatedAt || new Date().toISOString()),
+        files: nextState?.files && typeof nextState.files === 'object' ? nextState.files : {},
+    }, null, 2));
+    return statePath;
+}
+
+function loadVaultManifest(absRoot) {
+    const manifestPath = path.join(absRoot, VANILLA_BASELINE_DIR, 'manifest.json');
+    try {
+        if (!fs.existsSync(manifestPath)) return { version: 1, stVersion: readStPackageVersion(absRoot), files: {} };
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        return {
+            version: 1,
+            stVersion: String(parsed?.stVersion || readStPackageVersion(absRoot)),
+            files: parsed?.files && typeof parsed.files === 'object' ? parsed.files : {},
+        };
+    } catch {
+        return { version: 1, stVersion: readStPackageVersion(absRoot), files: {} };
+    }
+}
+
+export function captureVanillaBaseline(stPath, relPath, content, source = 'unknown') {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!isSafeCoreCodeRelPath(norm) || typeof content !== 'string') return false;
+    const absRoot = path.resolve(String(stPath || ''));
+    const vaultRoot = path.join(absRoot, VANILLA_BASELINE_DIR);
+    const dest = path.join(vaultRoot, 'files', norm);
+    assertInsideRoot(absRoot, dest);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const normalizedText = content.replace(/\r\n/g, '\n');
+    const hash = sha256Normalized(normalizedText);
+
+    const manifest = loadVaultManifest(absRoot);
+    const curStVer = readStPackageVersion(absRoot);
+    const prevEntry = manifest.files[norm];
+    if (prevEntry?.sha256 === hash && fs.existsSync(dest)) {
+        return true;
+    }
+
+    writeFileAtomic(dest, normalizedText);
+    manifest.stVersion = curStVer || manifest.stVersion;
+    manifest.files[norm] = {
+        sha256: hash,
+        source,
+        stVersion: curStVer,
+        capturedAt: new Date().toISOString(),
+    };
+    writeFileAtomic(path.join(vaultRoot, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    return true;
+}
+
+export function readVanillaVaultFile(stPath, relPath) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!isSafeCoreCodeRelPath(norm)) return null;
+    const absRoot = path.resolve(String(stPath || ''));
+    const fileAbs = path.join(absRoot, VANILLA_BASELINE_DIR, 'files', norm);
+    try {
+        assertInsideRoot(absRoot, fileAbs);
+        if (!fs.existsSync(fileAbs)) return null;
+        return fs.readFileSync(fileAbs, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Scans timestamped `_st_optimizer_backups/` snapshots oldest-first to find a clean pre-LagFix original copy.
+ */
+export function harvestOldestBackupCleanFile(stPath, relPath) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!isSafeCoreCodeRelPath(norm)) return null;
+    const absRoot = path.resolve(String(stPath || ''));
+    const bkRoot = path.join(absRoot, BACKUP_ROOT_NAME);
+    if (!fs.existsSync(bkRoot)) return null;
+
+    let dirs;
+    try {
+        dirs = fs.readdirSync(bkRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => d.name)
+            .sort((a, b) => a.localeCompare(b));
+    } catch {
+        return null;
+    }
+
+    for (const id of dirs) {
+        const candidate = path.join(bkRoot, id, 'files', norm);
+        try {
+            assertInsideRoot(absRoot, candidate);
+            if (!fs.existsSync(candidate)) continue;
+            const txt = fs.readFileSync(candidate, 'utf8');
+            if (!isLikelyStLagFixModified(txt)) {
+                return txt;
+            }
+        } catch {}
+    }
+    return null;
+}
+
+/**
+ * Resolves the cleanest available untouched SillyTavern source for one core file:
+ * git HEAD -> unpatched on-disk (including fresh ST .zip extracts) -> _st_vanilla_baseline -> oldest clean backup -> legacy fallback.
+ */
+export function resolveCleanCoreSource(stPath, relPath, { preferGitHead = true, readOnly = false } = {}) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!isSafeCoreCodeRelPath(norm)) {
+        return { ok: false, source: 'unsafe_path', reason: `Excluded non-core path: ${norm}` };
+    }
+    const absRoot = path.resolve(String(stPath || ''));
+
+    if (preferGitHead && hasGitRepo(absRoot)) {
+        const gitText = readGitHeadFile(absRoot, norm);
+        if (gitText !== null) {
+            if (!readOnly) {
+                try { captureVanillaBaseline(absRoot, norm, gitText, 'git_head'); } catch {}
+            }
+            return { ok: true, content: gitText, source: 'git_head', hash: sha256Normalized(gitText) };
+        }
+    }
+
+    const diskAbs = path.join(absRoot, norm);
+    let diskText = null;
+    try {
+        assertInsideRoot(absRoot, diskAbs);
+        if (fs.existsSync(diskAbs)) {
+            diskText = fs.readFileSync(diskAbs, 'utf8');
+        }
+    } catch {}
+
+    if (diskText !== null && !isLikelyStLagFixModified(diskText)) {
+        if (!readOnly) {
+            try { captureVanillaBaseline(absRoot, norm, diskText, 'disk_unpatched'); } catch {}
+        }
+        return { ok: true, content: diskText, source: 'disk_unpatched', hash: sha256Normalized(diskText) };
+    }
+
+    const vaultText = readVanillaVaultFile(absRoot, norm);
+    if (vaultText !== null && !isLikelyStLagFixModified(vaultText)) {
+        return { ok: true, content: vaultText, source: 'vanilla_vault', hash: sha256Normalized(vaultText) };
+    }
+
+    const oldestBkText = harvestOldestBackupCleanFile(absRoot, norm);
+    if (oldestBkText !== null) {
+        if (!readOnly) {
+            try { captureVanillaBaseline(absRoot, norm, oldestBkText, 'oldest_backup'); } catch {}
+        }
+        return { ok: true, content: oldestBkText, source: 'oldest_backup', hash: sha256Normalized(oldestBkText) };
+    }
+
+    return { ok: false, source: 'legacy_no_baseline', reason: 'no_clean_baseline' };
+}
+
+/**
+ * Restores requested core code files in `targetRoot` back to pristine vanilla SillyTavern before applying patches,
+ * always backing up existing modified files first so rollback remains 100% lossless.
+ */
+export function prepareCleanCoreFiles({
+    targetRoot,
+    sourceStPath = targetRoot,
+    backup,
+    relPaths = [],
+    readOnlySource = false,
+    forceReset = false,
+} = {}) {
+    const absTarget = path.resolve(String(targetRoot || ''));
+    const absSource = path.resolve(String(sourceStPath || absTarget));
+    const resetFiles = [];
+    const fallbackFiles = [];
+    const alreadyCleanFiles = [];
+    const seen = new Set();
+
+    for (const rawRel of relPaths) {
+        const norm = normalizeCoreRelPath(rawRel);
+        if (!norm || seen.has(norm) || !isSafeCoreCodeRelPath(norm)) continue;
+        seen.add(norm);
+
+        const targetAbs = path.join(absTarget, norm);
+        try { assertInsideRoot(absTarget, targetAbs); } catch { continue; }
+        if (!fs.existsSync(targetAbs)) continue;
+
+        const curText = fs.readFileSync(targetAbs, 'utf8');
+        const usesCrlf = curText.includes('\r\n');
+        const curModified = isLikelyStLagFixModified(curText);
+
+        if (!forceReset && !curModified) {
+            if (!readOnlySource) {
+                try { captureVanillaBaseline(absSource, norm, curText, 'disk_unpatched'); } catch {}
+            }
+            alreadyCleanFiles.push({ relPath: norm, hash: sha256Normalized(curText) });
+            continue;
+        }
+
+        const resolved = resolveCleanCoreSource(absSource, norm, {
+            preferGitHead: true,
+            readOnly: readOnlySource,
+        });
+        if (!resolved.ok) {
+            fallbackFiles.push({ relPath: norm, reason: resolved.reason || 'no_clean_baseline' });
+            continue;
+        }
+
+        if (sha256Normalized(curText) === resolved.hash) {
+            alreadyCleanFiles.push({ relPath: norm, hash: resolved.hash });
+            continue;
+        }
+
+        if (backup) {
+            backup.backupFile(targetAbs);
+        }
+        const normBody = resolved.content.replace(/\r\n/g, '\n');
+        const outText = usesCrlf ? normBody.replace(/\n/g, '\r\n') : normBody;
+        writeFileAtomic(targetAbs, outText);
+        resetFiles.push({
+            relPath: norm,
+            source: resolved.source,
+            vanillaHash: resolved.hash,
+            reset: true,
+        });
+    }
+
+    return {
+        resetFiles,
+        fallbackFiles,
+        alreadyCleanFiles,
+        counts: {
+            reset: resetFiles.length,
+            fallback: fallbackFiles.length,
+            alreadyClean: alreadyCleanFiles.length,
+        },
+    };
+}

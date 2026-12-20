@@ -1,0 +1,45 @@
+name: Báo lỗi (Bug Report)
+description: Báo lỗi khi chạy ST-LagFix Optimizer hoặc sau khi tối ưu SillyTavern
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **KHÔNG dán API Key (`secrets.json`), nội dung chat riêng tư hay token vào Issue công khai.**
+        > Bạn có thể lấy file `.log` trong mục `ST-LagFix-Optimizer/logs/` (đã tự ẩn đường dẫn cá nhân và khóa API).
+  - type: dropdown
+    id: os
+    attributes:
+      label: Hệ điều hành
+      options:
+        - Windows 10 / 11
+        - Android (Termux)
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Phiên bản ST-LagFix, SillyTavern & Node.js
+      placeholder: "Ví dụ: ST-LagFix v11.4.9 | SillyTavern 1.19.x | Node v26.14.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Mô tả lỗi & cách tái hiện
+      placeholder: Bạn đang làm gì thì bị lỗi? Chuyện gì đã xảy ra và kết quả mong đợi là gì?
+    validations:
+      required: true
+  - type: textarea
+    id: extensions
+    attributes:
+      label: Extension đang bật (nếu liên quan)
+      placeholder: Ví dụ: TavernHelper, st-chatu8, ST-Prompt-Template...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Nội dung .log hoặc ảnh minh họa
+      placeholder: Kéo thả ảnh hoặc dán đoạn lỗi chính (kiểm tra trước để tránh thông tin cá nhân).

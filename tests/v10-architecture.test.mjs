@@ -1,0 +1,4311 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { ROOT_DIR, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
+
+// ---------------------------------------------------------------------------
+// Property 77 (v10.0.0 Pillar #3): Structural JS Lexer & Anchor Matching
+// ---------------------------------------------------------------------------
+test('P77 [v10.0.0 Structural JS Patcher]: finds functions & token sequences despite comments, templates, regex & reformatting; idempotent injection', async () => {
+    const {
+        tokenizeJs,
+        findFunctionBlock,
+        findStatementAnchor,
+        injectAtFunctionStart,
+        injectBeforeFunctionEnd,
+        replaceTokenSequence,
+    } = await import('../modules/structural-patcher.mjs');
+
+    const trickySrc = [
+        '// comment with fake function saveChat() { return "}"; }',
+        'export async function showWorldEditor(name) {',
+        '    const rx = /\\{foo\\}[a-z]+\\/bar/gi;',
+        '    const msg = `hello ${(() => ({ brace: "} ` nested" }))()} world`;',
+        '    /* multi-line comment with } brace */',
+        '    if (!name) {',
+        '        await hideWorldEditor();',
+        '        return;',
+        '    }',
+        '    const wiData = await loadWorldInfo(name);',
+        '    await displayWorldEntries(name, wiData);',
+        '}',
+        'const helperArrow = async (x) => {',
+        '    return x * 2;',
+        '};',
+    ].join('\n');
+
+    const tokens = tokenizeJs(trickySrc);
+    assert.ok(tokens.length > 10);
+
+    const fnShow = findFunctionBlock(trickySrc, 'showWorldEditor');
+    assert.ok(fnShow, 'Must locate showWorldEditor despite nested braces in comments, templates, and regex');
+    assert.equal(fnShow.isExported, true);
+    assert.equal(fnShow.isAsync, true);
+    assert.ok(fnShow.bodyText.includes('await displayWorldEntries(name, wiData);'));
+
+    const fnArrow = findFunctionBlock(trickySrc, 'helperArrow');
+    assert.ok(fnArrow);
+    assert.equal(fnArrow.isAsync, true);
+    assert.ok(fnArrow.bodyText.includes('return x * 2;'));
+
+    // Token sequence search ignores whitespace and comments in pattern vs source
+    const anchor = findStatementAnchor(trickySrc, 'const wiData = /* comment */ await loadWorldInfo(name);');
+    assert.ok(anchor);
+    assert.equal(anchor.text, 'const wiData = await loadWorldInfo(name);');
+
+    // Idempotent injections
+    const inj1 = injectAtFunctionStart(trickySrc, 'showWorldEditor', '/* _ST_START_ */', '    const started = true;');
+    assert.equal(inj1.ok, true);
+    assert.equal(inj1.alreadyApplied, false);
+    const inj2 = injectAtFunctionStart(inj1.content, 'showWorldEditor', '/* _ST_START_ */', '    const started = true;');
+    assert.equal(inj2.ok, true);
+    assert.equal(inj2.alreadyApplied, true);
+    assert.equal(inj2.content, inj1.content);
+
+    const end1 = injectBeforeFunctionEnd(inj2.content, 'helperArrow', '/* _ST_END_ */', '    console.log("done");');
+    assert.equal(end1.ok, true);
+    assert.equal(end1.alreadyApplied, false);
+    assert.ok(end1.content.includes('/* _ST_END_ */'));
+
+    const rep1 = replaceTokenSequence(end1.content, 'if (!is_send_press) { setCharacterId(undefined); }', null, 'noop');
+    assert.equal(rep1.ok, false);
+    const rep2 = replaceTokenSequence(end1.content, 'await   hideWorldEditor(  );', '_HIDDEN_SWAPPED_', 'await hideWorldEditor({ _HIDDEN_SWAPPED_: true });');
+    assert.equal(rep2.ok, true);
+    assert.ok(rep2.content.includes('_HIDDEN_SWAPPED_'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 78 (v10.0.0 Pillar #1): Unified Patch Registry & Topological Ordering
+// ---------------------------------------------------------------------------
+test('P78 [v10.0.0 Patch Registry]: resolves topological dependencies cleanly and maps target files', async () => {
+    const {
+        PATCH_REGISTRY,
+        getPatchDescriptor,
+        resolvePatchOrder,
+        collectTargetFiles,
+    } = await import('../modules/patch-registry.mjs');
+
+    assert.ok(PATCH_REGISTRY.length >= 25);
+    assert.ok(getPatchDescriptor('patch_v10_server_plugin'));
+    assert.equal(getPatchDescriptor('opt_prune_backups')?.safetyTier, 'locked_safe');
+
+    // Reverse dependency input order -> resolvePatchOrder must enforce dependencies first
+    const ordered = resolvePatchOrder([
+        'patch_v10_server_plugin',
+        'patch_v9_wave3_final',
+        'patch_v9_wave2_boot_dom',
+        'patch_v9_wave1_foundation',
+        'opt_mobile_boost_ext',
+        'patch_v8_wave4_final',
+        'patch_v8_wave3_boot_ui',
+        'patch_v8_wave2_storage',
+        'patch_chats_buffer',
+        'patch_worldinfo_perf',
+        'patch_ram_caches',
+        'patch_server_misc',
+        'patch_frontend_render_perf',
+    ]);
+    assert.ok(ordered.indexOf('patch_chats_buffer') < ordered.indexOf('patch_v8_wave2_storage'));
+    assert.ok(ordered.indexOf('patch_v8_wave4_final') < ordered.indexOf('patch_v9_wave1_foundation'));
+    assert.ok(ordered.indexOf('opt_mobile_boost_ext') < ordered.indexOf('patch_v9_wave1_foundation'));
+    assert.ok(ordered.indexOf('patch_v9_wave3_final') < ordered.indexOf('patch_v10_server_plugin'));
+
+    const targets = collectTargetFiles(['opt_render_depth', 'patch_v10_server_plugin'], 'alice');
+    assert.equal(targets.includes('data/alice/settings.json'), true);
+    assert.equal(targets.includes('plugins/st-lagfix-server/index.mjs'), true);
+    assert.equal(targets.some(t => t.includes('*') || t.includes('<user>')), false);
+});
+
+// ---------------------------------------------------------------------------
+// Property 79 (v10.0.0 Pillar #1): Dry-Run Preflight Engine Zero-Disk-Writes Invariant
+// ---------------------------------------------------------------------------
+test('P79 [v10.0.0 Dry-Run Preflight]: validates ready vs incompatible in temp sandbox with zero writes to real ST directory', async () => {
+    const { runDryRunPreflight } = await import('../modules/preflight-engine.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p79-preflight-' }, async (sb) => {
+        sb.write('server.js', "import './src/server-main.js';\n");
+        sb.write('src/server-main.js', "const app = {};\n");
+        sb.write('config.yaml', "port: 8000\nperformance:\n  memoryCacheCapacity: 512mb\n");
+        sb.write('data/default-user/settings.json', JSON.stringify({ power_user: {}, extension_settings: {} }));
+
+        const snapFiles = () => ({
+            cfg: fs.readFileSync(path.join(sb.root, 'config.yaml'), 'utf8'),
+            srv: fs.readFileSync(path.join(sb.root, 'server.js'), 'utf8'),
+        });
+        const before = snapFiles();
+
+        // Valid v10 plugin + incompatible stub test
+        sb.write('public/scripts/world-info.js', '// intentionally unrecognized non-stock stub');
+        sb.write('src/endpoints/worldinfo.js', '// unrecognized stub');
+
+        const resGreen = await runDryRunPreflight(sb.root, 'default-user', ['patch_v10_server_plugin', 'config_cache_backups'], {
+            isAndroid: false,
+            platform: 'win32',
+        });
+        assert.equal(resGreen.zeroDiskWrites, true);
+        assert.equal(resGreen.ok, true);
+        assert.equal(resGreen.status, 'green');
+        assert.equal(resGreen.summary.ready >= 1, true);
+        // Original folder untouched — plugins/st-lagfix-server must NOT exist on disk
+        assert.equal(fs.existsSync(path.join(sb.root, 'plugins/st-lagfix-server/index.mjs')), false);
+        assert.deepEqual(snapFiles(), before);
+
+        const resWarn = await runDryRunPreflight(sb.root, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+        });
+        assert.equal(resWarn.zeroDiskWrites, true);
+        assert.equal(resWarn.status, 'yellow');
+        assert.ok(resWarn.incompatibleFiles.length >= 1);
+        assert.deepEqual(snapFiles(), before);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 80 (v10.0.0 Pillars #2 & #5): Server Plugin Routes & Telemetry Store
+// ---------------------------------------------------------------------------
+test('P80 [v10.0.0 Server Plugin & Telemetry]: serves health/manifests/telemetry, strips PII & computes Before/After deltas', async () => {
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const telemetryStore = await import('../modules/telemetry-store.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p80-plugin-' }, async (sb) => {
+        sb.write('public/scripts/extensions/third-party/DemoExt/manifest.json', JSON.stringify({ display_name: 'DemoExt', loading_order: 5 }));
+
+        const routes = { get: new Map(), post: new Map() };
+        const fakeRouter = {
+            get: (p, fn) => routes.get.set(p, fn),
+            post: (p, fn) => routes.post.set(p, fn),
+        };
+        const okInit = await plugin.init(fakeRouter, {
+            serverDirectory: sb.root,
+            publicRoot: path.join(sb.root, 'public'),
+            telemetryPath: path.join(sb.root, 'data/_cache/st-v10-telemetry.json'),
+        });
+        assert.equal(okInit, true);
+
+        const invokeRoute = async (method, routePath, body = null) => {
+            const fn = routes[method].get(routePath);
+            assert.ok(fn, `Missing route ${method} ${routePath}`);
+            const out = { code: 200, jsonBody: null, rawBody: null, headers: {} };
+            const req = { method: method.toUpperCase(), body, query: {} };
+            const res = {
+                setHeader: (k, v) => { out.headers[k] = v; },
+                status(c) { out.code = c; return this; },
+                json(b) { out.jsonBody = b; return this; },
+                end(b) { out.rawBody = b; return this; },
+            };
+            await fn(req, res);
+            return out;
+        };
+
+        const health = await invokeRoute('get', '/health');
+        assert.equal(health.code, 200);
+        assert.equal(health.jsonBody.ok, true);
+        assert.equal(health.jsonBody.version, '11.4.9');
+
+        const bundle = await invokeRoute('get', '/extensions-bundle');
+        assert.equal(bundle.jsonBody.ok, true);
+        assert.ok(bundle.jsonBody.manifests['third-party/DemoExt']);
+
+        // Post noisy telemetry containing attempted chat text / user PII -> must strip PII
+        const t1 = await invokeRoute('post', '/telemetry', {
+            bootMs: 4000,
+            avgFps: 30,
+            maxLongTaskMs: 400,
+            domNodes: 40000,
+            jsHeapMB: 500,
+            secretChatMessage: 'DO NOT STORE MY CHAT CONTENT',
+            userEmail: 'private@example.com',
+            toolVersion: '10.0.1',
+        });
+        assert.equal(t1.jsonBody.ok, true);
+        assert.equal('secretChatMessage' in t1.jsonBody.latest, false);
+        assert.equal('userEmail' in t1.jsonBody.latest, false);
+
+        const t2 = await invokeRoute('post', '/telemetry', {
+            bootMs: 1000,
+            avgFps: 120,
+            maxLongTaskMs: 40,
+            domNodes: 10000,
+            jsHeapMB: 250,
+            toolVersion: '10.0.1',
+        });
+        assert.equal(t2.jsonBody.count, 2);
+
+        const summary = telemetryStore.readTelemetrySummary(sb.root);
+        assert.equal(summary.count, 2);
+        assert.equal(summary.baseline.bootMs, 4000);
+        assert.equal(summary.latest.avgFps, 120);
+        assert.equal(summary.deltas.bootMsPct, -75);
+        assert.equal(summary.deltas.avgFpsPct, 300);
+
+        const pinned = telemetryStore.markTelemetryBaseline(sb.root, 'latest');
+        assert.equal(pinned.baseline.avgFps, 120);
+        const cleared = telemetryStore.markTelemetryBaseline(sb.root, 'clear');
+        assert.equal(cleared.count, 0);
+
+        await plugin.exit();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 81 (v10.0.0 Pillar #4): Save-Safety Auditor (Pass & Failure Detection)
+// ---------------------------------------------------------------------------
+test('P81 [v10.0.0 Save-Safety Auditor]: passes 8/8 on hardened ST workspace & detects stripped shields cleanly', async () => {
+    const { runSaveSafetyAudit } = await import('../modules/save-safety-auditor.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p81-audit-' }, async (sb) => {
+        sb.write('server.js', '// st\n');
+        sb.write('config.yaml', "backups:\n  common:\n    numberOfBackups: 50\n  chat:\n    maxTotalBackups: -1\n");
+        sb.write('data/default-user/backups/chat_hero.jsonl', '{"mes":"ok"}');
+        sb.write('data/default-user/backups/_safety_protected/safety_chat_hero.jsonl', '{"mes":"safe"}');
+
+        const safeChats = [
+            'const _stSaveSafetyShieldV908 = true;',
+            'const _stSaveSafetyShieldV909 = true;',
+            'function _stReadIoStrictV909() {}',
+            'function _stWriteChatAtomic() {}',
+            'function _stCompactChatArrayInPlace() {}',
+            'async function trySaveChat() {',
+            '    _stGuardDestructiveChatSave({',
+            '    });',
+            '}',
+        ].join('\n');
+        const safeScript = [
+            '// _stChatLoadSaveGuardV7 _stSaveSafetyShieldV908 _stSaveSafetyShieldV909',
+            'export async function saveChat() { return true; }',
+        ].join('\n');
+        sb.write('src/endpoints/chats.js', safeChats);
+        sb.write('public/script.js', safeScript);
+        sb.write('public/scripts/st-v8-chat-io.js', 'const active = globalThis.__ST_V8_ENABLE_DELTA_SAVE__ === true;');
+        sb.write(
+            'public/scripts/extensions/third-party/ST-SpeedBoost/runtime-guards.js',
+            fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/runtime-guards.js'), 'utf8'),
+        );
+
+        const passRes = await runSaveSafetyAudit(sb.root, 'default-user');
+        assert.equal(passRes.ok, true);
+        assert.equal(passRes.status, 'pass');
+        assert.equal(passRes.passedCount, 8);
+        assert.equal(passRes.totalCount, 8);
+
+        // Remove server guard -> auditor must catch and report fail cleanly
+        sb.write('src/endpoints/chats.js', 'export function saveChat() {}\n');
+        const failRes = await runSaveSafetyAudit(sb.root, 'default-user');
+        assert.equal(failRes.ok, false);
+        assert.equal(failRes.status, 'fail');
+        assert.equal(failRes.checks.find(c => c.id === 'server_save_shields')?.status, 'fail');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 82 (v10.0.0 Pillar #2 & #4): Slim patcher.mjs + v10 Plugin Install & Scan
+// ---------------------------------------------------------------------------
+test('P82 [v10.0.0 Modular Patcher & v10 Plugin Install]: patcher.mjs is <600 lines and patch_v10_server_plugin preserves backup caps', async () => {
+    const patcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8');
+    const lineCount = patcherSrc.split(/\r?\n/).length;
+    assert.equal(lineCount < 600, true, `Expected slim patcher.mjs (<600L), got ${lineCount}L`);
+
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { scanSillyTavern } = await import('../modules/scanner.mjs');
+    const { getSystemInfo } = await import('../modules/system-info.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p82-plugin-inst-' }, async (sb) => {
+        sb.write('server.js', "import './src/server-main.js';\n");
+        sb.write('src/server-main.js', 'const app = {};\n');
+        sb.write('config.yaml', [
+            'port: 8000',
+            'enableServerPlugins: false',
+            'backups:',
+            '  common:',
+            '    numberOfBackups: 99',
+            '  chat:',
+            '    maxTotalBackups: 500',
+            '',
+        ].join('\n'));
+        sb.write('data/default-user/settings.json', '{}');
+
+        const sys = await getSystemInfo();
+        const pre = await scanSillyTavern(sb.root, sys, 'default-user');
+        assert.equal(pre.checks.find(c => c.id === 'patch_v10_server_plugin')?.status, 'needs_patch');
+
+        const app = await applyOptimizations(sb.root, 'default-user', ['patch_v10_server_plugin'], { isAndroid: false, platform: 'win32' });
+        assert.equal(app.ok, true);
+        assert.equal(app.results.find(r => r.id === 'patch_v10_server_plugin')?.status, 'applied');
+        assert.equal(fs.existsSync(path.join(sb.root, 'plugins/st-lagfix-server/index.mjs')), true);
+        assert.equal(fs.existsSync(path.join(sb.root, 'src/st-v10-preload.mjs')), false);
+
+        const cfgAfter = fs.readFileSync(path.join(sb.root, 'config.yaml'), 'utf8');
+        assert.match(cfgAfter, /^enableServerPlugins:\s*true/m);
+        assert.ok(cfgAfter.includes('numberOfBackups: 99'));
+        assert.ok(cfgAfter.includes('maxTotalBackups: 500'));
+
+        const post = await scanSillyTavern(sb.root, sys, 'default-user');
+        assert.equal(post.checks.find(c => c.id === 'patch_v10_server_plugin')?.status, 'already_applied');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 83 (v10.0.0 Pillar #1/#4/#5): OptimizerController v10 HTTP Routes
+// ---------------------------------------------------------------------------
+test('P83 [v10.0.0 OptimizerController Routes]: serves /api/preflight, /api/save-safety-audit & /api/telemetry/*', async () => {
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+
+    await withTempDir('st-p83-ctrl-', async (tmpDir) => {
+        const srv = createOptimizerServer({
+            getSystemInfo: async () => ({ platform: 'win32', isAndroid: false, ram: { totalGB: 16 } }),
+            runDryRunPreflight: async (stPath) => ({ ok: true, status: 'green', zeroDiskWrites: true, stPath, summary: { ready: 2 } }),
+            runSaveSafetyAudit: async (stPath) => ({ ok: true, status: 'pass', passedCount: 8, totalCount: 8, stPath, checks: [] }),
+            readTelemetrySummary: (stPath) => ({ ok: true, count: 1, stPath, baseline: { avgFps: 60 }, latest: { avgFps: 120 }, deltas: { avgFpsPct: 100 } }),
+            markTelemetryBaseline: (stPath, mode) => ({ ok: true, stPath, mode, count: mode === 'clear' ? 0 : 1 }),
+        });
+
+        await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+        const { port } = srv.address();
+        const postJson = async (pathname, body) => {
+            const res = await fetch(`http://127.0.0.1:${port}${pathname}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            return { status: res.status, json: await res.json() };
+        };
+
+        try {
+            const bad = await postJson('/api/preflight', {});
+            assert.equal(bad.status, 400);
+
+            const pre = await postJson('/api/preflight', { stPath: tmpDir, selectedIds: ['config_cache_backups'] });
+            assert.equal(pre.status, 200);
+            assert.equal(pre.json.status, 'green');
+            assert.equal(pre.json.zeroDiskWrites, true);
+
+            const audit = await postJson('/api/save-safety-audit', { stPath: tmpDir });
+            assert.equal(audit.status, 200);
+            assert.equal(audit.json.passedCount, 8);
+
+            const tel = await postJson('/api/telemetry/summary', { stPath: tmpDir });
+            assert.equal(tel.status, 200);
+            assert.equal(tel.json.deltas.avgFpsPct, 100);
+
+            const mark = await postJson('/api/telemetry/mark-baseline', { stPath: tmpDir, mode: 'clear' });
+            assert.equal(mark.status, 200);
+            assert.equal(mark.json.mode, 'clear');
+        } finally {
+            await new Promise((resolve) => srv.close(resolve));
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 84 (v10.1.0 Bug Hunter Web UI & Offline HTML Report)
+// ---------------------------------------------------------------------------
+test('P84 [v10.1.0 Bug Hunter Web Server & Report]: serves dark Web UI, runs injected scenarios & generates offline HTML report', async () => {
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+    const { buildBugHuntHtmlReport } = await import('../bug-hunter/report-html.mjs');
+
+    const fakeReport = {
+        ok: true,
+        stPath: '/demo/st',
+        offline: false,
+        timestamp: Date.now(),
+        durationMs: 123,
+        total: 1,
+        passed: 1,
+        failed: 0,
+        skipped: 0,
+        results: [{ id: 'demo-check', group: 'crud', title: 'Nhập/Xóa Card', status: 'pass', durationMs: 42, message: 'OK <safe>' }],
+    };
+
+    const htmlStandalone = buildBugHuntHtmlReport(fakeReport);
+    assert.ok(htmlStandalone.includes('Nhập/Xóa Card') && htmlStandalone.includes('OK &lt;safe&gt;'));
+
+    const srv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        findBrowserExecutable: () => '/usr/bin/chrome',
+        listBugHuntScenarios: async () => [{ id: 'demo-check', file: '01.scenario.mjs', group: 'crud', title: 'Nhập/Xóa Card' }],
+        runBugHunt: async ({ onEvent }) => {
+            onEvent?.({ type: 'start', index: 0, total: 1, scenario: { id: 'demo-check', title: 'Nhập/Xóa Card', group: 'crud' } });
+            onEvent?.({ type: 'result', index: 0, total: 1, result: fakeReport.results[0] });
+            onEvent?.({ type: 'done', report: fakeReport });
+            return fakeReport;
+        },
+    });
+
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    try {
+        const home = await fetch(`http://127.0.0.1:${port}/`);
+        assert.equal(home.status, 200);
+        const homeHtml = await home.text();
+        assert.ok(homeHtml.includes('ST-LagFix Bug Hunter'));
+
+        const info = await (await fetch(`http://127.0.0.1:${port}/api/info`)).json();
+        assert.equal(info.ok, true);
+        assert.equal(info.version, '11.4.9');
+        assert.equal(info.scenarios.length, 1);
+
+        const runRes = await (await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        })).json();
+        assert.equal(runRes.ok, true);
+
+        await new Promise((r) => setTimeout(r, 40));
+        const statusJson = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+        assert.equal(statusJson.running, false);
+        assert.equal(statusJson.lastReport?.passed, 1);
+
+        const repRes = await fetch(`http://127.0.0.1:${port}/api/report.html`);
+        assert.equal(repRes.status, 200);
+        const repHtml = await repRes.text();
+        assert.ok(repHtml.includes('Nhập/Xóa Card') && repHtml.includes('1/1 đạt'));
+    } finally {
+        await new Promise((resolve) => srv.close(resolve));
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 86 (v10.2.0 Bug Hunter Card Catalog, PNG Parser & 6-Category Selection)
+// ---------------------------------------------------------------------------
+test('P86 [v10.2.0 Bug Hunter Card Catalog]: parses PNG tEXt chara/ccv3 chunks, classifies all 6 card types & marks missing slots cleanly', async () => {
+    const { readPngCharaJson, classifyCardFeatures, selectAutoSixCards, scanCharacterCatalog } = await import('../bug-hunter/card-catalog.mjs');
+
+    const crc32 = (buf) => {
+        let c = 0xFFFFFFFF;
+        for (let i = 0; i < buf.length; i++) {
+            c ^= buf[i];
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        return (c ^ 0xFFFFFFFF) >>> 0;
+    };
+    const makeChunk = (type, dataBuf) => {
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(dataBuf.length, 0);
+        const typeBuf = Buffer.from(type, 'latin1');
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, dataBuf])), 0);
+        return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
+    };
+    const makeCardPng = (cardObj, key = 'chara') => {
+        const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        const ihdr = makeChunk('IHDR', Buffer.alloc(13));
+        const b64 = Buffer.from(JSON.stringify(cardObj), 'utf8').toString('base64');
+        const text = makeChunk('tEXt', Buffer.from(`${key}\0${b64}`, 'latin1'));
+        const iend = makeChunk('IEND', Buffer.alloc(0));
+        return Buffer.concat([sig, ihdr, text, iend]);
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p86-cat-'));
+    try {
+        const charsDir = path.join(tmpDir, 'data', 'default-user', 'characters');
+        const chatsDir = path.join(tmpDir, 'data', 'default-user', 'chats');
+        fs.mkdirSync(charsDir, { recursive: true });
+        fs.mkdirSync(chatsDir, { recursive: true });
+
+        fs.writeFileSync(path.join(charsDir, 'pure_small.png'), makeCardPng({
+            name: 'Pure Hero',
+            description: 'Simple text adventure.',
+            first_mes: 'Xin chào!',
+        }));
+        fs.writeFileSync(path.join(charsDir, 'mvu_heavy.png'), makeCardPng({
+            data: {
+                name: 'MVU Warrior',
+                description: 'Uses stat_data and Zod MVU schema.',
+                first_mes: 'Trạng thái: ok',
+                extensions: { world: 'MyWorld' },
+            },
+        }, 'ccv3'));
+        fs.writeFileSync(path.join(charsDir, 'ejs_mvu.png'), makeCardPng({
+            data: {
+                name: 'EJS Mage',
+                description: '<% if (getvar("hp") > 0) { %>Active MVU stat_data<% } %>',
+                first_mes: '<div style="color:red">UI Card</div>',
+            },
+        }));
+
+        const heavyChatDir = path.join(chatsDir, 'mvu_heavy');
+        fs.mkdirSync(heavyChatDir, { recursive: true });
+        fs.writeFileSync(path.join(heavyChatDir, 'chat1.jsonl'), '{"chat_metadata":{}}\n' + '{"name":"MVU Warrior","mes":"' + 'x'.repeat(2048) + '"}\n');
+
+        const parsedPure = readPngCharaJson(path.join(charsDir, 'pure_small.png'));
+        assert.equal(parsedPure.name, 'Pure Hero');
+        assert.deepEqual(classifyCardFeatures(parsedPure).isPureText, true);
+
+        const cat = scanCharacterCatalog(tmpDir);
+        assert.equal(cat.ok, true);
+        assert.equal(cat.totalCards, 3);
+        const byKey = Object.fromEntries(cat.autoSix.map((s) => [s.key, s]));
+        assert.equal(byKey.heaviest.card.fileName, 'mvu_heavy.png');
+        assert.equal(byKey.pure_text.card.fileName, 'pure_small.png');
+        assert.equal(byKey.ejs_mvu_zod.card.fileName, 'ejs_mvu.png');
+        assert.equal(byKey.frontend.card.fileName, 'ejs_mvu.png');
+
+        // Verify missing categories cleanly report missing=true without crashing
+        const onlyPure = selectAutoSixCards(cat.cards.filter((c) => c.isPureText));
+        const pureByKey = Object.fromEntries(onlyPure.map((s) => [s.key, s]));
+        assert.equal(pureByKey.mvu_zod.missing, true);
+        assert.equal(pureByKey.ejs_mvu_zod.missing, true);
+        assert.equal(pureByKey.frontend.missing, true);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 87 (v10.2.0 Bug Hunter Sanitized .log, Screenshots & Web UI /api/cards + /api/report.log)
+// ---------------------------------------------------------------------------
+test('P87 [v10.2.0 Bug Hunter Log & Web APIs]: redacts user paths/keys in .log, embeds screenshots in HTML & serves /api/cards + /api/report.log', async () => {
+    const { sanitizeLogText, buildBugHuntLogText } = await import('../bug-hunter/report-log.mjs');
+    const { buildBugHuntHtmlReport } = await import('../bug-hunter/report-html.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    const rawSecret = 'Path C:\\Users\\AliceSecret\\AppData key=sk-abc1234567890XYZ Bearer tok_abcdef123456';
+    const clean = sanitizeLogText(rawSecret);
+    assert.equal(clean.includes('AliceSecret'), false);
+    assert.equal(clean.includes('sk-abc1234567890XYZ'), false);
+    assert.equal(clean.includes('tok_abcdef123456'), false);
+    assert.ok(clean.includes('<USER_HOME>') && clean.includes('<REDACTED'));
+
+    const fakeReport = {
+        ok: false,
+        version: '10.2.0',
+        stPath: 'C:\\Users\\AliceSecret\\SillyTavern',
+        selectedCard: 'auto6',
+        timeoutScale: 2.5,
+        durationMs: 456,
+        total: 1,
+        passed: 0,
+        failed: 1,
+        skipped: 0,
+        results: [{
+            id: '12-st-live-browser-open-card-scroll-and-lag',
+            group: 'save-lag',
+            title: 'Mở 6 loại thẻ',
+            status: 'fail',
+            durationMs: 400,
+            message: 'Err at C:\\Users\\AliceSecret\\ST',
+            detailsTable: [
+                { category: '1. Thẻ nặng nhất', cardName: 'Bloated', sizeMB: 166.1, openMs: 0, mesCount: 0, scrollText: 'OOM', status: 'warn', note: 'Save phình 151 MB LWB_SNAP' },
+                { category: '2. Thẻ nhẹ nhất', cardName: 'Hero', sizeMB: 1.2, openMs: 320, mesCount: 10, scrollText: '16.7/16.7ms', status: 'pass' },
+            ],
+            diagnostics: { url: '/', cardDomCount: 3 },
+            screenshot: 'data:image/jpeg;base64,AAAA',
+        }],
+    };
+
+    const logText = buildBugHuntLogText(fakeReport);
+    assert.equal(logText.includes('AliceSecret'), false);
+    assert.ok(logText.includes('Hệ số Timeout: 2.5x') && logText.includes('Bảng chi tiết 6 loại thẻ:') && logText.includes('[WARN] 1. Thẻ nặng nhất'));
+
+    const html = buildBugHuntHtmlReport(fakeReport);
+    assert.ok(html.includes('data:image/jpeg;base64,AAAA') && html.includes('1. Thẻ nặng nhất') && html.includes('CẢNH BÁO') && !html.includes('AliceSecret'));
+
+    let capturedRunOpts = null;
+    const srv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        scanCharacterCatalog: () => ({ ok: true, totalCards: 1, cards: [{ fileName: 'hero.png', name: 'Hero', totalMB: 1.2, latestChatMB: 0.5, tags: ['MVU/Zod'] }], autoSix: [] }),
+        listBugHuntScenarios: async () => [],
+        runBugHunt: async (runOpts) => {
+            capturedRunOpts = runOpts;
+            runOpts.onEvent?.({ type: 'done', report: fakeReport });
+            return fakeReport;
+        },
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    try {
+        const cardsJson = await (await fetch(`http://127.0.0.1:${port}/api/cards`)).json();
+        assert.equal(cardsJson.ok, true);
+        assert.equal(cardsJson.cards[0].fileName, 'hero.png');
+
+        await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', selectedCard: 'hero.png', timeoutScale: 2.5 }),
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(capturedRunOpts.selectedCard, 'hero.png');
+        assert.equal(capturedRunOpts.timeoutScale, 2.5);
+
+        const logRes = await fetch(`http://127.0.0.1:${port}/api/report.log?download=1`);
+        assert.equal(logRes.status, 200);
+        assert.ok((logRes.headers.get('content-disposition') || '').includes('.log'));
+        const downloadedLog = await logRes.text();
+        assert.ok(downloadedLog.includes('ST-LagFix Bug Hunter Log') && !downloadedLog.includes('AliceSecret'));
+    } finally {
+        await new Promise((resolve) => srv.close(resolve));
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 88 (v10.3.0): Permanent Backup Vault (<=500MB, No Auto-Delete, Optimizer Routes)
+// ---------------------------------------------------------------------------
+test('P88 [v10.3.0 Permanent Backup Vault]: enforces <=500MB cap, deduplicates by fingerprint, blocks auto-delete without userConfirmed, restores atomically & serves Optimizer routes', async () => {
+    const {
+        PERMANENT_BACKUP_DIR_NAME,
+        DEFAULT_PERMANENT_MAX_BYTES,
+        createPermanentBackup,
+        listPermanentBackups,
+        restorePermanentBackup,
+        deletePermanentBackup,
+    } = await import('../modules/permanent-backup.mjs');
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+
+    assert.equal(DEFAULT_PERMANENT_MAX_BYTES, 500 * 1024 * 1024);
+
+    await withMockStSandbox(async ({ root: stPath, userDir }) => {
+        fs.mkdirSync(path.join(userDir, 'chats', 'Hero'), { recursive: true });
+        fs.writeFileSync(path.join(stPath, 'config.yaml'), 'port: 8000\n', 'utf8');
+        fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ username: 'Hero', theme: 'Dark' }), 'utf8');
+        fs.writeFileSync(path.join(userDir, 'chats', 'Hero', 'chat1.jsonl'), '{"mes":"save v1"}\n', 'utf8');
+        // Oversized file beyond maxSingleExtraBytes (256KB floor) should be skipped rather than blowing cap
+        fs.writeFileSync(path.join(userDir, 'chats', 'Hero', 'huge_chat.jsonl'), 'X'.repeat(300 * 1024), 'utf8');
+
+        const b1 = createPermanentBackup(stPath, {
+            userHandle: 'default-user',
+            source: 'test',
+            maxBytes: 1024 * 1024,
+            maxSingleExtraBytes: 256 * 1024,
+        });
+        assert.equal(b1.ok, true);
+        assert.equal(b1.reused, false);
+        assert.ok(b1.totalBytes <= 1024 * 1024);
+        assert.equal(b1.skippedOversizedCount, 1);
+        assert.ok(fs.existsSync(path.join(stPath, PERMANENT_BACKUP_DIR_NAME, b1.id, 'manifest.json')));
+
+        // Identical files -> deduplicated reuse
+        const b1Reuse = createPermanentBackup(stPath, {
+            userHandle: 'default-user',
+            source: 'test',
+            maxBytes: 1024 * 1024,
+            maxSingleExtraBytes: 256 * 1024,
+        });
+        assert.equal(b1Reuse.ok, true);
+        assert.equal(b1Reuse.reused, true);
+        assert.equal(b1Reuse.id, b1.id);
+
+        // Mutate live files, confirm restore brings original content back
+        fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ username: 'Broken' }), 'utf8');
+        const restored = restorePermanentBackup(stPath, b1.id);
+        assert.equal(restored.ok, true);
+        assert.ok(restored.restoredCount >= 2);
+        const restoredSettings = JSON.parse(fs.readFileSync(path.join(userDir, 'settings.json'), 'utf8'));
+        assert.equal(restoredSettings.username, 'Hero');
+
+        // Delete without userConfirmed must be refused
+        const blockedDel = deletePermanentBackup(stPath, b1.id, { userConfirmed: false });
+        assert.equal(blockedDel.ok, false);
+        assert.equal(listPermanentBackups(stPath).length, 1);
+
+        // Controller HTTP routes roundtrip
+        const srv = createOptimizerServer({
+            listPermanentBackups,
+            createPermanentBackup: (p, opts) => createPermanentBackup(p, { ...opts, force: true }),
+            restorePermanentBackup,
+            deletePermanentBackup,
+        });
+        await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+        const { port } = srv.address();
+        try {
+            const listRes = await fetch(`http://127.0.0.1:${port}/api/permanent-backups?stPath=${encodeURIComponent(stPath)}`);
+            assert.equal(listRes.status, 200);
+            const listJson = await listRes.json();
+            assert.equal(listJson.permanentBackups.length, 1);
+
+            const unconfirmedRes = await fetch(`http://127.0.0.1:${port}/api/permanent-backups/delete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stPath, backupId: b1.id, confirm: false }),
+            });
+            assert.equal(unconfirmedRes.status, 400);
+            assert.equal((await unconfirmedRes.json()).ok, false);
+
+            const confirmedRes = await fetch(`http://127.0.0.1:${port}/api/permanent-backups/delete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stPath, backupId: b1.id, confirm: true }),
+            });
+            assert.equal(confirmedRes.status, 200);
+            assert.equal((await confirmedRes.json()).ok, true);
+            assert.equal(listPermanentBackups(stPath).length, 0);
+        } finally {
+            await new Promise((resolve) => srv.close(resolve));
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 89 (v10.3.0): Bug Hunter Stop Signal, --card all Duration Estimate & Perm Vault API
+// ---------------------------------------------------------------------------
+test('P89 [v10.3.0 Bug Hunter Control & All-Cards]: estimates all-card duration, exposes warning, supports /api/stop abort signal & permanent backup routes', async () => {
+    const { estimateAllCardsDurationSec } = await import('../bug-hunter/card-catalog.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    const est = estimateAllCardsDurationSec([
+        { sizeMB: 2, hasFrontend: false, hasMvuZod: false },
+        { sizeMB: 12, hasFrontend: true, hasMvuZod: true },
+    ]);
+    assert.ok(est >= 20 && est <= 120);
+
+    let receivedSignal = null;
+    let permDeleted = false;
+    const srv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        listBugHuntScenarios: async () => [{ id: '01-test', file: '01.mjs', group: 'core', title: 'Test' }],
+        findBrowserExecutable: () => null,
+        scanCharacterCatalog: () => ({
+            ok: true,
+            totalCards: 2,
+            estimatedAllSec: est,
+            allCardsWarning: 'Chỉ dành cho máy mạnh',
+            cards: [{ fileName: 'a.png', name: 'A', sizeMB: 2 }],
+            autoSix: [],
+        }),
+        listPermanentBackups: () => [{ id: 'perm_1', totalMB: 12.5, fileCount: 4 }],
+        createPermanentBackup: () => ({ ok: true, id: 'perm_2', totalMB: 12.5, fileCount: 4 }),
+        restorePermanentBackup: () => ({ ok: true, restoredCount: 4 }),
+        deletePermanentBackup: (_st, id, opts) => {
+            if (!opts?.userConfirmed) return { ok: false, error: 'Cần xác nhận' };
+            permDeleted = id === 'perm_1';
+            return { ok: permDeleted };
+        },
+        runBugHunt: (opts) => new Promise((resolve) => {
+            receivedSignal = opts.signal;
+            opts.onEvent?.({ type: 'progress', message: 'Đang quét thẻ 1/2' });
+            const check = setInterval(() => {
+                if (opts.signal?.aborted) {
+                    clearInterval(check);
+                    resolve({ ok: false, aborted: true, results: [] });
+                }
+            }, 10);
+            setTimeout(() => { clearInterval(check); resolve({ ok: true, results: [] }); }, 500);
+        }),
+    });
+
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    try {
+        const cards = await (await fetch(`http://127.0.0.1:${port}/api/cards`)).json();
+        assert.equal(cards.estimatedAllSec, est);
+        assert.ok(cards.allCardsWarning.includes('máy mạnh'));
+
+        await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', selectedCard: 'all' }),
+        });
+        await new Promise((r) => setTimeout(r, 25));
+        const stMid = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+        assert.equal(stMid.running, true);
+
+        const stopRes = await (await fetch(`http://127.0.0.1:${port}/api/stop`, { method: 'POST' })).json();
+        assert.equal(stopRes.ok, true);
+        assert.equal(receivedSignal?.aborted, true);
+        await new Promise((r) => setTimeout(r, 40));
+
+        const permList = await (await fetch(`http://127.0.0.1:${port}/api/permanent-backups?stPath=/demo/st`)).json();
+        assert.equal(permList.permanentBackups[0].id, 'perm_1');
+        const permDel = await (await fetch(`http://127.0.0.1:${port}/api/permanent-backups/delete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', backupId: 'perm_1', confirm: true }),
+        })).json();
+        assert.equal(permDel.ok, true);
+        assert.equal(permDeleted, true);
+    } finally {
+        await new Promise((resolve) => srv.close(resolve));
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 90 (v10.3.0): Bug Hunter Live Runner Hard Data Isolation Lock
+// ---------------------------------------------------------------------------
+test('P90 [v10.3.0 Bug Hunter Sandbox Lock]: refuses to spawn live SillyTavern if sandbox dataRoot points into real data/', async () => {
+    const { startLiveStServer } = await import('../bug-hunter/st-live-runner.mjs');
+    await withMockStSandbox(async ({ root: stPath }) => {
+        const realData = path.join(stPath, 'data');
+        fs.mkdirSync(realData, { recursive: true });
+        await assert.rejects(
+            () => startLiveStServer(stPath, {
+                isolateData: true,
+                sandboxFactory: () => ({ dataRoot: realData, cleanup() {} }),
+            }),
+            /SECURITY_BLOCK/,
+        );
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 91 (v10.4.0): Stream-Abort Temp Cleanup Upgrade & Bug Hunter Log Table Formatting
+// ---------------------------------------------------------------------------
+test('P91 [v10.4.0 Stream-Abort Cleanup & Log Formatting]: upgrades legacy st-save-stream to _stSafeCleanupTmpFileV104 and formats Extension table separately in .log', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { buildBugHuntLogText } = await import('../bug-hunter/report-log.mjs');
+    const { TOOL_VERSION } = await import('../modules/logger.mjs');
+
+    await withMockStSandbox(async ({ root: stPath, write, read }) => {
+        // Seed a legacy v10.3.0 chats.js containing all pre-v10.4.0 markers + old st-save-stream without _stSafeCleanupTmpFileV104
+        write('src/endpoints/chats.js', [
+            'import fs from "node:fs";',
+            'const chatInfoRamCache = new Map();',
+            'const hotChatJsonCache = new Map();',
+            'export async function getChatInfo() { chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1); }',
+            '/* buf.indexOf(0x0A, pos) caches.chats Math.round(budgetMB * 0.12) _stHasChatZstd _stJsonlFileToJsonArray _stStripMqznOnMsg */',
+            '/* router.post(\'/st-import-large\' _stScanLargeChatFile _stStreamChatGetResponse _stCompactChatArrayInPlace _stNdjsonStripStream */',
+            '/* await _stScanLargeChatFile(pathToFile _stWriteChatAtomic _stFastSearchV52 _stRecentParallelV52 _stFastRenameV52 */',
+            '/* _stChatBufSendV6 getChatJsonBufCached _stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stReadIoStrictV909 */',
+            '// [ST-LagFix v9.0.9] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909)',
+            "router.post('/st-save-stream', async function (request, response) {",
+            '    try {',
+            '        if (abortedIntegrity) return;',
+            '    _stGuardDestructiveChatSave({',
+            '        });',
+            '    } finally {',
+            '        try { rl.close(); } catch {}',
+            '        try { outWs.destroy(); } catch {}',
+            '        if (tmpSave) { try { if (fs.existsSync(tmpSave)) fs.unlinkSync(tmpSave); } catch {} }',
+            '    }',
+            '});',
+            "router.post('/save', validateAvatarUrlMiddleware, async function (request, response) {});",
+        ].join('\n'));
+
+        await applyOptimizations(stPath, 'default-user', ['patch_chats_buffer'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+
+        const updatedChats = read('src/endpoints/chats.js');
+        assert.ok(updatedChats.includes('_stSafeCleanupTmpFileV104'), 'Legacy st-save-stream was not upgraded to _stSafeCleanupTmpFileV104');
+        assert.ok(updatedChats.includes('request.aborted || !request.complete'), 'Client abort guard missing in upgraded st-save-stream');
+        assert.equal(updatedChats.includes('request.destroyed || !request.complete'), false, 'Buggy request.destroyed EOF check must not be present');
+        assert.ok(updatedChats.includes("await fs.promises.unlink(tmpSave)"), 'Retry unlink cleanup missing');
+    });
+
+    const logText = buildBugHuntLogText({
+        timestamp: Date.now(),
+        stPath: 'D:\\ST\\SillyTavern',
+        results: [
+            {
+                id: '19-st-live-all-enabled-extensions-health',
+                title: 'Kiểm tra Extension',
+                status: 'pass',
+                durationMs: 1200,
+                message: 'OK',
+                detailsTable: [
+                    { category: 'Extension đang bật', cardName: 'st-chatu8', openMs: 300, scrollText: 'Popup h=900px', status: 'pass', note: 'third-party/st-chatu8' },
+                ],
+            },
+        ],
+    });
+    assert.ok(logText.includes(`v${TOOL_VERSION}`), 'Log header missing TOOL_VERSION fallback');
+    assert.ok(logText.includes('Bảng chi tiết Extension đang bật:'), 'Extension table header missing');
+    assert.ok(!logText.includes('Bảng chi tiết 6 loại thẻ:'), 'Extension table falsely labeled as 6 card types');
+    assert.ok(!logText.includes('0 tin | Cuộn:'), 'Extension row falsely formatted with card chat columns');
+});
+
+// ---------------------------------------------------------------------------
+// Property 92 (v10.4.0): Web UI Debug Session Keep-Open Lifecycle & Real Browser Driver Exports
+// ---------------------------------------------------------------------------
+test('P92 [v10.4.0 Visible Debug Session & Real Input Exports]: closes kept-open debug session on /api/close-session & next /api/run, and exposes real mouse/wheel helpers', async () => {
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+    const cdpMod = await import('../bug-hunter/cdp-driver.mjs');
+
+    assert.equal(typeof cdpMod.launchHeadlessBrowser, 'function');
+    assert.equal(typeof cdpMod.launchRealBrowser, 'function');
+    assert.equal(cdpMod.launchRealBrowser, cdpMod.launchHeadlessBrowser);
+
+    let closeCalls = 0;
+    let runCount = 0;
+    const srv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        listBugHuntScenarios: async () => [{ id: '19-test', file: '19.mjs', group: 'live-browser', title: 'Ext' }],
+        findBrowserExecutable: () => 'chrome.exe',
+        scanCharacterCatalog: () => ({ ok: true, totalCards: 1, estimatedAllSec: 15, allCardsWarning: 'warn', cards: [], autoSix: [] }),
+        listPermanentBackups: () => [],
+        runBugHunt: async (opts) => {
+            runCount++;
+            assert.equal(opts.keepOpenOnFailure, true);
+            const rep = { ok: false, failed: 1, passed: 0, skipped: 0, total: 1, durationMs: 10, keptOpenForDebug: true, results: [] };
+            Object.defineProperty(rep, 'closeLiveSession', {
+                value: async () => { closeCalls++; },
+                enumerable: false,
+            });
+            return rep;
+        },
+    });
+
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    try {
+        await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        });
+        await new Promise((r) => setTimeout(r, 40));
+
+        const stOpen = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+        assert.equal(stOpen.hasOpenDebugSession, true);
+
+        const closeRes = await (await fetch(`http://127.0.0.1:${port}/api/close-session`, { method: 'POST' })).json();
+        assert.equal(closeRes.ok, true);
+        assert.equal(closeRes.hasOpenDebugSession, false);
+        assert.equal(closeCalls, 1);
+
+        // Start a second run, leave open, then verify shutdown closes it cleanly too
+        await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(runCount, 2);
+
+        // Run a third run without calling close-session -> /api/run itself must auto-close previous open session
+        await fetch(`http://127.0.0.1:${port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(closeCalls, 2);
+    } finally {
+        await new Promise((resolve) => srv.close(resolve));
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 93 (v10.5.0): Configurable & Unlimited Permanent Backup Cap
+// ---------------------------------------------------------------------------
+test('P93 [v10.5.0 Configurable Permanent Backup Cap]: supports default 500MB, >500MB custom cap scaling, and unlimited (0 / "unlimited") without truncation or false dedup', async () => {
+    const {
+        DEFAULT_PERMANENT_MAX_MB,
+        resolvePermanentBackupCap,
+        createPermanentBackup,
+        listPermanentBackups,
+    } = await import('../modules/permanent-backup.mjs');
+
+    assert.equal(DEFAULT_PERMANENT_MAX_MB, 500);
+    assert.deepEqual(resolvePermanentBackupCap(undefined, undefined, undefined), {
+        unlimited: false,
+        capBytes: 500 * 1024 * 1024,
+        capMB: 500,
+        singleCapBytes: 80 * 1024 * 1024,
+    });
+    assert.deepEqual(resolvePermanentBackupCap(0), {
+        unlimited: true,
+        capBytes: Infinity,
+        capMB: 0,
+        singleCapBytes: Infinity,
+    });
+    assert.deepEqual(resolvePermanentBackupCap('unlimited'), {
+        unlimited: true,
+        capBytes: Infinity,
+        capMB: 0,
+        singleCapBytes: Infinity,
+    });
+    const cap1024 = resolvePermanentBackupCap(1024);
+    assert.equal(cap1024.unlimited, false);
+    assert.equal(cap1024.capMB, 1024);
+    assert.equal(cap1024.singleCapBytes, 512 * 1024 * 1024);
+
+    await withMockStSandbox(async ({ root: stPath, userDir }) => {
+        fs.mkdirSync(path.join(userDir, 'chats', 'Hero'), { recursive: true });
+        fs.writeFileSync(path.join(stPath, 'config.yaml'), 'port: 8000\n', 'utf8');
+        fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ username: 'Hero' }), 'utf8');
+        fs.writeFileSync(path.join(userDir, 'chats', 'Hero', 'big.jsonl'), 'Y'.repeat(300 * 1024), 'utf8');
+
+        // Capped run (1 MB total, 256 KB single cap) skips the 300 KB chat
+        const capped = createPermanentBackup(stPath, {
+            userHandle: 'default-user',
+            source: 'test-cap',
+            maxMB: 1,
+            maxSingleExtraBytes: 256 * 1024,
+        });
+        assert.equal(capped.ok, true);
+        assert.equal(capped.unlimited, false);
+        assert.equal(capped.capMB, 1);
+        assert.equal(capped.skippedOversizedCount, 1);
+
+        // Unlimited run (maxMB: 0) must NOT falsely reuse capped fingerprint and must include the 300 KB file
+        const unlim = createPermanentBackup(stPath, {
+            userHandle: 'default-user',
+            source: 'test-unlim',
+            maxMB: 0,
+        });
+        assert.equal(unlim.ok, true);
+        assert.equal(unlim.reused, false);
+        assert.equal(unlim.unlimited, true);
+        assert.equal(unlim.capMB, 0);
+        assert.equal(unlim.skippedOversizedCount, 0);
+        assert.ok(unlim.totalBytes > 300 * 1024);
+
+        const listed = listPermanentBackups(stPath);
+        assert.equal(listed.length, 2);
+        const unlimEntry = listed.find((b) => b.id === unlim.id);
+        assert.equal(unlimEntry.unlimited, true);
+        assert.equal(unlimEntry.capMB, 0);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 94 (v10.5.0): Web APIs Forward Custom & Unlimited Backup Caps
+// ---------------------------------------------------------------------------
+test('P94 [v10.5.0 Web Backup Cap Forwarding]: Optimizer & Bug Hunter servers forward custom & unlimited (0) backup caps cleanly', async () => {
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    let optMaxMB = null;
+    let bhRunCapMB = null;
+    let bhCreateCapMB = null;
+
+    const optSrv = createOptimizerServer({
+        createPermanentBackup: (_st, opts) => {
+            optMaxMB = opts.maxMB;
+            return { ok: true, id: 'opt_1', totalMB: 12, fileCount: 3, capMB: opts.maxMB === 0 ? 0 : opts.maxMB, unlimited: opts.maxMB === 0 };
+        },
+        listPermanentBackups: () => [],
+    });
+    const bhSrv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        listBugHuntScenarios: async () => [],
+        findBrowserExecutable: () => null,
+        scanCharacterCatalog: () => ({ ok: true, totalCards: 0, estimatedAllSec: 0, allCardsWarning: '', cards: [], autoSix: [] }),
+        listPermanentBackups: () => [],
+        createPermanentBackup: (_st, opts) => {
+            bhCreateCapMB = opts.maxMB;
+            return { ok: true, id: 'bh_1', totalMB: 12, fileCount: 3, capMB: opts.maxMB === 0 ? 0 : opts.maxMB, unlimited: opts.maxMB === 0 };
+        },
+        runBugHunt: async (opts) => {
+            bhRunCapMB = opts.backupCapMB;
+            return { ok: true, passed: 0, failed: 0, skipped: 0, total: 0, durationMs: 5, results: [] };
+        },
+    });
+
+    await Promise.all([
+        new Promise((r) => optSrv.listen(0, '127.0.0.1', r)),
+        new Promise((r) => bhSrv.listen(0, '127.0.0.1', r)),
+    ]);
+    try {
+        const optPort = optSrv.address().port;
+        const bhPort = bhSrv.address().port;
+
+        const r1 = await (await fetch(`http://127.0.0.1:${optPort}/api/permanent-backups/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', force: true, maxMB: 0 }),
+        })).json();
+        assert.equal(r1.ok, true);
+        assert.equal(optMaxMB, 0);
+
+        const r2 = await (await fetch(`http://127.0.0.1:${bhPort}/api/permanent-backups/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', force: true, maxMB: 2048 }),
+        })).json();
+        assert.equal(r2.ok, true);
+        assert.equal(bhCreateCapMB, 2048);
+
+        await fetch(`http://127.0.0.1:${bhPort}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', backupCapMB: 0 }),
+        });
+        await new Promise((r) => setTimeout(r, 35));
+        assert.equal(bhRunCapMB, 0);
+    } finally {
+        await Promise.all([
+            new Promise((r) => optSrv.close(r)),
+            new Promise((r) => bhSrv.close(r)),
+        ]);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 95 (v10.6.0): 32-Scenario Catalog Parity & History Privacy Ring Buffer
+// ---------------------------------------------------------------------------
+test('P95 [v10.6.0 Scenario Catalog & History Privacy]: exports all 32 unique scenarios and atomically persists privacy-clean ring buffer', async () => {
+    const { listBugHuntScenarios } = await import('../bug-hunter/run.mjs');
+    const {
+        MAX_HISTORY_ENTRIES,
+        summarizeReportForHistory,
+        loadBugHuntHistory,
+        appendBugHuntHistory,
+    } = await import('../bug-hunter/history-store.mjs');
+
+    const scenarios = await listBugHuntScenarios();
+    assert.ok(scenarios.length >= 32, `Expected >= 32 scenarios, got ${scenarios.length}`);
+    const ids = scenarios.map((s) => s.id);
+    assert.equal(new Set(ids).size, ids.length, 'Duplicate Bug Hunter scenario IDs detected');
+    for (const prefix of ['26-', '27-', '28-', '29-', '30-', '31-', '32-']) {
+        assert.ok(ids.some((id) => id.startsWith(prefix)), `Missing new v10.6.0 scenario ${prefix}*`);
+    }
+
+    await withTempDir('st-bh-hist-', async (tmpDir) => {
+        const histFile = path.join(tmpDir, 'logs', 'bughunter-history.json');
+        const secretReport = {
+            timestamp: 1000,
+            version: '10.6.0',
+            stPath: 'C:\\Users\\PrivateUser\\Secret\\SillyTavern',
+            offline: false,
+            selectedCard: 'auto6',
+            durationMs: 1200,
+            ok: true,
+            total: 2,
+            passed: 2,
+            failed: 0,
+            skipped: 0,
+            results: [
+                { id: '01-test', status: 'pass', durationMs: 100, title: 'T1', message: 'PRIVATE_CHAT_TEXT_SHOULD_NOT_BE_SAVED' },
+                { id: '02-test', status: 'pass', durationMs: 200, title: 'T2', message: 'C:\\Secret\\Path' },
+            ],
+        };
+        const summarized = summarizeReportForHistory(secretReport);
+        const serialized = JSON.stringify(summarized);
+        assert.equal(serialized.includes('PrivateUser'), false);
+        assert.equal(serialized.includes('PRIVATE_CHAT_TEXT_SHOULD_NOT_BE_SAVED'), false);
+        assert.equal('stPath' in summarized, false);
+
+        for (let i = 1; i <= MAX_HISTORY_ENTRIES + 5; i++) {
+            appendBugHuntHistory({ ...secretReport, timestamp: 1000 + i }, histFile);
+        }
+        const loaded = loadBugHuntHistory(histFile);
+        assert.equal(loaded.length, MAX_HISTORY_ENTRIES, `Ring buffer must cap at ${MAX_HISTORY_ENTRIES} entries`);
+        assert.equal(loaded[0].timestamp, 1000 + MAX_HISTORY_ENTRIES + 5, 'Newest entry should come first');
+        const tmpLeftovers = fs.readdirSync(path.dirname(histFile)).filter((f) => f.endsWith('.tmp'));
+        assert.equal(tmpLeftovers.length, 0, 'Atomic write should leave zero .tmp files');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 96 (v10.6.0): Regression Diff Engine & /api/history Route
+// ---------------------------------------------------------------------------
+test('P96 [v10.6.0 Regression Diff & /api/history]: detects regressions, fixes, time deltas, and serves /api/history cleanly', async () => {
+    const { appendBugHuntHistory, computeHistoryDiff } = await import('../bug-hunter/history-store.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    await withTempDir('st-bh-hist-', async (tmpDir) => {
+        const histFile = path.join(tmpDir, 'bughunter-history.json');
+        const baseReport = {
+            id: 'run-base-1',
+            timestamp: 1000,
+            version: '10.5.0',
+            durationMs: 5000,
+            ok: false,
+            total: 3,
+            passed: 2,
+            failed: 1,
+            skipped: 0,
+            results: [
+                { id: '01-a', status: 'pass', durationMs: 500, title: 'A' },
+                { id: '02-b', status: 'fail', durationMs: 300, title: 'B' },
+                { id: '03-c', status: 'pass', durationMs: 400, title: 'C' },
+            ],
+        };
+        const currReport = {
+            id: 'run-curr-2',
+            timestamp: 2000,
+            version: '10.6.0',
+            durationMs: 6500,
+            ok: false,
+            total: 3,
+            passed: 2,
+            failed: 1,
+            skipped: 0,
+            results: [
+                { id: '01-a', status: 'fail', durationMs: 900, title: 'A' },
+                { id: '02-b', status: 'pass', durationMs: 250, title: 'B' },
+                { id: '03-c', status: 'pass', durationMs: 1100, title: 'C' },
+            ],
+        };
+
+        appendBugHuntHistory(baseReport, histFile);
+        const { entry: currEntry, previousBaseline } = appendBugHuntHistory(currReport, histFile);
+        const diff = computeHistoryDiff(currEntry, previousBaseline);
+
+        assert.deepEqual(diff.regressions, ['01-a']);
+        assert.deepEqual(diff.fixed, ['02-b']);
+        assert.equal(diff.deltaTotalMs, 1500);
+        assert.equal(diff.verdict, 'regression');
+        assert.ok(diff.slowestDeltas.some((d) => d.id === '03-c' && d.deltaMs === 700));
+
+        const srv = createBugHunterWebServer({
+            historyPath: histFile,
+            detectRealStPath: () => '',
+            findBrowserExecutable: () => null,
+            listBugHuntScenarios: async () => [],
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        const port = srv.address().port;
+        try {
+            const histRes = await (await fetch(`http://127.0.0.1:${port}/api/history?baselineId=run-base-1`)).json();
+            assert.equal(histRes.ok, true);
+            assert.equal(histRes.entries.length, 2);
+            assert.equal(histRes.baseline?.id, 'run-base-1');
+            assert.deepEqual(histRes.diff?.regressions, ['01-a']);
+            assert.deepEqual(histRes.diff?.fixed, ['02-b']);
+        } finally {
+            await new Promise((r) => srv.close(r));
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 97 (v10.7.0): Plain-Vietnamese Glossary, Perf Grading & Auto-Fix APIs
+// ---------------------------------------------------------------------------
+test('P97 [v10.7.0 Glossary, Perf Grading & Auto-Fix]: grades perf accurately, generates plain suggestions, and serves /api/glossary on both servers', async () => {
+    const {
+        GLOSSARY_TERMS,
+        gradePerformanceMetrics,
+        buildAutoFixSuggestions,
+    } = await import('../modules/plain-glossary.mjs');
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    assert.ok(Array.isArray(GLOSSARY_TERMS) && GLOSSARY_TERMS.length >= 15, 'Expected >= 15 glossary entries');
+    for (const id of ['fps', 'frame_time', 'long_task', 'tbt', 'boot_ms', 'js_heap', 'dom_nodes', 'iframes', 'gpu_webgl', 'delta_patch', 'service_worker', 'zstd']) {
+        assert.ok(GLOSSARY_TERMS.some((g) => g.id === id && g.meaning && g.howToFix), `Glossary entry missing or incomplete: ${id}`);
+    }
+
+    const gExcellent = gradePerformanceMetrics({ bootMs: 2500, scrollFpsMed: 110, medFrameMs: 9.1, p95FrameMs: 12, tbtMs: 25, heapMB: 380, domNodes: 15000, gpuType: 'hardware' });
+    assert.equal(gExcellent.grade, 'excellent');
+
+    const gPoor = gradePerformanceMetrics({ bootMs: 14000, scrollFpsMed: 20, medFrameMs: 50, p95FrameMs: 140, tbtMs: 650, heapMB: 1600, domNodes: 55000, gpuType: 'software' });
+    assert.equal(gPoor.grade, 'poor');
+
+    const suggs = buildAutoFixSuggestions({
+        perfMetrics: { scrollFpsMed: 25, medFrameMs: 40, tbtMs: 500, longTaskCount: 5, heapMB: 1100, gpuType: 'software' },
+        results: [{ id: '35-st-live-ui-chat-completion-preset-prompt-save-delete', status: 'fail', message: 'Preset failed' }],
+    });
+    assert.ok(suggs.some((s) => s.severity === 'critical' && /GPU/i.test(s.title)));
+    assert.ok(suggs.some((s) => /FPS/i.test(s.title)));
+    assert.ok(suggs.some((s) => /TBT/i.test(s.title)));
+    assert.ok(suggs.some((s) => /Preset|bảo toàn/i.test(s.title)));
+
+    const optSrv = createOptimizerServer({ detectRealStPath: () => '' });
+    const bhSrv = createBugHunterWebServer({ detectRealStPath: () => '', findBrowserExecutable: () => null, listBugHuntScenarios: async () => [] });
+    await Promise.all([
+        new Promise((r) => optSrv.listen(0, '127.0.0.1', r)),
+        new Promise((r) => bhSrv.listen(0, '127.0.0.1', r)),
+    ]);
+    try {
+        const [rOpt, rBh] = await Promise.all([
+            fetch(`http://127.0.0.1:${optSrv.address().port}/api/glossary`).then((r) => r.json()),
+            fetch(`http://127.0.0.1:${bhSrv.address().port}/api/glossary`).then((r) => r.json()),
+        ]);
+        assert.equal(rOpt.ok, true);
+        assert.equal(rBh.ok, true);
+        assert.equal(rOpt.terms.length, GLOSSARY_TERMS.length);
+        assert.equal(rBh.terms.length, GLOSSARY_TERMS.length);
+    } finally {
+        try { optSrv.closeAllConnections?.(); } catch {}
+        try { bhSrv.closeAllConnections?.(); } catch {}
+        await Promise.all([
+            new Promise((r) => optSrv.close(r)),
+            new Promise((r) => bhSrv.close(r)),
+        ]);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 98 (v10.7.0): Local HTTP Git Server & CDP Upload/Metrics Contract
+// ---------------------------------------------------------------------------
+test('P98 [v10.7.0 Local HTTP Git Extension Server & CDP Contract]: supports smart-HTTP shallow clone (--depth 1) v1->pull v2, bare mirror & CDP upload/scroll metrics', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const { createLocalGitExtensionServer } = await import('../bug-hunter/local-git-server.mjs');
+    const cdpSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'cdp-driver.mjs'), 'utf8');
+    assert.ok(cdpSrc.includes('DOM.setFileInputFiles') && cdpSrc.includes('uploadFile('), 'cdp-driver missing uploadFile');
+    assert.ok(cdpSrc.includes('measureScrollAndLongTasks(') && cdpSrc.includes("entryTypes: ['longtask']"), 'cdp-driver missing measureScrollAndLongTasks');
+
+    await withTempDir('st-bh-git-', async (tmpDir) => {
+        const gitSrv = await createLocalGitExtensionServer({ tempRoot: path.join(tmpDir, 'srv'), repoName: 'BH_Unit_Ext' });
+        try {
+            await gitSrv.createV1();
+            const cloneDest = path.join(tmpDir, 'cloned-ext');
+            await execFileAsync('git', ['clone', '--depth', '1', gitSrv.repoUrl, cloneDest], { windowsHide: true, timeout: 15000 });
+            const mf1 = JSON.parse(fs.readFileSync(path.join(cloneDest, 'manifest.json'), 'utf8'));
+            assert.equal(mf1.version, '1.0.0');
+
+            await gitSrv.bumpToV2();
+            await execFileAsync('git', ['-C', cloneDest, 'pull'], { windowsHide: true, timeout: 15000 });
+            const mf2 = JSON.parse(fs.readFileSync(path.join(cloneDest, 'manifest.json'), 'utf8'));
+            assert.equal(mf2.version, '2.0.0');
+
+            const mirrorUrl = await gitSrv.addLocalMirrorRepo('BH_Mirrored', gitSrv.workDir);
+            const mirrorDest = path.join(tmpDir, 'mirror-clone');
+            await execFileAsync('git', ['clone', '--depth', '1', mirrorUrl, mirrorDest], { windowsHide: true, timeout: 15000 });
+            assert.equal(fs.existsSync(path.join(mirrorDest, 'manifest.json')), true);
+        } finally {
+            await gitSrv.close();
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 99 (v10.7.0): 40-Scenario Catalog Parity & Perf History Diff Privacy
+// ---------------------------------------------------------------------------
+test('P99 [v10.7.0 40-Scenario Catalog & Perf History Diff]: lists 40 unique scenarios and diffs FPS/RAM without storing raw GPU strings', async () => {
+    const { listBugHuntScenarios } = await import('../bug-hunter/run.mjs');
+    const { appendBugHuntHistory, computeHistoryDiff } = await import('../bug-hunter/history-store.mjs');
+
+    const scenarios = await listBugHuntScenarios();
+    assert.ok(scenarios.length >= 40, `Expected >= 40 scenarios, got ${scenarios.length}`);
+    for (const prefix of ['33-', '34-', '35-', '36-', '37-', '38-', '39-', '40-']) {
+        assert.ok(scenarios.some((s) => s.id.startsWith(prefix)), `Missing new v10.7.0 scenario ${prefix}*`);
+    }
+
+    await withTempDir('st-bh-p99-', async (tmpDir) => {
+        const histFile = path.join(tmpDir, 'history.json');
+        const base = {
+            id: 'r1',
+            timestamp: 1000,
+            version: '10.6.0',
+            durationMs: 10000,
+            ok: true,
+            total: 1,
+            passed: 1,
+            failed: 0,
+            skipped: 0,
+            perfMetrics: {
+                bootMs: 3000,
+                scrollFpsMed: 110,
+                medFrameMs: 9.1,
+                tbtMs: 20,
+                heapMB: 400,
+                gpuRenderer: 'PRIVATE_VENDOR_NVIDIA RTX 9999 SECRET',
+            },
+            results: [{ id: '12-test', status: 'pass', durationMs: 1000, title: 'T' }],
+        };
+        const curr = {
+            id: 'r2',
+            timestamp: 2000,
+            version: '10.7.0',
+            durationMs: 11000,
+            ok: true,
+            total: 1,
+            passed: 1,
+            failed: 0,
+            skipped: 0,
+            perfMetrics: {
+                bootMs: 4200,
+                scrollFpsMed: 70,
+                medFrameMs: 14.3,
+                tbtMs: 120,
+                heapMB: 620,
+                gpuType: 'hardware',
+            },
+            results: [{ id: '12-test', status: 'pass', durationMs: 1100, title: 'T' }],
+        };
+
+        appendBugHuntHistory(base, histFile);
+        const { entry: currEntry, previousBaseline } = appendBugHuntHistory(curr, histFile);
+        const rawHist = fs.readFileSync(histFile, 'utf8');
+        assert.equal(rawHist.includes('PRIVATE_VENDOR'), false, 'History file must never store raw gpuRenderer strings');
+        assert.equal(previousBaseline.perfMetrics.gpuType, 'hardware');
+
+        const diff = computeHistoryDiff(currEntry, previousBaseline);
+        assert.equal(diff.perfDelta.deltaScrollFpsMed, -40);
+        assert.equal(diff.perfDelta.fpsRegressed, true);
+        assert.equal(diff.perfDelta.deltaHeapMB, 220);
+        assert.equal(diff.perfDelta.ramRegressed, true);
+        assert.equal(diff.verdict, 'regression');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 100 (v10.7.0): Regex Delete/Move Shadowed-t Bug Fix & In-Place Upgrade
+// ---------------------------------------------------------------------------
+test('P100 [v10.7.0 Regex Delete/Move Shadowed-t Fix]: upgrades legacy _stRegexVirtV7 without shadowing i18n tag t', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const fePatchSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules', 'patches', 'frontend-regex-patch.mjs'), 'utf8');
+    const bindStart = fePatchSrc.indexOf('function _stBindRegexDelegationOnce()');
+    const bindEnd = fePatchSrc.indexOf('function setMoveButtonsVisibility()', bindStart);
+    assert.ok(bindStart >= 0 && bindEnd > bindStart, '_stBindRegexDelegationOnce block missing');
+    const bindBody = fePatchSrc.slice(bindStart, bindEnd);
+    assert.equal(/\bconst\s+t\s*=/.test(bindBody), false, 'Shadowed const t = must not exist inside _stBindRegexDelegationOnce');
+    assert.ok(bindBody.includes('_stRegexShadowFixV107'), 'Missing _stRegexShadowFixV107 marker');
+
+    await withMockStSandbox(async ({ root: stPath, write, read }) => {
+        write('public/scripts/extensions/regex/index.js', [
+            '// _stRegexVirtV7 legacy fixture',
+            "container.addEventListener('click', async (e) => {",
+            '    const t = e.target instanceof Element ? e.target : null;',
+            '    if (!t) return;',
+            "    const btn = t.closest('.delete_regex');",
+            '    if (btn) await callGenericPopup(t`Delete?`, POPUP_TYPE.CONFIRM);',
+            '});',
+            '',
+        ].join('\n'));
+
+        await applyOptimizations(stPath, 'default-user', ['patch_frontend_render_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+
+        const upgraded = read('public/scripts/extensions/regex/index.js');
+        assert.ok(upgraded.includes('_stRegexShadowFixV107'), 'Legacy _stRegexVirtV7 was not upgraded with _stRegexShadowFixV107');
+        assert.equal(/\bconst\s+t\s*=/.test(upgraded), false, 'Shadowed const t remained after in-place upgrade');
+        assert.ok(upgraded.includes('targetEl.closest(') && upgraded.includes('t`Delete?`'), 'Upgraded code must preserve i18n t`...` tag');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 101 (v10.7.1): Permanent Backup Max Count, Scenario 31 GC & Safety Banner
+// ---------------------------------------------------------------------------
+test('P101 [v10.7.1 Permanent Backup Max Count & Scenario 31 GC]: keeps all by default (0), rotates oldest when maxCount>0, wires APIs & GC-stabilizes Scenario 31', async () => {
+    const {
+        DEFAULT_PERMANENT_MAX_COUNT,
+        resolvePermanentBackupMaxCount,
+        prunePermanentBackupsByCount,
+        createPermanentBackup,
+        listPermanentBackups,
+    } = await import('../modules/permanent-backup.mjs');
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    assert.equal(DEFAULT_PERMANENT_MAX_COUNT, 0);
+    assert.deepEqual(resolvePermanentBackupMaxCount(undefined), { unlimited: true, maxCount: 0 });
+    assert.deepEqual(resolvePermanentBackupMaxCount(0), { unlimited: true, maxCount: 0 });
+    assert.deepEqual(resolvePermanentBackupMaxCount('unlimited'), { unlimited: true, maxCount: 0 });
+    assert.deepEqual(resolvePermanentBackupMaxCount(5), { unlimited: false, maxCount: 5 });
+
+    await withMockStSandbox(async ({ root: stPath, userDir }) => {
+        fs.writeFileSync(path.join(stPath, 'config.yaml'), 'port: 8000\n', 'utf8');
+        fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ theme: 'Dark' }), 'utf8');
+
+        // Default maxCount=0 creates 4 backups with 0 auto-deletes
+        const ids = [];
+        for (let i = 0; i < 4; i++) {
+            const b = createPermanentBackup(stPath, { userHandle: 'default-user', force: true, maxCount: 0 });
+            assert.equal(b.ok, true);
+            assert.deepEqual(b.prunedIds, []);
+            ids.push(b.id);
+        }
+        assert.equal(listPermanentBackups(stPath).length, 4);
+
+        // Creating with maxCount=2 rotates and drops only the 2 oldest backups, keeping newest 2
+        const b5 = createPermanentBackup(stPath, { userHandle: 'default-user', force: true, maxCount: 2 });
+        assert.equal(b5.ok, true);
+        assert.equal(b5.maxCount, 2);
+        assert.equal(b5.prunedIds.length, 3);
+        const kept = listPermanentBackups(stPath);
+        assert.equal(kept.length, 2);
+        assert.equal(kept[0].id, b5.id);
+        assert.equal(kept[1].id, ids[3]);
+
+        // Direct prunePermanentBackupsByCount(0) is a no-op
+        const noop = prunePermanentBackupsByCount(stPath, 0);
+        assert.equal(noop.prunedIds.length, 0);
+        assert.equal(listPermanentBackups(stPath).length, 2);
+    });
+
+    // Server API forwarding for maxCount & backupMaxCount
+    let optGotMaxCount = null;
+    let bhGotCreateCount = null;
+    let bhGotRunCount = null;
+    const optSrv = createOptimizerServer({
+        createPermanentBackup: (_st, opts) => {
+            optGotMaxCount = opts.maxCount;
+            return { ok: true, id: 'opt_mc', totalMB: 1, fileCount: 2, prunedIds: [] };
+        },
+        listPermanentBackups: () => [],
+    });
+    const bhSrv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        listBugHuntScenarios: async () => [],
+        findBrowserExecutable: () => null,
+        scanCharacterCatalog: () => ({ ok: true, totalCards: 0, estimatedAllSec: 0, allCardsWarning: '', cards: [], autoSix: [] }),
+        listPermanentBackups: () => [],
+        createPermanentBackup: (_st, opts) => {
+            bhGotCreateCount = opts.maxCount;
+            return { ok: true, id: 'bh_mc', totalMB: 1, fileCount: 2, prunedIds: [] };
+        },
+        runBugHunt: async (opts) => {
+            bhGotRunCount = opts.backupMaxCount;
+            return { ok: true, passed: 0, failed: 0, skipped: 0, total: 0, durationMs: 5, results: [] };
+        },
+    });
+    await Promise.all([
+        new Promise((r) => optSrv.listen(0, '127.0.0.1', r)),
+        new Promise((r) => bhSrv.listen(0, '127.0.0.1', r)),
+    ]);
+    try {
+        await fetch(`http://127.0.0.1:${optSrv.address().port}/api/permanent-backups/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', force: true, maxCount: 7 }),
+        });
+        assert.equal(optGotMaxCount, 7);
+
+        await fetch(`http://127.0.0.1:${bhSrv.address().port}/api/permanent-backups/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', force: true, maxCount: 5 }),
+        });
+        assert.equal(bhGotCreateCount, 5);
+
+        await fetch(`http://127.0.0.1:${bhSrv.address().port}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', backupMaxCount: 3 }),
+        });
+        await new Promise((r) => setTimeout(r, 35));
+        assert.equal(bhGotRunCount, 3);
+    } finally {
+        try { optSrv.closeAllConnections?.(); } catch {}
+        try { bhSrv.closeAllConnections?.(); } catch {}
+        await Promise.all([
+            new Promise((r) => optSrv.close(r)),
+            new Promise((r) => bhSrv.close(r)),
+        ]);
+    }
+
+    // Verify Scenario 31 GC hook & Bug Hunter safety notice
+    const cdpSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'cdp-driver.mjs'), 'utf8');
+    const sc31Src = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'scenarios', '31-st-live-memory-leak-and-orphan-iframe-stress.scenario.mjs'), 'utf8');
+    const bhHtml = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'public', 'index.html'), 'utf8');
+    assert.ok(cdpSrc.includes('async collectGarbage()') && cdpSrc.includes("'HeapProfiler.collectGarbage'"), 'cdp-driver missing collectGarbage');
+    assert.ok(sc31Src.includes('collectGarbage'), 'Scenario 31 missing collectGarbage call');
+    assert.ok(bhHtml.includes('id="topSafetyNotice"') && bhHtml.includes('--dataRoot'), 'Bug Hunter UI missing prominent safety notice');
+});
+
+// ---------------------------------------------------------------------------
+// Property 102 (v10.7.1): World Info Author's Note Rapid-Switch Null Guard
+// ---------------------------------------------------------------------------
+test('P102 [v10.7.1 _stWiSafeAnV1071]: guards undefined extensionPrompts[NOTE_MODULE_NAME] idempotently', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+
+    await withMockStSandbox(async ({ root: stPath, write, read }) => {
+        write('src/endpoints/worldinfo.js', [
+            "import fs from 'node:fs';",
+            "import os from 'node:os';",
+            "import v8 from 'node:v8';",
+            'export const router = express.Router();',
+            "router.post('/names', () => {});",
+            "router.post('/server-ram', () => {});",
+            'const server_is_android = false;',
+            'const _p = { cache_policy: null };',
+            "router.post('/edit-entry', () => {});",
+            'const _stWiParsedCache = new Map();',
+            'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
+            '',
+        ].join('\n'));
+
+        const wiPrePartP = [
+            'export async function updateWorldInfoList() {}',
+            'const worldEntryKeyOptionsMap = new Map();',
+            'const worldEntryKeyCollator = new Intl.Collator();',
+            "const ep = '/api/worldinfo/names';",
+            'window.__ST_WI_REGEX_CACHE__ = new Map();',
+            'const _stScanHelper = { async scanActiveKeywords() {} };',
+            'const _stWiPosIdxMap = new Map();',
+            'const __stWiVirtV47 = true;',
+            '// h <= 360',
+            'function fillDormantRow(el, entry, isExpanded) {}',
+            "r.prob.style.width = 'calc(3em + 15px)';",
+            '_stMarkWiDirty(data, 0, true);',
+            'window.__ST_WI_LRU_STATS__ = () => ({});',
+            'if (cached && (now - ts) < 300000) {}',
+            'function _stParseDecoratorsRaw() {}',
+            'const _stWiHyperEngineV6 = true;',
+            'const _stWiInFlightV61 = new Map();',
+            'const _stWiFastSortedV62 = true;',
+            'const _stWiQuietLogV63 = true;',
+            'if (shouldWIAddPrompt) {',
+            '    const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;',
+            '}',
+            '',
+        ].join('\n');
+        write('public/scripts/world-info.js', wiPrePartP);
+
+        const beforeInsp = inspectCorePatches(stPath);
+        assert.equal(beforeInsp.wiStatus, 'needs_patch', 'Inspector should detect missing _stWiSafeAnV1071 as needs_patch');
+
+        const firstRun = await applyOptimizations(stPath, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        const r1 = firstRun.results.find((r) => r.id === 'patch_worldinfo_perf');
+        assert.equal(r1?.status, 'applied', `Expected applied on Part P upgrade, got ${r1?.status}: ${r1?.message}`);
+
+        const patched = read('public/scripts/world-info.js');
+        assert.ok(patched.includes('_stWiSafeAnV1071'), 'Missing _stWiSafeAnV1071 marker');
+        assert.ok(patched.includes("context.extensionPrompts?.[NOTE_MODULE_NAME]?.value ?? ''"), 'Missing optional chaining guard');
+        assert.equal(patched.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;'), false, 'Unguarded originalAN deref still present');
+
+        const afterInsp = inspectCorePatches(stPath);
+        assert.equal(afterInsp.wiStatus, 'already_applied', 'Inspector should report already_applied after Part P');
+
+        const secondRun = await applyOptimizations(stPath, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        const r2 = secondRun.results.find((r) => r.id === 'patch_worldinfo_perf');
+        assert.equal(r2?.status, 'skipped', `Second apply should skip cleanly, got ${r2?.status}`);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 103 (v10.8.0): Bug Hunter Selective Scenario Range & Partial History Guard
+// ---------------------------------------------------------------------------
+test('P103 [v10.8.0 Selective Scenario Range & Failed-Only Rerun]: parses ranges/lists cleanly, isolates partial history & wires Web UI/API', async () => {
+    const {
+        extractScenarioNumber,
+        parseScenarioSelection,
+        matchesScenarioSelection,
+        listBugHuntScenarios,
+        runBugHunt,
+    } = await import('../bug-hunter/run.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+    const { appendBugHuntHistory } = await import('../bug-hunter/history-store.mjs');
+
+    assert.equal(extractScenarioNumber('31-st-live-memory'), 31);
+    assert.equal(extractScenarioNumber({ id: '09-st-live' }), 9);
+    assert.equal(extractScenarioNumber('no-number-here'), null);
+
+    // Full mode when no range/cases specified
+    const emptySel = parseScenarioSelection({});
+    assert.equal(emptySel.active, false);
+    assert.equal(matchesScenarioSelection('01-foo', emptySel), true);
+
+    // Range swapping (35 -> 31 becomes 31..35)
+    const revRange = parseScenarioSelection({ from: 35, to: 31 });
+    assert.equal(revRange.active, true);
+    assert.equal(revRange.from, 31);
+    assert.equal(revRange.to, 35);
+    assert.equal(matchesScenarioSelection('30-a', revRange), false);
+    assert.equal(matchesScenarioSelection('31-a', revRange), true);
+    assert.equal(matchesScenarioSelection('35-a', revRange), true);
+    assert.equal(matchesScenarioSelection('36-a', revRange), false);
+
+    // Mixed list + reversed inline range + unicode separators
+    const mixedSel = parseScenarioSelection({ cases: '1, 12, 33..31, 40' });
+    assert.equal(mixedSel.invalid, false);
+    assert.deepEqual(
+        [1, 2, 12, 30, 31, 32, 33, 34, 40].filter((n) => matchesScenarioSelection(`${String(n).padStart(2, '0')}-x`, mixedSel)),
+        [1, 12, 31, 32, 33, 40],
+    );
+
+    // Invalid spec must NOT fall back to matching all scenarios
+    const badSel = parseScenarioSelection({ cases: 'abcxyz' });
+    assert.equal(badSel.active, true);
+    assert.equal(badSel.invalid, true);
+    assert.equal(matchesScenarioSelection('01-foo', badSel), false);
+
+    // listBugHuntScenarios range & list queries
+    const rangeList = await listBugHuntScenarios({ from: 31, to: 33 });
+    assert.deepEqual(rangeList.map((s) => s.num), [31, 32, 33]);
+    const listCases = await listBugHuntScenarios({ cases: '1,31,40' });
+    assert.deepEqual(listCases.map((s) => s.num), [1, 31, 40]);
+
+    // runBugHunt partial run must default saveHistory=false so Full history baseline stays intact
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p103-'));
+    try {
+        const histFile = path.join(tmpDir, 'history.json');
+        appendBugHuntHistory({
+            timestamp: 1000,
+            version: '10.8.0',
+            total: 2,
+            passed: 1,
+            failed: 1,
+            skipped: 0,
+            durationMs: 100,
+            results: [
+                { id: '02-launcher-child-cwd-safety', status: 'pass', durationMs: 20, title: 'p' },
+                { id: '03-telemetry-null-idempotence', status: 'fail', durationMs: 30, title: 'f' },
+            ],
+        }, histFile);
+        const beforeRaw = fs.readFileSync(histFile, 'utf8');
+
+        const partRep = await runBugHunt({
+            cases: '2-3',
+            offline: true,
+            skipPermanentBackup: true,
+            historyPath: histFile,
+        });
+        assert.equal(partRep.isPartialRun, true);
+        assert.equal(partRep.total, 2);
+        assert.equal(partRep.passed, 2);
+        assert.equal(fs.readFileSync(histFile, 'utf8'), beforeRaw, 'Partial range run must not overwrite Full history file');
+
+        // failedOnly picks scenario #3 automatically from latest history entry
+        const failedRep = await runBugHunt({
+            failedOnly: true,
+            offline: true,
+            skipPermanentBackup: true,
+            historyPath: histFile,
+        });
+        assert.equal(failedRep.isPartialRun, true);
+        assert.deepEqual(failedRep.results.map((r) => r.id), ['03-telemetry-null-idempotence']);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Web server forwarding & partial-run saveHistory protection
+    const recordedRuns = [];
+    const srv = createBugHunterWebServer({
+        detectRealStPath: () => '/demo/st',
+        listBugHuntScenarios: async () => [{ id: '31-test', num: 31, file: '31.mjs', group: 'live-browser', title: 'T31' }],
+        findBrowserExecutable: () => null,
+        scanCharacterCatalog: () => ({ ok: true, totalCards: 0, estimatedAllSec: 0, allCardsWarning: '', cards: [], autoSix: [] }),
+        listPermanentBackups: () => [],
+        runBugHunt: async (opts) => {
+            recordedRuns.push({
+                from: opts.from,
+                to: opts.to,
+                cases: opts.cases,
+                failedOnly: opts.failedOnly,
+                saveHistory: opts.saveHistory,
+            });
+            return { ok: true, passed: 1, failed: 0, skipped: 0, total: 1, durationMs: 5, results: [] };
+        },
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+        const base = `http://127.0.0.1:${srv.address().port}`;
+        const info = await (await fetch(`${base}/api/info`)).json();
+        assert.equal(info.scenarios[0].num, 31);
+
+        await fetch(`${base}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', from: 31, to: 35, cases: '38' }),
+        });
+        await fetch(`${base}/api/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(recordedRuns.length, 2);
+        assert.deepEqual(recordedRuns[0], { from: 31, to: 35, cases: '38', failedOnly: false, saveHistory: false });
+        assert.deepEqual(recordedRuns[1], { from: null, to: null, cases: '', failedOnly: false, saveHistory: true });
+    } finally {
+        try { srv.closeAllConnections?.(); } catch {}
+        await new Promise((r) => srv.close(r));
+    }
+
+    // Bug Hunter UI contains fast range & selective rerun controls
+    const bhHtml = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'public', 'index.html'), 'utf8');
+    for (const marker of ['id="rangeFromInput"', 'id="rangeToInput"', 'id="casesSpecInput"', 'id="btnRunFailedOnly"', 'id="btnClearRangeFilter"', 'btn-run-one']) {
+        assert.ok(bhHtml.includes(marker), `Bug Hunter UI missing ${marker}`);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 104 (v10.8.1): SettingsSaveCoordinator Mid-Flight Mutation Safety
+// ---------------------------------------------------------------------------
+test('P104 [v10.8.1 SettingsSaveCoordinator Mid-Flight Guard]: changes made during in-flight full save are never skipped as noop', async () => {
+    const { createSettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+
+    const sentPatches = [];
+    const coord = createSettingsSaveCoordinator({
+        fetchFn: async (_url, init) => {
+            sentPatches.push(JSON.parse(init.body));
+            return { ok: true };
+        },
+    });
+
+    const payload = {
+        theme: 'Dark',
+        extension_settings: { existing: { a: 1 } },
+    };
+
+    // Save #1: initial full baseline; mutate payload mid-flight AFTER serialized body was frozen
+    const r1 = await coord.save({
+        payload,
+        fallbackFullSaveFn: async () => {
+            // Simulate user/script changing a setting while POST /api/settings/save is in-flight
+            payload.extension_settings.__midflight = 'val1';
+            return true;
+        },
+    });
+    assert.equal(r1.op, 'full_baseline');
+    assert.equal(coord.baselineSynced, true);
+
+    // Save #2 MUST send a patch for __midflight instead of erroneously returning noop
+    const r2 = await coord.save({
+        payload,
+        fallbackFullSaveFn: async () => true,
+    });
+    assert.equal(r2.op, 'patch', `Mid-flight mutation must trigger patch on next save, got ${r2.op}`);
+    assert.equal(sentPatches.length, 1);
+    assert.equal(sentPatches[0]?.extSet?.__midflight, 'val1');
+
+    // Also verify fallback_full path protects against mid-flight mutation when /st-v8-patch returns 500
+    const failPatches = [];
+    const coord2 = createSettingsSaveCoordinator({
+        fetchFn: async (_url, init) => {
+            failPatches.push(JSON.parse(init.body));
+            return { ok: failPatches.length > 1 };
+        },
+    });
+    const p2 = { theme: 'Dark', extension_settings: { ok: 1 } };
+    await coord2.save({ payload: p2, fallbackFullSaveFn: async () => true });
+    p2.extension_settings.beforeFail = 'x';
+    const rFail = await coord2.save({
+        payload: p2,
+        fallbackFullSaveFn: async () => {
+            p2.extension_settings.duringFallback = 'y';
+            return true;
+        },
+    });
+    assert.equal(rFail.op, 'fallback_full');
+    const rAfterFail = await coord2.save({ payload: p2, fallbackFullSaveFn: async () => true });
+    assert.equal(rAfterFail.op, 'patch');
+    assert.equal(failPatches[1]?.extSet?.duringFallback, 'y');
+
+    // If full save returns false or throws, baselineSynced must stay false
+    const coord3 = createSettingsSaveCoordinator({ fetchFn: async () => ({ ok: true }) });
+    const rFalse = await coord3.save({ payload: p2, fallbackFullSaveFn: async () => false });
+    assert.equal(rFalse.op, 'full_baseline');
+    assert.equal(coord3.baselineSynced, false);
+    await assert.rejects(
+        () => coord3.save({ payload: p2, fallbackFullSaveFn: async () => { throw new Error('disk full'); } }),
+        /disk full/,
+    );
+    assert.equal(coord3.baselineSynced, false);
+});
+
+// ---------------------------------------------------------------------------
+// Property 105 (v10.9.0): Bug Hunter Disk Health, Alternate Temp Dir & Trash/Restore/Purge
+// ---------------------------------------------------------------------------
+test('P105 [v10.9.0 Bug Hunter Temp Storage & Disk Warning]: validates paths, classifies <3GB/<1.5GB, round-trips trash/restore/purge & serves APIs', async () => {
+    const {
+        validateTempBaseDir,
+        assessDiskHealth,
+        scanBugHunterTempEntries,
+        trashBugHunterTempEntries,
+        restoreTrashedTempEntries,
+        purgeBugHunterTempEntries,
+    } = await import('../bug-hunter/temp-storage.mjs');
+    const { createBugHunterWebServer } = await import('../bug-hunter/web-server.mjs');
+
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p105-'));
+    try {
+        const fakeSt = path.join(rootDir, 'st');
+        const customTemp = path.join(rootDir, 'alt-temp');
+        fs.mkdirSync(path.join(fakeSt, 'data'), { recursive: true });
+        fs.mkdirSync(path.join(fakeSt, '_st_permanent_backups'), { recursive: true });
+        fs.mkdirSync(customTemp, { recursive: true });
+
+        // Security checks on validateTempBaseDir
+        const badData = validateTempBaseDir(path.join(fakeSt, 'data'), fakeSt);
+        assert.equal(badData.ok, false);
+        assert.match(badData.error, /SECURITY_BLOCK/);
+        const badPerm = validateTempBaseDir(path.join(fakeSt, '_st_permanent_backups'), fakeSt);
+        assert.equal(badPerm.ok, false);
+        const goodAlt = validateTempBaseDir(customTemp, fakeSt, { ensureExists: true });
+        assert.equal(goodAlt.ok, true);
+        assert.equal(goodAlt.dir, path.resolve(customTemp));
+
+        // Disk health thresholds (Yellow <3GB, Red <1.5GB or <2x estimated need)
+        const critLow = assessDiskHealth(customTemp, {
+            diskInfoOverride: { ok: true, drive: 'C:', freeGB: 1.2, freeMB: 1228, totalGB: 100 },
+            estimatedMBOverride: 500,
+        });
+        assert.equal(critLow.status, 'critical');
+
+        const critNeed = assessDiskHealth(customTemp, {
+            diskInfoOverride: { ok: true, drive: 'C:', freeGB: 2.5, freeMB: 2560, totalGB: 100 },
+            estimatedMBOverride: 1500,
+        });
+        assert.equal(critNeed.status, 'critical');
+
+        const warnLow = assessDiskHealth(customTemp, {
+            diskInfoOverride: { ok: true, drive: 'C:', freeGB: 2.2, freeMB: 2252, totalGB: 100 },
+            estimatedMBOverride: 500,
+        });
+        assert.equal(warnLow.status, 'warn');
+
+        const okDisk = assessDiskHealth(customTemp, {
+            diskInfoOverride: { ok: true, drive: 'D:', freeGB: 50, freeMB: 51200, totalGB: 500 },
+            estimatedMBOverride: 500,
+        });
+        assert.equal(okDisk.status, 'ok');
+
+        // Temp scan + non-BH preservation + Trash -> Restore -> Purge round-trip
+        const bhDataDir = path.join(customTemp, 'st-bughunter-data-demo1');
+        const bhCdpDir = path.join(customTemp, 'st-bughunter-cdp-demo1');
+        const userKeepFile = path.join(customTemp, 'user-unrelated-notes.txt');
+        fs.mkdirSync(bhDataDir, { recursive: true });
+        fs.mkdirSync(bhCdpDir, { recursive: true });
+        fs.writeFileSync(path.join(bhDataDir, 'probe.txt'), 'sandbox-content', 'utf8');
+        fs.writeFileSync(path.join(bhCdpDir, 'cdp.txt'), 'browser-cache', 'utf8');
+        fs.writeFileSync(userKeepFile, 'must-never-touch', 'utf8');
+
+        const s1 = scanBugHunterTempEntries([customTemp]);
+        assert.equal(s1.activeCount, 2);
+        assert.equal(s1.trashCount, 0);
+
+        const trRes = trashBugHunterTempEntries([customTemp]);
+        assert.equal(trRes.ok, true);
+        assert.equal(trRes.movedCount, 2);
+        assert.equal(fs.existsSync(bhDataDir), false);
+        assert.equal(fs.existsSync(userKeepFile), true, 'Trash must NEVER touch non-BugHunter files');
+
+        const s2 = scanBugHunterTempEntries([customTemp]);
+        assert.equal(s2.activeCount, 0);
+        assert.equal(s2.trashCount, 1);
+
+        const rstRes = restoreTrashedTempEntries([customTemp], { trashId: trRes.trashIds[0] });
+        assert.equal(rstRes.ok, true);
+        assert.equal(rstRes.restoredCount, 2);
+        assert.equal(fs.readFileSync(path.join(bhDataDir, 'probe.txt'), 'utf8'), 'sandbox-content');
+
+        // Purge requires confirm=true
+        const deniedPurge = purgeBugHunterTempEntries([customTemp], { scope: 'active', confirm: false });
+        assert.equal(deniedPurge.ok, false);
+        assert.equal(fs.existsSync(bhDataDir), true);
+
+        const okPurge = purgeBugHunterTempEntries([customTemp], { scope: 'active', confirm: true });
+        assert.equal(okPurge.ok, true);
+        assert.equal(okPurge.deletedCount, 2);
+        assert.equal(fs.existsSync(bhDataDir), false);
+        assert.equal(fs.existsSync(userKeepFile), true, 'Purge must NEVER touch non-BugHunter files');
+
+        // Web server API endpoints + run forwarding keepTemp=true & tempBaseDir
+        let capturedRunOpts = null;
+        const srv = createBugHunterWebServer({
+            detectRealStPath: () => fakeSt,
+            listBugHuntScenarios: async () => [],
+            findBrowserExecutable: () => null,
+            scanCharacterCatalog: () => ({ ok: true, totalCards: 0, estimatedAllSec: 0, allCardsWarning: '', cards: [], autoSix: [] }),
+            listPermanentBackups: () => [],
+            assessDiskHealth: (dir) => ({ status: 'ok', targetDir: dir, disk: { ok: true, drive: 'D:', freeGB: 40, freeMB: 40960 }, estimatedMB: 400, message: 'OK', drives: [] }),
+            scanBugHunterTempEntries: (dirs) => ({ ok: true, scannedDirs: dirs, activeItems: [], activeCount: 0, activeTotalMB: 0, trashItems: [], trashCount: 0, trashTotalMB: 0 }),
+            trashBugHunterTempEntries: () => ({ ok: true, movedCount: 1, movedMB: 5, lockedItems: [], trashIds: ['t1'] }),
+            restoreTrashedTempEntries: () => ({ ok: true, restoredCount: 1, restoredMB: 5, failedCount: 0 }),
+            purgeBugHunterTempEntries: () => ({ ok: true, deletedCount: 1, freedMB: 5, lockedItems: [] }),
+            runBugHunt: async (opts) => {
+                capturedRunOpts = opts;
+                return { ok: true, passed: 0, failed: 0, skipped: 0, total: 0, durationMs: 5, results: [] };
+            },
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        try {
+            const base = `http://127.0.0.1:${srv.address().port}`;
+            const stRes = await (await fetch(`${base}/api/storage-status?tempDir=${encodeURIComponent(customTemp)}`)).json();
+            assert.equal(stRes.ok, true);
+            assert.equal(stRes.tempBaseDir, path.resolve(customTemp));
+            assert.equal(stRes.diskHealth.status, 'ok');
+
+            const tApi = await (await fetch(`${base}/api/temp/trash`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tempDir: customTemp }),
+            })).json();
+            assert.equal(tApi.movedCount, 1);
+
+            const rApi = await (await fetch(`${base}/api/temp/restore`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tempDir: customTemp, trashId: 't1' }),
+            })).json();
+            assert.equal(rApi.restoredCount, 1);
+
+            const pApi = await (await fetch(`${base}/api/temp/purge`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tempDir: customTemp, scope: 'active', confirm: true }),
+            })).json();
+            assert.equal(pApi.deletedCount, 1);
+
+            await fetch(`${base}/api/run`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stPath: fakeSt, tempBaseDir: customTemp }),
+            });
+            await new Promise((r) => setTimeout(r, 35));
+            assert.equal(capturedRunOpts.tempBaseDir, customTemp);
+            assert.equal(capturedRunOpts.keepTemp, true);
+        } finally {
+            try { srv.closeAllConnections?.(); } catch {}
+            await new Promise((r) => srv.close(r));
+        }
+
+        const bhHtml = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'public', 'index.html'), 'utf8');
+        for (const marker of ['id="diskHealthBanner"', 'id="tempDirInput"', 'id="driveQuickChips"', 'id="btnTrashTemp"', 'id="btnPurgeTempActive"', 'id="tempTrashList"']) {
+            assert.ok(bhHtml.includes(marker), `Bug Hunter UI missing ${marker}`);
+        }
+    } finally {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 106 (v10.9.1): Bug Hunter Scenarios 33, 36, 37 Server-Flush Poll Before F5
+// ---------------------------------------------------------------------------
+test('P106 [v10.9.1 Bug Hunter F5 Race Guard]: Scenarios 33, 36 & 37 poll server persistence before forceReload instead of fixed sleeps', () => {
+    const sc33 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'scenarios', '33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs'), 'utf8');
+    assert.ok(sc33.includes('/api/characters/get'), 'Scenario 33 must poll /api/characters/get for Primary Lorebook before F5');
+    assert.ok(sc33.includes('/api/settings/get'), 'Scenario 33 must poll /api/settings/get for charLore before F5');
+    assert.ok(sc33.indexOf('/api/characters/get') < sc33.indexOf('const persistedCard'), 'Scenario 33 must confirm PNG merge-attributes BEFORE F5');
+
+    const sc36 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'scenarios', '36-st-live-ui-regex-create-edit-save-delete.scenario.mjs'), 'utf8');
+    assert.ok(sc36.includes('/api/settings/get'), 'Scenario 36 must poll /api/settings/get before F5 and after delete');
+    assert.ok(sc36.indexOf('/api/settings/get') < sc36.indexOf('forceReload: true'), 'Scenario 36 must confirm edited regex on server BEFORE F5');
+    assert.equal(/setTimeout\s*\([^)]*1400\)/.test(sc36), false, 'Scenario 36 must not rely on hardcoded 1400ms sleep before F5');
+
+    const sc37 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter', 'scenarios', '37-st-live-ui-persona-create-lorebook-lock-delete.scenario.mjs'), 'utf8');
+    assert.ok(sc37.includes('/api/settings/get'), 'Scenario 37 must poll /api/settings/get before F5');
+    assert.ok(sc37.indexOf('/api/settings/get') < sc37.indexOf('const afterF5'), 'Scenario 37 must confirm persona lock & lorebook on server BEFORE F5');
+    assert.equal(/setTimeout\s*\([^)]*2000\)/.test(sc37), false, 'Scenario 37 must not rely on hardcoded 2000ms sleep before F5');
+});
+
+// ---------------------------------------------------------------------------
+// Property 107 (v10.9.2): Repair const outLine crash in st-save-stream & v5.x Upgrade Chain
+// ---------------------------------------------------------------------------
+test('P107 [v10.9.2 st-save-stream & v5.x Upgrade Fix]: repairs const outLine bug, strips legacy _stKeepRecent on v5.x upgrades & flags broken installs', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { runSaveSafetyAudit } = await import('../modules/save-safety-auditor.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p107-chats-' }, async ({ root: stPath, write, read }) => {
+        write('server.js', "import './src/server-main.js';\n");
+        write('src/server-main.js', "import express from 'express';\nconst app = express();\nsetupPrivateEndpoints(app);\n");
+        write('config.yaml', 'backups:\n  common:\n    numberOfBackups: 50\n  chat:\n    maxTotalBackups: -1\n');
+        write('data/default-user/settings.json', '{}');
+
+        // 1. Simulate a v10.9.1 chats.js infected with `const outLine = line;` + unconditional `outLine = JSON.stringify(headerObj);`
+        const brokenChats = [
+            "import fs from 'node:fs';",
+            "import readline from 'node:readline';",
+            "import { registerV8ChatDeltaRoute } from '../st-v8-storage-engine.js';",
+            "import { sanitizeChatHeaderVariables } from '../st-v9-var-firewall.js';",
+            'const chatInfoRamCache = new Map();',
+            'const hotChatJsonCache = new Map();',
+            'export async function getChatInfo() { chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1); }',
+            '/* buf.indexOf(0x0A, pos) caches.chats Math.round(budgetMB * 0.12) _stHasChatZstd _stJsonlFileToJsonArray _stStripMqznOnMsg */',
+            '/* router.post(\'/st-import-large\' _stScanLargeChatFile _stStreamChatGetResponse _stCompactChatArrayInPlace _stNdjsonStripStream */',
+            '/* await _stScanLargeChatFile(pathToFile _stWriteChatAtomic _stFastSearchV52 _stRecentParallelV52 _stFastRenameV52 */',
+            '/* _stChatBufSendV6 getChatJsonBufCached _stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stReadIoStrictV909 */',
+            'async function trySaveChat() {',
+            '    _stGuardDestructiveChatSave({',
+            '    });',
+            '}',
+            "// [ST-LagFix v9.0.9] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909)",
+            "router.post('/st-save-stream', async function (request, response) {",
+            '    try {',
+            '        for await (const line of rl) {',
+            '            const outLine = line;',
+            '            if (lineIdx === 0) {',
+            "                if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, slug))) {",
+            "                    return response.status(400).json({ error: 'integrity' });",
+            '                }',
+            "                sanitizeChatHeaderVariables(headerObj, path.basename(chatFilePath, '.jsonl'), { quarantineDir: path.join(request.user.directories.backups || dirPath, '_v9_tmn_quarantine') });",
+            '                outLine = JSON.stringify(headerObj);',
+            '            } else {}',
+            '        }',
+            '        if (abortedIntegrity) return;',
+            '    _stGuardDestructiveChatSave({',
+            '        });',
+            '    } finally {',
+            '        // _stSafeCleanupTmpFileV104 _stSafeCleanupTmpFileV104c',
+            '    }',
+            '});',
+            "router.post('/save', validateAvatarUrlMiddleware, async function (request, response) {});",
+        ].join('\n');
+
+        // 2. Simulate a legacy v5.x public/script.js (has const _stKeepRecent = 30; + let _stEstHeavy = and lacks _stChatLoadSaveGuardV7)
+        const v5xScript = [
+            "import { debounce } from './scripts/utils.js';",
+            '// application/x-ndjson /api/chats/st-save-stream _stSafeGetChatGuard _stO1NdjsonRead _stSaveChatCoalesceV61 _stStreamSaveScrollAwareV7',
+            'export async function getChat() {',
+            '    try {',
+            '        if (Array.isArray(data) && data.length > 0) {',
+            '            const chatHeader = data.shift();',
+            '            chat_metadata = chatHeader?.chat_metadata ?? {};',
+            '        }',
+            '        if (!chat_metadata.integrity) {',
+            '            chat_metadata.integrity = uuidv4();',
+            '        }',
+            '        await getChatResult();',
+            '        await eventSource.emit(event_types.CHAT_LOADED, {});',
+            '    } catch (error) {',
+            '        console.error(\'[ST-LagFix] getChat load failed — aborted safely without overwriting save:\', error);',
+            '        if (characters[this_chid]?.chat) {',
+            "            try { toastr?.error?.('Không thể tải file chat (đã chặn ghi đè để bảo vệ file save!). Hãy thử lại hoặc dùng ⚡ Import >500MB.'); } catch {}",
+            '            return;',
+            '        }',
+            '        await getChatResult();',
+            '    }',
+            '}',
+            'export async function saveChat({ chatName, withMetadata, mesId, force } = {}) {',
+            '    const trimmedChat = Array.isArray(chatData)',
+            '        ? chatData',
+            '        : (mesId !== undefined && mesId >= 0 && mesId < chat.length)',
+            '            ? chat.slice(0, Number(mesId) + 1)',
+            '            : chat.slice();',
+            '',
+            '    /** @type {ChatHeader} */',
+            '    const chatHeader = {',
+            '    };',
+            '    try {',
+            '        // [ST-LagFix v4.8.0] rolling compaction',
+            '        const _stKeepRecent = 30;',
+            '        trimmedChat = trimmedChat.slice(-_stKeepRecent);',
+            '        const _stSendStreamSave = async () => {};',
+            '        let _stEstHeavy = trimmedChat.length >= 120;',
+            '        if (_stEstHeavy) {',
+            '            result = await _stSendStreamSave();',
+            '        } else {',
+            '            result = await _stLegacySave();',
+            '        }',
+            '        if (result.ok) {',
+            '            if (typeof _stSnapChatSynced === \'function\') setTimeout(_stSnapChatSynced, 0);',
+            '            return;',
+            '        }',
+            '    } catch {}',
+            '}',
+        ].join('\n');
+
+        write('src/endpoints/chats.js', brokenChats);
+        write('public/script.js', v5xScript);
+        write('public/scripts/st-v8-chat-io.js', 'const active = globalThis.__ST_V8_ENABLE_DELTA_SAVE__ === true;');
+        write(
+            'public/scripts/extensions/third-party/ST-SpeedBoost/runtime-guards.js',
+            fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/runtime-guards.js'), 'utf8'),
+        );
+
+        // Before fix: inspector & save-safety auditor MUST flag both defects!
+        const preAudit = await runSaveSafetyAudit(stPath, 'default-user');
+        assert.equal(preAudit.checks.find(c => c.id === 'server_save_shields')?.status, 'fail', 'Auditor must fail broken const outLine in chats.js');
+        assert.equal(preAudit.checks.find(c => c.id === 'client_save_shields')?.status, 'fail', 'Auditor must fail legacy const _stKeepRecent = 30 in script.js');
+        const preInsp = inspectCorePatches(stPath);
+        assert.equal(preInsp.chatsStatus, 'needs_patch', 'Inspector must mark broken chats.js/script.js as needs_patch');
+
+        // Apply upgrade (patch_chats_buffer + patch_v9_wave1_foundation)
+        const app = await applyOptimizations(stPath, 'default-user', ['patch_chats_buffer'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(app.ok, true);
+
+        const repairedChats = read('src/endpoints/chats.js');
+        assert.equal(repairedChats.includes('const outLine = line;'), false, 'chats.js must replace const outLine with let outLine');
+        assert.ok(repairedChats.includes('let outLine = line;'), 'chats.js must declare let outLine = line');
+        assert.ok(repairedChats.includes('_stSafeCleanupTmpFileV1092'), 'chats.js must receive v10.9.2 marker');
+        assert.ok(repairedChats.includes('if (_stVarFw?.strippedKeys?.length > 0) outLine = JSON.stringify(headerObj)'), 'chats.js must keep guarded S1-v9 hook');
+
+        const repairedScript = read('public/script.js');
+        assert.equal(repairedScript.includes('const _stKeepRecent = 30;'), false, 'v5.x upgrade must strip const _stKeepRecent = 30');
+        assert.equal(repairedScript.includes('let _stEstHeavy ='), false, 'v5.x upgrade must upgrade _stEstHeavy to 64MB legacy-first');
+        assert.ok(repairedScript.includes('_stChatLoadSaveGuardV7'), 'v5.x upgrade must install _stChatLoadSaveGuardV7');
+        assert.ok(repairedScript.includes('_stSaveSafetyShieldV908'), 'v5.x upgrade must install _stSaveSafetyShieldV908');
+        assert.ok(repairedScript.includes('_stSaveSafetyShieldV909'), 'v5.x upgrade must install _stSaveSafetyShieldV909');
+
+        const postAudit = await runSaveSafetyAudit(stPath, 'default-user');
+        assert.equal(postAudit.checks.find(c => c.id === 'server_save_shields')?.status, 'pass', JSON.stringify(postAudit.checks));
+        assert.equal(postAudit.checks.find(c => c.id === 'client_save_shields')?.status, 'pass', JSON.stringify(postAudit.checks));
+        const postInsp = inspectCorePatches(stPath);
+        assert.equal(postInsp.chatsStatus, 'already_applied');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 108 (v10.9.2): Tab Anti-Reset Trim, Deterministic H128 Cache & Bug Hunter Hardening
+// ---------------------------------------------------------------------------
+test('P108 [v10.9.2 Tab Anti-Reset & Bug Hunter Hardening]: trimExactCache preserves zero-diff noop, PromptMemo respects byte cap, visibility guard trims & filters benign HTTP', async () => {
+    const { SettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+    const { createPromptTurnMemoizer } = await import('../templates/st-v9-prompt-memo.js');
+    const { installTabAntiResetGuard } = await import('../extensions/ST-SpeedBoost/runtime-guards.js');
+    const { filterFatalBrowserEvents } = await import('../bug-hunter/cdp-driver.mjs');
+
+    // 1. SettingsSaveCoordinator trimExactCache must free prevExactStrings while keeping deterministic h128 baseline accurate
+    const sentPatches = [];
+    const coord = new SettingsSaveCoordinator({
+        fetchFn: async (_url, init) => {
+            sentPatches.push(JSON.parse(init.body));
+            return { ok: true };
+        },
+        budgetMs: 8,
+    });
+    const bigTree = { data: 'a'.repeat(12000) };
+    const payload = { extension_settings: { bigExt: bigTree, tiny: { v: 1 } } };
+    assert.equal((await coord.save({ payload, fallbackFullSaveFn: async () => true })).op, 'full_baseline');
+    assert.ok(coord.prevExactTotalChars >= 12000);
+
+    const freed = coord.trimExactCache();
+    assert.ok(freed >= 12000);
+    assert.equal(coord.prevExactTotalChars, 0);
+    assert.equal(coord.prevExactStrings.size, 0);
+
+    // Next save with unchanged payload MUST still be noop (not a false patch!)
+    const afterTrimRes = await coord.save({ payload, fallbackFullSaveFn: async () => true });
+    assert.equal(afterTrimRes.op, 'noop', 'trimExactCache must NOT cause a false patch on unchanged >8KB settings');
+    assert.equal(sentPatches.length, 0);
+
+    // Mutating >8KB subtree after trim MUST detect patch cleanly
+    payload.extension_settings.bigExt = { data: 'b'.repeat(12000) };
+    const afterMutateRes = await coord.save({ payload, fallbackFullSaveFn: async () => true });
+    assert.equal(afterMutateRes.op, 'patch');
+    assert.equal(sentPatches.length, 1);
+    assert.ok(sentPatches[0].extSet?.bigExt);
+
+    // 2. PromptTurnMemoizer enforces byte budget cap (maxTotalChars)
+    const memo = createPromptTurnMemoizer({ maxEntries: 50, recentSkipCount: 0, maxTotalChars: 220 });
+    for (let i = 0; i < 6; i++) {
+        memo.run({
+            message: `msg_${i}_` + 'x'.repeat(30),
+            regexType: 2,
+            depth: 5 + i,
+            computeFn: () => `out_${i}_` + 'y'.repeat(30),
+        });
+    }
+    const mStats = memo.getStats();
+    assert.ok(mStats.totalChars <= 220, `PromptTurnMemoizer exceeded maxTotalChars (${mStats.totalChars} > 220)`);
+    assert.ok(mStats.size <= 3);
+
+    // 3. installTabAntiResetGuard trims background caches on visibilitychange -> hidden and acquires Web Lock
+    const listeners = new Map();
+    const docListeners = new Map();
+    let lockReleased = false;
+    const fakeDoc = {
+        visibilityState: 'visible',
+        addEventListener: (ev, fn) => docListeners.set(ev, fn),
+        removeEventListener: (ev, fn) => { if (docListeners.get(ev) === fn) docListeners.delete(ev); },
+    };
+    const fakeWin = {
+        addEventListener: (ev, fn) => listeners.set(ev, fn),
+        removeEventListener: (ev, fn) => { if (listeners.get(ev) === fn) listeners.delete(ev); },
+        navigator: {
+            deviceMemory: 4,
+            locks: {
+                request(_name, _opts, cb) {
+                    const p = cb({ name: _name });
+                    return Promise.resolve(p).then(() => { lockReleased = true; });
+                },
+            },
+        },
+    };
+    let customTrimmed = 0;
+    const prevTrim = globalThis.__ST_V8_TRIM_SETTINGS_CACHE__;
+    globalThis.__ST_V8_TRIM_SETTINGS_CACHE__ = () => { customTrimmed++; };
+    try {
+        const guard = installTabAntiResetGuard({ targetWindow: fakeWin, targetDocument: fakeDoc });
+        assert.equal(guard.installed, true);
+        assert.equal(guard.getStats().lockHeld, true);
+        fakeDoc.visibilityState = 'hidden';
+        docListeners.get('visibilitychange')?.();
+        assert.equal(guard.getStats().bgTrims, 1);
+        assert.equal(customTrimmed, 1);
+        guard.destroy();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(lockReleased, true);
+        assert.equal(guard.getStats().lockHeld, false);
+    } finally {
+        globalThis.__ST_V8_TRIM_SETTINGS_CACHE__ = prevTrim;
+    }
+
+    // 4. Bug Hunter filterFatalBrowserEvents ignores missing user backgrounds & 3rd-party ext locales, keeps real /api/ 500s
+    const filtered = filterFatalBrowserEvents({
+        httpErrors: [
+            '404 http://127.0.0.1:8000/backgrounds/tiantian-huatang-studio-.jpg',
+            '404 http://127.0.0.1:8000/scripts/extensions/third-party/st-memory-enhancement/assets/locales/en-us.json',
+            '500 http://127.0.0.1:8000/api/chats/st-save-stream',
+        ],
+    });
+    assert.deepEqual(filtered.http, ['500 http://127.0.0.1:8000/api/chats/st-save-stream']);
+});
+
+// ---------------------------------------------------------------------------
+// Property 109 (v10.9.3): patch_chats_buffer Scan/Apply 1-to-1 Parity (LF & CRLF)
+// ---------------------------------------------------------------------------
+test('P109 [v10.9.3 patch_chats_buffer Scan/Apply Parity]: every legacy CLI/SRV marker flagged by inspectCorePatches upgrades cleanly without infinite SKIPPED loop (LF & CRLF)', async () => {
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+
+    const healthyChats = [
+        'export async function getChatInfo() {',
+        '    // buf.indexOf(0x0A, pos)',
+        '    const chatData = {}; const isGroup = false; const itemCounter = 1;',
+        '    chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1);',
+        '}',
+        'const chatInfoRamCache = new Map(); const hotChatJsonCache = new Map();',
+        '// caches.chats Math.round(budgetMB * 0.12) _stHasChatZstd _stJsonlFileToJsonArray _stStripMqznOnMsg',
+        "// router.post('/st-import-large' router.post('/st-save-stream' await _stScanLargeChatFile(pathToFile",
+        '// _stStreamChatGetResponse _stCompactChatArrayInPlace _stNdjsonStripStream _stWriteChatAtomic',
+        '// _stFastSearchV52 _stRecentParallelV52 _stFastRenameV52 _stChatBufSendV6 getChatJsonBufCached',
+        '// _stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stReadIoStrictV909 _stSafeCleanupTmpFileV1092',
+        'function saveChatFile() {',
+        '    _stGuardDestructiveChatSave({',
+        '        force: false,',
+        '    });',
+        '}',
+    ].join('\n');
+
+    const baseCli = [
+        "import { tryDeltaSaveChat, recordFullChatSynced, invalidateDeltaChatState } from './scripts/st-v8-chat-io.js';",
+        '// application/x-ndjson /api/chats/st-save-stream _stSafeGetChatGuard _stO1NdjsonRead',
+        '// _stSaveChatCoalesceV61 setTimeout(_stSnapChatSynced, 0) _stStreamSaveScrollAwareV7',
+        '// _stChatLoadSaveGuardV7 _stSaveSafetyShieldV908 _stSaveSafetyShieldV909',
+        'export async function selectCharacterById() {',
+    ].join('\n');
+
+    const cliVariants = [
+        {
+            label: 'oldSelectCharOrder',
+            extra: [
+                '    if (!is_send_press) {',
+                '        setCharacterId(undefined);',
+                "        setCharacterName('');",
+                '        resetSelectedGroup();',
+                '        await clearChat({ clearData: true });',
+                '    }',
+                '}',
+            ].join('\n').replace(/^    /gm, '        '),
+        },
+        {
+            label: 'preResultAnchor',
+            extra: [
+                '}',
+                'export async function getChat() {',
+                '        if (!chat_metadata.integrity) {',
+                '            chat_metadata.integrity = uuidv4();',
+                '        }',
+                '        await getChatResult();',
+                '}',
+            ].join('\n'),
+        },
+        {
+            label: 'legacyZeroLenIntegrityGuard',
+            extra: [
+                '}',
+                'export async function saveChat() {',
+                '    if (!force && chatData === undefined && (',
+                "        (typeof _stIsChatLoading !== 'undefined' && _stIsChatLoading) ||",
+                '        (trimmedChat.length === 0 && !metadata?.integrity) ||',
+                "        (trimmedChat.length === 1 && !metadata?.integrity && (trimmedChat[0]?.mes === '...' || !trimmedChat[0]?.name))",
+                '    )) { return; }',
+                '}',
+            ].join('\n'),
+        },
+    ];
+
+    for (const eol of ['\n', '\r\n']) {
+        for (const variant of cliVariants) {
+            await withMockStSandbox({ prefix: `st-p109-${variant.label}-` }, async (sb) => {
+                const cliText = (`${baseCli}\n${variant.extra}\n`).replace(/\r?\n/g, eol);
+                sb.write('src/endpoints/chats.js', healthyChats.replace(/\r?\n/g, eol));
+                sb.write('public/script.js', cliText);
+
+                const preInsp = inspectCorePatches(sb.root);
+                assert.equal(preInsp.chatsStatus, 'needs_patch', `${variant.label} (${eol === '\r\n' ? 'CRLF' : 'LF'}) must inspect as needs_patch`);
+
+                const app1 = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer'], {
+                    isAndroid: false,
+                    platform: 'win32',
+                });
+                const r1 = app1.results.find((r) => r.id === 'patch_chats_buffer');
+                assert.equal(r1?.status, 'applied', `${variant.label} must apply cleanly instead of SKIPPED: ${JSON.stringify(r1)}`);
+
+                const postInsp = inspectCorePatches(sb.root);
+                assert.equal(postInsp.chatsStatus, 'already_applied', `${variant.label} must be already_applied after patch`);
+
+                const app2 = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer'], {
+                    isAndroid: false,
+                    platform: 'win32',
+                });
+                const r2 = app2.results.find((r) => r.id === 'patch_chats_buffer');
+                assert.equal(r2?.status, 'skipped', `${variant.label} second apply must be idempotent skipped`);
+            });
+        }
+    }
+
+    // Also verify chats.js server-side parity when st-save-stream still has `const outLine = line;` without header assignment
+    await withMockStSandbox({ prefix: 'st-p109-srv-' }, async (sb) => {
+        const chatsWithConstOutLine = healthyChats.replace(
+            "// router.post('/st-import-large' router.post('/st-save-stream' await _stScanLargeChatFile(pathToFile",
+            "// router.post('/st-import-large' await _stScanLargeChatFile(pathToFile\nrouter.post('/st-save-stream', async function (request, response) {\n    const line = '';\n    const outLine = line;\n});",
+        );
+        sb.write('src/endpoints/chats.js', chatsWithConstOutLine);
+        sb.write('public/script.js', `${baseCli}\n}\n`);
+
+        assert.equal(inspectCorePatches(sb.root).chatsStatus, 'needs_patch');
+        const appSrv = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer'], {
+            isAndroid: false,
+            platform: 'win32',
+        });
+        assert.equal(appSrv.results.find((r) => r.id === 'patch_chats_buffer')?.status, 'applied');
+        assert.equal(inspectCorePatches(sb.root).chatsStatus, 'already_applied');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 111 (v10.9.4): Bug Hunter Scenario #41 Tab-Switch Anti-Reset
+// ---------------------------------------------------------------------------
+test('P111 [v10.9.4 Bug Hunter Scenario #41 Tab-Switch Anti-Reset]: registers 41 unique scenarios including #41 & clean switchTabAndReturn CDP lifecycle', async () => {
+    const { listBugHuntScenarios } = await import('../bug-hunter/run.mjs');
+    const scenarios = await listBugHuntScenarios();
+    assert.ok(scenarios.length >= 41, `Expected >= 41 scenarios, got ${scenarios.length}`);
+    const ids = scenarios.map((s) => s.id);
+    assert.equal(new Set(ids).size, scenarios.length, 'Duplicate Bug Hunter scenario IDs detected');
+
+    const sc41 = scenarios.find((s) => s.id === '41-st-live-tab-switch-anti-reset-and-bg-trim');
+    assert.ok(sc41, 'Missing Scenario #41 in catalog');
+    assert.equal(sc41.group, 'live-browser');
+
+    const cdpSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/cdp-driver.mjs'), 'utf8');
+    assert.ok(cdpSrc.includes('async switchTabAndReturn('), 'cdp-driver.mjs must expose switchTabAndReturn');
+    assert.ok(cdpSrc.includes('/json/new?'), 'switchTabAndReturn must open a second tab via /json/new');
+    assert.ok(cdpSrc.includes('/json/activate/'), 'switchTabAndReturn must switch tabs via /json/activate/');
+    assert.ok(/finally\s*\{[\s\S]*\/json\/close\//.test(cdpSrc), 'switchTabAndReturn must always close the second tab in finally');
+
+    const sc41Src = fs.readFileSync(
+        path.join(ROOT_DIR, 'bug-hunter/scenarios/41-st-live-tab-switch-anti-reset-and-bg-trim.scenario.mjs'),
+        'utf8',
+    );
+    for (const marker of ['switchTabAndReturn', '__bhTabSessionToken', 'bgTrims', 'lockHeld', '#send_textarea']) {
+        assert.ok(sc41Src.includes(marker), `Scenario #41 missing ${marker}`);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 112 (v10.9.5): Permanent Backup UI Sync, Atomic Chat Backups & Bidirectional Save Fallback
+// ---------------------------------------------------------------------------
+test('P112 [v10.9.5 Permanent Backup UI Sync & Atomic Chat Backups]: preserves updatedScan.permanentBackups across apply/restore & upgrades chats.js/script.js cleanly (LF & CRLF)', async () => {
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+
+    // 1. Verify /api/apply & /api/restore preserve updatedScan.permanentBackups
+    const fakePermList = [
+        { id: '20261215-120000-001', totalMB: 12.5, fileCount: 8, capMB: 500, skippedOversizedCount: 1 },
+    ];
+    const srv = createOptimizerServer({
+        getSystemInfo: async () => ({ isAndroid: false, platform: 'win32', disks: [], node: { version: 'v26.14.0' }, ram: { totalGB: 16 } }),
+        scanSillyTavern: async () => ({ ok: true, stPath: '/demo/st', checks: [] }),
+        applyOptimizations: async () => ({ ok: true, backupId: 'bk1', summary: { applied: 1, skipped: 0, failed: 0 }, results: [], permanentBackup: fakePermList[0] }),
+        restoreBackup: () => ({ ok: true, restoredCount: 1 }),
+        listBackups: () => [{ id: 'bk1', fileCount: 1 }],
+        listPermanentBackups: () => fakePermList,
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+    try {
+        const applyRes = await (await fetch(`http://127.0.0.1:${port}/api/apply`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', selectedIds: [] }),
+        })).json();
+        assert.equal(applyRes.ok, true);
+        assert.deepEqual(applyRes.updatedScan?.permanentBackups, fakePermList, 'POST /api/apply must keep permanentBackups inside updatedScan');
+
+        const restoreRes = await (await fetch(`http://127.0.0.1:${port}/api/restore`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st', backupId: 'bk1' }),
+        })).json();
+        assert.equal(restoreRes.ok, true);
+        assert.deepEqual(restoreRes.updatedScan?.permanentBackups, fakePermList, 'POST /api/restore must keep permanentBackups inside updatedScan');
+    } finally {
+        await new Promise((resolve) => srv.close(resolve));
+    }
+
+    const modalsSrc = fs.readFileSync(path.join(ROOT_DIR, 'public/js/modals.mjs'), 'utf8');
+    assert.ok(modalsSrc.includes("/api/backups?stPath="), 'openBackupModal must refresh backups from server');
+    assert.ok(modalsSrc.includes('skippedOversizedCount'), 'openBackupModal must warn on skipped oversized files');
+
+    // 2. Verify v10.9.4 -> v10.9.5 upgrade on chats.js & script.js across LF and CRLF
+    const legacyChatsV1094 = [
+        "import fs from 'node:fs';",
+        "export const router = express.Router();",
+        "function _stRunLargeBackupCopy(directory, name, sourceFilePath) {",
+        "    return _stEnqueueChatFileOp(sourceFilePath, async () => {",
+        "        await fs.promises.mkdir(directory, { recursive: true });",
+        "        await fs.promises.copyFile(sourceFilePath, backupFile);",
+        "    });",
+        "}",
+        "function backupChat(directory, name, data, backupPrefix = 'chat_') {",
+        "    try {",
+        "        if (_stProcessExiting) {",
+        "            tryWriteFileSync(backupFile, data);",
+        "        } else {",
+        "            fs.promises.mkdir(directory, { recursive: true })",
+        "                .then(() => fs.promises.writeFile(backupFile, data, 'utf8'))",
+        "                .then(() => {",
+        "                    try { removeOldBackups(directory, `${backupPrefix}${name}_`); } catch {}",
+        "                    if (!isNaN(maxTotalChatBackups) && maxTotalChatBackups >= 0) {",
+        "                        try { removeOldBackups(directory, backupPrefix, maxTotalChatBackups); } catch {}",
+        "                    }",
+        "                })",
+        "                .catch((bkErr) => console.error(`Could not backup chat for ${name}`, bkErr));",
+        "        }",
+        "    } catch (err) {",
+        "        console.error(`Could not backup chat for ${name}`, err);",
+        "    }",
+        "}",
+        "let _stProcessExiting = false;",
+        "process.on('exit', () => {",
+        "    _stProcessExiting = true;",
+        "    for (const func of backupFunctions.values()) {",
+        "        func.flush();",
+        "    }",
+        "    if (typeof _stFlushLargeChatBackupsSync === 'function') _stFlushLargeChatBackupsSync();",
+        "});",
+        "// buf.indexOf(0x0A, pos) const chatInfoRamCache = new Map() const hotChatJsonCache = new Map()",
+        "// caches.chats Math.round(budgetMB * 0.12) _stHasChatZstd _stJsonlFileToJsonArray _stStripMqznOnMsg",
+        "// router.post('/st-import-large' router.post('/st-save-stream' await _stScanLargeChatFile(pathToFile",
+        "// _stStreamChatGetResponse _stCompactChatArrayInPlace _stNdjsonStripStream _stWriteChatAtomic",
+        "// _stFastSearchV52 _stRecentParallelV52 _stFastRenameV52 _stChatBufSendV6 getChatJsonBufCached",
+        "// _stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stReadIoStrictV909 _stSafeCleanupTmpFileV1092",
+        "export async function getChatInfo() { chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1); }",
+        "function saveFn() {",
+        "    _stGuardDestructiveChatSave({});",
+        "}",
+    ].join('\n');
+
+    const legacyScriptV1094 = [
+        "import { tryDeltaSaveChat } from './scripts/st-v8-chat-io.js';",
+        "// application/x-ndjson /api/chats/st-save-stream _stSafeGetChatGuard _stO1NdjsonRead",
+        "// _stSaveChatCoalesceV61 setTimeout(_stSnapChatSynced, 0) _stStreamSaveScrollAwareV7",
+        "// _stChatLoadSaveGuardV7 _stSaveSafetyShieldV908 _stSaveSafetyShieldV909",
+        "export async function saveChat() {",
+        "    const _stApproxBytes = 0;",
+        "    let result;",
+        "    if (_stApproxBytes > 64 * 1024 * 1024) {",
+        "        result = await _stSendStreamSave();",
+        "        if (result.status === 404) {",
+        "            result = await _stLegacySave();",
+        "        }",
+        "    } else {",
+        "        try {",
+        "            result = await _stLegacySave();",
+        "        } catch {",
+        "            result = await _stSendStreamSave();",
+        "        }",
+        "    }",
+        "}",
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: 'st-p112-upg-' }, async (sb) => {
+            sb.write('src/endpoints/chats.js', legacyChatsV1094.replace(/\r?\n/g, eol));
+            sb.write('public/script.js', legacyScriptV1094.replace(/\r?\n/g, eol));
+
+            assert.equal(inspectCorePatches(sb.root).chatsStatus, 'needs_patch');
+            const appRes = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(appRes.results.find((r) => r.id === 'patch_chats_buffer')?.status, 'applied');
+
+            const chatsPath = path.join(sb.root, 'src/endpoints/chats.js');
+            const scriptPath = path.join(sb.root, 'public/script.js');
+            const upgChats = fs.readFileSync(chatsPath, 'utf8');
+            const upgScript = fs.readFileSync(scriptPath, 'utf8');
+
+            assert.ok(upgChats.includes('_stAtomicBackupV1095'));
+            assert.equal(upgChats.includes("fs.promises.writeFile(backupFile, data, 'utf8')"), false);
+            assert.equal(upgChats.includes('await fs.promises.copyFile(sourceFilePath, backupFile);'), false);
+            assert.ok(upgChats.includes("process.prependListener('SIGINT', _stFlushAllChatBackupsSync)"));
+            assert.ok(upgChats.includes("process.prependListener('SIGTERM', _stFlushAllChatBackupsSync)"));
+            assert.ok(upgScript.includes('result.status === 413 || result.status >= 500'));
+            assert.ok(upgScript.includes('result.status === 404 || result.status === 499 || result.status >= 500'));
+
+            const synC = await syntaxCheckJs(chatsPath);
+            const synS = await syntaxCheckJs(scriptPath);
+            assert.equal(synC.ok, true, synC.error);
+            assert.equal(synS.ok, true, synS.error);
+
+            assert.equal(inspectCorePatches(sb.root).chatsStatus, 'already_applied');
+            const app2 = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(app2.results.find((r) => r.id === 'patch_chats_buffer')?.status, 'skipped');
+        });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 113 (v10.9.6): Regex Shadow Upgrade Parity, Empty Card Detection & Bug Hunter UI/CDP Hardening
+// ---------------------------------------------------------------------------
+test('P113 [v10.9.6 Friend Bug Hunter Regression Parity]: detects missing _stRegexShadowFixV107, skips header-only empty Assistant, isolates 3rd-party srcdoc errors & preserves perfMetrics', async () => {
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+    const { scanCharacterCatalog, selectAutoSixCards } = await import('../bug-hunter/card-catalog.mjs');
+    const { filterFatalBrowserEvents } = await import('../bug-hunter/cdp-driver.mjs');
+    const { writeCardJsonToPng } = await import('../modules/png-utils.mjs');
+
+    const legacyRegexIdx = [
+        '// _stRegexVirtV7',
+        'function init() {',
+        "    container.addEventListener('click', async (e) => {",
+        '        const t = e.target instanceof Element ? e.target : null;',
+        '        if (!t) return;',
+        "        const btn = t.closest('.delete_regex');",
+        '        if (btn) console.log(btn);',
+        '    });',
+        '}',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: 'st-p113-regex-' }, async (sb) => {
+            sb.write('public/scripts/extensions/regex/index.js', legacyRegexIdx.replace(/\r?\n/g, eol));
+
+            assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'needs_patch');
+            const res = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(res.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'applied');
+
+            const regPath = path.join(sb.root, 'public/scripts/extensions/regex/index.js');
+            const upgraded = fs.readFileSync(regPath, 'utf8');
+            assert.ok(upgraded.includes('_stRegexShadowFixV107'));
+            assert.equal(upgraded.includes('const t = e.target'), false);
+
+            const syn = await syntaxCheckJs(regPath);
+            assert.equal(syn.ok, true, syn.error);
+
+            assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'already_applied');
+            const res2 = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(res2.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'skipped');
+        });
+    }
+
+    // Check latestChatHasMessages & autoSix skipping header-only greetingless Assistant card
+    await withTempDir('st-p113-cards-', async (tmpDir) => {
+        const charsDir = path.join(tmpDir, 'data', 'default-user', 'characters');
+        const chatsDir = path.join(tmpDir, 'data', 'default-user', 'chats');
+        fs.mkdirSync(charsDir, { recursive: true });
+        fs.mkdirSync(path.join(chatsDir, 'Assistant'), { recursive: true });
+        fs.mkdirSync(path.join(chatsDir, 'PlayableCard'), { recursive: true });
+
+        const blankPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+        fs.writeFileSync(
+            path.join(charsDir, 'Assistant.png'),
+            writeCardJsonToPng(blankPng, JSON.stringify({ spec: 'chara_card_v2', data: { name: 'Assistant', first_mes: '' } })),
+        );
+        fs.writeFileSync(
+            path.join(chatsDir, 'Assistant', 'chat1.jsonl'),
+            JSON.stringify({ user_name: 'User', character_name: 'Assistant', chat_metadata: {} }) + '\n',
+        );
+        fs.writeFileSync(
+            path.join(charsDir, 'PlayableCard.png'),
+            writeCardJsonToPng(blankPng, JSON.stringify({ spec: 'chara_card_v2', data: { name: 'PlayableCard', first_mes: 'Hello!' } })),
+        );
+
+        const catalog = scanCharacterCatalog(tmpDir);
+        assert.equal(catalog.ok, true);
+        const assistant = catalog.cards.find((c) => c.name === 'Assistant');
+        assert.equal(assistant?.latestChatHasMessages, false);
+        assert.equal(assistant?.hasGreeting, false);
+        const lightest = selectAutoSixCards(catalog.cards).find((s) => s.key === 'lightest');
+        assert.equal(lightest?.card?.name, 'PlayableCard');
+    });
+
+    // Check filterFatalBrowserEvents separates 3rd-party about:srcdoc iframe errors while preserving core & own errors
+    const filtered = filterFatalBrowserEvents({
+        jsExceptions: [
+            'TypeError: Illegal invocation | at ActivityTracker.schedule (about:srcdoc:796:27) @ about:srcdoc:796',
+            'TypeError: t is not a function @ http://127.0.0.1:8000/scripts/extensions/regex/index.js:895',
+            'TypeError: st-v9-iframe-scheduler boom @ about:srcdoc:10',
+        ],
+    });
+    assert.equal(filtered.thirdPartyIframeJs.length, 1);
+    assert.equal(filtered.js.length, 2);
+
+    // Check Scenario 12 / 33 / CDP driver / Bug Hunter UI structural contracts
+    const sc12Src = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs'), 'utf8');
+    const perfIdx = sc12Src.indexOf('ctx.recordPerfMetrics?.({');
+    const assertIdx = sc12Src.indexOf('assert.equal(hardFailures.length, 0');
+    assert.ok(perfIdx > 0 && assertIdx > perfIdx, 'Scenario 12 must recordPerfMetrics before asserting hardFailures');
+
+    const sc33Src = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs'), 'utf8');
+    assert.ok(sc33Src.indexOf('ensureRightPanelOpen()') < sc33Src.lastIndexOf("realClick('#delete_button'"));
+
+    const cdpSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/cdp-driver.mjs'), 'utf8');
+    assert.ok(cdpSrc.includes('async reload('));
+
+    const bhHtml = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/public/index.html'), 'utf8');
+    assert.ok(bhHtml.includes('button.qmark, .qmark') && bhHtml.includes('padding: 0;'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 114 (v11.0.0): Clean-Base Re-Apply Engine, Preflight Parity Gate & Cross-Version Matrix
+// ---------------------------------------------------------------------------
+test('P114 [v11.0.0 Clean-Base Re-Apply, Preflight Parity Gate & Cross-Version Upgrade]: resets via git_head / vault / oldest_backup safely without touching data/, enforces parity, and wires /api/clean-reinstall', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const {
+        isSafeCoreCodeRelPath,
+        resolveCleanCoreSource,
+        prepareCleanCoreFiles,
+        VANILLA_BASELINE_DIR,
+    } = await import('../modules/vanilla-baseline.mjs');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { restoreBackup } = await import('../modules/patch-primitives.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { runDryRunPreflight } = await import('../modules/preflight-engine.mjs');
+    const { createOptimizerServer } = await import('../modules/optimizer-controller.mjs');
+
+    // 0. Core path safety boundary (never touch data/, backups/, third-party exts, or sidecars)
+    assert.equal(isSafeCoreCodeRelPath('server.js'), true);
+    assert.equal(isSafeCoreCodeRelPath('public/script.js'), true);
+    assert.equal(isSafeCoreCodeRelPath('src/endpoints/chats.js'), true);
+    assert.equal(isSafeCoreCodeRelPath('data/default-user/settings.json'), false);
+    assert.equal(isSafeCoreCodeRelPath('data/default-user/chats/Hero/chat.jsonl'), false);
+    assert.equal(isSafeCoreCodeRelPath('_st_permanent_backups/123/settings.json'), false);
+    assert.equal(isSafeCoreCodeRelPath('public/scripts/extensions/third-party/st-chatu8/index.js'), false);
+    assert.equal(isSafeCoreCodeRelPath('public/scripts/st-v8-sw.js'), false);
+
+    // 1. GitHeadAdapter: upgrade legacy mutated file cleanly back through git HEAD -> latest + byte-exact rollback
+    const vanillaRegex = [
+        'function setMoveButtonsVisibility() {',
+        "    const hasGlobalScripts = $('#saved_regex_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+        "    const hasScopedScripts = $('#saved_scoped_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+        "    const hasPresetScripts = $('#saved_preset_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+        "    $('#bulk_regex_move_to_global').toggle(hasScopedScripts || hasPresetScripts);",
+        "    $('#bulk_regex_move_to_scoped').toggle(hasGlobalScripts || hasPresetScripts);",
+        "    $('#bulk_regex_move_to_preset').toggle(hasGlobalScripts || hasScopedScripts);",
+        '}',
+        'async function loadRegexScripts() {',
+        "    $('#saved_regex_scripts').empty();",
+        "    $('#saved_scoped_scripts').empty();",
+        "    $('#saved_preset_scripts').empty();",
+        '    setToggleAllIcon(false);',
+        "    $('#regex_scoped_toggle').prop('checked', isScopedScriptsAllowed(characters?.[this_chid]));",
+        "    $('#regex_preset_toggle').prop('checked', isPresetScriptsAllowed(getCurrentPresetAPI(), getCurrentPresetName()));",
+        '',
+        '    setMoveButtonsVisibility();',
+        '}',
+        'function getSelectedScripts() {',
+        '    const scripts = getRegexScripts();',
+        "    const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';",
+        '    const selectedIds = Array.from(document.querySelectorAll(selector))',
+        "        .map(e => e.getAttribute('id'))",
+        '        .filter(id => id);',
+        '    return scripts.filter(script => selectedIds.includes(script.id));',
+        '}',
+        "    $('#bulk_select_all_toggle').on('click', async function () {",
+        "        const checkboxes = $('#regex_container .regex_bulk_checkbox');",
+        '        if (checkboxes.length === 0) {',
+        '            return;',
+        '        }',
+        '',
+        "        const allAreChecked = checkboxes.length === checkboxes.filter(':checked').length;",
+        '        const newState = !allAreChecked; // true if we just checked all, false if we just unchecked all',
+        '',
+        "        checkboxes.prop('checked', newState);",
+        '        setToggleAllIcon(newState);',
+        '        setMoveButtonsVisibility();',
+        '    });',
+        '    for (const { selector, setter, getter } of sortableDatas) {',
+        '        // @ts-ignore',
+        '        $(selector).sortable({',
+        '            delay: getSortableDelay(),',
+        "            handle: '.drag-handle',",
+        '            stop: async function () {',
+        '                const oldScripts = getter();',
+        '                const newScripts = [];',
+        '                $(selector).children().each(function () {',
+        "                    const id = $(this).attr('id');",
+        '                    const existingScript = oldScripts.find((e) => e.id === id);',
+        '                    if (existingScript) {',
+        '                        newScripts.push(existingScript);',
+        '                    }',
+        '                });',
+        '',
+        '                await setter(newScripts);',
+        '                saveSettingsDebounced();',
+        '',
+        '                console.debug(`Regex scripts in ${selector} reordered`);',
+        '                await reloadCurrentChat();',
+        '                await loadRegexScripts();',
+        '            },',
+        '        });',
+        '    }',
+    ].join('\n');
+
+    await withMockStSandbox({ prefix: 'st-p114-git-' }, async (sb) => {
+        sb.write('public/scripts/extensions/regex/index.js', vanillaRegex);
+        sb.write('data/default-user/chats/Hero/save.jsonl', '{"user_name":"User"}\n{"mes":"keep me 100%"}\n');
+        execFileSync('git', ['init'], { cwd: sb.root, windowsHide: true, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: sb.root, windowsHide: true, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: sb.root, windowsHide: true, stdio: 'ignore' });
+        execFileSync('git', ['add', 'server.js', 'public/scripts/extensions/regex/index.js'], { cwd: sb.root, windowsHide: true, stdio: 'ignore' });
+        execFileSync('git', ['commit', '-m', 'vanilla'], { cwd: sb.root, windowsHide: true, stdio: 'ignore' });
+
+        // Simulate a corrupted / ancient ST-LagFix v7 patched file on disk that lacks _stRegexShadowFixV107 and mangled anchors
+        const mangledLegacyV7 = '// _stRegexVirtV7 mangled v7 custom\nfunction brokenLegacy() { return 1; }\n';
+        sb.write('public/scripts/extensions/regex/index.js', mangledLegacyV7);
+        assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'needs_patch');
+
+        const appRes = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+        });
+        assert.equal(appRes.ok, true);
+        assert.equal(appRes.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'applied');
+        assert.equal(appRes.cleanBaseReport?.counts?.reset, 1);
+        assert.equal(appRes.cleanBaseReport?.resetFiles?.[0]?.source, 'git_head');
+        assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'already_applied');
+        assert.equal(fs.readFileSync(path.join(sb.root, 'data/default-user/chats/Hero/save.jsonl'), 'utf8'), '{"user_name":"User"}\n{"mes":"keep me 100%"}\n');
+
+        // Rollback restores exact pre-upgrade mangledLegacyV7 byte-for-byte
+        const rb = restoreBackup(sb.root, appRes.backupId);
+        assert.equal(rb.ok, true);
+        assert.equal(fs.readFileSync(path.join(sb.root, 'public/scripts/extensions/regex/index.js'), 'utf8'), mangledLegacyV7);
+    });
+
+    // 2. BaselineVaultAdapter + ST .zip update safety + OldestBackupHarvester
+    await withMockStSandbox({ prefix: 'st-p114-vault-' }, async (sb) => {
+        sb.write('public/scripts/extensions/regex/index.js', 'function vanillaV1() { return 1; }\n');
+        const prep1 = prepareCleanCoreFiles({ targetRoot: sb.root, relPaths: ['public/scripts/extensions/regex/index.js'] });
+        assert.equal(prep1.counts.alreadyClean, 1);
+        assert.equal(fs.existsSync(path.join(sb.root, VANILLA_BASELINE_DIR, 'files/public/scripts/extensions/regex/index.js')), true);
+
+        // Mutate file with ST-LagFix marker -> resolves from vanilla_vault
+        sb.write('public/scripts/extensions/regex/index.js', '// _stLegacyMarker\nfunction patched() {}\n');
+        const rVault = resolveCleanCoreSource(sb.root, 'public/scripts/extensions/regex/index.js');
+        assert.equal(rVault.ok, true);
+        assert.equal(rVault.source, 'vanilla_vault');
+        assert.equal(rVault.content, 'function vanillaV1() { return 1; }\n');
+
+        // User extracts a newer unpatched ST .zip -> resolves disk_unpatched & refreshes vault (never downgrades!)
+        sb.write('public/scripts/extensions/regex/index.js', 'function vanillaV2_newST() { return 2; }\n');
+        const rNewZip = resolveCleanCoreSource(sb.root, 'public/scripts/extensions/regex/index.js');
+        assert.equal(rNewZip.ok, true);
+        assert.equal(rNewZip.source, 'disk_unpatched');
+        assert.equal(fs.readFileSync(path.join(sb.root, VANILLA_BASELINE_DIR, 'files/public/scripts/extensions/regex/index.js'), 'utf8'), 'function vanillaV2_newST() { return 2; }\n');
+
+        // Remove vault and place 2 backups (older=clean, newer=patched) -> OldestBackupHarvester finds oldest clean copy
+        fs.rmSync(path.join(sb.root, VANILLA_BASELINE_DIR), { recursive: true, force: true });
+        sb.write('public/scripts/extensions/regex/index.js', '// _stLegacyMarker\nfunction cur() {}\n');
+        sb.write('_st_optimizer_backups/20261201-010000-000/files/public/scripts/extensions/regex/index.js', 'function oldestCleanFromBackup() {}\n');
+        sb.write('_st_optimizer_backups/20261210-010000-000/files/public/scripts/extensions/regex/index.js', '// _stNewerMarker\nfunction newerPatchedBackup() {}\n');
+        const rOldBk = resolveCleanCoreSource(sb.root, 'public/scripts/extensions/regex/index.js');
+        assert.equal(rOldBk.ok, true);
+        assert.equal(rOldBk.source, 'oldest_backup');
+        assert.equal(rOldBk.content, 'function oldestCleanFromBackup() {}\n');
+    });
+
+    // 3. Preflight Parity Gate & Zero Fake-skipped
+    await withMockStSandbox({ prefix: 'st-p114-parity-' }, async (sb) => {
+        // Wave 1 syncFlush drift on custom/mangled script.js without baseline cannot pretend green/skipped
+        sb.write('public/scripts/world-info.js', 'export async function updateWorldInfoList() { /* mismatched */ }\n');
+        const preRes = await runDryRunPreflight(sb.root, 'default-user', ['patch_worldinfo_perf'], { cleanBaseUpgrade: false });
+        assert.equal(preRes.status, 'yellow');
+        assert.ok(preRes.summary.incompatible >= 1 || preRes.parityFailures.length >= 1, 'Preflight Parity Gate must flag incompatible/unapplied patch');
+        assert.equal(preRes.items.find((i) => i.id === 'patch_worldinfo_perf')?.status, 'incompatible');
+    });
+
+    // 4. POST /api/clean-reinstall + UI wiring contract
+    const fakePerm = [{ id: '20261215-200000-001', totalMB: 5, fileCount: 3, capMB: 500 }];
+    const srv = createOptimizerServer({
+        getSystemInfo: async () => ({ isAndroid: false, platform: 'win32', disks: [], node: { version: 'v26.14.0' }, ram: { totalGB: 16 } }),
+        scanSillyTavern: async () => ({ ok: true, stPath: '/demo/st', checks: [] }),
+        cleanReinstallOptimizations: async () => ({
+            ok: true,
+            backupId: 'bk_clean',
+            cleanBaseReport: { counts: { reset: 5, fallback: 0, alreadyClean: 2 } },
+            summary: { applied: 5, skipped: 0, incompatible: 0, failed: 0 },
+            results: [{ id: 'patch_frontend_render_perf', status: 'applied', message: 'Clean OK' }],
+            permanentBackup: fakePerm[0],
+        }),
+        listBackups: () => [{ id: 'bk_clean', fileCount: 5 }],
+        listPermanentBackups: () => fakePerm,
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+        const res = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/clean-reinstall`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: '/demo/st' }),
+        })).json();
+        assert.equal(res.ok, true);
+        assert.equal(res.cleanBaseReport?.counts?.reset, 5);
+        assert.deepEqual(res.updatedScan?.permanentBackups, fakePerm);
+    } finally {
+        try { srv.closeAllConnections?.(); } catch {}
+        await new Promise((r) => srv.close(r));
+    }
+
+    const optHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+    const mainJs = fs.readFileSync(path.join(ROOT_DIR, 'public/js/main.mjs'), 'utf8');
+    assert.ok(optHtml.includes('id="btnCleanReinstall"'));
+    assert.ok(mainJs.includes("'/api/clean-reinstall'") && mainJs.includes('btnCleanReinstall'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 115 (v11.1.0): Windows .git Extension Delete Fix + Single-Source CorePatchSpecs + Sidecar Helper
+// ---------------------------------------------------------------------------
+test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrades _stSafeExtDeleteV111 cleanly, deletes read-only .git trees, and unifies sidecars & specs', async () => {
+    const {
+        CORE_PATCH_SIDECARS,
+        CORE_HOOK_PREDICATES,
+        arePatchSidecarsUpToDate,
+        isCoreHookApplied,
+        needsSafeExtDeletePatch,
+    } = await import('../modules/core-patch-specs.mjs');
+    const {
+        PATCH_REGISTRY_MAP,
+        PATCH_INSPECTOR_STATUS_KEY,
+        getPatchDescriptor,
+    } = await import('../modules/patch-registry.mjs');
+    const { BackupSession, deployTemplateSidecars, readTemplateText, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+    const { inspectCorePatches, sidecarUpToDate } = await import('../modules/core-patch-inspector.mjs');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+
+    const vanillaExtJs = [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import express from 'express';",
+        "export const router = express.Router();",
+        "router.post('/delete', async (request, response) => {",
+        "    try {",
+        "        const extensionPath = request.body.extensionPath;",
+        "        await fs.promises.rm(extensionPath, { recursive: true });",
+        "        return response.send('ok');",
+        "    } catch (error) {",
+        "        return response.status(500).send('Internal Server Error');",
+        "    }",
+        "});",
+        "router.get('/discover', function (request, response) {",
+        "    // Get all folders in system extensions folder, excluding third-party",
+        "    const builtInExtensions = fs",
+        "        .readdirSync(PUBLIC_DIRECTORIES.extensions)",
+        "        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.extensions, f)).isDirectory())",
+        "        .filter(f => f !== 'third-party')",
+        "        .filter(f => hasManifest(PUBLIC_DIRECTORIES.extensions, f))",
+        "        .map(f => ({ type: 'system', name: f }));",
+        "",
+        "    // Get all folders in local extensions folder",
+        "    const userExtensions = fs",
+        "        .readdirSync(path.join(request.user.directories.extensions))",
+        "        .filter(f => fs.statSync(path.join(request.user.directories.extensions, f)).isDirectory())",
+        "        .filter(f => hasManifest(request.user.directories.extensions, f))",
+        "        .map(f => ({ type: 'local', name: `third-party/${f}` }));",
+        "",
+        "    // Get all folders in global extensions folder",
+        "    // In case of a conflict, the extension will be loaded from the user folder",
+        "    const globalExtensions = fs",
+        "        .readdirSync(PUBLIC_DIRECTORIES.globalExtensions)",
+        "        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.globalExtensions, f)).isDirectory())",
+        "        .filter(f => hasManifest(PUBLIC_DIRECTORIES.globalExtensions, f))",
+        "        .map(f => ({ type: 'global', name: `third-party/${f}` }))",
+        "        .filter(f => !userExtensions.some(e => e.name === f.name));",
+        "    return response.send({ builtInExtensions, userExtensions, globalExtensions });",
+        "});",
+    ].join('\n');
+
+    // 1. Vanilla LF & CRLF + legacy upgrade (_stFastDiscoverV52 already present without _stSafeExtDeleteV111) + minimal fixture without /delete
+    for (const usesCrlf of [false, true]) {
+        await withMockStSandbox({ prefix: 'st-p115-ext-' }, async (sb) => {
+            const payload = usesCrlf ? vanillaExtJs.replace(/\n/g, '\r\n') : vanillaExtJs;
+            sb.write('src/endpoints/extensions.js', payload);
+            assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'needs_patch');
+
+            const res1 = await applyOptimizations(sb.root, 'default-user', ['patch_server_misc'], { isAndroid: false, platform: 'win32' });
+            assert.equal(res1.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
+            assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
+            const patched = fs.readFileSync(path.join(sb.root, 'src/endpoints/extensions.js'), 'utf8');
+            assert.ok(patched.includes('_stFastDiscoverV52') && patched.includes('_stSafeExtDeleteV111'));
+            assert.equal(needsSafeExtDeletePatch(patched), false);
+            assert.equal(isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', patched), true);
+
+            // Simulate v11.0.0 legacy: already has _stFastDiscoverV52 but still has bare rm(..., { recursive: true })
+            const legacyV110 = [
+                "import fs from 'node:fs';",
+                "import path from 'node:path';",
+                "import express from 'express';",
+                "export const router = express.Router();",
+                "router.post('/delete', async (request, response) => {",
+                "    const extensionPath = request.body.extensionPath;",
+                "    await fs.promises.rm(extensionPath, { recursive: true });",
+                "});",
+                "router.get('/discover', () => { /* _stFastDiscoverV52 */ });",
+            ].join(usesCrlf ? '\r\n' : '\n');
+            sb.write('src/endpoints/extensions.js', legacyV110);
+            assert.equal(needsSafeExtDeletePatch(legacyV110), true);
+            assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'needs_patch');
+
+            const res2 = await applyOptimizations(sb.root, 'default-user', ['patch_server_misc'], { isAndroid: false, platform: 'win32' });
+            assert.equal(res2.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
+            assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
+
+            // Test actual read-only .git pack deletion logic extracted from patched extensions.js
+            const extTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p115-ro-git-'));
+            try {
+                const packDir = path.join(extTmp, '.git', 'objects', 'pack');
+                fs.mkdirSync(packDir, { recursive: true });
+                const packFile = path.join(packDir, 'pack-readonly.pack');
+                fs.writeFileSync(packFile, 'pack-bytes', 'utf8');
+                fs.chmodSync(packFile, 0o444);
+
+                const patchedSrc = fs.readFileSync(path.join(sb.root, 'src/endpoints/extensions.js'), 'utf8');
+                const mBlock = patchedSrc.match(/\/\/ \[ST-LagFix v11\.1\.0\] _stSafeExtDeleteV111[\s\S]*?throw rmErr;\s*\r?\n\s*\}\s*\r?\n\s*\}/);
+                assert.ok(mBlock, 'Must find complete _stSafeExtDeleteV111 try/catch block in extensions.js');
+                const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+                const runDelete = new AsyncFn('fs', 'path', 'extensionPath', mBlock[0]);
+                await runDelete(fs, path, extTmp);
+                assert.equal(fs.existsSync(extTmp), false, '_stSafeExtDeleteV111 must delete read-only .git tree completely');
+            } finally {
+                if (fs.existsSync(extTmp)) fs.rmSync(extTmp, { recursive: true, force: true });
+            }
+
+            // Minimal older fixture without /delete route once _stFastDiscoverV52 is applied must stay already_applied
+            sb.write('src/endpoints/extensions.js', "router.get('/discover', () => { /* _stFastDiscoverV52 */ });\n");
+            assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
+        });
+    }
+
+    // 2. Single Source of Truth parity: CORE_PATCH_SIDECARS + CORE_HOOK_PREDICATES + extracted PNG templates + deployTemplateSidecars
+    for (const [patchId, entries] of Object.entries(CORE_PATCH_SIDECARS)) {
+        assert.ok(PATCH_REGISTRY_MAP.has(patchId), `CORE_PATCH_SIDECARS id ${patchId} missing from PATCH_REGISTRY`);
+        assert.ok(PATCH_INSPECTOR_STATUS_KEY[patchId], `CORE_PATCH_SIDECARS id ${patchId} missing from PATCH_INSPECTOR_STATUS_KEY`);
+        for (const [tplRel] of entries) {
+            const tplAbs = path.join(ROOT_DIR, tplRel);
+            assert.equal(fs.existsSync(tplAbs), true, `Missing shipped template ${tplRel} for ${patchId}`);
+            if (tplRel.endsWith('.js') || tplRel.endsWith('.mjs')) {
+                const chk = await syntaxCheckJs(tplAbs);
+                assert.equal(chk.ok, true, `Template syntax failed (${tplRel}): ${chk.error || ''}`);
+            }
+        }
+    }
+    for (const pngTpl of ['templates/st-png-encode.js', 'templates/st-character-card-parser.js', 'templates/st-card-worker.js']) {
+        assert.ok(readTemplateText(pngTpl)?.length > 200, `Missing extracted PNG template ${pngTpl}`);
+        const chk = await syntaxCheckJs(path.join(ROOT_DIR, pngTpl));
+        assert.equal(chk.ok, true, `PNG template syntax failed (${pngTpl}): ${chk.error || ''}`);
+    }
+    assert.deepEqual(getPatchDescriptor('patch_png_workers')?.sidecars, ['templates/st-card-worker.js']);
+    for (const key of Object.keys(CORE_HOOK_PREDICATES)) {
+        const [patchId] = key.split('::');
+        assert.ok(PATCH_REGISTRY_MAP.has(patchId), `Unknown patchId in CORE_HOOK_PREDICATES: ${patchId}`);
+    }
+
+    // deployTemplateSidecars idempotency & reverse rollback on syntax error
+    await withMockStSandbox({ prefix: 'st-p115-deploy-' }, async (sb) => {
+        const customOpt = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p115-opt-'));
+        try {
+            fs.mkdirSync(path.join(customOpt, 'templates'), { recursive: true });
+            fs.writeFileSync(path.join(customOpt, 'templates/good.js'), 'export const OK = 1;\n', 'utf8');
+            fs.writeFileSync(path.join(customOpt, 'templates/bad.js'), 'export const BROKEN = (;\n', 'utf8');
+            sb.write('public/scripts/existing.js', 'export const ORIG = 42;\n');
+
+            const bk1 = new BackupSession(sb.root, 'default-user', ['test']);
+            const d1 = await deployTemplateSidecars(sb.root, bk1, [['templates/good.js', 'public/scripts/new-good.js', 'Good']], { optRootDir: customOpt });
+            assert.equal(d1.ok, true);
+            assert.equal(d1.changedCount, 1);
+
+            const d2 = await deployTemplateSidecars(sb.root, bk1, [['templates/good.js', 'public/scripts/new-good.js', 'Good']], { optRootDir: customOpt });
+            assert.equal(d2.ok, true);
+            assert.equal(d2.changedCount, 0);
+
+            const bk2 = new BackupSession(sb.root, 'default-user', ['test']);
+            const dFail = await deployTemplateSidecars(sb.root, bk2, [
+                ['templates/good.js', 'public/scripts/existing.js', 'Existing'],
+                ['templates/bad.js', 'public/scripts/new-bad.js', 'Bad'],
+            ], { optRootDir: customOpt });
+            assert.equal(dFail.ok, false);
+            assert.equal(fs.readFileSync(path.join(sb.root, 'public/scripts/existing.js'), 'utf8'), 'export const ORIG = 42;\n');
+            assert.equal(fs.existsSync(path.join(sb.root, 'public/scripts/new-bad.js')), false);
+
+            // Check Scenario 39 still deploys & uses scaleTimeout cleanly
+            const sc39 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/39-st-live-ui-extension-install-update-delete.scenario.mjs'), 'utf8');
+            assert.ok(sc39.includes('_t(') && sc39.includes('setTimeout((r) => setTimeout(r, 450)') === false);
+            assert.ok(sc39.includes('setTimeout(r, 450)'));
+        } finally {
+            fs.rmSync(customOpt, { recursive: true, force: true });
+        }
+    });
+
+    // Sanity check arePatchSidecarsUpToDate helper parity
+    await withMockStSandbox({ prefix: 'st-p115-up2date-' }, async (sb) => {
+        const bk = new BackupSession(sb.root, 'default-user', ['patch_png_workers']);
+        const dep = await deployTemplateSidecars(sb.root, bk, CORE_PATCH_SIDECARS.patch_png_workers);
+        assert.equal(dep.ok, true);
+        const readRel = (rel) => (fs.existsSync(path.join(sb.root, rel)) ? fs.readFileSync(path.join(sb.root, rel), 'utf8') : null);
+        assert.equal(arePatchSidecarsUpToDate('patch_png_workers', readRel, sidecarUpToDate), true);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 116 (v11.2.0): Fix HTTP 499 EOF Stream Save, Windows Rename EPERM, Sync readFirstLine & JSONL Format Repair
+// ---------------------------------------------------------------------------
+test('P116 [v11.2.0 Stream 499 Fix, Win Rename Resilience, Sync readFirstLine & Format Repair]: fixes all save paths & repairs corrupt .jsonl safely', async () => {
+    const http = await import('node:http');
+    const readline = await import('node:readline');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { repairChatJsonlFormat } = await import('../modules/chat-cleaner.mjs');
+    const { createOptimizerController } = await import('../modules/optimizer-controller.mjs');
+
+    // 1. Patcher & Inspector parity when upgrading from v11.1.0 chats.js + script.js + util.js (both LF and CRLF)
+    const legacyV111ChatsJs = [
+        "import fs from 'node:fs';",
+        "import os from 'node:os';",
+        "import zlib from 'node:zlib';",
+        "import readline from 'node:readline';",
+        "export const router = express.Router();",
+        "const chatInfoRamCache = new Map();",
+        "const CHAT_INFO_CACHE_MAX = 4000;",
+        "const hotChatJsonCache = new Map();",
+        "const _stHasChatZstd = true;",
+        "const _stSaveSafetyShieldV908 = true;",
+        "const _stSaveSafetyShieldV909 = true;",
+        "const _stReadIoStrictV909 = true;",
+        "const _stChatBufSendV6 = true;",
+        "const _stFastSearchV52 = true;",
+        "const _stRecentParallelV52 = true;",
+        "function _stCompactChatArrayInPlace() {}",
+        "function _stNdjsonStripStream() {}",
+        "function _stJsonlFileToJsonArray() {}",
+        "function _stStripMqznOnMsg() {}",
+        "function _stScanLargeChatFile() {}",
+        "function _stStreamChatGetResponse() {}",
+        "function getChatJsonBufCached() {}",
+        "let _stProcessExiting = false;",
+        "process.on('exit', () => {});",
+        "process.prependListener('SIGINT', _stFlushAllChatBackupsSync);",
+        "(globalThis.__ST_SERVER_RAM_BUS__ ||= { caches: {} }).caches.chats = { budget: Math.round(budgetMB * 0.12) };",
+        "const _stChatWriteQueues = new Map();",
+        "function _stEnqueueChatFileOp(filePath, taskFn) {",
+        "    const prev = _stChatWriteQueues.get(filePath) || Promise.resolve();",
+        "    const next = prev.catch(() => {}).then(taskFn);",
+        "    _stChatWriteQueues.set(filePath, next);",
+        "    next.finally(() => {",
+        "        if (_stChatWriteQueues.get(filePath) === next) _stChatWriteQueues.delete(filePath);",
+        "    }).catch(() => {});",
+        "    return next;",
+        "}",
+        "function _stWriteChatAtomic(filePath, jsonlData) {",
+        "    return _stEnqueueChatFileOp(filePath, async () => {",
+        "        const tmpPath = filePath + '.sttmp';",
+        "        await fs.promises.writeFile(tmpPath, jsonlData, 'utf8');",
+        "        await fs.promises.rename(tmpPath, filePath);",
+        "    });",
+        "}",
+        "function _stSendChatJsonBufFast() {}",
+        "export async function getChatInfo() {",
+        "    buf.indexOf(0x0A, pos);",
+        "    chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1);",
+        "    await _stScanLargeChatFile(pathToFile);",
+        "}",
+        "router.post('/st-import-large', async () => {});",
+        "// [ST-LagFix v9.0.9] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909)",
+        "router.post('/st-save-stream', async function (request, response) {",
+        "    try { request.setTimeout(0); } catch {}",
+        "    try { response.setTimeout(0); } catch {}",
+        "    const rawAvatar = String(request.query.avatar_url || '').trim();",
+        "    if (!rawAvatar || rawAvatar.includes('..') || rawAvatar.includes('/') || rawAvatar.includes('\\\\') || path.basename(rawAvatar) !== rawAvatar) {",
+        "        return response.status(400).json({ error: 'Invalid avatar_url' });",
+        "    }",
+        "    const cardName = rawAvatar.replace(/\\.png$/i, '');",
+        "    const rawFile = String(request.query.file_name || '').trim();",
+        "    const safeFile = sanitize(rawFile.replace(/\\.jsonl$/i, '') + '.jsonl');",
+        "    const dirPath = path.join(request.user.directories.chats, cardName);",
+        "    const chatFilePath = path.join(dirPath, safeFile);",
+        "    if (!isPathUnderParent(request.user.directories.chats, chatFilePath)) return response.sendStatus(400);",
+        "    fs.mkdirSync(dirPath, { recursive: true });",
+        "    const force = request.query.force === '1' || request.query.force === 'true';",
+        "    let tmpSave = chatFilePath + '.stsave.' + process.pid + '.' + Date.now() + '.tmp';",
+        "    let rl = null;",
+        "    let fh = null;",
+        "    const writeBuf = [];",
+        "    let writeBufBytes = 0;",
+        "    const flushBuf = async () => {",
+        "        if (!fh || writeBuf.length === 0) return;",
+        "        const data = Buffer.concat(writeBuf); writeBuf.length = 0; writeBufBytes = 0;",
+        "        let offset = 0;",
+        "        while (offset < data.length) { const { bytesWritten } = await fh.write(data, offset, data.length - offset); offset += bytesWritten; }",
+        "    };",
+        "    let lineIdx = 0; let writtenBytes = 0; let firstMsgObj = null; let savedHeaderSlug; let abortedIntegrity = false; let clientAborted = false;",
+        "    const onReqAbort = () => { clientAborted = true; };",
+        "    request.on('aborted', onReqAbort);",
+        "    try {",
+        "        fh = await fs.promises.open(tmpSave, 'w');",
+        "        if (clientAborted || request.aborted || request.destroyed) {",
+        "            if (!response.headersSent && !response.writableEnded) {",
+        "                try { response.status(499).json({ error: 'Client aborted chat stream' }); } catch {}",
+        "            }",
+        "            return;",
+        "        }",
+        "        rl = readline.createInterface({ input: request, crlfDelay: Infinity });",
+        "        for await (const line of rl) {",
+        "            if (!line || !line.trim()) continue;",
+        "            let outLine = line;",
+        "            if (lineIdx === 0) {",
+        "                let headerObj = JSON.parse(line);",
+        "                const slug = headerObj?.chat_metadata?.integrity;",
+        "                savedHeaderSlug = slug;",
+        "                if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, slug))) {",
+        "                    abortedIntegrity = true; rl.close(); return response.status(400).json({ error: 'integrity' });",
+        "                }",
+        "                const _stVarFw = sanitizeChatHeaderVariables(headerObj, 'c', {});",
+        "                if (_stVarFw?.strippedKeys?.length > 0) outLine = JSON.stringify(headerObj);",
+        "            } else if (lineIdx === 1) {",
+        "                try { firstMsgObj = JSON.parse(line); } catch {}",
+        "            }",
+        "            const chunkBuf = Buffer.from((lineIdx === 0 ? '' : '\\n') + outLine, 'utf8');",
+        "            writtenBytes += chunkBuf.length; writeBuf.push(chunkBuf); writeBufBytes += chunkBuf.length;",
+        "            if (writeBufBytes >= 1024 * 1024) await flushBuf();",
+        "            lineIdx++;",
+        "        }",
+        "        if (abortedIntegrity) return;",
+        "        if (clientAborted || request.aborted || request.destroyed || !request.complete) {",
+        "            return response.status(499).json({ error: 'Client aborted chat stream' });",
+        "        }",
+        "        await flushBuf(); await fh.close(); fh = null;",
+        "        await _stEnqueueChatFileOp(chatFilePath, async () => {",
+        "            _stGuardDestructiveChatSave({ filePath: chatFilePath });",
+        "            await fs.promises.rename(tmpSave, chatFilePath); tmpSave = '';",
+        "        });",
+        "        invalidateChatRamCaches(chatFilePath);",
+        "        _stBackupLargeChatAsync(request.user.directories.backups, cardName, chatFilePath, throttleInterval);",
+        "        return response.json({ ok: true, streamed: true, bytes: writtenBytes, lines: lineIdx });",
+        "    } catch (err) {",
+        "        return response.status(500).json({ error: err.message });",
+        "    } finally {",
+        "        // _stSafeCleanupTmpFileV1092",
+        "        try { request.off('aborted', onReqAbort); } catch {}",
+        "        if (rl) { try { rl.close(); } catch {} }",
+        "        if (fh) { try { await fh.close(); } catch {} }",
+        "        if (tmpSave) { try { await fs.promises.unlink(tmpSave); } catch {} }",
+        "    }",
+        "});",
+        "router.post('/save', async () => {",
+        "    _stGuardDestructiveChatSave({ filePath });",
+        "});",
+        "router.post('/rename', async () => {",
+        "        // [ST-LagFix v5.2.0] _stFastRenameV52",
+        "        try {",
+        "            await fs.promises.rename(pathToOriginalFile, pathToRenamedFile);",
+        "        } catch (_rnErr) {",
+        "            if (_rnErr && _rnErr.code === 'EXDEV') {",
+        "                await fs.promises.copyFile(pathToOriginalFile, pathToRenamedFile);",
+        "                await fs.promises.unlink(pathToOriginalFile);",
+        "            } else {",
+        "                throw _rnErr;",
+        "            }",
+        "        }",
+        "});",
+    ].join('\n');
+
+    const legacyV111ScriptJs = [
+        "const _stSafeGetChatGuard = true;",
+        "const _stO1NdjsonRead = true;",
+        "const _stSaveChatCoalesceV61 = true;",
+        "const _stStreamSaveScrollAwareV7 = true;",
+        "const _stChatLoadSaveGuardV7 = true;",
+        "const _stSaveSafetyShieldV908 = true;",
+        "const _stSaveSafetyShieldV909 = true;",
+        "const _ct = 'application/x-ndjson';",
+        "const _ep = '/api/chats/st-save-stream';",
+        "setTimeout(_stSnapChatSynced, 0);",
+        "export async function saveChat() {",
+        "        if (_stApproxBytes > 64 * 1024 * 1024) {",
+        "            result = await _stSendStreamSave();",
+        "            if (result && (result.status === 404 || result.status >= 500)) {",
+        "                try {",
+        "                    const _fb = await _stLegacySave();",
+        "                    if (_fb && (_fb.ok || _fb.status === 400)) result = _fb;",
+        "                } catch {}",
+        "            }",
+        "        } else {",
+        "            try {",
+        "                result = await _stLegacySave();",
+        "                if (result && (result.status === 413 || result.status >= 500)) {",
+        "                    try {",
+        "                        const _fb = await _stSendStreamSave();",
+        "                        if (_fb && (_fb.ok || _fb.status === 400)) result = _fb;",
+        "                    } catch {}",
+        "                }",
+        "            } catch {",
+        "                result = await _stSendStreamSave();",
+        "            }",
+        "        }",
+        "}",
+    ].join('\n');
+
+    const legacyV111UtilJs = [
+        "import fs from 'node:fs';",
+        "import readline from 'node:readline';",
+        "const _stO1LruMapV52 = true;",
+        "const _stFastBackupPruneV52 = true;",
+        "const _stFastGitVersionV7 = true;",
+        "export class MemoryLimitedMap {}",
+        "export function removeOldBackups() {}",
+        "export function readFirstLine(filePath) {",
+        "    const stream = fs.createReadStream(filePath, { encoding: 'utf8' });",
+        "    const rl = readline.createInterface({ input: stream });",
+        "    return new Promise((resolve, reject) => {",
+        "        let resolved = false;",
+        "        rl.on('line', line => {",
+        "            resolved = true;",
+        "            rl.close();",
+        "            stream.close();",
+        "            resolve(line);",
+        "        });",
+        "        rl.on('error', error => { resolved = true; reject(error); });",
+        "        stream.on('end', () => { if (!resolved) { resolved = true; resolve(''); } });",
+        "    });",
+        "}",
+    ].join('\n');
+
+    let extractedStreamRoute = '';
+    let extractedRenameHelper = '';
+    let extractedReadFirstLine = '';
+
+    for (const usesCrlf of [false, true]) {
+        await withMockStSandbox({ prefix: 'st-p116-upg-' }, async (sb) => {
+            const nl = usesCrlf ? '\r\n' : '\n';
+            sb.write('src/endpoints/chats.js', legacyV111ChatsJs.replace(/\n/g, nl));
+            sb.write('public/script.js', legacyV111ScriptJs.replace(/\n/g, nl));
+            sb.write('src/util.js', legacyV111UtilJs.replace(/\n/g, nl));
+
+            const preInsp = inspectCorePatches(sb.root, false, 'win32');
+            assert.equal(preInsp.chatsStatus, 'needs_patch', 'Must detect missing v11.2.0 stream/rename fix in chats.js');
+            assert.equal(preInsp.miscStatus, 'needs_patch', 'Must detect missing _stSyncFirstLineV112 in util.js');
+
+            const resApply = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer', 'patch_server_misc'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(resApply.results.find((r) => r.id === 'patch_chats_buffer')?.status, 'applied');
+            assert.equal(resApply.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
+
+            const postInsp = inspectCorePatches(sb.root, false, 'win32');
+            assert.equal(postInsp.chatsStatus, 'already_applied');
+            assert.equal(postInsp.miscStatus, 'already_applied');
+
+            const patchedChats = fs.readFileSync(path.join(sb.root, 'src/endpoints/chats.js'), 'utf8');
+            const patchedScript = fs.readFileSync(path.join(sb.root, 'public/script.js'), 'utf8');
+            const patchedUtil = fs.readFileSync(path.join(sb.root, 'src/util.js'), 'utf8');
+
+            assert.ok(patchedChats.includes('_stStreamCompleteFixV112'));
+            assert.ok(patchedChats.includes('sanitizeChatHeaderVariables('), 'Upgrade must preserve TMN var firewall hook');
+            assert.ok(patchedChats.includes('_stWinSafeRenameV112'));
+            assert.equal(patchedChats.includes('clientAborted || request.aborted || request.destroyed || !request.complete'), false);
+            assert.ok(patchedScript.includes('result.status === 499'));
+            assert.ok(patchedUtil.includes('_stSyncFirstLineV112'));
+
+            // Second apply must skip cleanly
+            const resApply2 = await applyOptimizations(sb.root, 'default-user', ['patch_chats_buffer', 'patch_server_misc'], {
+                isAndroid: false,
+                platform: 'win32',
+            });
+            assert.equal(resApply2.results.find((r) => r.id === 'patch_chats_buffer')?.status, 'skipped');
+            assert.equal(resApply2.results.find((r) => r.id === 'patch_server_misc')?.status, 'skipped');
+
+            if (!usesCrlf) {
+                const rnMatch = patchedChats.match(/async function _stRenameFileWindowsSafe[\s\S]*?\n\}(?=\r?\nfunction _stWriteChatAtomic)/);
+                assert.ok(rnMatch, 'Must extract _stRenameFileWindowsSafe');
+                extractedRenameHelper = rnMatch[0];
+
+                const stMatch = patchedChats.match(/router\.post\('\/st-save-stream',[\s\S]*?\n\}\);/);
+                assert.ok(stMatch, 'Must extract st-save-stream route');
+                extractedStreamRoute = stMatch[0];
+
+                const flMatch = patchedUtil.match(/export function readFirstLine[\s\S]*?\n\}/);
+                assert.ok(flMatch, 'Must extract readFirstLine');
+                extractedReadFirstLine = flMatch[0];
+            }
+        });
+    }
+
+    // 2. Test live HTTP /st-save-stream (>1.5 MB + small -> 200 OK; socket destroy -> aborted/499)
+    const workTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p116-live-'));
+    try {
+        const chatsRoot = path.join(workTmp, 'chats');
+        const backupsRoot = path.join(workTmp, 'backups');
+        fs.mkdirSync(path.join(chatsRoot, 'TestCard'), { recursive: true });
+        fs.mkdirSync(backupsRoot, { recursive: true });
+
+        let registeredHandler = null;
+        const fakeRouter = {
+            post(routePath, fn) {
+                if (routePath === '/st-save-stream') registeredHandler = fn;
+            },
+        };
+        const renameFn = (new Function('fs', `${extractedRenameHelper}\nreturn _stRenameFileWindowsSafe;`))(fs);
+        const mountStreamRoute = new Function(
+            'router', 'fs', 'path', 'readline', 'sanitize', 'isPathUnderParent',
+            'checkIntegrity', 'checkChatIntegrity', 'sanitizeChatHeaderVariables',
+            'throttleInterval', 'IntegrityMismatchError', '_stEnqueueChatFileOp',
+            '_stGuardDestructiveChatSave', '_stRenameFileWindowsSafe',
+            'invalidateChatRamCaches', '_stBackupLargeChatAsync',
+            extractedStreamRoute,
+        );
+        class FakeIntegrityError extends Error {}
+        mountStreamRoute(
+            fakeRouter, fs, path, readline, (s) => s, () => true,
+            false, async () => true, () => null,
+            0, FakeIntegrityError, async (_p, fn) => await fn(),
+            () => {}, renameFn,
+            () => {}, () => {},
+        );
+        assert.ok(registeredHandler, 'Must register /st-save-stream handler');
+
+        const srv = http.createServer((req, res) => {
+            const urlObj = new URL(req.url, 'http://127.0.0.1');
+            req.query = Object.fromEntries(urlObj.searchParams.entries());
+            req.user = { directories: { chats: chatsRoot, backups: backupsRoot } };
+            res.status = (code) => { res.statusCode = code; return res; };
+            res.sendStatus = (code) => { res.statusCode = code; res.end(); return res; };
+            res.json = (obj) => {
+                if (!res.headersSent) res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify(obj));
+                return res;
+            };
+            registeredHandler(req, res).catch((err) => {
+                if (!res.headersSent) { res.statusCode = 500; res.end(err.message); }
+            });
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        try {
+            const port = srv.address().port;
+            const qs = '?avatar_url=TestCard.png&file_name=p116_stream';
+            // 2a. Small stream
+            const resSmall = await fetch(`http://127.0.0.1:${port}/st-save-stream${qs}`, {
+                method: 'POST',
+                body: `${JSON.stringify({ chat_metadata: { integrity: 'id1' } })}\n${JSON.stringify({ name: 'U', mes: 'hi' })}`,
+            });
+            assert.equal(resSmall.status, 200, `Small stream must return 200, got ${resSmall.status}`);
+            // 2b. >1.5 MB stream
+            const bigLine = JSON.stringify({ name: 'Char', mes: 'B'.repeat(200000) });
+            const bigBody = [JSON.stringify({ chat_metadata: { integrity: 'id1' } }), ...Array.from({ length: 9 }, () => bigLine)].join('\n');
+            assert.ok(bigBody.length > 1600000);
+            const resBig = await fetch(`http://127.0.0.1:${port}/st-save-stream${qs}`, {
+                method: 'POST',
+                body: bigBody,
+            });
+            assert.equal(resBig.status, 200, `Large >1.5MB stream must return 200, got ${resBig.status}`);
+            const bigJson = await resBig.json();
+            assert.equal(bigJson.ok, true);
+            assert.equal(bigJson.lines, 10);
+            // 2c. Destroyed mid-stream request must NOT overwrite disk file
+            const savedBefore = fs.readFileSync(path.join(chatsRoot, 'TestCard', 'p116_stream.jsonl'), 'utf8');
+            await new Promise((resolve) => {
+                const req = http.request({
+                    hostname: '127.0.0.1',
+                    port,
+                    path: `/st-save-stream${qs}`,
+                    method: 'POST',
+                    headers: { 'Transfer-Encoding': 'chunked' },
+                });
+                req.on('error', () => resolve());
+                req.write(`${JSON.stringify({ chat_metadata: { integrity: 'id1' } })}\n{"name":"Broken","mes":"cut`);
+                setTimeout(() => { req.destroy(new Error('cut')); resolve(); }, 30);
+            });
+            await new Promise((r) => setTimeout(r, 120));
+            assert.equal(fs.readFileSync(path.join(chatsRoot, 'TestCard', 'p116_stream.jsonl'), 'utf8'), savedBefore);
+        } finally {
+            await new Promise((r) => srv.close(r));
+        }
+
+        // 3. Test _stRenameFileWindowsSafe against transient EPERM & permanent EPERM copy fallback
+        const srcA = path.join(workTmp, 'srcA.tmp');
+        const dstA = path.join(workTmp, 'dstA.jsonl');
+        fs.writeFileSync(srcA, 'line0\nline1\n', 'utf8');
+        let failCount = 0;
+        const mockFsTransient = {
+            promises: {
+                rename: async (s, d) => {
+                    if (failCount++ < 3) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+                    return await fs.promises.rename(s, d);
+                },
+                chmod: fs.promises.chmod,
+                stat: fs.promises.stat,
+                copyFile: fs.promises.copyFile,
+                unlink: fs.promises.unlink,
+            },
+        };
+        const transientRenameFn = (new Function('fs', `${extractedRenameHelper}\nreturn _stRenameFileWindowsSafe;`))(mockFsTransient);
+        const rTrans = await transientRenameFn(srcA, dstA);
+        assert.equal(rTrans.ok, true);
+        assert.equal(fs.readFileSync(dstA, 'utf8'), 'line0\nline1\n');
+        assert.equal(fs.existsSync(srcA), false);
+
+        const srcB = path.join(workTmp, 'srcB.tmp');
+        const dstB = path.join(workTmp, 'dstB.jsonl');
+        fs.writeFileSync(srcB, 'permanent-eperm-safe-copy', 'utf8');
+        const mockFsPermEperm = {
+            promises: {
+                rename: async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+                chmod: async () => {},
+                stat: fs.promises.stat,
+                copyFile: fs.promises.copyFile,
+                unlink: fs.promises.unlink,
+            },
+        };
+        const permRenameFn = (new Function('fs', `${extractedRenameHelper}\nreturn _stRenameFileWindowsSafe;`))(mockFsPermEperm);
+        const rPerm = await permRenameFn(srcB, dstB);
+        assert.equal(rPerm.ok, true);
+        assert.equal(fs.readFileSync(dstB, 'utf8'), 'permanent-eperm-safe-copy');
+        assert.equal(fs.existsSync(srcB), false);
+
+        // 4. Test _stSyncFirstLineV112 readFirstLine across short, CRLF, >150KB Vietnamese UTF-8, empty, immediate rename
+        const syncReadFirstLine = (new Function('fs', `${extractedReadFirstLine.replace('export function readFirstLine', 'function readFirstLine')}\nreturn readFirstLine;`))(fs);
+        const fShort = path.join(workTmp, 'short.jsonl');
+        fs.writeFileSync(fShort, '\uFEFF{"a":1}\r\n{"b":2}', 'utf8');
+        assert.equal(await syncReadFirstLine(fShort), '{"a":1}');
+        fs.renameSync(fShort, path.join(workTmp, 'short_renamed.jsonl')); // Must succeed immediately (0 handle leak)
+
+        const bigUtf8Hdr = `{"text":"${'Tiếng Việt Đọc Dòng Đầu '.repeat(4500)}"}`;
+        const fBigHdr = path.join(workTmp, 'big_hdr.jsonl');
+        fs.writeFileSync(fBigHdr, `${bigUtf8Hdr}\r\n{"mes":"2"}`, 'utf8');
+        assert.equal(await syncReadFirstLine(fBigHdr), bigUtf8Hdr);
+
+        const fEmpty = path.join(workTmp, 'empty.jsonl');
+        fs.writeFileSync(fEmpty, '', 'utf8');
+        assert.equal(await syncReadFirstLine(fEmpty), '');
+
+        // 5. Test repairChatJsonlFormat + POST /api/chat-clean/repair-format controller route
+        const brokenJsonl = path.join(workTmp, 'CardName - corrupt.jsonl');
+        const rawBroken = `\uFEFF{"name":"User","is_user":true,"mes":"Tin 1\\r\\n"}\r\n\r\n{"name":"Char","mes":"Tin 2\0\0"}\r\n{"truncated": true\r\n{"name":"User","is_user":true,"mes":"Tin 3"}\r\n`;
+        fs.writeFileSync(brokenJsonl, rawBroken, 'utf8');
+
+        const repRes = await repairChatJsonlFormat(brokenJsonl, { inPlace: false });
+        assert.equal(repRes.ok, true, repRes.error);
+        assert.ok(fs.existsSync(repRes.backupPath), 'Untouched backup MUST exist');
+        assert.equal(fs.readFileSync(repRes.backupPath, 'utf8'), rawBroken, 'Backup must be byte-identical to original');
+        assert.equal(repRes.validMessages, 3, 'Must preserve all 3 valid messages (synthesizing header + keeping msg #1)');
+        assert.equal(repRes.corruptLinesCount, 1, 'Must rescue the 1 truncated line');
+        assert.ok(repRes.corruptLogPath && fs.existsSync(repRes.corruptLogPath), 'Must write corrupt line log');
+        const outLines = fs.readFileSync(repRes.outputPath, 'utf8').split('\n');
+        assert.equal(outLines.length, 4, 'Must have 1 synthesized header + 3 valid messages');
+        assert.ok(JSON.parse(outLines[0]).chat_metadata?.integrity, 'Synthesized header must have integrity UUID');
+        assert.equal(JSON.parse(outLines[1]).mes, 'Tin 1\r\n');
+        assert.equal(JSON.parse(outLines[2]).mes, 'Tin 2');
+        assert.equal(JSON.parse(outLines[3]).mes, 'Tin 3');
+
+        // JSON array conversion test
+        const arrJsonl = path.join(workTmp, 'ArraySave.jsonl');
+        fs.writeFileSync(arrJsonl, JSON.stringify([{ user_name: 'U', chat_metadata: {} }, { name: 'U', mes: 'hello' }]), 'utf8');
+        const arrRep = await repairChatJsonlFormat(arrJsonl);
+        assert.equal(arrRep.ok, true);
+        assert.equal(arrRep.validMessages, 1);
+        assert.equal(arrRep.totalLines, 2);
+
+        // Controller HTTP route test
+        const ctrl = createOptimizerController({ toolVersion: '11.3.0' });
+        const mockReq = Object.assign(new (await import('node:events')).EventEmitter(), {
+            method: 'POST',
+            url: '/api/chat-clean/repair-format',
+        });
+        const mockResOut = { statusCode: 0, body: '' };
+        const mockRes = {
+            writeHead(code) { mockResOut.statusCode = code; },
+            end(buf) { mockResOut.body = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf || ''); },
+        };
+        const pCtrl = ctrl.handleRequest(mockReq, mockRes);
+        mockReq.emit('data', Buffer.from(JSON.stringify({ filePath: brokenJsonl })));
+        mockReq.emit('end');
+        await pCtrl;
+        assert.equal(mockResOut.statusCode, 200);
+        const ctrlJson = JSON.parse(mockResOut.body);
+        assert.equal(ctrlJson.ok, true);
+        assert.equal(ctrlJson.validMessages, 3);
+    } finally {
+        fs.rmSync(workTmp, { recursive: true, force: true });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 117 (v11.2.1): Preset Regex Visibility Inside Card + Upgrade Parity + Bug Hunter CDP Resilience
+// ---------------------------------------------------------------------------
+test('P117 [v11.2.1 Preset Regex Windowing & Upgrade Parity]: off-screen Global/Scoped never starve Preset; upgrades LF/CRLF cleanly', async () => {
+    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
+    const fnMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
+    const fnStart = feSrc.indexOf(fnMarker);
+    assert.ok(fnStart >= 0, 'frontend-regex-patch.mjs must contain _stRenderRegexWindows');
+    const fnEndMarker = '\n}`;\n';
+    const fnEnd = feSrc.indexOf(fnEndMarker, fnStart);
+    assert.ok(fnEnd > fnStart, 'Could not locate end of REGEX_RENDER_WINDOWS_FN');
+    const extractedFnSrc = feSrc.slice(fnStart, fnEnd + 2);
+
+    // 1. Behavioral 3-section DOM windowing check across card open/close & scrolling
+    const createRegexWindowHarness = () => {
+        const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => ({ id: `${prefix}_${idx}`, scriptName: `${prefix} ${idx}` }));
+        const lists = {
+            GLOBAL: makeItems('g', 35),
+            SCOPED: makeItems('s', 20),
+            PRESET: makeItems('p', 25),
+        };
+        const rowH = 42;
+        const vpH = 600;
+        const headerGap = 60;
+        const defs = [
+            { sel: '#saved_regex_scripts', type: 'GLOBAL' },
+            { sel: '#saved_scoped_scripts', type: 'SCOPED' },
+            { sel: '#saved_preset_scripts', type: 'PRESET' },
+        ];
+        const secState = new Map();
+        const getSectionTop = (sel) => {
+            let y = headerGap;
+            for (let i = 0; i < defs.length; i++) {
+                if (defs[i].sel === sel) return y;
+                const listLen = lists[defs[i].type].length;
+                const el = secState.get(defs[i].sel);
+                const minH = el.style.minHeight ? parseInt(el.style.minHeight, 10) : listLen * rowH;
+                y += minH + headerGap;
+            }
+            return y;
+        };
+        const scrollRoot = {
+            scrollTop: 0,
+            getBoundingClientRect: () => ({ top: 0, height: vpH }),
+        };
+        for (const d of defs) {
+            secState.set(d.sel, {
+                sel: d.sel,
+                dataset: {},
+                style: { minHeight: '' },
+                childElementCount: 0,
+                mounted: 0,
+                start: 0,
+                end: 0,
+                replaceChildren() { this.childElementCount = 0; this.mounted = 0; },
+                getBoundingClientRect() {
+                    const topInRoot = getSectionTop(d.sel);
+                    const minH = this.style.minHeight ? parseInt(this.style.minHeight, 10) : (lists[d.type].length * rowH);
+                    return { top: topInRoot - scrollRoot.scrollTop, height: minH };
+                },
+            });
+        }
+        const mockDocument = {
+            getElementById: (id) => (id === 'rm_extensions_block' ? scrollRoot : null),
+            querySelector: (sel) => secState.get(sel) || null,
+        };
+        const syncFn = (el, list, start, end) => {
+            const minH = list.length > 0 ? `${Math.round(list.length * rowH)}px` : '';
+            if (el.style.minHeight !== minH) el.style.minHeight = minH;
+            el.mounted = Math.max(0, end - start);
+            el.start = start;
+            el.end = end;
+            el.childElementCount = el.mounted;
+        };
+        const renderFn = (new Function(
+            'document',
+            '_stRegexTplEl',
+            '_stDragMaterializedSel',
+            '_stIsRegexDrawerVisible',
+            '_stRegexPendingRender',
+            '_stRegexSectionDefs',
+            '_stRegexLists',
+            '_stRegexRowH',
+            '_stRegexRowHMeasured',
+            '_stCachedVpH',
+            '_stCachedTopInRoot',
+            '_stSyncWindowRange',
+            `${extractedFnSrc}\nreturn _stRenderRegexWindows;`,
+        ))(
+            mockDocument,
+            {},
+            null,
+            () => true,
+            false,
+            defs,
+            lists,
+            rowH,
+            true,
+            vpH,
+            new Map(),
+            syncFn,
+        );
+        return { lists, secState, scrollRoot, getSectionTop, renderFn };
+    };
+
+    const h = createRegexWindowHarness();
+    const totalMounted = () => ['#saved_regex_scripts', '#saved_scoped_scripts', '#saved_preset_scripts']
+        .reduce((acc, s) => acc + h.secState.get(s).mounted, 0);
+
+    // Top scroll: Global visible, Preset off-screen
+    h.scrollRoot.scrollTop = 0;
+    h.renderFn(true);
+    assert.ok(h.secState.get('#saved_regex_scripts').mounted > 0, 'Global must mount at top');
+    assert.equal(h.secState.get('#saved_preset_scripts').mounted, 0, 'Off-screen Preset must unmount');
+    assert.ok(totalMounted() <= 28, `Budget exceeded at top: ${totalMounted()}`);
+
+    // Scroll into Scoped
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_scoped_scripts');
+    h.renderFn(false);
+    assert.ok(h.secState.get('#saved_scoped_scripts').mounted > 0, 'Scoped must mount when scrolled to Scoped');
+    assert.ok(totalMounted() <= 28, `Budget exceeded at Scoped: ${totalMounted()}`);
+
+    // Scroll down to Preset start (within overscan of Scoped) -> Preset still mounts cleanly
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_preset_scripts') - 20;
+    h.renderFn(false);
+    assert.ok(h.secState.get('#saved_preset_scripts').mounted > 0, 'Preset MUST render rows when scrolled to Preset header inside active card');
+    assert.equal(h.secState.get('#saved_regex_scripts').mounted, 0, 'Off-screen Global must not waste budget');
+    assert.ok(totalMounted() <= 28, `Budget exceeded at Preset header: ${totalMounted()}`);
+
+    // Scroll deeper into Preset (Global+Scoped strictly outside top overscan) -> Global & Scoped 0
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_preset_scripts') + 260;
+    h.renderFn(false);
+    assert.ok(h.secState.get('#saved_preset_scripts').mounted > 0, 'Preset MUST render rows when deep-scrolled inside active card');
+    assert.equal(h.secState.get('#saved_regex_scripts').mounted, 0, 'Off-screen Global must be 0');
+    assert.equal(h.secState.get('#saved_scoped_scripts').mounted, 0, 'Off-screen Scoped beyond overscan must be 0');
+    assert.ok(totalMounted() <= 28, `Budget exceeded at deep Preset scroll: ${totalMounted()}`);
+
+    // Straddle Scoped + Preset border
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_preset_scripts') - 280;
+    h.renderFn(false);
+    assert.ok(h.secState.get('#saved_scoped_scripts').mounted > 0, 'Scoped visible tail must mount');
+    assert.ok(h.secState.get('#saved_preset_scripts').mounted > 0, 'Preset visible head must mount simultaneously');
+    assert.ok(totalMounted() <= 28, `Budget exceeded straddling sections: ${totalMounted()}`);
+
+    // Close card (SCOPED -> 0) then reopen card (SCOPED -> 20) while focused on Preset
+    h.lists.SCOPED = [];
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_preset_scripts') - 40;
+    h.renderFn(true);
+    assert.ok(h.secState.get('#saved_preset_scripts').mounted > 0, 'Preset must remain visible when closing card');
+    assert.ok(totalMounted() <= 28);
+
+    h.lists.SCOPED = Array.from({ length: 20 }, (_, idx) => ({ id: `s_${idx}`, scriptName: `s ${idx}` }));
+    h.scrollRoot.scrollTop = h.getSectionTop('#saved_preset_scripts') - 40;
+    h.renderFn(true);
+    assert.ok(h.secState.get('#saved_preset_scripts').mounted > 0, 'Preset must stay visible immediately on opening card');
+    assert.ok(totalMounted() <= 28);
+
+    // 2. Upgrade test from v11.2.0 regex/index.js (LF & CRLF) -> v11.2.1 + inspector parity
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: `st-p117-regex-${eol === '\n' ? 'lf' : 'crlf'}-` }, async (sb) => {
+            const regPath = path.join(sb.root, 'public/scripts/extensions/regex/index.js');
+            fs.mkdirSync(path.dirname(regPath), { recursive: true });
+            const vanillaStub = [
+                "function setMoveButtonsVisibility() {",
+                "    const hasGlobalScripts = $('#saved_regex_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    const hasScopedScripts = $('#saved_scoped_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    const hasPresetScripts = $('#saved_preset_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    $('#bulk_regex_move_to_global').toggle(hasScopedScripts || hasPresetScripts);",
+                "    $('#bulk_regex_move_to_scoped').toggle(hasGlobalScripts || hasPresetScripts);",
+                "    $('#bulk_regex_move_to_preset').toggle(hasGlobalScripts || hasScopedScripts);",
+                "}",
+                "async function loadRegexScripts() {",
+                "    $('#saved_regex_scripts').empty();",
+                "    $('#saved_scoped_scripts').empty();",
+                "    $('#saved_preset_scripts').empty();",
+                "    setToggleAllIcon(false);",
+                "    $('#regex_scoped_toggle').prop('checked', isScopedScriptsAllowed(characters?.[this_chid]));",
+                "    $('#regex_preset_toggle').prop('checked', isPresetScriptsAllowed(getCurrentPresetAPI(), getCurrentPresetName()));",
+                "",
+                "    setMoveButtonsVisibility();",
+                "}",
+                "function getSelectedScripts() {",
+                "    const scripts = getRegexScripts();",
+                "    const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';",
+                "    const selectedIds = Array.from(document.querySelectorAll(selector))",
+                "        .map(e => e.getAttribute('id'))",
+                "        .filter(id => id);",
+                "    return scripts.filter(script => selectedIds.includes(script.id));",
+                "}",
+                "    $('#bulk_select_all_toggle').on('click', async function () {",
+                "        const checkboxes = $('#regex_container .regex_bulk_checkbox');",
+                "        if (checkboxes.length === 0) {",
+                "            return;",
+                "        }",
+                "",
+                "        const allAreChecked = checkboxes.length === checkboxes.filter(':checked').length;",
+                "        const newState = !allAreChecked; // true if we just checked all, false if we just unchecked all",
+                "",
+                "        checkboxes.prop('checked', newState);",
+                "        setToggleAllIcon(newState);",
+                "        setMoveButtonsVisibility();",
+                "    });",
+                "    for (const { selector, setter, getter } of sortableDatas) {",
+                "        // @ts-ignore",
+                "        $(selector).sortable({",
+                "            delay: getSortableDelay(),",
+                "            handle: '.drag-handle',",
+                "            stop: async function () {",
+                "                const oldScripts = getter();",
+                "                const newScripts = [];",
+                "                $(selector).children().each(function () {",
+                "                    const id = $(this).attr('id');",
+                "                    const existingScript = oldScripts.find((e) => e.id === id);",
+                "                    if (existingScript) {",
+                "                        newScripts.push(existingScript);",
+                "                    }",
+                "                });",
+                "",
+                "                await setter(newScripts);",
+                "                saveSettingsDebounced();",
+                "",
+                "                console.debug(`Regex scripts in ${selector} reordered`);",
+                "                await reloadCurrentChat();",
+                "                await loadRegexScripts();",
+                "            },",
+                "        });",
+                "    }",
+            ].join(eol);
+            fs.writeFileSync(regPath, vanillaStub, 'utf8');
+
+            // Apply v11.2.1 fresh first, then downgrade marker to pre-v11.2.1 form to test upgrade
+            const freshRes = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            assert.equal(freshRes.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'applied');
+            let v1120Text = fs.readFileSync(regPath, 'utf8')
+                .replace('    /* _stRegexSectionVisFixV1121 */', '    /* legacy_v1120 */')
+                .replace('_stRegexSectionVisFixV1121', 'legacy');
+            if (eol === '\r\n') v1120Text = v1120Text.replace(/\r?\n/g, '\r\n');
+            fs.writeFileSync(regPath, v1120Text, 'utf8');
+
+            const inspBefore = inspectCorePatches(sb.root);
+            assert.equal(inspBefore.frontendRenderStatus, 'needs_patch', `Inspector must flag pre-v11.2.1 regex/index.js (${eol === '\n' ? 'LF' : 'CRLF'})`);
+
+            const upgRes = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            assert.equal(upgRes.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'applied', 'Must upgrade existing v11.2.0 regex/index.js in-place');
+            const upgradedText = fs.readFileSync(regPath, 'utf8');
+            assert.ok(upgradedText.includes('_stRegexSectionVisFixV1121'), 'Upgraded file must carry _stRegexSectionVisFixV1121');
+            assert.ok(upgradedText.includes('_stRegexShadowFixV107'), 'Upgraded file must preserve _stRegexShadowFixV107');
+
+            const syn = await syntaxCheckJs(regPath);
+            assert.equal(syn.ok, true, syn.error);
+
+            const inspAfter = inspectCorePatches(sb.root);
+            assert.equal(inspAfter.frontendRenderStatus, 'already_applied', 'Inspector must report clean parity after upgrade');
+
+            const secondRun = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            assert.equal(secondRun.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'skipped', 'Second upgrade pass must be idempotent skipped');
+        });
+    }
+
+    // 3. Bug Hunter hardening contract checks (Scenario 30, Scenario 36, run.mjs, 128MB sandbox cap)
+    const sc30 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/30-st-live-media-animation-and-gpu-probe.scenario.mjs'), 'utf8');
+    const sc36 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/36-st-live-ui-regex-create-edit-save-delete.scenario.mjs'), 'utf8');
+    const bhRun = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/run.mjs'), 'utf8');
+    const sbDataSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/st-sandbox-data.mjs'), 'utf8');
+    const stCloneSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/real-st-clone.mjs'), 'utf8');
+    assert.ok(sc30.includes('offsetParent === null'), 'Scenario 30 must skip hidden display:none parent images');
+    assert.ok(sc36.includes('saved_preset_scripts'), 'Scenario 36 must verify Preset Regex visibility inside active card');
+    assert.ok(bhRun.includes('isTransientCdpError') && bhRun.includes('recycleDeadBrowser'), 'Bug Hunter runner must recover once on dropped CDP WebSocket');
+    assert.ok(sbDataSrc.includes('128 * 1024 * 1024') && stCloneSrc.includes('128 * 1024 * 1024'), 'Bug Hunter sandbox must copy settings.json up to 128 MB');
+});
+
+// ---------------------------------------------------------------------------
+// Property 122 (v11.3.0): Context-Tagged Telemetry Surface Guard, Outlier Filter & Bug Hunter Hygiene
+// ---------------------------------------------------------------------------
+test('P122 [v11.3.0 Telemetry & Bug Hunter Hygiene]: rejects >30s outlier auto-baseline, suppresses home-vs-chat % mismatch & ensures single cdp-driver methods', async () => {
+    const telemetryStore = await import('../modules/telemetry-store.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p122-tel-' }, async (sb) => {
+        // 1. Outlier bootMs > 30000ms must NOT be auto-pinned as baseline
+        const outlier = telemetryStore.appendTelemetrySnapshot(sb.root, {
+            surface: 'home',
+            bootMs: 40438,
+            appReadyMs: 3200,
+            avgFps: 55,
+            p95FrameMs: 18.2,
+            domNodes: 9000,
+        });
+        assert.equal(outlier.baseline, null, 'Outlier >30s bootMs must not auto-pin as permanent baseline');
+
+        // 2. First clean 'home' sample becomes baseline
+        const cleanHome = telemetryStore.appendTelemetrySnapshot(sb.root, {
+            surface: 'home',
+            bootMs: 3500,
+            appReadyMs: 1900,
+            avgFps: 90,
+            p95FrameMs: 11.4,
+            domNodes: 11900,
+        });
+        assert.equal(cleanHome.baseline?.bootMs, 3500);
+        assert.equal(cleanHome.baseline?.surface, 'home');
+        assert.equal(cleanHome.latest?.p95FrameMs, 11.4);
+
+        // 3. Subsequent 'chat' sample -> surfaceMismatch=true suppresses misleading apples-to-oranges % badges
+        telemetryStore.appendTelemetrySnapshot(sb.root, {
+            surface: 'chat',
+            bootMs: 3600,
+            appReadyMs: 1950,
+            avgFps: 88,
+            p95FrameMs: 12.1,
+            domNodes: 24500,
+        });
+        const mismatchSummary = telemetryStore.readTelemetrySummary(sb.root);
+        assert.equal(mismatchSummary.surfaceMismatch, true);
+        assert.equal(mismatchSummary.deltas.domNodesPct, null, 'Cross-surface DOM delta must be suppressed');
+        assert.equal(mismatchSummary.deltas.bootMsPct, null, 'Cross-surface boot delta must be suppressed');
+
+        // 4. Pinning 'chat' as baseline restores matching-surface deltas
+        telemetryStore.markTelemetryBaseline(sb.root, 'latest');
+        telemetryStore.appendTelemetrySnapshot(sb.root, {
+            surface: 'chat',
+            bootMs: 2880,
+            avgFps: 99,
+            domNodes: 19600,
+        });
+        const matched = telemetryStore.readTelemetrySummary(sb.root);
+        assert.equal(matched.surfaceMismatch, false);
+        assert.equal(matched.deltas.bootMsPct, -20);
+        assert.equal(matched.deltas.domNodesPct, -20);
+    });
+
+    // 5. Bug Hunter cdp-driver has no duplicate uploadFile / measureScrollAndLongTasks definitions & Scenario 33 waits for :not([opening])
+    const cdpSrc = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/cdp-driver.mjs'), 'utf8');
+    const sc33 = fs.readFileSync(path.join(ROOT_DIR, 'bug-hunter/scenarios/33-st-live-ui-card-import-lorebook-link-delete.scenario.mjs'), 'utf8');
+    assert.equal((cdpSrc.match(/async uploadFile\(/g) || []).length, 1, 'cdp-driver.mjs must define uploadFile once');
+    assert.equal((cdpSrc.match(/async measureScrollAndLongTasks\(/g) || []).length, 1, 'cdp-driver.mjs must define measureScrollAndLongTasks once');
+    assert.ok(sc33.includes('[open]:not([opening])'), 'Scenario 33 must wait for popup [opening] animation to finish before selecting Primary Lorebook');
+});
+
+// ---------------------------------------------------------------------------
+// Property 144 (v11.4.6): Smooth Regex Tab Virtualizer (_stRegexSmoothVirtV1146)
+// ---------------------------------------------------------------------------
+test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap spacers across 43/59/10 sections & LF/CRLF upgrade parity', async () => {
+    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
+    const syncMarker = 'const REGEX_SYNC_WINDOW_FN = `function _stSyncWindowRange(';
+    const syncStart = feSrc.indexOf(syncMarker);
+    assert.ok(syncStart >= 0, 'frontend-regex-patch.mjs must extract REGEX_SYNC_WINDOW_FN');
+    const syncEnd = feSrc.indexOf('\n}`;\n', syncStart);
+    assert.ok(syncEnd > syncStart);
+    const syncCode = feSrc.slice(syncStart + 'const REGEX_SYNC_WINDOW_FN = `'.length, syncEnd + 2)
+        .replace(/\\`/g, '`')
+        .replace(/\\\$/g, '$');
+
+    const renderMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
+    const rStart = feSrc.indexOf(renderMarker);
+    const rEnd = feSrc.indexOf('\n}`;\n', rStart);
+    assert.ok(rStart >= 0 && rEnd > rStart);
+    const renderCode = feSrc.slice(rStart, rEnd + 2);
+
+    const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => {
+        const h = idx % 3 === 0 ? 70 : (idx % 2 === 0 ? 52 : 34);
+        return { id: `${prefix}_${idx}`, scriptName: `${prefix} ${idx}`, realH: h };
+    });
+    const lists = {
+        GLOBAL: makeItems('g', 43),
+        PRESET: makeItems('p', 59),
+        SCOPED: makeItems('s', 10),
+    };
+    const byId = new Map([...lists.GLOBAL, ...lists.PRESET, ...lists.SCOPED].map((s) => [s.id, s]));
+    const defs = [
+        { sel: '#saved_regex_scripts', type: 'GLOBAL' },
+        { sel: '#saved_preset_scripts', type: 'PRESET' },
+        { sel: '#saved_scoped_scripts', type: 'SCOPED' },
+    ];
+    const rowGap = 5;
+    const marginY = 2;
+    const vpH = 680;
+    const headerGap = 60;
+
+    class MockClassList {
+        constructor(initial = []) { this._s = new Set(initial); }
+        contains(c) { return this._s.has(c); }
+        add(c) { this._s.add(c); }
+        remove(c) { this._s.delete(c); }
+    }
+    class MockNode {
+        constructor(cls = [], id = '') {
+            this.classList = new MockClassList(cls);
+            this._className = cls.join(' ');
+            this.id = id;
+            this.style = {};
+            this.dataset = {};
+            this.children = [];
+            this.nodeType = 1;
+        }
+        get className() { return this._className; }
+        set className(v) {
+            this._className = String(v || '');
+            this.classList._s = new Set(this._className.split(/\s+/).filter(Boolean));
+        }
+        get childElementCount() { return this.children.length; }
+        get firstChild() { return this.children[0] || null; }
+        insertBefore(node, ref) {
+            const cur = this.children.indexOf(node);
+            if (cur >= 0) this.children.splice(cur, 1);
+            const idx = ref ? this.children.indexOf(ref) : -1;
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            return node;
+        }
+        appendChild(node) { return this.insertBefore(node, null); }
+        replaceChildren(...nodes) { this.children = [...nodes]; }
+        remove() {
+            for (const sec of sections.values()) {
+                const i = sec.children.indexOf(this);
+                if (i >= 0) sec.children.splice(i, 1);
+            }
+        }
+        getBoundingClientRect() {
+            if (this.classList.contains('regex-script-label')) {
+                const item = byId.get(this.id);
+                return { height: item ? item.realH : 40 };
+            }
+            return { height: parseFloat(this.style.height || '0') || 0 };
+        }
+    }
+
+    const computeRenderedHeight = (secEl) => {
+        if (secEl.children.length === 0) {
+            return parseFloat(secEl.style.minHeight || '0') || 0;
+        }
+        let sum = 0;
+        for (const ch of secEl.children) {
+            if (ch.classList.contains('regex-script-label')) {
+                const item = byId.get(ch.id);
+                sum += (item ? item.realH : 40) + marginY;
+            } else {
+                sum += parseFloat(ch.style.height || '0') || 0;
+            }
+        }
+        sum += Math.max(0, secEl.children.length - 1) * rowGap;
+        return Math.round(sum);
+    };
+
+    const getSectionTop = (sel) => {
+        let y = headerGap;
+        for (const d of defs) {
+            if (d.sel === sel) return y;
+            y += computeRenderedHeight(sections.get(d.sel)) + headerGap;
+        }
+        return y;
+    };
+
+    const sections = new Map();
+    for (const d of defs) {
+        const el = new MockNode(['regex-script-container']);
+        el.getBoundingClientRect = () => ({
+            top: getSectionTop(d.sel) - scrollRoot.scrollTop,
+            height: computeRenderedHeight(el),
+        });
+        sections.set(d.sel, el);
+    }
+
+    const scrollRoot = {
+        scrollTop: 0,
+        getBoundingClientRect: () => ({ top: 0, height: vpH }),
+    };
+
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    try {
+        globalThis.window = {
+            innerWidth: 1280,
+            getComputedStyle: (el) => {
+                if (el?.classList?.contains('regex-script-label')) return { marginTop: '1px', marginBottom: '1px' };
+                return { rowGap: `${rowGap}px` };
+            },
+        };
+        globalThis.document = {
+            getElementById: (id) => (id === 'rm_extensions_block' ? scrollRoot : null),
+            querySelector: (sel) => {
+                if (sel === '#regex_container .regex-script-label') {
+                    for (const el of sections.values()) {
+                        const first = el.children.find((c) => c.classList.contains('regex-script-label'));
+                        if (first) return first;
+                    }
+                    return null;
+                }
+                return sections.get(sel) || null;
+            },
+            createElement: (tag) => new MockNode(tag === 'div' ? [] : [tag]),
+        };
+
+        const buildRow = (script) => new MockNode(['regex-script-label'], script.id);
+        const patchRow = (el, script) => { el.id = script.id; return el; };
+
+        const runRender = (new Function(
+            'document',
+            'window',
+            '_stRegexTplEl',
+            '_stDragMaterializedSel',
+            '_stIsRegexDrawerVisible',
+            '_stRegexPendingRender',
+            '_stRegexSectionDefs',
+            '_stRegexLists',
+            '_stRegexRowH',
+            '_stRegexRowHMeasured',
+            '_stCachedVpH',
+            '_stCachedTopInRoot',
+            '_stBuildRegexRow',
+            '_stPatchRegexRowInPlace',
+            `${syncCode}\n${renderCode}\nreturn _stRenderRegexWindows;`,
+        ))(
+            globalThis.document,
+            globalThis.window,
+            {},
+            null,
+            () => true,
+            false,
+            defs,
+            lists,
+            42,
+            false,
+            vpH,
+            new Map(),
+            buildRow,
+            patchRow,
+        );
+
+        runRender(true);
+        const totalMounted = () => defs.reduce(
+            (acc, d) => acc + sections.get(d.sel).children.filter((c) => c.classList.contains('regex-script-label')).length,
+            0,
+        );
+        assert.ok(totalMounted() > 0 && totalMounted() <= 28, `Initial budget violation: ${totalMounted()}`);
+
+        // Scroll steadily down across Global -> Preset -> Scoped, verify 0px minHeight-vs-rendered mismatch & bounded DOM
+        for (let step = 0; step <= 70; step++) {
+            scrollRoot.scrollTop += 95;
+            runRender(false);
+            assert.ok(totalMounted() <= 28, `Step ${step} exceeded 28 DOM budget (${totalMounted()})`);
+            for (const d of defs) {
+                const el = sections.get(d.sel);
+                if (el.children.length > 0 && el.style.minHeight) {
+                    const declaredH = parseFloat(el.style.minHeight);
+                    const actualH = computeRenderedHeight(el);
+                    assert.ok(Math.abs(declaredH - actualH) <= 1, `Height drift in ${d.sel} at step ${step}: declared=${declaredH} actual=${actualH}`);
+                }
+            }
+        }
+
+        // Scroll jitter test at Global/Preset offscreen edge (+-2px): mounted count must stay stable without collapse/expand loop
+        const presetTop = getSectionTop('#saved_preset_scripts');
+        scrollRoot.scrollTop = presetTop + 260;
+        runRender(false);
+        const stableGlobalBefore = sections.get('#saved_regex_scripts').children.length;
+        for (const delta of [1, -1, 1, -1, 2, -2]) {
+            scrollRoot.scrollTop += delta;
+            runRender(false);
+            assert.equal(sections.get('#saved_regex_scripts').children.length, stableGlobalBefore, '1-2px scroll micro-jitter must not collapse/expand offscreen section');
+        }
+    } finally {
+        globalThis.window = prevWin;
+        globalThis.document = prevDoc;
+    }
+
+    // Upgrade test from v11.4.5 (_stRegexSectionVisFixV1121 + _stRegexDrawerVisFixV113, missing _stRegexSmoothVirtV1146)
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: `st-p144-regex-${eol === '\n' ? 'lf' : 'crlf'}-` }, async (sb) => {
+            const regPath = path.join(sb.root, 'public/scripts/extensions/regex/index.js');
+            fs.mkdirSync(path.dirname(regPath), { recursive: true });
+            const vanillaStub = [
+                "function setMoveButtonsVisibility() {",
+                "    const hasGlobalScripts = $('#saved_regex_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    const hasScopedScripts = $('#saved_scoped_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    const hasPresetScripts = $('#saved_preset_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;",
+                "    $('#bulk_regex_move_to_global').toggle(hasScopedScripts || hasPresetScripts);",
+                "    $('#bulk_regex_move_to_scoped').toggle(hasGlobalScripts || hasPresetScripts);",
+                "    $('#bulk_regex_move_to_preset').toggle(hasGlobalScripts || hasScopedScripts);",
+                "}",
+                "async function loadRegexScripts() {",
+                "    $('#saved_regex_scripts').empty();",
+                "    $('#saved_scoped_scripts').empty();",
+                "    $('#saved_preset_scripts').empty();",
+                "    setToggleAllIcon(false);",
+                "    $('#regex_scoped_toggle').prop('checked', isScopedScriptsAllowed(characters?.[this_chid]));",
+                "    $('#regex_preset_toggle').prop('checked', isPresetScriptsAllowed(getCurrentPresetAPI(), getCurrentPresetName()));",
+                "",
+                "    setMoveButtonsVisibility();",
+                "}",
+                "function getSelectedScripts() {",
+                "    const scripts = getRegexScripts();",
+                "    const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';",
+                "    const selectedIds = Array.from(document.querySelectorAll(selector))",
+                "        .map(e => e.getAttribute('id'))",
+                "        .filter(id => id);",
+                "    return scripts.filter(script => selectedIds.includes(script.id));",
+                "}",
+                "    $('#bulk_select_all_toggle').on('click', async function () {",
+                "        const checkboxes = $('#regex_container .regex_bulk_checkbox');",
+                "        if (checkboxes.length === 0) {",
+                "            return;",
+                "        }",
+                "",
+                "        const allAreChecked = checkboxes.length === checkboxes.filter(':checked').length;",
+                "        const newState = !allAreChecked; // true if we just checked all, false if we just unchecked all",
+                "",
+                "        checkboxes.prop('checked', newState);",
+                "        setToggleAllIcon(newState);",
+                "        setMoveButtonsVisibility();",
+                "    });",
+                "    for (const { selector, setter, getter } of sortableDatas) {",
+                "        // @ts-ignore",
+                "        $(selector).sortable({",
+                "            delay: getSortableDelay(),",
+                "            handle: '.drag-handle',",
+                "            stop: async function () {",
+                "                const oldScripts = getter();",
+                "                const newScripts = [];",
+                "                $(selector).children().each(function () {",
+                "                    const id = $(this).attr('id');",
+                "                    const existingScript = oldScripts.find((e) => e.id === id);",
+                "                    if (existingScript) {",
+                "                        newScripts.push(existingScript);",
+                "                    }",
+                "                });",
+                "",
+                "                await setter(newScripts);",
+                "                saveSettingsDebounced();",
+                "",
+                "                console.debug(`Regex scripts in ${selector} reordered`);",
+                "                await reloadCurrentChat();",
+                "                await loadRegexScripts();",
+                "            },",
+                "        });",
+                "    }",
+            ].join(eol);
+            fs.writeFileSync(regPath, vanillaStub, 'utf8');
+
+            await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            let v1145Text = fs.readFileSync(regPath, 'utf8').replace('    /* _stRegexSmoothVirtV1146 */\n', '').replace('_stRegexSmoothVirtV1146', 'legacy1145');
+            if (eol === '\r\n') v1145Text = v1145Text.replace(/\r?\n/g, '\r\n');
+            fs.writeFileSync(regPath, v1145Text, 'utf8');
+
+            assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'needs_patch');
+            const upg = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            assert.equal(upg.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'applied');
+            const upgraded = fs.readFileSync(regPath, 'utf8');
+            assert.ok(upgraded.includes('_stRegexSmoothVirtV1146') && upgraded.includes('metrics = null'));
+            assert.equal((await syntaxCheckJs(regPath)).ok, true);
+            assert.equal(inspectCorePatches(sb.root).frontendRenderStatus, 'already_applied');
+
+            const pass2 = await applyOptimizations(sb.root, 'default-user', ['patch_frontend_render_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            assert.equal(pass2.results.find((r) => r.id === 'patch_frontend_render_perf')?.status, 'skipped');
+        });
+    }
+});

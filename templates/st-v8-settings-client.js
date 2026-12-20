@@ -1,0 +1,825 @@
+const DEFAULT_EXACT_THRESHOLD = 1024;
+const DEFAULT_BUDGET_MS = 4;
+const DEFAULT_MAX_PATCH_BYTES = 8 * 1024 * 1024;
+const MAX_STRING_REFS = 4096;
+const MAX_EXT_PATH_DEPTH = 3;
+
+function getDefaultExactMaxTotalChars() {
+    const rawMem = typeof navigator !== 'undefined' ? navigator.deviceMemory : undefined;
+    const mem = (rawMem === undefined || rawMem === null) ? NaN : Number(rawMem);
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+    const isLowRam = (Number.isFinite(mem) && mem > 0 && mem <= 6) || /Android|iPhone|iPad|Mobile/i.test(ua);
+    return isLowRam ? 0 : 4 * 1024 * 1024;
+}
+
+function defaultClientStats() {
+    if (typeof globalThis !== 'undefined') {
+        return (globalThis.__ST_V9_SETTINGS_CLIENT_STATS__ ||= {
+            exactHits: 0,
+            exactMisses: 0,
+            hashCalls: 0,
+            patchCalls: 0,
+            noopCalls: 0,
+        });
+    }
+    return { exactHits: 0, exactMisses: 0, hashCalls: 0, patchCalls: 0, noopCalls: 0 };
+}
+
+async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
+    if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
+        await waitScrollIdleFn(900);
+    } else if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true) {
+        await new Promise((r) => setTimeout(r, 16));
+    } else {
+        await new Promise((r) => setTimeout(r, 0));
+    }
+}
+
+function isPlainObjectNoToJson(val) {
+    return Boolean(
+        val
+        && typeof val === 'object'
+        && !Array.isArray(val)
+        && Object.getPrototypeOf(val) === Object.prototype
+        && typeof val.toJSON !== 'function',
+    );
+}
+
+function isSliceableArray(val, depth) {
+    if (depth >= 7 || !Array.isArray(val) || typeof val.toJSON === 'function') return false;
+    if (val.length > 8) return true;
+    if (depth < 6 && val.length > 0) {
+        for (let i = 0; i < val.length; i++) {
+            if (val[i] && typeof val[i] === 'object') return true;
+        }
+    }
+    return false;
+}
+
+function isSliceableObject(val, depth) {
+    if (depth >= 7 || !isPlainObjectNoToJson(val)) return false;
+    const keys = Object.keys(val);
+    if (keys.length > 4) return true;
+    if (depth < 6 && keys.length > 0) {
+        for (let i = 0; i < keys.length; i++) {
+            const child = val[keys[i]];
+            if (child && typeof child === 'object') return true;
+        }
+    }
+    return false;
+}
+
+function readByPath(rootObj, segs) {
+    let cur = rootObj;
+    for (let i = 0; i < segs.length; i++) {
+        if (!cur || typeof cur !== 'object') return undefined;
+        cur = cur[segs[i]];
+    }
+    return cur;
+}
+
+export class SettingsSaveCoordinator {
+    constructor({
+        stats = null,
+        exactMaxTotalChars = getDefaultExactMaxTotalChars(),
+        exactThreshold = DEFAULT_EXACT_THRESHOLD,
+        budgetMs = DEFAULT_BUDGET_MS,
+        maxPatchBytes = DEFAULT_MAX_PATCH_BYTES,
+        fetchFn = null,
+    } = {}) {
+        this.stats = stats || defaultClientStats();
+        this.exactMaxTotalChars = exactMaxTotalChars;
+        this.exactThreshold = exactThreshold;
+        this.budgetMs = budgetMs;
+        this.maxPatchBytes = maxPatchBytes;
+        this.fetchFn = fetchFn;
+        this.topSigs = new Map();
+        this.extSigs = new Map();
+        this.extDeepSigs = new Map();
+        this.prevExactStrings = new Map();
+        this.prevExactSigs = new Map();
+        this.prevStringRefs = new Map();
+        this.topVerCounter = new Map();
+        this.prevExactOnlyChars = 0;
+        this.prevStringRefChars = 0;
+        this.prevExactTotalChars = 0;
+        this.baselineSynced = false;
+        this._seenRefKeys = null;
+    }
+
+    _syncTotalTrackedChars() {
+        this.prevExactTotalChars = this.prevExactOnlyChars + this.prevStringRefChars;
+    }
+
+    _rememberExact(key, raw) {
+        const prev = this.prevExactStrings.get(key);
+        if (prev !== undefined) {
+            this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - prev.length);
+            this.prevExactStrings.delete(key);
+            this.prevExactSigs.delete(key);
+        }
+        while (this.prevExactOnlyChars + raw.length > this.exactMaxTotalChars && this.prevExactStrings.size > 0) {
+            const oldestKey = this.prevExactStrings.keys().next().value;
+            const oldestVal = this.prevExactStrings.get(oldestKey);
+            this.prevExactStrings.delete(oldestKey);
+            this.prevExactSigs.delete(oldestKey);
+            this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - oldestVal.length);
+        }
+        if (this.prevExactOnlyChars + raw.length <= this.exactMaxTotalChars) {
+            this.prevExactStrings.set(key, raw);
+            this.prevExactOnlyChars += raw.length;
+        }
+        this._syncTotalTrackedChars();
+    }
+
+    _rememberStringRef(keyPath, strVal, sig) {
+        if (this.exactMaxTotalChars <= 0) return;
+        const maxRefChars = Math.max(this.exactMaxTotalChars * 4, 16 * 1024 * 1024);
+        if (strVal.length > maxRefChars) return;
+        const prev = this.prevStringRefs.get(keyPath);
+        if (prev) {
+            this.prevStringRefChars = Math.max(0, this.prevStringRefChars - (prev.str?.length || 0));
+            this.prevStringRefs.delete(keyPath);
+        }
+        while ((this.prevStringRefs.size >= MAX_STRING_REFS || (this.prevStringRefChars + strVal.length) > maxRefChars) && this.prevStringRefs.size > 0) {
+            const oldest = this.prevStringRefs.keys().next().value;
+            const oldestEntry = this.prevStringRefs.get(oldest);
+            this.prevStringRefs.delete(oldest);
+            this.prevStringRefChars = Math.max(0, this.prevStringRefChars - (oldestEntry?.str?.length || 0));
+        }
+        this.prevStringRefs.set(keyPath, { str: strVal, sig });
+        this.prevStringRefChars += strVal.length;
+        this._syncTotalTrackedChars();
+        if (this._seenRefKeys) this._seenRefKeys.add(keyPath);
+    }
+
+    _sweepUnseenStringRefs() {
+        if (!this._seenRefKeys) return;
+        const seen = this._seenRefKeys;
+        this._seenRefKeys = null;
+        for (const [k, entry] of this.prevStringRefs.entries()) {
+            if (!seen.has(k)) {
+                this.prevStringRefs.delete(k);
+                this.prevStringRefChars = Math.max(0, this.prevStringRefChars - (entry?.str?.length || 0));
+            }
+        }
+        this._syncTotalTrackedChars();
+    }
+
+    _hashStrPair(s) {
+        const len = s.length;
+        let h1 = (2166136261 ^ len) | 0;
+        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+        for (let i = 0; i < len; i++) {
+            const c = s.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 16777619);
+            h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+        }
+        this.stats.hashCalls++;
+        return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
+    }
+
+    _hashStr128(s) {
+        const len = s.length;
+        let h1 = (2166136261 ^ len) | 0;
+        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+        let h3 = (0x9e3779b9 ^ len) | 0;
+        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
+        for (let i = 0; i < len; i++) {
+            const c = s.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 16777619);
+            h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+            h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
+            h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
+        }
+        this.stats.hashCalls++;
+        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+    }
+
+    _signatureForRaw(keyPath, raw) {
+        if (raw.length <= this.exactThreshold) {
+            return this._hashStrPair(raw);
+        }
+        if (this.exactMaxTotalChars > 0) {
+            const prev = this.prevExactStrings.get(keyPath);
+            if (prev === raw) {
+                this.stats.exactHits++;
+                const stableSig = this.prevExactSigs.get(keyPath);
+                if (stableSig) return stableSig;
+            }
+        }
+        this.stats.exactMisses++;
+        const sig = this._hashStr128(raw);
+        if (this.exactMaxTotalChars > 0 && raw.length <= this.exactMaxTotalChars) {
+            this._rememberExact(keyPath, raw);
+            this.prevExactSigs.set(keyPath, sig);
+        }
+        return sig;
+    }
+
+    async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
+        if (!s || s.length <= 524288) return this._hashStr128(s);
+        const len = s.length;
+        let h1 = (2166136261 ^ len) | 0;
+        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+        let h3 = (0x9e3779b9 ^ len) | 0;
+        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
+        const chunkLen = 262144;
+        let t0 = performance.now();
+        for (let start = 0; start < len; start += chunkLen) {
+            const end = Math.min(len, start + chunkLen);
+            for (let i = start; i < end; i++) {
+                const c = s.charCodeAt(i);
+                h1 = Math.imul(h1 ^ c, 16777619);
+                h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+                h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
+                h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
+            }
+            if (end < len && (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
+                await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                t0 = performance.now();
+            }
+        }
+        this.stats.hashCalls++;
+        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+    }
+
+    async _signatureForRawAsync(keyPath, raw, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
+        if (raw.length <= 524288) {
+            return this._signatureForRaw(keyPath, raw);
+        }
+        if (this.exactMaxTotalChars > 0) {
+            const prev = this.prevExactStrings.get(keyPath);
+            if (prev === raw) {
+                this.stats.exactHits++;
+                const stableSig = this.prevExactSigs.get(keyPath);
+                if (stableSig) return stableSig;
+            }
+        }
+        this.stats.exactMisses++;
+        const sig = await this._hashStr128Async(raw, budgetMs, isScrollingFn, waitScrollIdleFn);
+        if (this.exactMaxTotalChars > 0 && raw.length <= this.exactMaxTotalChars) {
+            this._rememberExact(keyPath, raw);
+            this.prevExactSigs.set(keyPath, sig);
+        }
+        return sig;
+    }
+
+    async _signatureForStringValueAsync(keyPath, strVal, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
+        if (strVal.length >= this.exactThreshold && keyPath && this.exactMaxTotalChars > 0) {
+            const prevRef = this.prevStringRefs.get(keyPath);
+            if (prevRef && prevRef.str === strVal) {
+                this.stats.exactHits++;
+                if (this._seenRefKeys) this._seenRefKeys.add(keyPath);
+                return prevRef.sig;
+            }
+            this.stats.exactMisses++;
+            const rawHash = await this._hashStr128Async(strVal, budgetMs, isScrollingFn, waitScrollIdleFn);
+            const sig = `s:${rawHash}`;
+            this._rememberStringRef(keyPath, strVal, sig);
+            return sig;
+        }
+        if (strVal.length >= this.exactThreshold) {
+            const rawHash = await this._hashStr128Async(strVal, budgetMs, isScrollingFn, waitScrollIdleFn);
+            return `s:${rawHash}`;
+        }
+        return `s:${this._hashStrPair(strVal)}`;
+    }
+
+    trimExactCache() {
+        const freedChars = this.prevExactTotalChars;
+        this.prevExactStrings.clear();
+        this.prevExactSigs.clear();
+        this.prevStringRefs.clear();
+        this.prevExactOnlyChars = 0;
+        this.prevStringRefChars = 0;
+        this.prevExactTotalChars = 0;
+        return freedChars;
+    }
+
+    async _slicedJsonHash(
+        val,
+        budgetMs,
+        isScrollingFn,
+        waitScrollIdleFn,
+        depth = 0,
+        keyPath = 'root',
+        prevSig = null,
+        deepOut = null,
+        pathArr = null,
+    ) {
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') return null;
+        if (typeof val === 'string') {
+            return await this._signatureForStringValueAsync(keyPath, val, budgetMs, isScrollingFn, waitScrollIdleFn);
+        }
+        if (val === null || typeof val !== 'object') {
+            const s = JSON.stringify(val);
+            if (s === undefined) return null;
+            return this._hashStrPair(s);
+        }
+        if (isSliceableArray(val, depth)) {
+            const parts = ['['];
+            let t0 = performance.now();
+            for (let i = 0; i < val.length; i++) {
+                const el = val[i];
+                if (i > 0) parts.push(',');
+                if (typeof el === 'string' && el.length >= this.exactThreshold) {
+                    const sub = await this._signatureForStringValueAsync(`${keyPath}[${i}]`, el, budgetMs, isScrollingFn, waitScrollIdleFn);
+                    parts.push(JSON.stringify(sub));
+                } else if (el && typeof el === 'object') {
+                    const sub = await this._slicedJsonHash(el, budgetMs, isScrollingFn, waitScrollIdleFn, depth + 1, `${keyPath}[${i}]`, null, null, null);
+                    parts.push(sub === null ? 'null' : JSON.stringify(sub));
+                } else {
+                    const es = JSON.stringify(el);
+                    parts.push(es === undefined ? 'null' : es);
+                }
+                if (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
+                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                    t0 = performance.now();
+                }
+            }
+            parts.push(']');
+            const joined = parts.join('');
+            if (joined.length > this.exactThreshold && keyPath) {
+                const sig = await this._signatureForRawAsync(keyPath, joined, budgetMs, isScrollingFn, waitScrollIdleFn);
+                return sig === null ? prevSig : sig;
+            }
+            return this._hashStrPair(joined);
+        }
+        const collectDeepHere = Boolean(deepOut && pathArr && pathArr.length < MAX_EXT_PATH_DEPTH && isPlainObjectNoToJson(val));
+        if (isSliceableObject(val, depth) || collectDeepHere) {
+            const keys = Object.keys(val);
+            const parts = ['{'];
+            let first = true;
+            let t0 = performance.now();
+            const childSigs = collectDeepHere ? new Map() : null;
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                const v = val[k];
+                if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+                const childPathArr = collectDeepHere ? [...pathArr, k] : null;
+                const shouldRecurse = depth < 6
+                    && v
+                    && typeof v === 'object'
+                    && typeof v.toJSON !== 'function'
+                    && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype);
+                if (typeof v === 'string' && v.length >= this.exactThreshold) {
+                    const sub = await this._signatureForStringValueAsync(`${keyPath}.${k}`, v, budgetMs, isScrollingFn, waitScrollIdleFn);
+                    if (!first) parts.push(',');
+                    first = false;
+                    parts.push(JSON.stringify(k), ':', JSON.stringify(sub));
+                    if (childSigs) childSigs.set(k, sub);
+                } else if (!shouldRecurse) {
+                    const vs = JSON.stringify(v);
+                    if (vs === undefined) continue;
+                    if (!first) parts.push(',');
+                    first = false;
+                    parts.push(JSON.stringify(k), ':', vs);
+                    if (childSigs) childSigs.set(k, this._hashStrPair(vs));
+                } else {
+                    const subDeepOut = collectDeepHere && childPathArr.length < MAX_EXT_PATH_DEPTH ? deepOut : null;
+                    const sub = await this._slicedJsonHash(
+                        v,
+                        budgetMs,
+                        isScrollingFn,
+                        waitScrollIdleFn,
+                        depth + 1,
+                        `${keyPath}.${k}`,
+                        null,
+                        subDeepOut,
+                        childPathArr,
+                    );
+                    if (sub === null) continue;
+                    if (!first) parts.push(',');
+                    first = false;
+                    parts.push(JSON.stringify(k), ':', JSON.stringify(sub));
+                    if (childSigs) childSigs.set(k, sub);
+                }
+                if (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
+                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                    t0 = performance.now();
+                }
+            }
+            parts.push('}');
+            if (childSigs) {
+                deepOut.set(pathArr.join('\0'), {
+                    path: pathArr,
+                    isPlain: true,
+                    children: childSigs,
+                });
+            }
+            const joined = parts.join('');
+            if (joined.length > this.exactThreshold && keyPath) {
+                const sig = await this._signatureForRawAsync(keyPath, joined, budgetMs, isScrollingFn, waitScrollIdleFn);
+                return sig === null ? prevSig : sig;
+            }
+            return this._hashStrPair(joined);
+        }
+        const raw = JSON.stringify(val);
+        if (raw === undefined) return null;
+        if (raw.length > this.exactThreshold && keyPath) {
+            const sig = await this._signatureForRawAsync(keyPath, raw, budgetMs, isScrollingFn, waitScrollIdleFn);
+            return sig === null ? prevSig : sig;
+        }
+        return this._hashStrPair(raw);
+    }
+
+    _diffExtDeepTree(ek, ev, prevDeep, curDeep, outPathsSet, outPathsDel, maxOps = 64) {
+        if (!prevDeep || !curDeep) return false;
+        const rootPrev = prevDeep.get(ek);
+        const rootCur = curDeep.get(ek);
+        if (!rootPrev || !rootCur || !rootPrev.isPlain || !rootCur.isPlain) return false;
+        let hasUnchangedTopSibling = false;
+        for (const [ck, csig] of rootCur.children.entries()) {
+            if (rootPrev.children.get(ck) === csig) {
+                hasUnchangedTopSibling = true;
+                break;
+            }
+        }
+        if (!hasUnchangedTopSibling) return false;
+
+        const walkNode = (pathArr) => {
+            const pk = pathArr.join('\0');
+            const prevNode = prevDeep.get(pk);
+            const curNode = curDeep.get(pk);
+            if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
+
+            for (const oldChildKey of prevNode.children.keys()) {
+                if (!curNode.children.has(oldChildKey)) {
+                    outPathsDel.push([...pathArr, oldChildKey]);
+                    if ((outPathsSet.length + outPathsDel.length) > maxOps) return false;
+                }
+            }
+            for (const [childKey, curChildSig] of curNode.children.entries()) {
+                const prevChildSig = prevNode.children.get(childKey);
+                if (prevChildSig === curChildSig) continue;
+                const childPath = [...pathArr, childKey];
+                const childPk = childPath.join('\0');
+                const prevSubNode = prevDeep.get(childPk);
+                const curSubNode = curDeep.get(childPk);
+                if (prevSubNode && curSubNode && prevSubNode.isPlain && curSubNode.isPlain && childPath.length < MAX_EXT_PATH_DEPTH) {
+                    if (!walkNode(childPath)) return false;
+                } else {
+                    const val = readByPath(ev, childPath.slice(1));
+                    if (val === undefined) {
+                        outPathsDel.push(childPath);
+                    } else {
+                        outPathsSet.push([childPath, val]);
+                    }
+                    if ((outPathsSet.length + outPathsDel.length) > maxOps) return false;
+                }
+            }
+            return true;
+        };
+        return walkNode([ek]);
+    }
+
+    async captureBaseline(payload, budgetMs = this.budgetMs, isScrollingFn, waitScrollIdleFn) {
+        this.topSigs.clear();
+        this.extSigs.clear();
+        this.extDeepSigs.clear();
+        this.prevExactStrings.clear();
+        this.prevExactSigs.clear();
+        this.prevStringRefs.clear();
+        this.prevExactOnlyChars = 0;
+        this.prevStringRefChars = 0;
+        this.prevExactTotalChars = 0;
+        this._seenRefKeys = new Set();
+        let t0 = performance.now();
+        for (const [k, v] of Object.entries(payload || {})) {
+            if (k === 'extension_settings') continue;
+            const sig = await this._slicedJsonHash(v, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
+            if (sig !== null) this.topSigs.set(k, sig);
+            if (performance.now() - t0 > budgetMs) {
+                await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                t0 = performance.now();
+            }
+        }
+        const ext = payload?.extension_settings;
+        if (ext && typeof ext === 'object') {
+            for (const [ek, ev] of Object.entries(ext)) {
+                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                const sig = await this._slicedJsonHash(ev, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
+                if (sig !== null) {
+                    this.extSigs.set(ek, sig);
+                    if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
+                }
+                if (performance.now() - t0 > budgetMs) {
+                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                    t0 = performance.now();
+                }
+            }
+        }
+        this._sweepUnseenStringRefs();
+        this.baselineSynced = true;
+    }
+
+    reset() {
+        this.topSigs.clear();
+        this.extSigs.clear();
+        this.extDeepSigs.clear();
+        this.prevExactStrings.clear();
+        this.prevExactSigs.clear();
+        this.prevStringRefs.clear();
+        this.prevExactOnlyChars = 0;
+        this.prevStringRefChars = 0;
+        this.prevExactTotalChars = 0;
+        this.topVerCounter.clear();
+        this._seenRefKeys = null;
+        this.baselineSynced = false;
+    }
+
+    async _stringifyBoundedSliced(val, maxBytes, budgetMs, isScrollingFn, waitScrollIdleFn) {
+        const state = { bytes: 0, aborted: false, t0: performance.now() };
+        const pushCount = (str) => {
+            state.bytes += str.length;
+            if (state.bytes > maxBytes) state.aborted = true;
+        };
+        const serialize = async (node, depth) => {
+            if (state.aborted) return null;
+            if (node === null || typeof node !== 'object' || typeof node.toJSON === 'function' || depth >= 7) {
+                const s = JSON.stringify(node);
+                if (s !== undefined) pushCount(s);
+                return s;
+            }
+            if (Array.isArray(node)) {
+                if (!isSliceableArray(node, depth)) {
+                    const s = JSON.stringify(node);
+                    if (s !== undefined) pushCount(s);
+                    return s;
+                }
+                const parts = ['['];
+                pushCount('[');
+                for (let i = 0; i < node.length; i++) {
+                    if (state.aborted) return null;
+                    if (i > 0) { parts.push(','); pushCount(','); }
+                    const el = node[i];
+                    const es = (el === undefined || typeof el === 'function' || typeof el === 'symbol')
+                        ? (pushCount('null'), 'null')
+                        : await serialize(el, depth + 1);
+                    if (state.aborted) return null;
+                    parts.push(es === undefined ? 'null' : es);
+                    if (performance.now() - state.t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
+                        await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                        state.t0 = performance.now();
+                    }
+                }
+                parts.push(']');
+                pushCount(']');
+                return state.aborted ? null : parts.join('');
+            }
+            if (!isPlainObjectNoToJson(node) || !isSliceableObject(node, depth)) {
+                const s = JSON.stringify(node);
+                if (s !== undefined) pushCount(s);
+                return s;
+            }
+            const keys = Object.keys(node);
+            const parts = ['{'];
+            pushCount('{');
+            let first = true;
+            for (let i = 0; i < keys.length; i++) {
+                if (state.aborted) return null;
+                const k = keys[i];
+                const v = node[k];
+                if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+                const valStr = await serialize(v, depth + 1);
+                if (state.aborted) return null;
+                if (valStr === undefined) continue;
+                const kStr = JSON.stringify(k);
+                if (!first) { parts.push(','); pushCount(','); }
+                first = false;
+                parts.push(kStr, ':', valStr);
+                pushCount(kStr);
+                pushCount(':');
+                if (performance.now() - state.t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
+                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                    state.t0 = performance.now();
+                }
+            }
+            parts.push('}');
+            pushCount('}');
+            return state.aborted ? null : parts.join('');
+        };
+        const out = await serialize(val, 0);
+        return state.aborted ? null : out;
+    }
+
+    async _fullSaveWithSafeBaseline({
+        payload,
+        fallbackFullSaveFn,
+        isScrollingFn,
+        waitScrollIdleFn,
+        op,
+        precomputedBaseline = null,
+        extra = {},
+    }) {
+        const patchDisabled = globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ === true;
+        if (patchDisabled) {
+            this.baselineSynced = false;
+        } else if (precomputedBaseline && precomputedBaseline.nextTop && precomputedBaseline.nextExt) {
+            this.topSigs.clear();
+            for (const [k, v] of precomputedBaseline.nextTop) this.topSigs.set(k, v);
+            this.extSigs.clear();
+            for (const [k, v] of precomputedBaseline.nextExt) this.extSigs.set(k, v);
+            this.extDeepSigs.clear();
+            if (precomputedBaseline.nextExtDeep) {
+                for (const [k, v] of precomputedBaseline.nextExtDeep) this.extDeepSigs.set(k, v);
+            }
+            this.baselineSynced = false;
+        } else {
+            await this.captureBaseline(payload, this.budgetMs, isScrollingFn, waitScrollIdleFn);
+            this.baselineSynced = false;
+        }
+        let res;
+        try {
+            res = await fallbackFullSaveFn();
+        } catch (err) {
+            this.reset();
+            throw err;
+        }
+        if (res === false) {
+            this.reset();
+        } else if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true) {
+            this.baselineSynced = true;
+        }
+        return { ok: true, op, ...extra };
+    }
+
+    async save({
+        payload,
+        getHeadersFn,
+        fallbackFullSaveFn,
+        isScrollingFn,
+        waitScrollIdleFn,
+    }) {
+        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ === true || !this.baselineSynced) {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_baseline',
+            });
+        }
+
+        const set = {};
+        const del = [];
+        const extSet = {};
+        const extDel = [];
+        const extPathsSet = [];
+        const extPathsDel = [];
+        const nextTop = new Map();
+        const nextExt = new Map();
+        const nextExtDeep = new Map();
+        this._seenRefKeys = new Set();
+
+        let t0 = performance.now();
+        for (const [k, v] of Object.entries(payload || {})) {
+            if (k === 'extension_settings') continue;
+            const prevSig = this.topSigs.get(k) || null;
+            const sig = await this._slicedJsonHash(v, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
+            if (sig === null) continue;
+            nextTop.set(k, sig);
+            if (prevSig !== sig) set[k] = v;
+            if (performance.now() - t0 > this.budgetMs) {
+                await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                t0 = performance.now();
+            }
+        }
+        for (const k of this.topSigs.keys()) {
+            if (!nextTop.has(k)) del.push(k);
+        }
+
+        const ext = payload?.extension_settings;
+        if (ext && typeof ext === 'object') {
+            for (const [ek, ev] of Object.entries(ext)) {
+                const prevSig = this.extSigs.get(ek) || null;
+                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                const sig = await this._slicedJsonHash(ev, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+                if (sig === null) continue;
+                nextExt.set(ek, sig);
+                if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
+                if (prevSig !== sig) {
+                    const prevDeep = this.extDeepSigs.get(ek);
+                    const localSet = [];
+                    const localDel = [];
+                    if (prevSig !== null && prevDeep && deepMap && this._diffExtDeepTree(ek, ev, prevDeep, deepMap, localSet, localDel)) {
+                        for (let i = 0; i < localSet.length; i++) extPathsSet.push(localSet[i]);
+                        for (let i = 0; i < localDel.length; i++) extPathsDel.push(localDel[i]);
+                    } else {
+                        extSet[ek] = ev;
+                    }
+                }
+                if (performance.now() - t0 > this.budgetMs) {
+                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                    t0 = performance.now();
+                }
+            }
+            for (const ek of this.extSigs.keys()) {
+                if (!nextExt.has(ek)) extDel.push(ek);
+            }
+        }
+        this._sweepUnseenStringRefs();
+
+        const patchedCount = Object.keys(set).length + del.length + Object.keys(extSet).length + extDel.length + extPathsSet.length + extPathsDel.length;
+        if (patchedCount === 0) {
+            this.stats.noopCalls++;
+            return { ok: true, op: 'noop', sentBytes: 0, patchedKeys: 0 };
+        }
+
+        const patchBodyObj = {};
+        if (Object.keys(set).length > 0) patchBodyObj.set = set;
+        if (del.length > 0) patchBodyObj.del = del;
+        if (Object.keys(extSet).length > 0) patchBodyObj.extSet = extSet;
+        if (extDel.length > 0) patchBodyObj.extDel = extDel;
+        if (extPathsSet.length > 0) patchBodyObj.extPathsSet = extPathsSet;
+        if (extPathsDel.length > 0) patchBodyObj.extPathsDel = extPathsDel;
+
+        const patchBodyStr = await this._stringifyBoundedSliced(
+            patchBodyObj,
+            this.maxPatchBytes,
+            this.budgetMs,
+            isScrollingFn,
+            waitScrollIdleFn,
+        );
+        if (patchBodyStr === null || patchBodyStr.length > this.maxPatchBytes) {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_large',
+                precomputedBaseline: { nextTop, nextExt, nextExtDeep },
+                extra: { sentBytes: patchBodyStr ? patchBodyStr.length : (this.maxPatchBytes + 1) },
+            });
+        }
+
+        const doFetch = this.fetchFn || globalThis.fetch;
+        try {
+            const res = await doFetch('/api/settings/st-v8-patch', {
+                method: 'POST',
+                headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
+                body: patchBodyStr,
+                cache: 'no-cache',
+            });
+            if (res.ok) {
+                this.stats.patchCalls++;
+                this.topSigs.clear();
+                for (const [k, v] of nextTop) this.topSigs.set(k, v);
+                this.extSigs.clear();
+                for (const [k, v] of nextExt) this.extSigs.set(k, v);
+                this.extDeepSigs.clear();
+                for (const [k, v] of nextExtDeep) this.extDeepSigs.set(k, v);
+                return { ok: true, op: 'patch', sentBytes: patchBodyStr.length, patchedKeys: patchedCount };
+            }
+        } catch {}
+
+        this.reset();
+        return this._fullSaveWithSafeBaseline({
+            payload,
+            fallbackFullSaveFn,
+            isScrollingFn,
+            waitScrollIdleFn,
+            op: 'fallback_full',
+        });
+    }
+}
+
+export function createSettingsSaveCoordinator(options = {}) {
+    return new SettingsSaveCoordinator(options);
+}
+
+const defaultCoordinator = createSettingsSaveCoordinator();
+let primeBaselineInFlight = null;
+
+export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrollingFn, waitScrollIdleFn } = {}) {
+    if (defaultCoordinator.baselineSynced) return false;
+    if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) return false;
+    if (primeBaselineInFlight) return primeBaselineInFlight;
+    primeBaselineInFlight = defaultCoordinator.captureBaseline(payload, budgetMs, isScrollingFn, waitScrollIdleFn)
+        .then(() => true)
+        .catch(() => false)
+        .finally(() => {
+            primeBaselineInFlight = null;
+        });
+    return primeBaselineInFlight;
+}
+
+export function resetSettingsDeltaState() {
+    defaultCoordinator.reset();
+}
+
+export function trimSettingsExactCache() {
+    return defaultCoordinator.trimExactCache();
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ST_V8_TRIM_SETTINGS_CACHE__ = trimSettingsExactCache;
+}
+
+export async function saveSettingsWithDelta(opts) {
+    if (primeBaselineInFlight) {
+        await primeBaselineInFlight.catch(() => {});
+    }
+    return defaultCoordinator.save(opts);
+}

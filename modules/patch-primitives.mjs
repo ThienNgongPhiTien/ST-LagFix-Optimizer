@@ -1,0 +1,422 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
+
+const execFileAsync = promisify(execFile);
+const OPT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const BACKUP_ROOT_NAME = '_st_optimizer_backups';
+
+/**
+ * Reads a shipped optimizer file/template relative to the optimizer root.
+ */
+export function readTemplateText(templateRel, optRootDir = OPT_ROOT_DIR) {
+    try {
+        const abs = path.join(optRootDir, templateRel);
+        if (!fs.existsSync(abs)) return null;
+        return fs.readFileSync(abs, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+export function makeTimestampId() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const ms = String(d.getMilliseconds()).padStart(3, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${ms}`;
+}
+
+export function writeFileAtomic(targetPath, data) {
+    const tmpPath = `${targetPath}.stopt.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, data);
+    fs.renameSync(tmpPath, targetPath);
+}
+
+export function assertInsideRoot(rootAbs, targetAbs) {
+    const rel = path.relative(rootAbs, targetAbs);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`Unsafe path outside SillyTavern root: ${targetAbs}`);
+    }
+}
+
+/**
+ * Verifies JavaScript syntax using `node --check`.
+ */
+export async function syntaxCheckJs(filePath) {
+    try {
+        await execFileAsync(process.execPath, ['--check', filePath], { timeout: 15000 });
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, error: (err.stderr || err.message || 'Syntax error').trim() };
+    }
+}
+
+/**
+ * Backup session tracker so each file modified in a run is backed up once cleanly.
+ */
+export class BackupSession {
+    constructor(stPath, userHandle, selectedIds) {
+        this.stPath = path.resolve(stPath);
+        const baseId = makeTimestampId();
+        let candidateId = baseId;
+        let suffix = 2;
+        while (fs.existsSync(path.join(this.stPath, BACKUP_ROOT_NAME, candidateId))) {
+            candidateId = `${baseId}-${suffix++}`;
+        }
+        this.id = candidateId;
+        this.dir = path.join(this.stPath, BACKUP_ROOT_NAME, this.id);
+        this.filesDir = path.join(this.dir, 'files');
+        this.movedDir = path.join(this.dir, 'moved');
+        this.userHandle = userHandle;
+        this.selectedIds = selectedIds;
+        this.entries = [];
+        this.backedUpRelPaths = new Set();
+        this.initialized = false;
+    }
+
+    ensureInit() {
+        if (this.initialized) return;
+        fs.mkdirSync(this.filesDir, { recursive: true });
+        this.initialized = true;
+    }
+
+    backupFile(absPath) {
+        assertInsideRoot(this.stPath, absPath);
+        const relPath = path.relative(this.stPath, absPath);
+        if (this.backedUpRelPaths.has(relPath)) return path.join(this.filesDir, relPath);
+        if (!fs.existsSync(absPath)) return null;
+        this.ensureInit();
+        const dest = path.join(this.filesDir, relPath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(absPath, dest);
+        this.backedUpRelPaths.add(relPath);
+        this.entries.push({
+            action: 'modified',
+            relPath,
+            backupRelPath: path.relative(this.dir, dest),
+            isDir: false,
+        });
+        return dest;
+    }
+
+    recordCreated(absPath) {
+        assertInsideRoot(this.stPath, absPath);
+        const relPath = path.relative(this.stPath, absPath);
+        if (this.backedUpRelPaths.has(relPath)) return;
+        this.ensureInit();
+        this.backedUpRelPaths.add(relPath);
+        this.entries.push({
+            action: 'created',
+            relPath,
+            backupRelPath: null,
+            isDir: false,
+        });
+    }
+
+    moveToBackup(absPath) {
+        assertInsideRoot(this.stPath, absPath);
+        const relPath = path.relative(this.stPath, absPath);
+        this.ensureInit();
+        const dest = path.join(this.movedDir, relPath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        if (fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
+        const isDir = fs.statSync(absPath).isDirectory();
+        try {
+            fs.renameSync(absPath, dest);
+        } catch {
+            fs.cpSync(absPath, dest, { recursive: true });
+            fs.rmSync(absPath, { recursive: true, force: true });
+        }
+        this.backedUpRelPaths.add(relPath);
+        this.entries.push({
+            action: 'moved',
+            relPath,
+            backupRelPath: path.relative(this.dir, dest),
+            isDir,
+        });
+        return dest;
+    }
+
+    restoreSingleFile(absPath) {
+        const relPath = path.relative(this.stPath, absPath);
+        const bak = path.join(this.filesDir, relPath);
+        if (fs.existsSync(bak)) {
+            fs.copyFileSync(bak, absPath);
+        }
+    }
+
+    saveManifest() {
+        if (!this.initialized || this.entries.length === 0) return null;
+        const manifest = {
+            id: this.id,
+            createdAt: new Date().toISOString(),
+            stPath: this.stPath,
+            userHandle: this.userHandle,
+            selectedIds: this.selectedIds,
+            entries: this.entries,
+        };
+        writeFileAtomic(path.join(this.dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+        return this.id;
+    }
+}
+
+/**
+ * Reads text, preserves EOL, transforms, writes atomically, and syntax-checks JS files.
+ */
+export async function patchJsFile(backup, absPath, transformFn) {
+    if (!fs.existsSync(absPath)) {
+        return { changed: false, status: 'skipped', reason: `Không tìm thấy file ${path.basename(absPath)}` };
+    }
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const usesCrlf = raw.includes('\r\n');
+    const normalized = raw.replace(/\r\n/g, '\n');
+
+    const res = transformFn(normalized);
+    if (!res || res.status === 'already_applied') {
+        return { changed: false, status: 'already_applied' };
+    }
+    if (res.status === 'incompatible') {
+        return { changed: false, status: 'incompatible', reason: res.reason || 'Cấu trúc code khác phiên bản chuẩn' };
+    }
+    if (res.content === normalized) {
+        return { changed: false, status: 'already_applied' };
+    }
+
+    backup.backupFile(absPath);
+    const out = usesCrlf ? res.content.replace(/\n/g, '\r\n') : res.content;
+    writeFileAtomic(absPath, out);
+
+    const check = await syntaxCheckJs(absPath);
+    if (!check.ok) {
+        backup.restoreSingleFile(absPath);
+        return { changed: false, status: 'failed', reason: `Lỗi kiểm tra cú pháp (đã tự hoàn tác): ${check.error}` };
+    }
+    return { changed: true, status: 'applied' };
+}
+
+/**
+ * Lists all saved optimizer backup snapshots inside <stPath>/_st_optimizer_backups.
+ */
+export function listBackups(rawStPath) {
+    const stPath = path.resolve(String(rawStPath || '').trim());
+    const root = path.join(stPath, BACKUP_ROOT_NAME);
+    if (!fs.existsSync(root)) return [];
+
+    const backups = [];
+    for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const manifestPath = path.join(root, e.name, 'manifest.json');
+        if (!fs.existsSync(manifestPath)) continue;
+        try {
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            backups.push({
+                id: manifest.id || e.name,
+                createdAt: manifest.createdAt,
+                userHandle: manifest.userHandle,
+                fileCount: (manifest.entries || []).length,
+                selectedIds: manifest.selectedIds || [],
+            });
+        } catch {}
+    }
+    backups.sort((a, b) => String(b.id).localeCompare(String(a.id)));
+    return backups;
+}
+
+/**
+ * Restores a backup snapshot completely (restores modified/moved files & removes created files).
+ */
+export function restoreBackup(rawStPath, backupId) {
+    const stPath = path.resolve(String(rawStPath || '').trim());
+    if (!backupId || /[\\/]/.test(backupId) || backupId.includes('..')) {
+        return { ok: false, error: 'Backup ID không hợp lệ.' };
+    }
+    const backupDir = path.join(stPath, BACKUP_ROOT_NAME, backupId);
+    const manifestPath = path.join(backupDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+        return { ok: false, error: `Không tìm thấy bản sao lưu: ${backupId}` };
+    }
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const restored = [];
+    const errors = [];
+
+    for (const entry of manifest.entries || []) {
+        try {
+            const targetAbs = path.resolve(stPath, entry.relPath);
+            assertInsideRoot(stPath, targetAbs);
+
+            if (entry.action === 'modified' && entry.backupRelPath) {
+                const srcAbs = path.resolve(backupDir, entry.backupRelPath);
+                if (!fs.existsSync(srcAbs)) {
+                    errors.push(`Thiếu file backup: ${entry.relPath}`);
+                    continue;
+                }
+                fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+                fs.copyFileSync(srcAbs, targetAbs);
+                restored.push(`Khôi phục ${entry.relPath}`);
+            } else if (entry.action === 'moved' && entry.backupRelPath) {
+                const srcAbs = path.resolve(backupDir, entry.backupRelPath);
+                if (!fs.existsSync(srcAbs)) {
+                    errors.push(`Thiếu thư mục/file backup: ${entry.relPath}`);
+                    continue;
+                }
+                fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+                if (fs.existsSync(targetAbs)) fs.rmSync(targetAbs, { recursive: true, force: true });
+                fs.cpSync(srcAbs, targetAbs, { recursive: true });
+                restored.push(`Khôi phục ${entry.relPath}`);
+            } else if (entry.action === 'created') {
+                if (fs.existsSync(targetAbs)) {
+                    fs.unlinkSync(targetAbs);
+                    restored.push(`Xóa file mới tạo ${entry.relPath}`);
+                }
+            }
+        } catch (err) {
+            errors.push(`${entry.relPath}: ${err.message}`);
+        }
+    }
+
+    return {
+        ok: errors.length === 0,
+        backupId,
+        restoredCount: restored.length,
+        restored,
+        errors,
+    };
+}
+
+export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, requireAll = false } = {}) {
+    if (requireAll) {
+        for (const f of ST_SPEEDBOOST_FILES) {
+            if (!fs.existsSync(path.join(srcDir, f))) {
+                return { ok: false, error: `Thiếu file nguồn extensions/ST-SpeedBoost/${f} trong công cụ.`, copied: 0 };
+            }
+        }
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    let copied = 0;
+    const copiedJs = [];
+    const touched = [];
+    const rollbackAll = () => {
+        for (let i = touched.length - 1; i >= 0; i--) {
+            const t = touched[i];
+            try {
+                if (t.existed) {
+                    if (backup) backup.restoreSingleFile(t.dst);
+                    else if (t.prevBuf !== null) writeFileAtomic(t.dst, t.prevBuf);
+                } else if (fs.existsSync(t.dst)) {
+                    fs.unlinkSync(t.dst);
+                }
+            } catch {}
+        }
+    };
+    try {
+        for (const f of ST_SPEEDBOOST_FILES) {
+            const src = path.join(srcDir, f);
+            const dst = path.join(destDir, f);
+            if (!fs.existsSync(src)) continue;
+            const existed = fs.existsSync(dst);
+            const prevBuf = (existed && !backup) ? fs.readFileSync(dst) : null;
+            if (backup) {
+                if (existed) backup.backupFile(dst);
+                else backup.recordCreated(dst);
+            }
+            fs.copyFileSync(src, dst);
+            touched.push({ dst, existed, prevBuf });
+            copied++;
+            if (f.endsWith('.js')) copiedJs.push([f, dst]);
+        }
+        for (const [f, dst] of copiedJs) {
+            const chk = await syntaxCheckJs(dst);
+            if (!chk.ok) {
+                rollbackAll();
+                return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${f}): ${chk.error}`, copied: 0 };
+            }
+        }
+        return { ok: true, copied };
+    } catch (err) {
+        rollbackAll();
+        return { ok: false, error: `Lỗi triển khai ST-SpeedBoost: ${err?.message || err}`, copied: 0 };
+    }
+}
+
+/**
+ * Atomically deploys sidecar/template files into a SillyTavern directory with syntax checks
+ * and reverse-order rollback on any error.
+ */
+export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { optRootDir = OPT_ROOT_DIR } = {}) {
+    const appliedLabels = [];
+    const failedReasons = [];
+    const touched = [];
+
+    const rollbackTouched = () => {
+        for (let i = touched.length - 1; i >= 0; i--) {
+            const t = touched[i];
+            try {
+                if (t.exists) {
+                    if (backup) backup.restoreSingleFile(t.dstAbs);
+                    else if (t.prevBuf !== null) writeFileAtomic(t.dstAbs, t.prevBuf);
+                } else if (fs.existsSync(t.dstAbs)) {
+                    fs.unlinkSync(t.dstAbs);
+                }
+            } catch {}
+        }
+    };
+
+    for (const [templateRel, targetRel, label] of (sidecarSpecs || [])) {
+        const displayLabel = label || targetRel;
+        const srcAbs = path.join(optRootDir, templateRel);
+        const dstAbs = path.join(stPath, targetRel);
+        try {
+            assertInsideRoot(stPath, dstAbs);
+            if (!fs.existsSync(srcAbs)) {
+                failedReasons.push(`Thiếu file nguồn ${templateRel}`);
+                continue;
+            }
+            const desired = fs.readFileSync(srcAbs, 'utf8');
+            const exists = fs.existsSync(dstAbs);
+            const cur = exists ? fs.readFileSync(dstAbs, 'utf8') : '';
+            if (!exists || cur.replace(/\r\n/g, '\n') !== desired.replace(/\r\n/g, '\n')) {
+                const prevBuf = (exists && !backup) ? fs.readFileSync(dstAbs) : null;
+                if (backup) {
+                    if (exists) backup.backupFile(dstAbs);
+                    else backup.recordCreated(dstAbs);
+                }
+                fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+                writeFileAtomic(dstAbs, desired);
+                touched.push({ dstAbs, exists, prevBuf, label: displayLabel });
+
+                if (dstAbs.endsWith('.js') || dstAbs.endsWith('.mjs')) {
+                    const chk = await syntaxCheckJs(dstAbs);
+                    if (!chk.ok) {
+                        rollbackTouched();
+                        return {
+                            ok: false,
+                            appliedLabels: [],
+                            failedReasons: [`${displayLabel} lỗi cú pháp: ${chk.error}`],
+                            changedCount: 0,
+                        };
+                    }
+                }
+                appliedLabels.push(displayLabel);
+            }
+        } catch (err) {
+            rollbackTouched();
+            return {
+                ok: false,
+                appliedLabels: [],
+                failedReasons: [`${targetRel}: ${err?.message || err}`],
+                changedCount: 0,
+            };
+        }
+    }
+
+    return {
+        ok: failedReasons.length === 0,
+        appliedLabels,
+        failedReasons,
+        changedCount: appliedLabels.length,
+    };
+}
