@@ -117,6 +117,7 @@ export function createScrollActivityScheduler({
     const waiterFlushTimers = [];
     const listeners = new Set();
     const ROOT_SCAN_TTL_MS = 5000;
+    const DIRECT_BODY_SHADOW_CAP = 500;
     const BODY_SCAN_CAP = 2000;
     const CHAT_SCAN_CAP = 4000;
     const IFRAME_SCAN_CAP = 500;
@@ -153,6 +154,22 @@ export function createScrollActivityScheduler({
         const seenRoots = new Set();
         const bodyKids = targetDocument?.body?.children;
         if (bodyKids) {
+            // Check direct body shadow hosts first so large earlier siblings cannot exhaust BODY_SCAN_CAP.
+            const directBudget = { left: DIRECT_BODY_SHADOW_CAP };
+            for (let i = 0; i < bodyKids.length; i++) {
+                const kid = bodyKids[i];
+                if (!kid || kid.id === 'chat' || kid.style?.contentVisibility === 'auto') continue;
+                const sr = kid.shadowRoot;
+                if (!sr || seenRoots.has(sr)) continue;
+                seenRoots.add(sr);
+                foundHosts.push(kid);
+                const srKids = sr.children;
+                if (srKids) {
+                    for (let j = 0; j < srKids.length && directBudget.left > 0; j++) {
+                        walkForShadowHosts(srKids[j], foundHosts, seenRoots, directBudget, false);
+                    }
+                }
+            }
             const bodyBudget = { left: BODY_SCAN_CAP };
             for (let i = 0; i < bodyKids.length && bodyBudget.left > 0; i++) {
                 walkForShadowHosts(bodyKids[i], foundHosts, seenRoots, bodyBudget, true);
@@ -270,7 +287,7 @@ export function createScrollActivityScheduler({
         }
         const clsList = targetDocument?.documentElement?.classList;
         if (typeof targetDocument?.getAnimations === 'function') {
-            if (uiChatScrolling) pauseRunningAnimations();
+            if (heavyScrolling) pauseRunningAnimations();
             else resumePausedAnimations();
         } else if (clsList) {
             if (uiChatScrolling) clsList.add('st-active-scroll');

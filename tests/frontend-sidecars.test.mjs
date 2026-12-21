@@ -5376,7 +5376,10 @@ test('P159 [v11.7.2 Compositor Scroll Unlock & Active-Scroll Pause]: lazy dom-ha
     assert.equal(finiteRun.playState, 'running', 'finite one-shot animations must keep running');
     assert.equal(infPrePaused.plays, 0);
     await new Promise((r) => setTimeout(r, 45));
-    assert.equal(infRun1.playState, 'running', 'infinite animations paused by scheduler must resume after uiLockMs');
+    assert.equal(infRun1.playState, 'paused', 'infinite animations must stay paused through heavySettleMs');
+    assert.equal(infRun2.playState, 'paused');
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(infRun1.playState, 'running', 'infinite animations paused by scheduler must resume after heavySettleMs');
     assert.equal(infRun2.playState, 'running');
     assert.equal(infPrePaused.playState, 'paused', 'pre-paused animation must remain paused');
     assert.equal(infPrePaused.plays, 0);
@@ -5456,7 +5459,11 @@ test('P160 [v11.7.3 Deep WAAPI Scroll Pause]: pauses/resumes infinite animations
 
     await new Promise((r) => setTimeout(r, 45));
     for (const a of [docInf, bodySrInf, mesSrInf, nestedSrInf, iframeInf]) {
-        assert.equal(a.playState, 'running', 'paused animations must resume after uiLockMs');
+        assert.equal(a.playState, 'paused', 'paused animations must stay paused through heavySettleMs');
+    }
+    await new Promise((r) => setTimeout(r, 70));
+    for (const a of [docInf, bodySrInf, mesSrInf, nestedSrInf, iframeInf]) {
+        assert.equal(a.playState, 'running', 'paused animations must resume after heavySettleMs');
     }
     assert.equal(bodySrPrePaused.playState, 'paused', 'pre-paused animation must remain paused');
     assert.equal(bodySrPrePaused.plays, 0);
@@ -5466,4 +5473,91 @@ test('P160 [v11.7.3 Deep WAAPI Scroll Pause]: pauses/resumes infinite animations
     sched.resetForChatChange();
     sched.markChatScroll();
     assert.equal(newHostInf.playState, 'paused', 'resetForChatChange must clear shadow host cache so new hosts are discovered');
+});
+
+test('P161 [v11.7.4 Heavy-Hold 41/41 WAAPI, Optional Lite GPU Shadow Strip & Edge Skia Advisory]: prioritizes direct body shadow hosts past BODY_SCAN_CAP, holds pause through heavySettleMs, strips #chat shadows only under optional html.st-mobile-lite, and advises Windows Edge users unless D3D11 + Skia Graphite Disabled are set', async () => {
+    const { createScrollActivityScheduler } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const { classifyBrowserCompatibility } = await import('../modules/browser-audit.mjs');
+    const { getBrowserCompatPresentation } = await import('../public/js/dashboard-model.mjs');
+
+    const makeAnim = (playState, iterations) => ({
+        playState,
+        pauses: 0,
+        plays: 0,
+        effect: { getComputedTiming: () => ({ iterations }) },
+        pause() { this.playState = 'paused'; this.pauses++; },
+        play() { this.playState = 'running'; this.plays++; },
+    });
+
+    const bigSiblingKids = Array.from({ length: 2500 }, () => ({ isConnected: true, style: {}, children: [] }));
+    const bigSibling = { isConnected: true, style: {}, children: bigSiblingKids };
+    const lateWidgetAnim = makeAnim('running', Infinity);
+    const lateWidgetHost = {
+        isConnected: true,
+        style: {},
+        children: [],
+        shadowRoot: { children: [], getAnimations: () => [lateWidgetAnim] },
+    };
+    const cls = new Set(['st-smooth-gpu']);
+    const fakeDoc = {
+        documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
+        body: { children: [bigSibling, lateWidgetHost] },
+        getElementById: () => null,
+        getAnimations: () => [],
+    };
+    const sched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: fakeDoc });
+    sched.markChatScroll();
+    assert.equal(lateWidgetAnim.playState, 'paused', 'direct body shadow host after 2500-node sibling must still be discovered and paused');
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(lateWidgetAnim.playState, 'paused', 'must stay paused past uiLockMs until heavySettleMs elapses');
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(lateWidgetAnim.playState, 'running', 'must resume once heavySettleMs elapses');
+
+    const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const sbIndex = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?box-shadow:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip box-shadow inside #chat .mes *');
+    assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?text-shadow:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip text-shadow inside #chat .mes *');
+    assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?filter:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip filter inside #chat .mes *');
+    assert.equal(/gpuLiteMode:\s*isMobileUa\b/.test(sbIndex), true, 'gpuLiteMode must stay default OFF on desktop');
+
+    const winEdgeDefault = classifyBrowserCompatibility({
+        browserName: 'Microsoft Edge',
+        osPlatform: 'win32',
+        physicalGpus: [{ name: 'Generic Discrete GPU' }],
+        webglRenderer: 'ANGLE (Generic Discrete GPU Direct3D11)',
+        webglAvailable: true,
+        auditData: { enabledLabsExperiments: [] },
+    });
+    assert.equal(winEdgeDefault.findings.some(f => f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY' && f.severity === 'warning'), true, 'must emit EDGE_SKIA_GRAPHITE_ADVISORY on Windows Edge without flags');
+    assert.equal(getBrowserCompatPresentation(winEdgeDefault, { browserName: 'Microsoft Edge' }).suggestSkia, true, 'presentation must set suggestSkia for EDGE_SKIA_GRAPHITE_ADVISORY');
+
+    const winEdgeConfigured = classifyBrowserCompatibility({
+        browserName: 'Microsoft Edge',
+        osPlatform: 'win32',
+        physicalGpus: [{ name: 'Generic Discrete GPU' }],
+        webglRenderer: 'ANGLE (Generic Discrete GPU Direct3D11)',
+        webglAvailable: true,
+        auditData: { enabledLabsExperiments: ['skia-graphite@5', 'use-angle@1'] },
+    });
+    assert.equal(winEdgeConfigured.findings.some(f => f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY'), false, 'must suppress advisory when Skia Graphite Disabled and ANGLE D3D11 are both set');
+
+    const winEdgeOnlyOneFlag = classifyBrowserCompatibility({
+        browserName: 'Microsoft Edge',
+        osPlatform: 'win32',
+        webglRenderer: 'ANGLE (Generic GPU Direct3D11)',
+        webglAvailable: true,
+        auditData: { enabledLabsExperiments: ['skia-graphite@5'] },
+    });
+    assert.equal(winEdgeOnlyOneFlag.findings.some(f => f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY'), true, 'must still warn when only one of the two flags is set');
+
+    for (const [bName, osPlat] of [['Google Chrome', 'win32'], ['Microsoft Edge', 'darwin'], ['Microsoft Edge', 'android']]) {
+        const res = classifyBrowserCompatibility({
+            browserName: bName,
+            osPlatform: osPlat,
+            webglRenderer: 'ANGLE (Generic GPU)',
+            webglAvailable: true,
+            auditData: { enabledLabsExperiments: [] },
+        });
+        assert.equal(res.findings.some(f => f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY'), false, `must not emit advisory for ${bName} on ${osPlat}`);
+    }
 });

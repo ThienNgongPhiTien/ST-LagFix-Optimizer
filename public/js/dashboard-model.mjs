@@ -214,7 +214,7 @@ export function getBrowserCompatPresentation(classification = {}, probe = {}) {
         pillClass,
         pillText,
         gpuRoleLabel,
-        suggestSkia: findings.some(f => f.code === 'SKIA_GRAPHITE_NVIDIA_ADVISORY'),
+        suggestSkia: findings.some(f => f.code === 'SKIA_GRAPHITE_NVIDIA_ADVISORY' || f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY'),
         suggestSmooth: /Edge/i.test(String(probe?.browserName || '')),
     };
 }

@@ -318,6 +318,14 @@ html.st-mobile-lite #sheld {
     box-shadow: none !important;
 }
 
+html.st-mobile-lite #chat .mes *,
+html.st-mobile-lite #chat .mes *::before,
+html.st-mobile-lite #chat .mes *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+}
+
 html.st-mobile-lite feTurbulence,
 html.st-mobile-lite feDisplacementMap {
     display: none !important;
