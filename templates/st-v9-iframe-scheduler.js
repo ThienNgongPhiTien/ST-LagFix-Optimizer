@@ -218,17 +218,28 @@ export function createThIframeScheduler({
         }
     };
 
-    const isEntryReady = (entry, now, switching) => {
+    const getMaxQueuedMesId = () => {
+        let maxId = -1;
+        for (let i = 0; i < queue.length; i++) {
+            const entry = queue[i];
+            if (entry?.isMessage && entry.mesId > maxId) maxId = entry.mesId;
+        }
+        return maxId;
+    };
+
+    const isEntryReady = (entry, now, switching, maxQueuedMesId = -1) => {
         if (!entry.isMessage) return true;
         if (now < entry.readyAt) return false;
-        if (switching && now < entry.queuedAt + chatSwitchMaxHoldMs) return false;
+        if (switching && maxQueuedMesId >= 0 && entry.mesId < maxQueuedMesId - 1 && now < entry.queuedAt + chatSwitchMaxHoldMs) {
+            return false;
+        }
         return true;
     };
 
-    const waitMsForEntry = (entry, now, switching) => {
+    const waitMsForEntry = (entry, now, switching, maxQueuedMesId = -1) => {
         if (!entry.isMessage) return 0;
         let target = entry.readyAt;
-        if (switching && (entry.queuedAt + chatSwitchMaxHoldMs) > target) {
+        if (switching && maxQueuedMesId >= 0 && entry.mesId < maxQueuedMesId - 1 && (entry.queuedAt + chatSwitchMaxHoldMs) > target) {
             target = entry.queuedAt + chatSwitchMaxHoldMs;
         }
         return Math.max(0, target - now);
@@ -250,15 +261,16 @@ export function createThIframeScheduler({
     };
 
     const pickNextReadyIndex = (now, switching) => {
+        const maxQueuedMesId = getMaxQueuedMesId();
         for (let i = 0; i < queue.length; i++) {
             const entry = queue[i];
-            if (!entry.isMessage && isEntryReady(entry, now, switching)) return i;
+            if (!entry.isMessage && isEntryReady(entry, now, switching, maxQueuedMesId)) return i;
         }
         let bestIdx = -1;
         let bestEntry = null;
         for (let i = 0; i < queue.length; i++) {
             const entry = queue[i];
-            if (!entry.isMessage || !isEntryReady(entry, now, switching)) continue;
+            if (!entry.isMessage || !isEntryReady(entry, now, switching, maxQueuedMesId)) continue;
             if (
                 !bestEntry ||
                 entry.mesId > bestEntry.mesId ||
@@ -289,9 +301,10 @@ export function createThIframeScheduler({
         if (queue.length === 0) return;
         const now = nowFn();
         const switching = Boolean(isChatSwitching());
+        const maxQueuedMesId = getMaxQueuedMesId();
         let minWait = Infinity;
         for (let i = 0; i < queue.length; i++) {
-            const w = waitMsForEntry(queue[i], now, switching);
+            const w = waitMsForEntry(queue[i], now, switching, maxQueuedMesId);
             if (w < minWait) minWait = w;
             if (minWait === 0) break;
         }
@@ -427,7 +440,7 @@ export function createThIframeScheduler({
             scheduled = false;
             emitUpdate();
         },
-        getStats: () => ({ ...stats, queued: queue.length }),
+        getStats: () => ({ ...stats, queued: queue.length, maxMesId: getMaxQueuedMesId() }),
     };
 }
 

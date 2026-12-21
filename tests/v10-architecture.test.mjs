@@ -5068,3 +5068,1345 @@ test('P166 [v11.9.0 SafeStUpdater & Git Conflict Seam]: detects <<< markers, blo
         fs.rmSync(tmpBase, { recursive: true, force: true });
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 167 (v11.9.0): Pre-Send Latency Optimizations & Opt-In PreSendTracer
+// ---------------------------------------------------------------------------
+test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash parity, microtask token batching, substituteParamsLegacy fast-skip, lossless full-chat save dedup/coalescing, and default-OFF PreSendTracer', async () => {
+    const vm = await import('node:vm');
+    const ramSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/ram-caches-and-tokens-patch.mjs'), 'utf8');
+    const cbcSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/chats-buffer-client-patch.mjs'), 'utf8');
+    const sbIndexSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    const sbDrawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    const tokenClientSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-token-client.js'), 'utf8');
+
+    // 1. O(K) squashSystemMessages parity & single countAsync per contiguous run
+    const sqMatch = ramSrc.match(/const newSquash = \[\s*([\s\S]*?)\s*\]\.join\('\\n'\);/);
+    assert.ok(sqMatch, 'Missing newSquash block in ram-caches-and-tokens-patch.mjs');
+    const sqMethodSrc = vm.runInNewContext(`[${sqMatch[1]}].join('\\n')`);
+    let countCalls = 0;
+    const tokenHandler = {
+        async countAsync(obj) {
+            countCalls++;
+            return obj.content.length;
+        },
+    };
+    const SquashClass = vm.runInNewContext(`(class { constructor(items) { this.messages = { collection: items, flatten() { return this.collection.slice(); } }; }\n${sqMethodSrc}\n})`, { tokenHandler });
+    const makeItems = () => [
+        { role: 'system', identifier: 'a', content: 'S1', tokens: 2 },
+        { role: 'system', identifier: 'b', content: '', tokens: 0 },
+        { role: 'system', identifier: 'c', content: 'S2', tokens: 2 },
+        { role: 'system', identifier: 'd', content: 'S3', tokens: 2 },
+        { role: 'system', identifier: 'newMainChat', content: 'EXCL', tokens: 4 },
+        { role: 'user', identifier: 'u1', content: 'Hi', tokens: 2 },
+        { role: 'system', identifier: 'e', content: 'T1', tokens: 2 },
+        { role: 'system', identifier: 'f', content: 'T2', tokens: 2 },
+    ];
+    const sqInst = new SquashClass(makeItems());
+    await sqInst.squashSystemMessages();
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(sqInst.messages.collection.map((m) => ({ role: m.role, id: m.identifier, content: m.content, tokens: m.tokens })))),
+        [
+            { role: 'system', id: 'a', content: 'S1\nS2\nS3', tokens: 8 },
+            { role: 'system', id: 'newMainChat', content: 'EXCL', tokens: 4 },
+            { role: 'user', id: 'u1', content: 'Hi', tokens: 2 },
+            { role: 'system', id: 'e', content: 'T1\nT2', tokens: 5 },
+        ],
+    );
+    assert.equal(countCalls, 2, 'Expected exactly 1 countAsync call per contiguous run (2 runs total)');
+
+    // 2. Microtask token batching coalesces concurrent calls into 1 HTTP request without setTimeout
+    assert.ok(tokenClientSrc.includes('queueMicrotask(() => { void flushQueue(queueKey); });'));
+    const origFetch = globalThis.fetch;
+    let batchRequests = 0;
+    try {
+        globalThis.fetch = async (url, init) => {
+            batchRequests++;
+            const body = JSON.parse(init.body);
+            return {
+                ok: true,
+                json: async () => ({ counts: body.items.map((x) => (x.content || '').length) }),
+            };
+        };
+        const { batchCountOpenAIMessages } = await import('../templates/st-v8-token-client.js');
+        const cacheObj = {};
+        const reqs = Array.from({ length: 12 }, (_, i) => batchCountOpenAIMessages({
+            messages: [{ role: 'user', content: `msg-batch-test-${i}-${Date.now()}` }],
+            model: 'gpt-4o',
+            full: false,
+            cacheObject: cacheObj,
+            getStringHashFn: (s) => s,
+            getHeadersFn: () => ({ 'Content-Type': 'application/json' }),
+            fallbackSingleFn: async () => 0,
+        }));
+        const counts = await Promise.all(reqs);
+        assert.equal(batchRequests, 1, 'Expected 12 concurrent calls to coalesce into 1 microtask batch HTTP request');
+        assert.equal(counts.length, 12);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    // 3. substituteParamsLegacy fast-skip on plain strings without {{
+    assert.ok(cbcSrc.includes("if (typeof content === 'string' && !content.includes('{{')) return content;"));
+    assert.ok(cbcSrc.includes('_stSkipOaiShadowTokV119'));
+
+    // 4. Lossless full-chat saveChatConditional dedup + in-flight coalescing
+    const fpHelperMatch = cbcSrc.match(/const saveDedupHelper = \[\s*([\s\S]*?)\s*activeHelperAnchor,/);
+    assert.ok(fpHelperMatch, 'Missing saveDedupHelper in chats-buffer-client-patch.mjs');
+    const fpHelperCode = vm.runInNewContext(`[${fpHelperMatch[1]}].join('\\n')`);
+    const saveState = {
+        chatId: 'chat-1',
+        this_chid: 0,
+        selected_group: null,
+        isChatLoading: false,
+        isChatSaving: false,
+        chatLoadFailed: false,
+        chat_metadata: { turn: 1 },
+        chat: [
+            { is_user: true, is_system: false, name: 'U', mes: 'old message', swipes: ['old message'], swipe_id: 0, variables: [{ hp: 10 }], extra: {} },
+            { is_user: false, is_system: false, name: 'A', mes: 'reply', swipes: ['reply'], swipe_id: 0, variables: [{ hp: 10 }], extra: {} },
+        ],
+        writes: 0,
+        releaseSave: null,
+    };
+    const wrappedSaveCode = `${fpHelperCode}
+async function _stSaveChatConditionalCore() {
+    writes++;
+    await new Promise((res) => { releaseSave = res; });
+}
+async function saveChatConditional() {
+    const _stFp = !isChatLoading && typeof getCurrentChatId === 'function'
+        ? _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group)
+        : null;
+    if (_stFp && _stInFlightSavePromise && _stInFlightSaveFingerprint === _stFp) {
+        await _stInFlightSavePromise;
+        const _stAfterCoalesce = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
+        if (_stAfterCoalesce === _stFp) return;
+    }
+    if (_stFp && _stLastSaveFingerprint === _stFp && (Date.now() - _stLastSaveCompletedAt) < 12000 && !isChatSaving) {
+        return;
+    }
+    const _runP = _stSaveChatConditionalCore();
+    if (_stFp) { _stInFlightSaveFingerprint = _stFp; _stInFlightSavePromise = _runP; }
+    let _res;
+    try { _res = await _runP; } finally {
+        if (_stInFlightSavePromise === _runP) { _stInFlightSavePromise = null; _stInFlightSaveFingerprint = null; }
+    }
+    if (_stFp && !chatLoadFailed) {
+        const _afterFp = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
+        if (_afterFp === _stFp) { _stLastSaveFingerprint = _stFp; _stLastSaveCompletedAt = Date.now(); }
+        else { _stLastSaveFingerprint = null; }
+    }
+    return _res;
+}
+({ saveChatConditional });`;
+    const saveApi = vm.runInNewContext(wrappedSaveCode, {
+        get chat() { return saveState.chat; },
+        get chat_metadata() { return saveState.chat_metadata; },
+        get this_chid() { return saveState.this_chid; },
+        get selected_group() { return saveState.selected_group; },
+        get isChatLoading() { return saveState.isChatLoading; },
+        get isChatSaving() { return saveState.isChatSaving; },
+        get chatLoadFailed() { return saveState.chatLoadFailed; },
+        getCurrentChatId: () => saveState.chatId,
+        get writes() { return saveState.writes; },
+        set writes(v) { saveState.writes = v; },
+        set releaseSave(fn) { saveState.releaseSave = fn; },
+    });
+    // Coalesce 2 identical in-flight saves -> 1 write
+    const p1 = saveApi.saveChatConditional();
+    const p2 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 1);
+    saveState.releaseSave();
+    await Promise.all([p1, p2]);
+    // 3rd identical save after completion -> still 1 write
+    await saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 1);
+    // Mutating 1 older message -> MUST save
+    saveState.chat[0].mes = 'old message EDITED';
+    const p3 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 2);
+    saveState.releaseSave();
+    await p3;
+    // Mutating 1 MVU variable -> MUST save
+    saveState.chat[1].variables[0].hp = 9;
+    const p4 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 3);
+    saveState.releaseSave();
+    await p4;
+    // Mutating chat_metadata -> MUST save
+    saveState.chat_metadata.turn = 2;
+    const p5 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 4);
+    saveState.releaseSave();
+    await p5;
+
+    // 5. PreSendTracer defaults OFF, zero listeners when off, caps at 10, privacy-clean report
+    assert.ok(sbIndexSrc.includes('preSendTracer: false'));
+    assert.ok(sbDrawerSrc.includes('id="st_sb_presend_tracer"'));
+    const addedListeners = [];
+    const esListeners = [];
+    const mockWin = {
+        location: { origin: 'http://127.0.0.1:8000' },
+        matchMedia: () => ({ matches: false }),
+        addEventListener: (ev, fn) => addedListeners.push(`win:${ev}`),
+        removeEventListener: () => {},
+        dispatchEvent: () => {},
+        fetch: async () => ({ ok: true, status: 200, headers: { get: () => '' } }),
+        SillyTavern: {
+            getContext: () => ({
+                name2: 'TestCard',
+                eventTypes: {
+                    GENERATION_STARTED: 'gs', MESSAGE_SENT: 'ms', GENERATION_AFTER_COMMANDS: 'gac',
+                    WORLDINFO_SCAN_DONE: 'wsd', GENERATE_BEFORE_COMBINE_PROMPTS: 'gbcp',
+                    GENERATE_AFTER_COMBINE_PROMPTS: 'gacp', CHAT_COMPLETION_SETTINGS_READY: 'ccsr',
+                },
+                eventSource: {
+                    on: (ev, fn) => esListeners.push([ev, fn]),
+                    off: (ev, fn) => { const idx = esListeners.findIndex((x) => x[0] === ev && x[1] === fn); if (idx >= 0) esListeners.splice(idx, 1); },
+                },
+            }),
+        },
+    };
+    const mockDoc = {
+        readyState: 'complete',
+        body: { appendChild: () => {} },
+        addEventListener: (ev) => addedListeners.push(`doc:${ev}`),
+        removeEventListener: () => {},
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        getElementsByTagName: () => [],
+        createElement: () => ({ getContext: () => null, style: {}, attachShadow: () => ({ innerHTML: '', getElementById: () => ({ addEventListener: () => {}, classList: { contains: () => false, toggle: () => {} }, style: {} }) }) }),
+    };
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevScreen = globalThis.screen;
+    try {
+        globalThis.window = mockWin;
+        globalThis.document = mockDoc;
+        globalThis.screen = { width: 1280, height: 720 };
+        const { initLagProfiler } = await import(`../extensions/ST-SpeedBoost/profiler.js?t=${Date.now()}`);
+        const prof = initLagProfiler({ enabled: false, preSendTracer: false });
+        assert.equal(prof.isPreSendTracerEnabled(), false);
+        assert.equal(esListeners.length, 0, 'PreSendTracer must register 0 EventSource listeners when OFF');
+        assert.equal(addedListeners.includes('doc:keydown'), false, 'PreSendTracer must not attach keydown when OFF');
+        prof.setPreSendTracerEnabled(true);
+        assert.equal(prof.isPreSendTracerEnabled(), true);
+        assert.ok(esListeners.length > 0, 'PreSendTracer should bind EventSource when enabled');
+        for (let i = 0; i < 12; i++) {
+            prof.recordPreSendStage('saveChat', 5 + i, { trigger: `test_${i}` });
+            prof.recordPreSendStage('promptAssembly', 10, { finish: true, reason: 'done' });
+        }
+        const traces = prof.getPreSendTraces();
+        assert.equal(traces.length, 10, 'PreSendTracer ring buffer must cap at 10 traces');
+        const rep = prof.buildReportText();
+        assert.ok(rep.includes('[9. PRESENDTRACER'));
+        assert.equal(rep.includes('old message EDITED'), false);
+        prof.setPreSendTracerEnabled(false);
+        assert.equal(esListeners.length, 0, 'Disabling PreSendTracer must detach all EventSource listeners');
+    } finally {
+        globalThis.window = prevWin;
+        globalThis.document = prevDoc;
+        if (prevScreen === undefined) delete globalThis.screen;
+        else globalThis.screen = prevScreen;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 168 (v11.9.1): Full Prompt/WI Token Pre-Warm (Macro-Safe) & PreSendTracer Split
+// ---------------------------------------------------------------------------
+test('P168 [v11.9.1 Full Token Pre-Warm & PreSendTracer Split]: upgrades v11.9.0->v11.9.1 (LF & CRLF), skips side-effect/random WI macros, avoids double substituteParams, and splits Frontend/Backend with tokenCallers', async () => {
+    const vm = await import('node:vm');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Upgrade openai.js & world-info.js from v11.9.0 -> v11.9.1 in BOTH LF and CRLF
+    const oaiV119 = [
+        'function loadOpenAISettings(data, settings) {',
+        '    if (data.openai_settings_lazy === true) { return; }',
+        '}',
+        'async function populateChatHistory(messages) {',
+        '    // [ST-LagFix v11.9.0] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+        '    const chatPool = [...messages].reverse();',
+        '    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === \'function\') {',
+        '        const _stWarmLimit = Math.min(chatPool.length, 64);',
+        '    }',
+        '}',
+        'class ChatCompletionMock {',
+        '    async squashSystemMessages() { // _stFastSquashV119',
+        '    }',
+        '}',
+        'async function populateChatCompletion() {',
+        '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+        '    // [ST-LagFix v11.9.0] _stPreWarmStaticPromptsV119: warm 7 static prompt slots in 1 microtask burst',
+        '    if (typeof tokenHandler?.countAsync === \'function\') {',
+        '        const _stSlots = [\'worldInfoBefore\', \'main\', \'worldInfoAfter\', \'charDescription\', \'charPersonality\', \'scenario\', \'personaDescription\'];',
+        '        const _stJobs = [];',
+        '        for (const _sk of _stSlots) {',
+        '            if (!prompts.has(_sk)) continue;',
+        '            if (promptManager.isPromptDisabledForActiveCharacter(_sk) && _sk !== \'main\') continue;',
+        '            const _sp = prompts.get(_sk);',
+        '            if (!_sp || _sp.injection_position === INJECTION_POSITION.ABSOLUTE || !_sp.content) continue;',
+        '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
+        '            if (_sp.name) _pl.name = _sp.name;',
+        '            _stJobs.push(tokenHandler.countAsync(_pl));',
+        '        }',
+        '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+        '    }',
+        '    // Character and world information',
+        "    await addToChatCompletion('worldInfoBefore');",
+        '}',
+    ].join('\n');
+
+    const wiV119 = [
+        'async function checkWorldInfo(newEntries) {',
+        '        // [ST-LagFix v11.9.0] _stWiBatchTokV119: warm batch token cache in 1 microtask burst',
+        '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;',
+        '        if (newEntries.length > 1 && typeof getTokenCountAsync === \'function\') {',
+        '            const _stWiWarm = [];',
+        '            const _stWiMax = Math.min(newEntries.length, 64);',
+        '            for (let _wi = 0; _wi < _stWiMax; _wi++) {',
+        '                const _we = newEntries[_wi];',
+        '                if (!_we || _we.ignoreBudget || !_we.content) continue;',
+        '                _stWiWarm.push(getTokenCountAsync(`${substituteParams(_we.content)}\\n`));',
+        '            }',
+        '            if (_stWiWarm.length > 0) await Promise.all(_stWiWarm).catch(() => {});',
+        '        }',
+        '',
+        '        for (const entry of newEntries) {',
+        '            entry.content = substituteParams(entry.content);',
+        '        }',
+        '}',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox(async ({ root: stPath, write, read }) => {
+            write('src/endpoints/presets.js', "router.post('/st-get-openai'); caches.presets; Math.round(mb * 0.04); _stAsyncPresetSaveV52; _stPresetBufSendV6;\n");
+            write('src/endpoints/settings.js', 'const wantsLazyOpenAI = request.body?.st_lazy_openai === true;\n');
+            write('public/script.js', 'st_lazy_openai: true;\n');
+            write('public/scripts/openai.js', oaiV119.replace(/\n/g, eol));
+            write('public/scripts/world-info.js', wiV119.replace(/\n/g, eol));
+
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', read('public/scripts/openai.js')), false);
+            await applyOptimizations(stPath, 'default-user', ['patch_openai_presets_lazy', 'patch_worldinfo_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            const oaiOut = read('public/scripts/openai.js');
+            const wiOut = read('public/scripts/world-info.js');
+            assert.ok(oaiOut.includes('_stPreWarmAllPromptsV121'), `openai.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
+            assert.ok(oaiOut.includes('Math.min(chatPool.length, 160)'), 'populateChatHistory cap should be bumped to 160');
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', oaiOut), true);
+            assert.ok(wiOut.includes('_stWiBatchTokV1191'), `world-info.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
+            assert.ok(wiOut.includes('Math.min(newEntries.length, 500)'), 'WI warm cap should be bumped to 500');
+            assert.ok(wiOut.includes('_stWiSubCache.has(entry)'), 'WI loop should reuse cached substituteParams');
+        });
+    }
+
+    // 2. Behavioral safety check for WI macro skip + >64 warm-up + single substituteParams on static entries
+    const wiSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/worldinfo-runtime-hooks-patch.mjs'), 'utf8');
+    const wiMatch = wiSrc.match(/const wiLoopBatched = \[\s*([\s\S]*?)\s*\]\.join\('\\n'\);/);
+    assert.ok(wiMatch, 'Missing wiLoopBatched block');
+    const wiCode = vm.runInNewContext(`[${wiMatch[1]}].join('\\n')`);
+    const entries = [
+        ...Array.from({ length: 80 }, (_, i) => ({ id: i, content: `Static lore ${i}`, ignoreBudget: false })),
+        { id: 80, content: '{{setvar::hp::50}}HP updated', ignoreBudget: false },
+        { id: 81, content: '{{random::a,b}}Choice', ignoreBudget: false },
+        { id: 82, content: '{{roll::1d20}}Roll', ignoreBudget: false },
+    ];
+    const subCalls = new Map();
+    const tokCalls = [];
+    const fnBody = `async function run() { ${wiCode}\n entry.content = _stWiSubCache.has(entry) ? _stWiSubCache.get(entry) : substituteParams(entry.content); } return entries; } return run();`;
+    const runResult = await vm.runInNewContext(`(async () => { ${fnBody} })()`, {
+        newEntries: entries,
+        entries,
+        substituteParams: (s) => {
+            subCalls.set(s, (subCalls.get(s) || 0) + 1);
+            return `SUB:${s}`;
+        },
+        getTokenCountAsync: async (s) => {
+            tokCalls.push(s);
+            return s.length;
+        },
+    });
+    assert.equal(tokCalls.length, 80, 'All 80 static entries (>64) should be pre-warmed, skipping 3 unsafe macro entries');
+    assert.equal(subCalls.get('Static lore 0'), 1, 'Static entry must run substituteParams exactly once');
+    assert.equal(subCalls.get('Static lore 79'), 1, 'Static entry #80 must run substituteParams exactly once');
+    assert.equal(subCalls.get('{{setvar::hp::50}}HP updated'), 1, 'Unsafe setvar entry must run exactly once inside main loop');
+    assert.equal(subCalls.get('{{random::a,b}}Choice'), 1, 'Unsafe random entry must run exactly once inside main loop');
+    assert.equal(subCalls.get('{{roll::1d20}}Roll'), 1, 'Unsafe roll entry must run exactly once inside main loop');
+    assert.equal(runResult[80].content, 'SUB:{{setvar::hp::50}}HP updated');
+
+    // 3. PreSendTracer v1.5.1 splits Frontend vs Backend and records tokenCallers (privacy-clean)
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('Trước khi gửi (Frontend):') && drawerSrc.includes('Chờ AI (Backend):'));
+    assert.ok(drawerSrc.includes('Nguồn gọi Token:'));
+    const origWin = globalThis.window;
+    const origDoc = globalThis.document;
+    const origScreen = globalThis.screen;
+    try {
+        const mockWin = {
+            location: { origin: 'http://127.0.0.1:8000' },
+            matchMedia: () => ({ matches: false }),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => {},
+            fetch: async (url) => {
+                if (String(url).includes('/api/backends/')) await new Promise((r) => setTimeout(r, 25));
+                else await new Promise((r) => setTimeout(r, 10));
+                return { ok: true, status: 200, headers: { get: () => '' } };
+            },
+            SillyTavern: { getContext: () => ({ name2: 'TestCard' }) },
+        };
+        const mockDoc = {
+            readyState: 'complete',
+            body: { appendChild: () => {} },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            getElementById: () => null,
+            querySelectorAll: () => [],
+            getElementsByTagName: () => [],
+            createElement: () => ({ getContext: () => null, style: {}, attachShadow: () => ({ innerHTML: '', getElementById: () => ({ addEventListener: () => {}, classList: { contains: () => false, toggle: () => {} }, style: {} }) }) }),
+        };
+        globalThis.window = mockWin;
+        globalThis.document = mockDoc;
+        globalThis.screen = { width: 1280, height: 720 };
+        const { initLagProfiler } = await import(`../extensions/ST-SpeedBoost/profiler.js?v1191=${Date.now()}`);
+        const prof = initLagProfiler({ enabled: false, preSendTracer: true });
+        prof.recordPreSendStage('listeners', 1, { trigger: 'p168_test' });
+        await mockWin.fetch('/api/tokenizers/st-v8-batch-count', { method: 'POST' });
+        await mockWin.fetch('/api/backends/chat-completions/generate', { method: 'POST' });
+        const traces = prof.getPreSendTraces();
+        assert.equal(traces.length, 1);
+        assert.ok(traces[0].stages.frontendMs >= 0, 'frontendMs must be recorded');
+        assert.ok(traces[0].stages.backendWait >= 10, 'backendWait must be recorded');
+        assert.ok(Array.isArray(traces[0].tokenCallers) && traces[0].tokenCallers.length >= 1, 'tokenCallers must capture caller stats');
+        assert.equal(traces[0].tokenCallers[0].count, 1);
+        const rep = prof.buildReportText();
+        assert.ok(rep.includes('frontend=') && rep.includes('tokenCallers:'));
+        prof.setPreSendTracerEnabled(false);
+    } finally {
+        globalThis.window = origWin;
+        globalThis.document = origDoc;
+        if (origScreen === undefined) delete globalThis.screen;
+        else globalThis.screen = origScreen;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 169 (v12.0.0 Wave 1): CoreFilePatchPipeline (Result<Ok,Err>) & Real WI/Regex Sidecars
+// ---------------------------------------------------------------------------
+test('P169 [v12.0.0 Wave 1 Pipeline & Sidecars]: Result<Ok,Err> catches false-green post-conditions, ownership plan maps multi-owner files, and WI/Regex sidecars run standalone', async () => {
+    const { ok, err, buildFileOwnershipPlan, verifyCommittedPatchPostConditions } = await import('../modules/core-file-pipeline.mjs');
+    const { createWiHeightStore, computeWiVisibleRange, detectWiScrollerCached, runWiBatchedToggle } = await import('../templates/st-v12-wi-virtualizer.js');
+    const { compileRegexReplacePlan, runCompiledRegexPlan, splitRegexTopLevelAlts, extractRegexRequiredLiteral, computeRegexWindowRange, computeRegexSpacerHeights } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Result helpers & ownership plan
+    assert.deepEqual(ok(42), { ok: true, value: 42 });
+    assert.deepEqual(err('E_TEST', 'boom', { a: 1 }), { ok: false, code: 'E_TEST', message: 'boom', meta: { a: 1 } });
+    const mockReg = new Map([
+        ['p1', { targets: ['public/script.js', 'src/a.js'] }],
+        ['p2', { targets: ['public/script.js'] }],
+    ]);
+    const owners = buildFileOwnershipPlan(['p1', 'p2'], mockReg, () => true);
+    assert.deepEqual(owners.get('public/script.js'), ['p1', 'p2']);
+    assert.deepEqual(owners.get('src/a.js'), ['p1']);
+
+    // 2. Post-condition gate downgrades false-green applied result to failed
+    const results = [{ id: 'p1', status: 'applied', message: 'ok' }, { id: 'p2', status: 'skipped', message: 'ok' }];
+    const incomp = [];
+    const post = verifyCommittedPatchPostConditions({
+        stPath: '/fake',
+        orderedPatchIds: ['p1', 'p2'],
+        results,
+        incompatibleFiles: incomp,
+        patchRegistryMap: mockReg,
+        hasCoreHookPredicateFn: (_id, rel) => rel === 'public/script.js',
+        isCoreHookAppliedFn: (id) => id === 'p1',
+        isSafeCoreCodeRelPathFn: () => true,
+        readFileFn: () => '// file text',
+    });
+    assert.equal(post.ok, false);
+    assert.equal(post.code, 'POST_CONDITION_MISMATCH');
+    assert.equal(results[0].status, 'applied');
+    assert.equal(results[1].status, 'failed');
+    assert.equal(incomp.length, 1);
+    assert.equal(incomp[0].checkId, 'p2');
+
+    // 3. Single-owner sidecar registration
+    assert.ok(CORE_PATCH_SIDECARS.patch_worldinfo_perf.some(([tpl]) => tpl === 'templates/st-v12-wi-virtualizer.js'));
+    assert.ok(CORE_PATCH_SIDECARS.patch_frontend_render_perf.some(([tpl]) => tpl === 'templates/st-v12-regex-virtualizer.js'));
+
+    // 4. WI virtualizer sidecar standalone checks
+    const hs = createWiHeightStore({ defaultClosedH: 50, defaultOpenH: 300 });
+    assert.equal(hs.get('u1', false), 50);
+    assert.equal(hs.get('u1', true), 300);
+    hs.set('u1', 120.4);
+    assert.equal(hs.get('u1', false), 120);
+    const rng = computeWiVisibleRange({ total: 100, scrollTop: 1000, viewportHeight: 500, overscanPx: 100, getItemHeight: () => 50 });
+    assert.ok(rng.start >= 16 && rng.end <= 34 && rng.totalHeight === 5000);
+    const scroller = { isConnected: true, clientHeight: 400, scrollHeight: 1200 };
+    assert.equal(detectWiScrollerCached({ _cachedScroller: scroller }, null), scroller);
+    const seen = [];
+    await new Promise((res) => runWiBatchedToggle([1, 2, 3, 4], (x) => seen.push(x), { batchSize: 2, onDone: res }));
+    assert.deepEqual(seen, [1, 2, 3, 4]);
+
+    // 5. Regex virtualizer & plan sidecar standalone checks
+    const plan = compileRegexReplacePlan('[$1|{{match}}|$<tag>]');
+    assert.equal(runCompiledRegexPlan(plan, ['FULL', 'CAP1', { tag: 'T9' }]), '[CAP1|FULL|T9]');
+    assert.deepEqual(splitRegexTopLevelAlts('foo|(a|b)|bar'), ['foo', '(a|b)', 'bar']);
+    assert.equal(extractRegexRequiredLiteral('<div\\s+class="abc">.*', 'i'), 'class="abc">');
+    const wr = computeRegexWindowRange({ total: 120, top: 0, scrollTop: 920, viewportHeight: 600, rowHeight: 46, gap: 4, maxMounted: 28 });
+    assert.ok(wr.end - wr.start <= 28);
+    const sp = computeRegexSpacerHeights({ total: 120, start: wr.start, end: wr.end, stride: wr.stride, gap: 4 });
+    assert.ok(sp.topPx >= 0 && sp.bottomPx >= 0);
+});
+
+// ---------------------------------------------------------------------------
+// Property 170 (v12.0.0 Wave 2): Compute Worker (WI Aho-Corasick, Char Index, Lossless Save Hash)
+// ---------------------------------------------------------------------------
+test('P170 [v12.0.0 Wave 2 Compute Worker]: verifies wi_scan Vietnamese/CJK/ASCII parity (200 trials), sync char search index, lossless save_hash & safe fallback', async () => {
+    const { createRng, pick } = await import('./helpers/mock-st-sandbox.mjs');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    const { computeSaveHashWorker, getReadyCharIndex, getComputeWorkerStats } = await import('../templates/st-v12-worker-client.js');
+    const { fastSearchEntitiesUI } = await import('../templates/st-v9-wi-client.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave3_boot_ui.some(([tpl]) => tpl === 'templates/st-v12-compute-worker.js'));
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave3_boot_ui.some(([tpl]) => tpl === 'templates/st-v12-worker-client.js'));
+
+    const kernel = createComputeKernel();
+
+    // 1. 200 random Vietnamese / CJK / ASCII wi_scan parity trials (returns Transferable Uint32Array buffers)
+    const vocab = ['đồng nhân', 'lạc viên', 'ma pháp', '龍族', '魔法', 'sword', 'shield', 'potion', 'hệ thống'];
+    const rng = createRng(1202026);
+    for (let t = 0; t < 200; t++) {
+        const keywords = [
+            { key: vocab[t % vocab.length], eIdx: 0, isSec: false },
+            { key: vocab[(t + 3) % vocab.length], eIdx: 1, isSec: false },
+            { key: vocab[(t + 5) % vocab.length], eIdx: 1, isSec: true },
+        ];
+        const text = `${pick(rng, vocab)} hello ${pick(rng, vocab)} ${pick(rng, vocab)}`.toLowerCase();
+        const out = kernel.wiScan({
+            indexKey: `k_${t}`,
+            entryCount: 2,
+            keywords,
+            bundles: [{ id: 'b0', text }],
+        });
+        assert.equal(out.results.length, 1);
+        assert.equal(out.transfer.length, 2);
+        const r = out.results[0];
+        assert.equal(r.priHit[0], text.includes(keywords[0].key) ? 1 : 0);
+        assert.equal(r.priHit[1], text.includes(keywords[1].key) ? 1 : 0);
+        assert.equal(r.secCount[1], text.includes(keywords[2].key) ? 1 : 0);
+    }
+
+    // 2. Vietnamese accent-folded char_index_build + synchronous fastSearchEntitiesUI
+    const descriptors = [
+        { key: 'character.0', name: 'Đặng Thiên Long', tags: ['Kiếm Hiệp', 'Cổ Trang'], highMeta: 'Tác giả A', body: 'Nội dung mẫu' },
+        { key: 'character.1', name: 'Alice Wonderland', tags: ['Fantasy'], highMeta: 'Author B', body: 'Tea party' },
+    ];
+    const idx = kernel.buildCharIndex({ sig: '2:0:1', descriptors });
+    assert.equal(idx.entries[0].nameFold, 'dang thien long');
+    assert.ok(idx.entries[0].tagsFold.includes('kiem hiep'));
+    const entities = descriptors.map((d, i) => ({ type: 'character', id: i, item: { name: d.name, data: { description: d.body, creator: d.highMeta } } }));
+    const found = fastSearchEntitiesUI(entities, 'thien long', { getTagNamesFn: (e) => descriptors[e.id].tags });
+    assert.equal(found.filteredData.length, 1);
+    assert.equal(found.filteredData[0].id, 0);
+
+    // 3. Lossless save_hash parity & mutation sensitivity (1 char edit / 1 MVU var change)
+    const basePayload = {
+        chatId: 'c1', characterId: 0, groupId: null,
+        messages: [
+            { is_user: true, is_system: false, name: 'U', mes: 'Xin chào', swipes: ['Xin chào'], swipe_id: 0, variables: [{ hp: 100 }], extra: {} },
+            { is_user: false, is_system: false, name: 'A', mes: 'Chào bạn', swipes: ['Chào bạn'], swipe_id: 0, variables: [{ hp: 100 }], extra: {} },
+        ],
+        metadata: { turn: 1 },
+    };
+    const h1 = kernel.computeSaveHash(basePayload);
+    const h1Repeat = kernel.computeSaveHash(JSON.parse(JSON.stringify(basePayload)));
+    assert.equal(h1, h1Repeat);
+    const editedMsg = JSON.parse(JSON.stringify(basePayload));
+    editedMsg.messages[0].mes = 'Xin chao';
+    assert.notEqual(h1, kernel.computeSaveHash(editedMsg));
+    const editedVar = JSON.parse(JSON.stringify(basePayload));
+    editedVar.messages[1].variables[0].hp = 99;
+    assert.notEqual(h1, kernel.computeSaveHash(editedVar));
+
+    // 4. Clean fallback when Worker is absent in Node
+    const fb = await computeSaveHashWorker(basePayload, () => h1);
+    assert.equal(fb, h1);
+    assert.equal(getReadyCharIndex('missing-sig'), null);
+    assert.equal(typeof getComputeWorkerStats().enabled, 'boolean');
+});
+
+// ---------------------------------------------------------------------------
+// Property 171 (v12.0.0 Wave 3): Browser Worker Tokenizer (Static Allowlist + 100/100 Parity + Policy)
+// ---------------------------------------------------------------------------
+test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks traversal, 0 .wasm in repo, policy gates PC>=8GB & 100/100 exact parity vs ST tiktoken', async () => {
+    const { createRequire } = await import('node:module');
+    const { pathToFileURL } = await import('node:url');
+    const { createRng, pick, resolveRealStDir } = await import('./helpers/mock-st-sandbox.mjs');
+    const { init: initPlugin } = await import('../templates/st-v10-server-plugin.mjs');
+    const {
+        resolveStTokenizerModel,
+        resolveTiktokenEncoding,
+        countOpenAIMessageWithEncoder,
+        countTextWithEncoder,
+        createFieldTokenCache,
+    } = await import('../templates/st-v12-token-worker.js');
+    const { shouldEnableTokenWorker, getTokenWorkerStats } = await import('../templates/st-v8-token-client.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Registered under single owner patch_v8_wave1_pipeline
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline.some(([tpl]) => tpl === 'templates/st-v12-token-worker.js'));
+
+    // 2. Zero .wasm files anywhere in shipped repo directories
+    const scanDirs = ['modules', 'templates', 'public', 'extensions', 'scripts'];
+    const walkFindWasm = (dir) => {
+        const hits = [];
+        if (!fs.existsSync(dir)) return hits;
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, ent.name);
+            if (ent.isDirectory()) hits.push(...walkFindWasm(full));
+            else if (ent.name.toLowerCase().endsWith('.wasm')) hits.push(full);
+        }
+        return hits;
+    };
+    const repoWasms = scanDirs.flatMap((d) => walkFindWasm(path.join(ROOT_DIR, d)));
+    assert.deepEqual(repoWasms, [], `Repository must contain 0 .wasm binaries, found: ${repoWasms.join(', ')}`);
+
+    // 3. Encoding resolution & non-tiktoken / multimodal guards
+    assert.equal(resolveStTokenizerModel('gpt-4o-2024-11-20'), 'gpt-4o');
+    assert.equal(resolveStTokenizerModel('gpt-4.1-mini'), 'gpt-4o');
+    assert.equal(resolveStTokenizerModel('o3-mini'), 'o1');
+    assert.equal(resolveTiktokenEncoding('gpt-4o'), 'o200k_base');
+    assert.equal(resolveTiktokenEncoding('gpt-4'), 'cl100k_base');
+    assert.equal(resolveTiktokenEncoding('gpt-3.5-turbo-0301'), 'cl100k_base');
+    assert.equal(resolveTiktokenEncoding('claude-3-7-sonnet'), null);
+    assert.equal(resolveTiktokenEncoding('llama-3.1-70b'), null);
+    assert.equal(resolveTiktokenEncoding('deepseek-chat'), null);
+    assert.equal(resolveTiktokenEncoding('gemini-2.5-pro'), null);
+    assert.equal(resolveTiktokenEncoding('o200k_base', 'text'), 'o200k_base');
+    assert.equal(resolveTiktokenEncoding('llama3', 'text'), null);
+    assert.deepEqual(countOpenAIMessageWithEncoder({ role: 'user', content: [{ type: 'text', text: 'hi' }] }, { encode: () => [] }), { unsupported: true });
+    assert.deepEqual(countTextWithEncoder(123, { encode: () => [] }), { unsupported: true });
+    assert.deepEqual(countTextWithEncoder('', { encode: () => { throw new Error('unused'); } }), { count: 0 });
+    assert.deepEqual(countTextWithEncoder('bad', { encode: () => { throw new Error('disallowed'); } }), { unsupported: true });
+
+    // 4. Auto-enable policy matrix (PC >= 8 GB ON; Android / low-RAM / Ultra-Lite / disabled OFF)
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', deviceMemory: 8 }, document: null }), true);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, document: null }), true);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Mobile)', deviceMemory: 12 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 4 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_HOST_RAM_GB__: 6 }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)' }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_ULTRA_LITE_ACTIVE__: true }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_V12_DISABLE_TOKEN_WORKER__: true }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: { documentElement: { classList: { contains: (c) => c === 'st-ultra-lite' } } } }), false);
+    assert.equal(typeof getTokenWorkerStats().workerHits, 'number');
+
+    // 5. Static allowlist route tests on st-v10-server-plugin.mjs
+    await withTempDir('v12-tok-allow-', async (tmpRoot) => {
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'lite'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'encoders'), { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'lite', 'tiktoken_bg.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'encoders', 'cl100k_base.json'), '{"pat_str":"","special_tokens":{},"bpe_ranks":""}');
+        fs.writeFileSync(path.join(tmpRoot, 'secrets.json'), '{"api_key":"TOP_SECRET"}');
+
+        const gets = new Map();
+        const mockRouter = { get: (p, fn) => gets.set(p, fn), post: () => {} };
+        const okInit = await initPlugin(mockRouter, { serverDirectory: tmpRoot, telemetryPath: path.join(tmpRoot, 'tel.json') });
+        assert.equal(okInit, true);
+
+        const callGet = (route, params = {}) => {
+            const headers = {};
+            let statusCode = 200;
+            let payload = null;
+            const res = {
+                setHeader: (k, v) => { headers[k.toLowerCase()] = v; },
+                status: (c) => { statusCode = c; return res; },
+                json: (obj) => { payload = obj; return res; },
+                end: (buf) => { payload = buf; return res; },
+            };
+            gets.get(route)({ params }, res);
+            return { statusCode, headers, payload };
+        };
+
+        const health = callGet('/health');
+        assert.equal(health.statusCode, 200);
+        assert.ok(health.payload.routes.includes('/tokenizer-asset/:assetId'));
+
+        const wasmRes = callGet('/tokenizer-asset/:assetId', { assetId: 'tiktoken_bg.wasm' });
+        assert.equal(wasmRes.statusCode, 200);
+        assert.equal(wasmRes.headers['content-type'], 'application/wasm');
+        assert.ok(String(wasmRes.headers['cache-control']).includes('immutable'));
+        assert.equal(wasmRes.payload.length, 4);
+
+        const encRes = callGet('/tokenizer-asset/:assetId', { assetId: 'cl100k_base.json' });
+        assert.equal(encRes.statusCode, 200);
+
+        for (const badId of ['../secrets.json', 'secrets.json', '../../package.json', '__proto__', 'constructor', 'toString', 'unknown.bin', '']) {
+            const blocked = callGet('/tokenizer-asset/:assetId', { assetId: badId });
+            assert.equal(blocked.statusCode, 404, `Allowlist failed to block: ${badId}`);
+        }
+    });
+
+    // 6. 100/100 exact token parity vs real ST tiktoken (skipped cleanly when ST_TEST_DIR absent)
+    const realStDir = resolveRealStDir();
+    const tikDir = realStDir ? path.join(realStDir, 'node_modules', 'tiktoken') : '';
+    if (tikDir && fs.existsSync(path.join(tikDir, 'lite', 'tiktoken_bg.wasm'))) {
+        const req = createRequire(import.meta.url);
+        const stTiktoken = req(path.join(tikDir, 'tiktoken.cjs'));
+        const bgMod = await import(pathToFileURL(path.join(tikDir, 'lite', 'tiktoken_bg.js')).href);
+        const wasmBytes = fs.readFileSync(path.join(tikDir, 'lite', 'tiktoken_bg.wasm'));
+        const inst = await WebAssembly.instantiate(wasmBytes, { './tiktoken_bg.js': bgMod });
+        bgMod.__wbg_set_wasm(inst.instance.exports);
+
+        const loadWorkerEnc = (name) => {
+            const spec = JSON.parse(fs.readFileSync(path.join(tikDir, 'encoders', `${name}.json`), 'utf8'));
+            return new bgMod.Tiktoken(spec.bpe_ranks, spec.special_tokens, spec.pat_str);
+        };
+        const workerEncoders = {
+            o200k_base: loadWorkerEnc('o200k_base'),
+            cl100k_base: loadWorkerEnc('cl100k_base'),
+        };
+        const stEncoders = {
+            'gpt-4o': stTiktoken.encoding_for_model('gpt-4o'),
+            'gpt-4': stTiktoken.encoding_for_model('gpt-4'),
+            'gpt-3.5-turbo': stTiktoken.encoding_for_model('gpt-3.5-turbo'),
+            'gpt-3.5-turbo-0301': stTiktoken.encoding_for_model('gpt-3.5-turbo-0301'),
+        };
+        const fieldCache = createFieldTokenCache();
+
+        const samples = [
+            'Xin chào SillyTavern! Đây là tiếng Việt có dấu đầy đủ: ă â đ ê ô ơ ư Ắ Ằ Ẳ Ẵ Ặ.',
+            'Luân Hồi Lạc Viên: [HP: 100/100] • Trí tuệ +26 • May mắn 20 (Bạo kích 15%).',
+            '日本語のテスト文章：魔法と剣の世界で冒険が始まる。',
+            '中文测试：系统提示「检测到隐藏任务」— 奖励：金币 × 500。',
+            'Emoji stress: 😀🚀🔥🐉⚔️🛡️✨🇻🇳👩‍💻❤️‍🔥',
+            '{"role":"assistant","stats":{"str":-12,"int":26},"tags":["rpg","vn"]}',
+            '```js\nfunction sum(a, b) { return a + b; }\nconsole.log(sum(1, 2));\n```',
+            'Plain ASCII line with numbers 1234567890 and symbols !@#$%^&*()_+-=[]{}|;:\'",.<>?/',
+            '',
+            '   leading and trailing   \n\n\twhitespace\r\nlines  ',
+        ];
+        const models = ['gpt-4o', 'gpt-4', 'gpt-3.5-turbo', 'gpt-3.5-turbo-0301'];
+        const rng = createRng(120003);
+        let checked = 0;
+        try {
+            for (let i = 0; i < 100; i++) {
+                const model = models[i % models.length];
+                const is0301 = model === 'gpt-3.5-turbo-0301';
+                const encName = resolveTiktokenEncoding(model);
+                const msg = {
+                    role: i % 3 === 0 ? 'system' : (i % 3 === 1 ? 'user' : 'assistant'),
+                    content: `${pick(rng, samples)} ${pick(rng, samples)}`.slice(0, 600),
+                };
+                if (i % 4 === 0) msg.name = `Char_${i % 10}`;
+
+                const stEnc = stEncoders[model];
+                let expected = is0301 ? 4 : 3;
+                for (const [k, v] of Object.entries(msg)) {
+                    if (v.length > 0) expected += stEnc.encode(v).length;
+                    if (k === 'name') expected += is0301 ? -1 : 1;
+                }
+                expected += 3 + (is0301 ? 9 : 0);
+
+                const got = countOpenAIMessageWithEncoder(msg, workerEncoders[encName], {
+                    is0301,
+                    fieldCache,
+                    cachePrefix: encName,
+                });
+                assert.equal(got.unsupported, undefined, `Sample ${i} unexpectedly unsupported`);
+                assert.equal(got.count, expected, `Token mismatch on sample ${i} (${model}): got ${got.count}, expected ${expected}`);
+                checked++;
+            }
+            assert.equal(checked, 100);
+        } finally {
+            for (const e of Object.values(workerEncoders)) { try { e.free(); } catch {} }
+            for (const e of Object.values(stEncoders)) { try { e.free(); } catch {} }
+        }
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 172 (v12.0.1): Dual Send/Stop Icon Fix (CSS + ST 1.20.1 JS) & PreSendTracer Post-Send Split
+// ---------------------------------------------------------------------------
+test('P172 [v12.0.1 Dual Send/Stop Icon Fix & PreSendTracer Split]: CSS mutual exclusion, ST 1.20.1 LF/CRLF showStopButton + unblockGeneration upgrade & post-send token split', async () => {
+    const vm = (await import('node:vm')).default;
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Pure CSS3 mutual exclusion rule present & no :has() on #rightSendForm
+    const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.ok(sbCss.includes('#rightSendForm > #mes_stop[style*="flex"] ~ :is(#send_but, #mes_continue, #mes_impersonate)'));
+    assert.ok(sbCss.includes('body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes_impersonate)'));
+    assert.equal(/#rightSendForm[^{]*:has\(/i.test(sbCss), false);
+
+    // 2. Patch ST 1.20.1 public/script.js (LF & CRLF) with _stStopBtnSyncV1201 & _stKeepStopBtnForActiveExtGen
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: 'st-p172-stop-' }, async ({ root: stPath, write, read }) => {
+            const sample = [
+                'function showStopButton() {',
+                "    $('#mes_stop').css({ 'display': 'flex' });",
+                '}',
+                'function createCharListVirtualController() {}',
+                'function memoizePromptRegexTurn() {}',
+                'const _v9CharVirt = { scrollToAvatar() {}, scrollToGroupId() {} };',
+                '_v9CharVirt.scrollToAvatar(); _v9CharVirt.scrollToGroupId();',
+                'function _stFastCharSearchV1149() {}',
+                'async function Generate(type, opts, dryRun) {',
+                '    if (!dryRun) {',
+                '        deactivateSendButtons();',
+                '    }',
+                '}',
+                'function unblockGeneration(type) {',
+                "    // Don't unblock if a parallel stream is still running, or if a tool of a reply generated this",
+                "    if (type === 'quiet' && (isRunningTools || (streamingProcessor && !streamingProcessor.isFinished))) {",
+                '        return;',
+                '    }',
+                '',
+                '    is_send_press = false;',
+                '    activateSendButtons();',
+                '    setGenerationProgress(0);',
+                '    flushEphemeralStoppingStrings();',
+                '    flushWIInjections();',
+                '}',
+                '',
+            ].join(eol);
+            write('server.js', 'enableV9CompileCache();\n');
+            write('public/script.js', sample);
+            assert.equal(isCoreHookApplied('patch_v9_wave3_final', 'public/script.js', sample), false);
+
+            const r1 = await applyOptimizations(stPath, 'default-user', ['patch_v9_wave3_final'], { skipPermanentBackup: true });
+            assert.equal(r1.ok, true);
+            const patched = read('public/script.js');
+            assert.ok(patched.includes('_stStopBtnSyncV1201'), `Missing _stStopBtnSyncV1201 for eol=${JSON.stringify(eol)}`);
+            assert.ok(patched.includes('_stKeepStopBtnForActiveExtGen'), `Missing _stKeepStopBtnForActiveExtGen for eol=${JSON.stringify(eol)}`);
+            assert.ok(patched.includes('|| is_send_press)'), 'unblockGeneration(quiet) must respect active is_send_press');
+            assert.equal(isCoreHookApplied('patch_v9_wave3_final', 'public/script.js', patched), true);
+
+            // Runtime check: showStopButton syncs body.dataset.generating = 'true' & quiet unblock keeps send locked
+            const ctx = {
+                is_send_press: true,
+                isRunningTools: false,
+                streamingProcessor: null,
+                document: { body: { dataset: {} } },
+                $: () => ({ css: () => {} }),
+                activateSendButtons: () => { ctx.is_send_press = false; delete ctx.document.body.dataset.generating; },
+                showStopButton: null,
+                setGenerationProgress: () => {},
+                flushEphemeralStoppingStrings: () => {},
+                flushWIInjections: () => {},
+            };
+            const showMatch = patched.match(/function showStopButton\(\) \{[\s\S]*?\r?\n\}/);
+            const unblockStart = patched.indexOf('let _stActiveQuietGens = 0;');
+            const unblockTail = patched.slice(unblockStart).match(/flushWIInjections\(\);\r?\n\}/);
+            assert.ok(showMatch && unblockStart >= 0 && unblockTail);
+            const unblockBody = patched.slice(unblockStart, unblockStart + unblockTail.index + unblockTail[0].length);
+            vm.runInNewContext(`${showMatch[0]}\n${unblockBody}\nthis.show = showStopButton;\nthis.unblock = unblockGeneration;`, ctx);
+            ctx.show();
+            assert.equal(ctx.document.body.dataset.generating, 'true');
+            ctx.unblock('quiet');
+            assert.equal(ctx.is_send_press, true, 'quiet unblock must NOT clear active main send');
+            assert.equal(ctx.document.body.dataset.generating, 'true');
+
+            // Pass 2 idempotency
+            const r2 = await applyOptimizations(stPath, 'default-user', ['patch_v9_wave3_final'], { skipPermanentBackup: true });
+            assert.equal(read('public/script.js'), patched);
+            assert.ok(r2.results.some((x) => x.id === 'patch_v9_wave3_final' && x.status === 'skipped'));
+        });
+    }
+
+    // 3. PreSendTracer sets backendSentAt synchronously and routes post-send tokenizers into postSendApis
+    const profSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/profiler.js'), 'utf8');
+    assert.ok(profSrc.includes('activePreSend.backendSentAt = t0;'));
+    assert.ok(profSrc.includes('postSendApis: {'));
+    assert.ok(profSrc.includes('(nền sau gửi)'));
+    assert.ok(profSrc.includes("p.includes('RecentRequestLog/index.js') && /hookedFetch\\b/.test(line)"));
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('Token chạy nền sau khi gửi (không chặn gửi)'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 174 (v12.1.0 PR 2): AllModelTokenWorker (Static Allowlist + 1-Slot LRU + 0-Delta Parity)
+// ---------------------------------------------------------------------------
+test('P174 [v12.1.0 AllModelTokenWorker]: no dynamic eval, expanded static allowlist + data/_cache guard, 1-slot LRU dispose & 0-delta parity vs real ST', async () => {
+    const { pathToFileURL } = await import('node:url');
+    const { createRng, pick, resolveRealStDir } = await import('./helpers/mock-st-sandbox.mjs');
+    const { init: initPlugin } = await import('../templates/st-v10-server-plugin.mjs');
+    const {
+        resolveWorkerTokenizerSpec,
+        createActiveWebTokenizerSlot,
+        countWebTextChunkedWorker,
+        countSpTextChunkedWorker,
+        countWebOrSpMessageWorker,
+        createFieldTokenCache,
+    } = await import('../templates/st-v12-token-worker.js');
+
+    // 1. Worker must contain zero dynamic eval / new Function
+    const workerSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-token-worker.js'), 'utf8');
+    assert.equal(/\bnew\s+Function\s*\(/.test(workerSrc), false, 'Worker must not use new Function');
+    assert.equal(/\beval\s*\(/.test(workerSrc), false, 'Worker must not use eval');
+    assert.ok(workerSrc.includes("import(`${TOKEN_ASSET_BASE}/web-tokenizers.js`)"));
+
+    // 2. Full model resolution matrix
+    assert.deepEqual(resolveWorkerTokenizerSpec('gpt-4o'), { backend: 'tiktoken', modelKey: 'o200k_base', encoding: 'o200k_base', assetId: 'o200k_base.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('gemini-2.5-pro'), { backend: 'sp_model', modelKey: 'gemma', assetId: 'gemma.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('gemma-3-27b'), { backend: 'sp_model', modelKey: 'gemma', assetId: 'gemma.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('claude-3-7-sonnet'), { backend: 'hf_json', modelKey: 'claude', assetId: 'claude.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('llama-3.1-70b'), { backend: 'hf_json', modelKey: 'llama3', assetId: 'llama3.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('deepseek-chat'), { backend: 'hf_json', modelKey: 'deepseek', assetId: 'deepseek.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('qwen2.5-72b'), { backend: 'hf_json', modelKey: 'qwen2', assetId: 'qwen2.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('command-r-plus'), { backend: 'hf_json', modelKey: 'command-r', assetId: 'command-r.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('command-a'), { backend: 'hf_json', modelKey: 'command-a', assetId: 'command-a.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('mistral-nemo'), { backend: 'sp_model', modelKey: 'mistral', assetId: 'mistral.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nemo'), { backend: 'hf_json', modelKey: 'nemo', assetId: 'nemo.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('yi-large'), { backend: 'sp_model', modelKey: 'yi', assetId: 'yi.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('jamba-1.5'), { backend: 'sp_model', modelKey: 'jamba', assetId: 'jamba.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nerdstash', 'text'), { backend: 'sp_model', modelKey: 'nerdstash', assetId: 'nerdstash.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nerdstash_v2', 'text'), { backend: 'sp_model', modelKey: 'nerdstash_v2', assetId: 'nerdstash_v2.model' });
+    assert.equal(resolveWorkerTokenizerSpec('unknown_custom_slug', 'text'), null);
+    assert.deepEqual(countWebOrSpMessageWorker({ role: 'user', content: [{ type: 'image_url' }] }, { encode: () => [] }), { unsupported: true });
+
+    // 3. 1-slot LRU evicts and calls dispose() immediately on model switch & clear()
+    const disposed = [];
+    const slot = createActiveWebTokenizerSlot();
+    const makeFakeTok = (name) => ({
+        encode: (s) => (s === '\n\n' ? [1, 2] : [1]),
+        dispose: () => disposed.push(name),
+    });
+    const a1 = await slot.acquire({ backend: 'sp_model', modelKey: 'gemma' }, async () => makeFakeTok('gemma'));
+    assert.equal(a1.modelKey, 'gemma');
+    assert.equal(a1.sepLen, 1);
+    const a2 = await slot.acquire({ backend: 'hf_json', modelKey: 'claude' }, async () => makeFakeTok('claude'));
+    assert.equal(a2.modelKey, 'claude');
+    assert.equal(a2.sepLen, 2);
+    assert.deepEqual(disposed, ['gemma']);
+    slot.clear();
+    assert.deepEqual(disposed, ['gemma', 'claude']);
+    assert.equal(slot.getCurrentKey(), '');
+
+    // 4. Expanded allowlist & data/_cache safety on st-v10-server-plugin.mjs
+    await withTempDir('v121-tok-allow-', async (tmpRoot) => {
+        fs.mkdirSync(path.join(tmpRoot, 'src', 'tokenizers'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', '@agnai', 'web-tokenizers', 'lib'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'data', '_cache'), { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'gemma.model'), Buffer.from([1, 2, 3, 4]));
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'claude.json'), '{}');
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'llama3.json'), '{}');
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js'), '// wt');
+        fs.writeFileSync(path.join(tmpRoot, 'data', '_cache', 'deepseek.json'), '{"ok":true}');
+
+        const gets = new Map();
+        const mockRouter = { get: (p, fn) => gets.set(p, fn), post: () => {} };
+        const okInit = await initPlugin(mockRouter, { serverDirectory: tmpRoot, telemetryPath: path.join(tmpRoot, 'tel.json') });
+        assert.equal(okInit, true);
+
+        const callGet = (assetId) => {
+            const headers = {};
+            let statusCode = 200;
+            let payload = null;
+            const res = {
+                setHeader: (k, v) => { headers[k.toLowerCase()] = v; },
+                status: (c) => { statusCode = c; return res; },
+                json: (obj) => { payload = obj; return res; },
+                end: (buf) => { payload = buf; return res; },
+            };
+            gets.get('/tokenizer-asset/:assetId')({ params: { assetId } }, res);
+            return { statusCode, headers, payload };
+        };
+
+        for (const id of ['gemma.model', 'claude.json', 'llama3.json', 'web-tokenizers.js']) {
+            const r = callGet(id);
+            assert.equal(r.statusCode, 200, `Expected 200 for ${id}`);
+            assert.ok(String(r.headers['cache-control']).includes('immutable'));
+        }
+        const ds = callGet('deepseek.json');
+        assert.equal(ds.statusCode, 200);
+        assert.equal(ds.headers['cache-control'], 'public, max-age=86400');
+        assert.equal(callGet('qwen2.json').statusCode, 404, 'Missing data/_cache asset must return 404');
+        assert.equal(callGet('../secrets.json').statusCode, 404);
+    });
+
+    // 5. Real ST 0-delta parity across SentencePiece & HF WebTokenizers (skipped when ST_TEST_DIR absent)
+    const realStDir = resolveRealStDir();
+    const wtPath = realStDir ? path.join(realStDir, 'node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js') : '';
+    const spPath = realStDir ? path.join(realStDir, 'node_modules', '@agnai', 'sentencepiece-js', 'dist', 'index.js') : '';
+    if (wtPath && fs.existsSync(wtPath) && fs.existsSync(spPath)) {
+        const { Tokenizer } = await import(pathToFileURL(wtPath).href);
+        const { SentencePieceProcessor } = await import(pathToFileURL(spPath).href);
+        const samples = [
+            'Xin chào SillyTavern! Tiếng Việt đầy đủ dấu: ă â đ ê ô ơ ư Ắ Ằ Ẳ Ẵ Ặ.',
+            '日本語のテスト文章：魔法と剣の世界で冒険が始まる。',
+            '中文测试：系统提示「检测到隐藏任务」— 奖励：金币 × 500。',
+            'Emoji: 😀🚀🔥🐉⚔️🛡️✨🇻🇳👩‍💻',
+            '{"role":"assistant","stats":{"str":-12,"int":26},"ok":true}',
+            '```js\nfunction test(x) { return x * 2; }\n```',
+            'Plain ASCII 1234567890 !@#$%^&*()_+-=[]{}|;:\'",.<>?/',
+            '   leading and trailing \n\n  whitespace \r\n lines  ',
+        ];
+        const longPara = samples.slice(0, 6).join('\n\n').repeat(38);
+        const rng = createRng(121002);
+        const fieldCache = createFieldTokenCache();
+
+        const referenceChunkedSp = (sp, str) => {
+            if (!str.length) return 0;
+            if (str.length > 8192 && str.includes('\n\n')) {
+                const rawParts = str.split('\n\n');
+                if (rawParts.length > 2) {
+                    const chunks = [];
+                    let cur = '';
+                    for (const seg of rawParts) {
+                        if (!cur.length) cur = seg;
+                        else if (cur.length + 2 + seg.length <= 3500) cur += '\n\n' + seg;
+                        else { chunks.push(cur); cur = seg; }
+                    }
+                    if (cur.length || chunks.length === 0) chunks.push(cur);
+                    if (chunks.length > 1) {
+                        let total = 0;
+                        for (let i = 0; i < chunks.length; i++) {
+                            if (i > 0) total += 1;
+                            if (chunks[i].length) total += sp.encodeIds(chunks[i]).length;
+                        }
+                        return total;
+                    }
+                }
+            }
+            return sp.encodeIds(str).length;
+        };
+
+        const referenceChunkedWeb = (tok, str, sepLen) => {
+            if (!str.length) return 0;
+            if (str.length > 8192 && str.includes('\n\n')) {
+                const rawParts = str.split('\n\n');
+                if (rawParts.length > 2) {
+                    const chunks = [];
+                    let cur = '';
+                    for (const seg of rawParts) {
+                        if (!cur.length) cur = seg;
+                        else if (cur.length + 2 + seg.length <= 3500) cur += '\n\n' + seg;
+                        else { chunks.push(cur); cur = seg; }
+                    }
+                    if (cur.length || chunks.length === 0) chunks.push(cur);
+                    if (chunks.length > 1) {
+                        let total = 0;
+                        for (let i = 0; i < chunks.length; i++) {
+                            if (i > 0) total += sepLen;
+                            if (chunks[i].length) total += tok.encode(chunks[i]).length;
+                        }
+                        return total;
+                    }
+                }
+            }
+            return tok.encode(str).length;
+        };
+
+        let totalChecks = 0;
+        for (const spFile of ['gemma.model', 'llama.model']) {
+            const fp = path.join(realStDir, 'src', 'tokenizers', spFile);
+            if (!fs.existsSync(fp)) continue;
+            const stSp = new SentencePieceProcessor();
+            await stSp.load(fp);
+            const wtSp = await Tokenizer.fromSentencePiece(fs.readFileSync(fp));
+            try {
+                for (let i = 0; i < 25; i++) {
+                    const text = i === 24 ? longPara : `${pick(rng, samples)}\n\n${pick(rng, samples)}`;
+                    const gotText = countSpTextChunkedWorker(wtSp, text, fieldCache, `sp:${spFile}`);
+                    assert.equal(gotText.count, referenceChunkedSp(stSp, text), `SP text delta on ${spFile} #${i}`);
+                    const msg = { role: i % 2 === 0 ? 'user' : 'assistant', content: text };
+                    const gotMsg = countWebOrSpMessageWorker(msg, wtSp, { isSentencePiece: true, fieldCache, cachePrefix: `sp:${spFile}` });
+                    const expMsg = referenceChunkedSp(stSp, msg.role) + 1 + referenceChunkedSp(stSp, msg.content);
+                    assert.equal(gotMsg.count, expMsg, `SP msg delta on ${spFile} #${i}`);
+                    totalChecks += 2;
+                }
+            } finally {
+                wtSp.dispose();
+            }
+        }
+
+        const hfFiles = [
+            path.join(realStDir, 'src', 'tokenizers', 'claude.json'),
+            path.join(realStDir, 'src', 'tokenizers', 'llama3.json'),
+            path.join(realStDir, 'data', '_cache', 'deepseek.json'),
+        ];
+        for (const fp of hfFiles) {
+            if (!fs.existsSync(fp)) continue;
+            const raw = fs.readFileSync(fp);
+            const stTok = await Tokenizer.fromJSON(raw);
+            const wtTok = await Tokenizer.fromJSON(raw);
+            const sepLen = stTok.encode('\n\n').length;
+            try {
+                for (let i = 0; i < 20; i++) {
+                    const text = i === 19 ? longPara : `${pick(rng, samples)}\n\n${pick(rng, samples)}`;
+                    const gotText = countWebTextChunkedWorker(wtTok, text, fieldCache, `hf:${path.basename(fp)}`, sepLen);
+                    assert.equal(gotText.count, referenceChunkedWeb(stTok, text, sepLen), `HF text delta on ${path.basename(fp)} #${i}`);
+                    const msg = { role: i % 2 === 0 ? 'system' : 'assistant', content: text };
+                    const gotMsg = countWebOrSpMessageWorker(msg, wtTok, { isSentencePiece: false, sepLen, fieldCache, cachePrefix: `hf:${path.basename(fp)}` });
+                    const expMsg = referenceChunkedWeb(stTok, msg.role, sepLen) + sepLen + referenceChunkedWeb(stTok, msg.content, sepLen);
+                    assert.equal(gotMsg.count, expMsg, `HF msg delta on ${path.basename(fp)} #${i}`);
+                    totalChecks += 2;
+                }
+            } finally {
+                stTok.dispose();
+                wtTok.dispose();
+            }
+        }
+        assert.ok(totalChecks >= 100, `Expected >=100 parity checks, ran ${totalChecks}`);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 175 (v12.1.0 PR 3): SQLite WAL Cap + WI Worker Prewarm Fix + Lossless Save Hash
+// ---------------------------------------------------------------------------
+test('P175 [v12.1.0 WAL Cap & v12.0.0 Bug Fixes]: SQLite WAL pragmas/checkpoint/walBytes, WI worker keywords+sig, full JSON save_hash', async () => {
+    const { createSqliteStore } = await import('../templates/st-sqlite-store.js');
+    const { getOrBuildWiIndex, prewarmBundlesInWorker, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+
+    // 1. SQLite WAL cap pragmas, checkpointWal(), and walBytes in getStats()
+    await withTempDir('v121-wal-cap-', async (tmpDir) => {
+        const dbPath = path.join(tmpDir, 'index.sqlite');
+        const store = createSqliteStore({ dbPath, isAndroid: false });
+        if (store.available && store.journalMode === 'wal') {
+            const ac = Number(store.db.prepare('PRAGMA wal_autocheckpoint').get()?.wal_autocheckpoint ?? 0);
+            const jsl = Number(store.db.prepare('PRAGMA journal_size_limit').get()?.journal_size_limit ?? 0);
+            assert.equal(ac, 1000, 'Expected wal_autocheckpoint = 1000');
+            assert.equal(jsl, 16777216, 'Expected journal_size_limit = 16 MB');
+            for (let i = 0; i < 40; i++) store.putTokenCount(`tok:test:${i}`, i + 1);
+            store.flush();
+            const statsBefore = store.getStats();
+            assert.equal(typeof statsBefore.walBytes, 'number');
+            assert.ok(statsBefore.walBytes >= 0);
+            assert.equal(store.checkpointWal('TRUNCATE'), true);
+            assert.equal(store.checkpointWal('INVALID_MODE'), true, 'Invalid mode must fall back cleanly to PASSIVE');
+        }
+        store.close();
+    });
+
+    // 2. prewarmBundlesInWorker sends real keywords & index.sig (not undefined index.key / empty arrays)
+    clearWiV8Caches();
+    const entries = [
+        { uid: 1, key: ['Dragon'], keysecondary: ['Fire'], caseSensitive: false, matchWholeWords: false },
+        { uid: 2, key: ['Phoenix'], keysecondary: [], caseSensitive: false, matchWholeWords: false },
+    ];
+    const wiIdx = getOrBuildWiIndex(entries, false, false, null);
+    let captured = null;
+    await prewarmBundlesInWorker(wiIdx, [{ id: 'b0', text: 'dragon breathes fire' }], {
+        async prewarmWorldInfoBundles(indexKey, entryCount, keywords, bundles) {
+            captured = { indexKey, entryCount, keywords, bundles };
+            return new Map();
+        },
+    });
+    assert.ok(captured, 'Expected worker client to be invoked');
+    assert.equal(captured.indexKey, wiIdx.sig, 'Must send index.sig, not undefined index.key');
+    assert.equal(captured.entryCount, 2);
+    assert.ok(captured.keywords.some((k) => k.key === 'dragon' && k.eIdx === 0 && k.isSec === false));
+    assert.ok(captured.keywords.some((k) => k.key === 'fire' && k.eIdx === 0 && k.isSec === true));
+    assert.ok(captured.keywords.some((k) => k.key === 'phoenix' && k.eIdx === 1 && k.isSec === false));
+
+    // 3. computeSaveHash hashes full serialized message (catches deep MVU & custom 3rd-party keys)
+    const kernel = createComputeKernel();
+    const baseMsg = {
+        name: 'A',
+        mes: 'Hello',
+        is_user: false,
+        variables: [{ stat_data: { level1: { level2: { hp: 100 } } } }],
+        swipe_info: [{ note: 'v1' }],
+        tableEditMatches: [1, 2],
+        hash_sheets: { s1: 'abc' },
+        mqzn_chat_data: { k: 'v' },
+    };
+    const hBase = kernel.computeSaveHash({ chatId: 'c1', characterId: 0, groupId: null, messages: [baseMsg], metadata: {} });
+    const mutate = (fn) => {
+        const copy = structuredClone(baseMsg);
+        fn(copy);
+        return kernel.computeSaveHash({ chatId: 'c1', characterId: 0, groupId: null, messages: [copy], metadata: {} });
+    };
+    assert.notEqual(mutate((m) => { m.variables[0].stat_data.level1.level2.hp = 99; }), hBase, 'Must detect deep MVU mutation');
+    assert.notEqual(mutate((m) => { m.swipe_info[0].note = 'v2'; }), hBase, 'Must detect swipe_info mutation');
+    assert.notEqual(mutate((m) => { m.tableEditMatches.push(3); }), hBase, 'Must detect tableEditMatches mutation');
+    assert.notEqual(mutate((m) => { m.hash_sheets.s1 = 'xyz'; }), hBase, 'Must detect hash_sheets mutation');
+    assert.notEqual(mutate((m) => { m.mqzn_chat_data.k = 'v2'; }), hBase, 'Must detect mqzn_chat_data mutation');
+    assert.notEqual(mutate((m) => { m.custom_ext_flag = true; }), hBase, 'Must detect arbitrary custom extension key');
+});
+
+// ---------------------------------------------------------------------------
+// Property 176 (v12.1.0 PR 3): HeavyCardAccel, Iframe Prioritization, LagDoctor & Budgets
+// ---------------------------------------------------------------------------
+test('P176 [v12.1.0 HeavyCardAccel & LagDoctor]: openai V121 upgrade (LF/CRLF), metadata coalesce, iframe newest-2, LagDoctor pure diagnosis & line budgets', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { ST_SPEEDBOOST_FILES } = await import('../modules/st-workspace.mjs');
+    const { createThIframeScheduler } = await import('../templates/st-v9-iframe-scheduler.js');
+    const { analyzeLagDiagnosis, renderLagDoctorHtml } = await import('../extensions/ST-SpeedBoost/lag-doctor.js');
+
+    // 1. Line budgets & ST_SPEEDBOOST_FILES registration
+    assert.ok(ST_SPEEDBOOST_FILES.includes('lag-doctor.js'));
+    const sbIdxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(sbIdxLines < 650, `ST-SpeedBoost/index.js must stay < 650 lines, got ${sbIdxLines}`);
+    assert.ok(patcherLines < 600, `modules/patcher.mjs must stay < 600 lines, got ${patcherLines}`);
+
+    // 2. openai.js upgrade (_stPreWarmAllPromptsV1191 -> V121 & _stPreBatchTokV119 -> V121) + extensions.js _stMetaDebCoalesceV121 (LF & CRLF)
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox(async ({ root: stPath, write, read }) => {
+            const oaiV1191 = [
+                "import { Fuse, DOMPurify } from '../lib.js';",
+                'function loadOpenAISettings(data, settings) {',
+                '    if (data.openai_settings_lazy === true) {}',
+                '}',
+                'async function populateChatHistory(messages) {',
+                '    // [ST-LagFix v11.9.1] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+                '    const chatPool = [...messages].reverse();',
+                "    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === 'function') {",
+                '        const _stWarmLimit = Math.min(chatPool.length, 160);',
+                '        const _stWarmJobs = [];',
+                '        for (let _wi = 0; _wi < _stWarmLimit; _wi++) {',
+                '            const _wp = new Prompt(chatPool[_wi]);',
+                '            const _prepared = promptManager.preparePrompt(_wp);',
+                '            if (!_prepared?.content) continue;',
+                '            const _payload = { role: _prepared.role, content: _prepared.content };',
+                '            _stWarmJobs.push(tokenHandler.countAsync(_payload));',
+                '        }',
+                '        if (_stWarmJobs.length > 0) await Promise.all(_stWarmJobs).catch(() => {});',
+                '    }',
+                '    for (let index = 0; index < chatPool.length; index++) {',
+                '        const chatPrompt = chatPool[index];',
+                '',
+                '        // We do not want to mutate the prompt',
+                '        const prompt = new Prompt(chatPrompt);',
+                '        prompt.identifier = `chatHistory-${messages.length - index}`;',
+                '        const chatMessage = await Message.fromPromptAsync(promptManager.preparePrompt(prompt));',
+                '    }',
+                '}',
+                'async function populateChatCompletion() {',
+                '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+                '    // [ST-LagFix v11.9.1] _stPreWarmAllPromptsV1191: warm ALL enabled prompt slots (preset, custom, absolute, extension) in 1 microtask burst',
+                "    if (typeof tokenHandler?.countAsync === 'function' && Array.isArray(prompts?.collection)) {",
+                '        const _stJobs = [];',
+                '        for (let _pi = 0; _pi < prompts.collection.length; _pi++) {',
+                '            const _sp = prompts.collection[_pi];',
+                '            if (!_sp || !_sp.content) continue;',
+                "            if (_sp.identifier && _sp.identifier !== 'main' && promptManager.isPromptDisabledForActiveCharacter?.(_sp.identifier)) continue;",
+                "            const _pl = { role: _sp.role || 'system', content: _sp.content };",
+                '            if (_sp.name) _pl.name = _sp.name;',
+                '            _stJobs.push(tokenHandler.countAsync(_pl));',
+                '        }',
+                '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+                '    }',
+                '    // Character and world information',
+                "    await addToChatCompletion('worldInfoBefore');",
+                '}',
+            ].join(eol);
+            const extJs = [
+                'export function cancelDebouncedMetadataSave() {',
+                '    if (saveMetadataTimeout) {',
+                "        console.debug('Debounced metadata save cancelled');",
+                '        clearTimeout(saveMetadataTimeout);',
+                '        saveMetadataTimeout = null;',
+                '    }',
+                '}',
+                '',
+                'export function saveMetadataDebounced() {',
+                '    const context = getContext();',
+                '    const groupId = context.groupId;',
+                '    const characterId = context.characterId;',
+                '',
+                '    cancelDebouncedMetadataSave();',
+                '',
+                '    saveMetadataTimeout = setTimeout(async () => {',
+                '        const newContext = getContext();',
+                '',
+                '        if (groupId !== newContext.groupId) {',
+                "            console.warn('Group changed, not saving metadata');",
+                '            return;',
+                '        }',
+                '',
+                '        if (characterId !== newContext.characterId) {',
+                "            console.warn('Character changed, not saving metadata');",
+                '            return;',
+                '        }',
+                '',
+                "        console.debug('Saving metadata...');",
+                '        await newContext.saveMetadata();',
+                "        console.debug('Saved metadata...');",
+                '    }, debounce_timeout.relaxed);',
+                '}',
+                'function initMenu() {',
+                '    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {',
+                "        placement: 'top-start',",
+                '    });',
+                '}',
+            ].join(eol);
+            write('public/scripts/openai.js', oaiV1191);
+            write('public/scripts/extensions.js', extJs);
+            write('src/endpoints/presets.js', "export const router = express.Router();\nrouter.post('/st-get-openai', () => {});\n// caches.presets Math.round(mb * 0.04) _stAsyncPresetSaveV52 _stPresetBufSendV6");
+            write('src/endpoints/settings.js', 'const wantsLazyOpenAI = request.body?.st_lazy_openai === true;');
+            write('public/script.js', 'st_lazy_openai: true');
+
+            await applyOptimizations(stPath, 'default-user', ['patch_openai_presets_lazy', 'patch_frontend_render_perf'], { skipPermanentBackup: true });
+            const oaiAfter = read('public/scripts/openai.js');
+            assert.ok(oaiAfter.includes('_stPreWarmAllPromptsV121'));
+            assert.ok(oaiAfter.includes('_stPreBatchTokV121'));
+            assert.equal(oaiAfter.includes('if (_sp.name) _pl.name = _sp.name;'), false, 'V121 prompt prewarm must match Message.createAsync {role, content}');
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', oaiAfter), true);
+
+            const extAfter = read('public/scripts/extensions.js');
+            assert.ok(extAfter.includes('_stExtPopperNoScroll'));
+            assert.ok(extAfter.includes('_stMetaDebCoalesceV121'));
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions.js', extAfter), true);
+        });
+    }
+
+    // 3. Iframe scheduler prioritizes newest 2 messages during CHAT_CHANGED bursts
+    const applied = [];
+    let now = 1000;
+    const sched = createThIframeScheduler({
+        messageHeavyBytes: 10,
+        messageSettleMs: 100,
+        chatSwitchMaxHoldMs: 500,
+        perTick: 10,
+        nowFn: () => now,
+        isChatSwitching: () => true,
+        scheduleTick: (fn) => setTimeout(fn, 0),
+        applySrcdoc: (el) => applied.push(el.id),
+    });
+    const mk = (id) => ({ id, name: id, tagName: 'IFRAME', isConnected: true });
+    sched.setSrcdoc(mk('TH-message--1--0'), 'x'.repeat(30));
+    sched.setSrcdoc(mk('TH-message--8--0'), 'x'.repeat(30));
+    sched.setSrcdoc(mk('TH-message--9--0'), 'x'.repeat(30));
+    assert.equal(sched.getStats().maxMesId, 9);
+    now = 1150;
+    sched.flushAll();
+    assert.equal(applied[0], 'TH-message--9--0');
+    assert.equal(applied[1], 'TH-message--8--0');
+    assert.equal(applied[2], 'TH-message--1--0');
+
+    // 4. LagDoctor pure diagnosis & HTML escaping (0 PII)
+    const cleanDiag = analyzeLagDiagnosis({});
+    assert.equal(cleanDiag.severity, 'ok');
+    assert.equal(cleanDiag.score, 100);
+    assert.equal(cleanDiag.culprits.length, 0);
+
+    const badDiag = analyzeLagDiagnosis({
+        preSendTraces: [{
+            stages: { tokenizers: 2400 },
+            apis: { tokenizers: { count: 40 } },
+            tokenCallers: [{ caller: '/scripts/extensions/third-party/SomeExt/index.js?tok=secret', count: 40, ms: 2400 }],
+            slowScripts: [{ url: 'https://cdn.example.com/heavy.js?v=1', fn: 'parse', durMs: 3200 }],
+        }],
+        sqliteStats: { walBytes: 104 * 1048576 },
+        domStats: { iframeCount: 12, heapMB: 2400 },
+        tokenWorkerStats: { enabled: true, workerHits: 0, serverFallbacks: 50 },
+    });
+    assert.equal(badDiag.severity, 'crit');
+    assert.ok(badDiag.score < 55);
+    assert.ok(badDiag.culprits.length >= 5);
+    assert.equal(badDiag.culprits[0].source, 'https://cdn.example.com/heavy.js');
+    const html = renderLagDoctorHtml({ ...badDiag, summaryLine: '<script>alert(1)</script>' });
+    assert.equal(html.includes('<script>'), false, 'LagDoctor HTML must escape untrusted strings');
+    assert.ok(html.includes('&lt;script&gt;'));
+});

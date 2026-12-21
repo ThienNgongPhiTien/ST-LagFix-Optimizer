@@ -1,4 +1,5 @@
 import { createServerRamPanelController } from './server-ram-panel.js';
+import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 
 export function createDrawerUi(handle = {}) {
     const { prefs, stats, env, hostRam, forensics, actions } = handle;
@@ -149,6 +150,22 @@ export function createDrawerUi(handle = {}) {
                   <span>
                     <b>📌 Đứng chữ khi đang streaming (Đọc mượt không bị nhảy dòng)</b>
                     <span class="st-speedboost-hint">Mặc định TẮT (0 tốn CPU khi tắt). Khi bật sẽ giữ nguyên vị trí đoạn chữ bạn đang đọc lúc AI đang viết và hiện nút nhỏ <code>📌 Đứng chữ</code> + <code>↓ Xuống cuối</code>; tự nhường nếu bạn đang cài script rời <code>ST-Stream-Steady-Read</code>.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_compute_worker" ${prefs.computeWorker !== false ? 'checked' : ''} />
+                  <span>
+                    <b>🧵 Worker nền tính toán (World Info, chỉ mục kho Card &amp; băm Save)</b>
+                    <span class="st-speedboost-hint">Đẩy việc nặng sang Web Worker (&lt;3 MB RAM, chạy cả PC &amp; Android) để gõ tìm thẻ và cuộn luôn mượt.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_worker_tokenizer" ${(prefs.workerTokenizer !== false && !prefs.ultraLiteMode) ? 'checked' : ''} />
+                  <span>
+                    <b>⚡ Đếm Token mọi model tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
+                    <span class="st-speedboost-hint">Hỗ trợ GPT/o1/o3, Gemini/Gemma, Claude, DeepSeek, Llama3, Qwen2, Mistral (tải lười LRU tối đa 1 model đang dùng, tự giải phóng khi đổi model). Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite).</span>
                   </span>
                 </label>
 
@@ -328,6 +345,18 @@ export function createDrawerUi(handle = {}) {
                     <button type="button" class="menu_button" id="st_sb_ll_reset">🔄 Ghi lại</button>
                   </div>
                   <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
+                  <label class="st-speedboost-row" style="margin-top:8px;">
+                    <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
+                    <span>
+                      <b>⏱️ Soi độ trễ trước khi gửi (PreSendTracer)</b>
+                      <span class="st-speedboost-hint">Mặc định TẮT (0 listener nền, 0 lưu nội dung chat/prompt). Khi bật sẽ đo chi tiết 10 lượt gửi gần nhất (Lưu chat / World Info / Token / Regex / Prompt / Listeners / Chờ backend).</span>
+                    </span>
+                  </label>
+                  <div id="st_sb_presend_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                    <button type="button" class="menu_button" id="st_sb_lag_doctor_btn" style="padding:3px 9px;font-size:12px;">🩺 Khám Nhanh Thủ Phạm Lag</button>
+                  </div>
+                  <div id="st_sb_lag_doctor_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
                 </div>
               </div>
             </div>
@@ -396,6 +425,12 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
         bind('st_sb_pause_anim_scroll', 'pauseAnimOnScroll', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
+        bind('st_sb_compute_worker', 'computeWorker', () => {
+            globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false;
+        });
+        bind('st_sb_worker_tokenizer', 'workerTokenizer', () => {
+            globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode);
+        });
         bind('st_sb_console_guard', 'consoleLogGuard');
         bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {
             if (prefs.tabRamWarn !== false) window.__ST_TAB_RAM_GUARD__?.checkNow?.();
@@ -415,6 +450,10 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_lag_enabled', 'lagProfilerEnabled', () => {
             window.__ST_LAG_PROFILER__?.setEnabled?.(!!prefs.lagProfilerEnabled);
             refreshLagLogUi();
+        });
+        bind('st_sb_presend_tracer', 'preSendTracer', () => {
+            window.__ST_LAG_PROFILER__?.setPreSendTracerEnabled?.(!!prefs.preSendTracer);
+            refreshPreSendUi();
         });
 
         function refreshTabForensicsUi() {
@@ -527,6 +566,47 @@ export function createDrawerUi(handle = {}) {
                     : `<span style="color:#6ee7b7;"><b>🟢 Mượt</b> (0 đợt đơ ≥500ms)</span>`);
             const heapStr = s.heapMB ? ` • Heap ${s.heapMB} MB` : '';
             statusEl.innerHTML = `📡 <b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
+            refreshPreSendUi();
+        }
+
+        function refreshPreSendUi() {
+            const box = document.getElementById('st_sb_presend_box');
+            if (!box) return;
+            const on = prefs.preSendTracer === true;
+            const traces = window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [];
+            if (!on && !traces.length) {
+                box.style.display = 'none';
+                box.innerHTML = '';
+                return;
+            }
+            box.style.display = 'block';
+            if (!traces.length) {
+                box.innerHTML = '⏱️ <b>PreSendTracer đang BẬT:</b> Hãy gửi 1 tin nhắn để xem chi tiết thời gian từng bước (không ghi nội dung chat).';
+                return;
+            }
+            const last = traces[traces.length - 1];
+            const st = last.stages || {};
+            const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const topSc = (last.slowScripts || []).slice(0, 3).map((x) => `${x.durMs}ms ${esc(x.fn)} @ ${esc(x.url)}`).join('<br>');
+            const feSec = ((Number(st.frontendMs) || Math.max(0, (Number(st.totalMs) || 0) - (Number(st.backendWait) || 0))) / 1000).toFixed(2);
+            const beSec = ((Number(st.backendWait) || 0) / 1000).toFixed(2);
+            const totSec = ((Number(st.totalMs) || 0) / 1000).toFixed(2);
+            const tokCallersHtml = (last.tokenCallers || []).slice(0, 4).map((c) => `${esc(c.caller)} (${c.count} req / ${c.ms} ms)`).join(' • ');
+            const postTok = last.postSendApis?.tokenizers;
+            const postTokHtml = postTok?.count > 0
+                ? `<div style="margin-top:2px;opacity:0.85;">Token chạy nền sau khi gửi (không chặn gửi): <b>${postTok.ms} ms</b> (${postTok.count} req)</div>`
+                : '';
+            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>⏱️ Trước khi gửi (Frontend): ${feSec}s • Chờ AI (Backend): ${beSec}s</b><button type="button" class="menu_button" id="st_sb_presend_clear" style="padding:1px 7px;font-size:11px;">🧹 Xóa</button></div>`
+                + `<div style="opacity:0.85;margin-bottom:2px;">Tổng lượt (${traces.length}/10): <b>${totSec}s</b></div>`
+                + `<div>Lưu chat: <b>${st.saveChat} ms</b> (${last.apis?.saveChat?.count ?? 0}) • WI: <b>${st.worldinfo} ms</b> (${last.apis?.worldinfo?.count ?? 0}) • Token: <b>${st.tokenizers} ms</b> (${last.apis?.tokenizers?.count ?? 0})</div>`
+                + `<div>Regex: <b>${st.regex} ms</b> • Prompt: <b>${st.promptAssembly} ms</b> • Listeners: <b>${st.listeners} ms</b></div>`
+                + postTokHtml
+                + (tokCallersHtml ? `<div style="margin-top:3px;opacity:0.85;">Nguồn gọi Token: ${tokCallersHtml}</div>` : '')
+                + (topSc ? `<div style="margin-top:3px;opacity:0.85;">Script chậm:<br>${topSc}</div>` : '');
+            document.getElementById('st_sb_presend_clear')?.addEventListener('click', () => {
+                window.__ST_LAG_PROFILER__?.clearPreSendTraces?.();
+                refreshPreSendUi();
+            });
         }
 
         document.getElementById('st_sb_ll_open')?.addEventListener('click', () => {
@@ -539,6 +619,27 @@ export function createDrawerUi(handle = {}) {
             window.__ST_LAG_PROFILER__?.reset?.();
             refreshLagLogUi();
         });
+        const runLagDoctorUi = () => {
+            const box = document.getElementById('st_sb_lag_doctor_box');
+            if (!box) return;
+            const snap = window.__ST_LAG_PROFILER__?.getDiagnosisSnapshot?.() || {
+                preSendTraces: window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [],
+                tokenWorkerStats: typeof globalThis.__ST_V12_TOKEN_WORKER_STATS__ === 'function' ? globalThis.__ST_V12_TOKEN_WORKER_STATS__() : null,
+                iframeStats: globalThis.__ST_V9_IFRAME_SCHED_STATS__ || null,
+                domStats: {
+                    heapMB: performance?.memory?.usedJSHeapSize ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : 0,
+                    domCount: document.getElementsByTagName('*').length,
+                    iframeCount: document.getElementsByTagName('iframe').length,
+                },
+            };
+            const diag = analyzeLagDiagnosis({
+                ...snap,
+                sqliteStats: window.__ST_SQLITE_STATS__ || snap.sqliteStats || null,
+            });
+            box.style.display = 'block';
+            box.innerHTML = renderLagDoctorHtml(diag);
+        };
+        document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', runLagDoctorUi);
 
         let activeWiWarnMsg = '';
         let lastWiClampAt = 0;
@@ -806,12 +907,16 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_wb_ui', prefs.worldbookUiBoost);
             syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
             syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
+            syncCb('st_sb_compute_worker', prefs.computeWorker !== false);
+            syncCb('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);
             syncCb('st_sb_console_guard', prefs.consoleLogGuard !== false);
             syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
+            syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
             refreshScrollWarnUi();
             refreshLagLogUi();
+            refreshPreSendUi();
             refreshWiCacheUi();
             refreshTabForensicsUi();
         };

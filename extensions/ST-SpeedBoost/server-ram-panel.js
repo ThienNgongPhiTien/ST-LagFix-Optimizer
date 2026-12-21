@@ -375,6 +375,7 @@ export function createServerRamPanelController({
         const sqlEl = document.getElementById('st_sb_sqlite_summary');
         const ftsBox = document.getElementById('st_sb_wi_fts_box');
         const sq = s.sqlite;
+        if (typeof window !== 'undefined') window.__ST_SQLITE_STATS__ = sq || null;
         if (sqlEl) {
             if (sq && sq.available) {
                 const t = sq.tables || {};

@@ -263,6 +263,13 @@ const FE_RENDER_SPECS = [
         appliedDetail: 'utils.js: Đã chuyển addLongPressEvent sang passive touch listener (v11.7.2)',
         needDetail: 'utils.js: addLongPressEvent đang gắn touchstart { passive: false } toàn cục chặn cuộn mượt',
     },
+    {
+        file: 'public/scripts/extensions/regex/engine.js',
+        isApplied: (s) => isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', s),
+        canApply: (s) => s.includes('export function getRegexedString('),
+        appliedDetail: 'regex/engine.js: Đã bật fast-path C++, literal prefilter & tắt spam console.debug (v11.9.0)',
+        needDetail: 'regex/engine.js: Cần nâng cấp fast-path / tắt log console.debug dày đặc khi bỏ qua regex theo depth',
+    },
 ];
 
 const SERVER_MISC_SPECS = [
@@ -631,6 +638,7 @@ export const CORE_PATCH_UNITS = [
             ['src/endpoints/tokenizers.js'],
             ['public/scripts/tokenizers.js'],
             ['public/script.js'],
+            ['public/scripts/util/stream-fadein.js', (s) => !s || !s.includes("closest('pre, code')") || isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', s), () => true],
         ],
         appliedDetails: [
             'S1: st-v8-wi-engine.js (Multi-world LRU Aho-Corasick + Scan Memo + O(1) Score)',
