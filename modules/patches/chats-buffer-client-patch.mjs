@@ -1018,6 +1018,138 @@ export async function patchChatsBufferClient(ctx) {
                     }
                 }
 
+                // 7. v11.9.0 Pre-Send speedups: substituteParamsLegacy fast-skip, OpenAI shadow token skip & lossless saveChatConditional dedup + parallel send save
+                if (!out.includes('_stSubParamsFastSkipV119')) {
+                    const oldSubHdr = 'export function substituteParamsLegacy(content, _name1, _name2, _original, _group, _replaceCharacterCard = true, additionalMacro = {}, postProcessFn = (x) => x) {\n    if (!content) {\n        return \'\';\n    }';
+                    const newSubHdr = `${oldSubHdr}\n    // [ST-LagFix v11.9.0] _stSubParamsFastSkipV119\n    if (typeof content === 'string' && !content.includes('{{')) return content;`;
+                    if (out.includes(oldSubHdr)) {
+                        out = out.replace(oldSubHdr, () => newSubHdr);
+                        changed = true;
+                    }
+                }
+                if (!out.includes('_stSkipOaiShadowTokV119')) {
+                    const oldTok1 = '    let tokenCount = await getMessagesTokenCount();';
+                    const newTok1 = "    // [ST-LagFix v11.9.0] _stSkipOaiShadowTokV119\n    let tokenCount = main_api === 'openai' ? 0 : await getMessagesTokenCount();";
+                    const oldTok2 = '    tokenCount = await getMessagesTokenCount();\n    let count_exm_add = 0;\n    if (!power_user.pin_examples) {';
+                    const newTok2 = "    tokenCount = main_api === 'openai' ? 0 : await getMessagesTokenCount();\n    let count_exm_add = 0;\n    if (main_api !== 'openai' && !power_user.pin_examples) {";
+                    if (out.includes(oldTok1)) {
+                        out = out.replace(oldTok1, () => newTok1);
+                        changed = true;
+                    }
+                    if (out.includes(oldTok2)) {
+                        out = out.replace(oldTok2, () => newTok2);
+                        changed = true;
+                    }
+                }
+                if (!out.includes('_stPreSendSaveOptV119')) {
+                    const saveHelperAnchorV120 = 'async function _stSaveChatConditionalCore({ newChat = false } = {}) {';
+                    const saveHelperAnchorV119 = 'async function _stSaveChatConditionalCore() {';
+                    const activeHelperAnchor = out.includes(saveHelperAnchorV120)
+                        ? saveHelperAnchorV120
+                        : (out.includes(saveHelperAnchorV119) ? saveHelperAnchorV119 : null);
+                    const saveWrapAnchorV120 = 'export async function saveChatConditional({ newChat = false } = {}) {\n    return await _stSaveChatConditionalCore({ newChat });\n}';
+                    const saveWrapAnchorV119 = 'export async function saveChatConditional() {\n    return await _stSaveChatConditionalCore();\n}';
+                    const activeWrapAnchor = out.includes(saveWrapAnchorV120)
+                        ? saveWrapAnchorV120
+                        : (out.includes(saveWrapAnchorV119) ? saveWrapAnchorV119 : null);
+                    const isV120 = activeHelperAnchor === saveHelperAnchorV120;
+                    const saveDedupHelper = [
+                        '// [ST-LagFix v11.9.0] _stPreSendSaveOptV119: lossless full-chat fingerprint dedup + in-flight coalescing',
+                        'let _stLastSaveFingerprint = null;',
+                        'let _stLastSaveCompletedAt = 0;',
+                        'let _stInFlightSaveFingerprint = null;',
+                        'let _stInFlightSavePromise = null;',
+                        'function _stHashStrUpdate(h, s) {',
+                        '    if (typeof s !== \'string\') return h;',
+                        '    let a = h[0], b = h[1];',
+                        '    for (let i = 0; i < s.length; i++) {',
+                        '        const c = s.charCodeAt(i);',
+                        '        a = Math.imul(a ^ c, 16777619) >>> 0;',
+                        '        b = Math.imul(b ^ (c + (i & 255)), 2246822507) >>> 0;',
+                        '    }',
+                        '    h[0] = Math.imul(a ^ s.length, 2654435761) >>> 0;',
+                        '    h[1] = Math.imul(b ^ s.length, 3266489909) >>> 0;',
+                        '    return h;',
+                        '}',
+                        'function _stComputeLosslessSaveFingerprint(chatId, characterId, groupId) {',
+                        '    try {',
+                        '        const len = Array.isArray(chat) ? chat.length : 0;',
+                        '        const h = [2166136261, 0x9e3779b9];',
+                        '        for (let i = 0; i < len; i++) {',
+                        '            const m = chat[i];',
+                        '            if (!m) { _stHashStrUpdate(h, \'\\0\'); continue; }',
+                        '            _stHashStrUpdate(h, `|${i}:${m.is_user ? 1 : 0}${m.is_system ? 1 : 0}:${m.swipe_id ?? \'\'}:${m.name ?? \'\'}:${m.send_date ?? \'\'}:${m.force_avatar ?? \'\'}`);',
+                        '            _stHashStrUpdate(h, m.mes);',
+                        '            if (Array.isArray(m.swipes)) {',
+                        '                _stHashStrUpdate(h, `S${m.swipes.length}`);',
+                        '                for (let j = 0; j < m.swipes.length; j++) _stHashStrUpdate(h, typeof m.swipes[j] === \'string\' ? m.swipes[j] : JSON.stringify(m.swipes[j] ?? \'\'));',
+                        '            }',
+                        '            if (m.variables !== undefined) _stHashStrUpdate(h, `V${JSON.stringify(m.variables)}`);',
+                        '            if (m.extra !== undefined) _stHashStrUpdate(h, `E${JSON.stringify(m.extra)}`);',
+                        '        }',
+                        '        return `${chatId ?? \'\'}|${characterId ?? \'\'}|${groupId ?? \'\'}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${JSON.stringify(chat_metadata ?? null)}`;',
+                        '    } catch {',
+                        '        return null;',
+                        '    }',
+                        '}',
+                        activeHelperAnchor,
+                    ].join('\n');
+                    const fnSig = isV120 ? 'export async function saveChatConditional({ newChat = false } = {}) {' : 'export async function saveChatConditional() {';
+                    const newChatCheck = isV120 ? '!newChat && ' : '';
+                    const coreCall = isV120 ? '_stSaveChatConditionalCore({ newChat })' : '_stSaveChatConditionalCore()';
+                    const saveWrapNew = [
+                        fnSig,
+                        `    const _stFp = ${newChatCheck}!isChatLoading && typeof getCurrentChatId === 'function'`,
+                        '        ? _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group)',
+                        '        : null;',
+                        '    if (_stFp && _stInFlightSavePromise && _stInFlightSaveFingerprint === _stFp) {',
+                        '        await _stInFlightSavePromise;',
+                        '        const _stAfterCoalesce = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);',
+                        '        if (_stAfterCoalesce === _stFp) return;',
+                        '    }',
+                        '    if (_stFp && _stLastSaveFingerprint === _stFp && (Date.now() - _stLastSaveCompletedAt) < 12000 && !isChatSaving) {',
+                        '        return;',
+                        '    }',
+                        `    const _runP = ${coreCall};`,
+                        '    if (_stFp) {',
+                        '        _stInFlightSaveFingerprint = _stFp;',
+                        '        _stInFlightSavePromise = _runP;',
+                        '    }',
+                        '    let _res;',
+                        '    try {',
+                        '        _res = await _runP;',
+                        '    } finally {',
+                        '        if (_stInFlightSavePromise === _runP) {',
+                        '            _stInFlightSavePromise = null;',
+                        '            _stInFlightSaveFingerprint = null;',
+                        '        }',
+                        '    }',
+                        '    if (_stFp && !chatLoadFailed) {',
+                        '        const _afterFp = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);',
+                        '        if (_afterFp === _stFp) {',
+                        '            _stLastSaveFingerprint = _stFp;',
+                        '            _stLastSaveCompletedAt = Date.now();',
+                        '        } else {',
+                        '            _stLastSaveFingerprint = null;',
+                        '        }',
+                        '    }',
+                        '    return _res;',
+                        '}',
+                    ].join('\n');
+                    if (activeHelperAnchor && activeWrapAnchor) {
+                        out = out
+                            .replace(activeHelperAnchor, () => saveDedupHelper)
+                            .replace(activeWrapAnchor, () => saveWrapNew);
+                        changed = true;
+                    }
+                    const oldPushSave = '        chat.push(message);\n        await saveChatConditional();\n        const chat_id = (chat.length - 1);';
+                    const newPushSave = '        chat.push(message);\n        const _stPreSendSaveP = saveChatConditional().catch((err) => { console.warn(\'[ST-LagFix] pre-send save error:\', err); });\n        if (typeof window !== \'undefined\') window.__ST_ACTIVE_PRESEND_SAVE__ = _stPreSendSaveP;\n        const chat_id = (chat.length - 1);';
+                    if (out.includes(oldPushSave)) {
+                        out = out.replace(oldPushSave, () => newPushSave);
+                        changed = true;
+                    }
+                }
+
                 if (changed) return { status: 'applied', content: out };
                 return isCoreHookApplied('patch_chats_buffer', 'public/script.js', out)
                     ? { status: 'already_applied' }

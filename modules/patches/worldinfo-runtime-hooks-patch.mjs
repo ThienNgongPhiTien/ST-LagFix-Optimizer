@@ -275,5 +275,29 @@ const _stDecoCache = new Map();`;
                 didChange = true;
             }
         }
+        // Part R (v11.9.0): Pre-batch World Info token count warm-up before budget accumulation loop
+        if (!out.includes('_stWiBatchTokV119')) {
+            const wiLoopAnchor = '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;\n\n        for (const entry of newEntries) {';
+            const wiLoopBatched = [
+                '        // [ST-LagFix v11.9.0] _stWiBatchTokV119: warm batch token cache in 1 microtask burst',
+                '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;',
+                '        if (newEntries.length > 1 && typeof getTokenCountAsync === \'function\') {',
+                '            const _stWiWarm = [];',
+                '            const _stWiMax = Math.min(newEntries.length, 64);',
+                '            for (let _wi = 0; _wi < _stWiMax; _wi++) {',
+                '                const _we = newEntries[_wi];',
+                '                if (!_we || _we.ignoreBudget || !_we.content) continue;',
+                '                _stWiWarm.push(getTokenCountAsync(`${substituteParams(_we.content)}\\n`));',
+                '            }',
+                '            if (_stWiWarm.length > 0) await Promise.all(_stWiWarm).catch(() => {});',
+                '        }',
+                '',
+                '        for (const entry of newEntries) {',
+            ].join('\n');
+            if (out.includes(wiLoopAnchor)) {
+                out = out.replace(wiLoopAnchor, () => wiLoopBatched);
+                didChange = true;
+            }
+        }
     return { content: out, didChange };
 }

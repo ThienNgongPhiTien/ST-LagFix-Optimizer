@@ -1,12 +1,21 @@
 // ST-LagProfiler v1.4.4 (Integrated module inside unified ST-SpeedBoost & LagLog)
 // Author: Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)
 // Privacy-safe: NEVER records chat text, prompts, lorebook text, or secrets/API keys.
-export function initLagProfiler({ enabled = true } = {}) {
+export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) {
     if (window.__ST_LAG_PROFILER_LOADED__) return;
     window.__ST_LAG_PROFILER_LOADED__ = true;
 
-    const VERSION = '1.4.5';
+    const VERSION = '1.5.0';
     let profilerEnabled = !!enabled;
+    let preSendTracerEnabled = !!preSendTracer;
+    const MAX_PRESEND_TRACES = 10;
+    const preSendTraces = [];
+    let activePreSend = null;
+    let preSendBound = false;
+    let preSendEventHandlers = [];
+    let preSendStHookTimer = null;
+    let preSendLoafObs = null;
+    let preSendTimeoutId = null;
     const MICRO_STALL_MIN_MS = 100;    // Quietly log 100-349ms pauses in report without toast alert
     const FREEZE_LOG_MIN_MS = 350;     // Only log meaningful pauses into report
     const FREEZE_ALERT_MIN_MS = 500;   // Only alert on genuine freeze >= 500ms
@@ -357,17 +366,20 @@ export function initLagProfiler({ enabled = true } = {}) {
     if (typeof window.fetch === 'function') {
         const origFetch = window.fetch;
         window.fetch = function stLagProfilerFetch(input, init) {
-            if (!profilerEnabled) return origFetch.apply(this, arguments);
+            if (!profilerEnabled && !preSendTracerEnabled) return origFetch.apply(this, arguments);
             const url = sanitizeUrl(typeof input === 'string' ? input : (input?.url || ''));
             const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+            const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
             // Lightweight caller trace ONLY on heavy/diagnostic endpoints (called rarely -> ~0ms overhead)
-            const caller = (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/'))
+            const caller = (profilerEnabled && (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/')))
                 ? extractFetchCaller()
                 : '';
             const t0 = performance.now();
             return origFetch.apply(this, arguments).then(
                 (resp) => {
                     const ms = +(performance.now() - t0).toFixed(1);
+                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms);
+                    if (!profilerEnabled) return resp;
                     const cl = Number(resp.headers?.get?.('content-length') || 0);
                     const enc = resp.headers?.get?.('content-encoding') || 'none';
                     if (ms >= SLOW_API_MIN_MS || resp.status >= 400) {
@@ -388,17 +400,20 @@ export function initLagProfiler({ enabled = true } = {}) {
                 },
                 (err) => {
                     const ms = +(performance.now() - t0).toFixed(1);
-                    pushCapped(state.slowApis, {
-                        src: 'fetch_err',
-                        t: +(t0 / 1000).toFixed(2),
-                        card: state.activeCard,
-                        method,
-                        url,
-                        status: 'ERR',
-                        ms,
-                        caller,
-                        error: String(err?.message || err).slice(0, 120),
-                    }, MAX_SLOW_APIS);
+                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, 'ERR', ms);
+                    if (profilerEnabled) {
+                        pushCapped(state.slowApis, {
+                            src: 'fetch_err',
+                            t: +(t0 / 1000).toFixed(2),
+                            card: state.activeCard,
+                            method,
+                            url,
+                            status: 'ERR',
+                            ms,
+                            caller,
+                            error: String(err?.message || err).slice(0, 120),
+                        }, MAX_SLOW_APIS);
+                    }
                     throw err;
                 },
             );
@@ -750,6 +765,222 @@ export function initLagProfiler({ enabled = true } = {}) {
         }
     }
 
+    function classifyPreSendApi(url) {
+        if (url.startsWith('/api/tokenizers/')) return 'tokenizers';
+        if (url.startsWith('/api/chats/save') || url.startsWith('/api/chats/st-save') || url.startsWith('/api/chats/st-delta')) return 'saveChat';
+        if (url.startsWith('/api/worldinfo/')) return 'worldinfo';
+        if (url.startsWith('/api/backends/') || url.includes('/generate')) return 'backendWait';
+        return null;
+    }
+
+    function createPreSendRecord(trigger) {
+        const startedAt = performance.now();
+        return {
+            at: new Date().toISOString(),
+            trigger: String(trigger || 'send'),
+            card: state.activeCard,
+            startedAt,
+            lastMarkAt: startedAt,
+            stages: {
+                saveChat: 0,
+                worldinfo: 0,
+                tokenizers: 0,
+                regex: 0,
+                promptAssembly: 0,
+                listeners: 0,
+                backendWait: 0,
+                firstByte: 0,
+                totalMs: 0,
+            },
+            apis: {
+                tokenizers: { count: 0, ms: 0 },
+                saveChat: { count: 0, ms: 0 },
+                worldinfo: { count: 0, ms: 0 },
+                backendWait: { count: 0, ms: 0 },
+            },
+            slowScripts: [],
+            done: false,
+        };
+    }
+
+    function finalizePreSendTrace(reason) {
+        if (!activePreSend || activePreSend.done) return null;
+        const tr = activePreSend;
+        tr.done = true;
+        tr.endReason = String(reason || 'done');
+        tr.stages.totalMs = +(performance.now() - tr.startedAt).toFixed(1);
+        if (preSendTimeoutId) { clearTimeout(preSendTimeoutId); preSendTimeoutId = null; }
+        const snapshot = {
+            at: tr.at,
+            trigger: tr.trigger,
+            endReason: tr.endReason,
+            card: tr.card,
+            stages: { ...tr.stages },
+            apis: {
+                tokenizers: { ...tr.apis.tokenizers },
+                saveChat: { ...tr.apis.saveChat },
+                worldinfo: { ...tr.apis.worldinfo },
+                backendWait: { ...tr.apis.backendWait },
+            },
+            slowScripts: tr.slowScripts.slice(0, 6),
+        };
+        pushCapped(preSendTraces, snapshot, MAX_PRESEND_TRACES);
+        activePreSend = null;
+        notifySubscribers();
+        return snapshot;
+    }
+
+    function beginPreSendTrace(trigger) {
+        if (!preSendTracerEnabled) return null;
+        if (activePreSend && !activePreSend.done) finalizePreSendTrace('superseded');
+        activePreSend = createPreSendRecord(trigger);
+        if (preSendTimeoutId) clearTimeout(preSendTimeoutId);
+        preSendTimeoutId = setTimeout(() => { finalizePreSendTrace('timeout'); }, 60000);
+        return activePreSend;
+    }
+
+    function recordPreSendStage(stage, ms, meta) {
+        if (!preSendTracerEnabled) return;
+        if (!activePreSend) beginPreSendTrace(meta?.trigger || 'manual');
+        const tr = activePreSend;
+        const dur = +(Number(ms) || 0).toFixed(1);
+        if (stage && Object.prototype.hasOwnProperty.call(tr.stages, stage)) {
+            tr.stages[stage] = +(tr.stages[stage] + dur).toFixed(1);
+        }
+        tr.lastMarkAt = performance.now();
+        if (meta?.finish) finalizePreSendTrace(meta.reason || stage);
+    }
+
+    function recordPreSendFetch(bucket, url, status, ms) {
+        const tr = activePreSend;
+        if (!tr || !tr.apis[bucket]) return;
+        tr.apis[bucket].count++;
+        tr.apis[bucket].ms = +(tr.apis[bucket].ms + ms).toFixed(1);
+        tr.stages[bucket] = +(tr.stages[bucket] + ms).toFixed(1);
+        if (bucket === 'backendWait') {
+            tr.stages.firstByte = +(performance.now() - tr.startedAt).toFixed(1);
+            finalizePreSendTrace(`backend_${status}`);
+        }
+    }
+
+    function onPreSendClick(ev) {
+        if (!preSendTracerEnabled) return;
+        if (ev.target?.closest?.('#send_but')) beginPreSendTrace('click_send');
+    }
+
+    function onPreSendKeydown(ev) {
+        if (!preSendTracerEnabled) return;
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && ev.target?.id === 'send_textarea') {
+            beginPreSendTrace('enter_send');
+        }
+    }
+
+    function bindPreSendEventSource() {
+        if (!preSendTracerEnabled || preSendEventHandlers.length) return false;
+        const ctx = window.SillyTavern?.getContext?.();
+        if (!ctx?.eventSource?.on || !ctx?.eventTypes) return false;
+        const { eventSource, eventTypes } = ctx;
+        const addHook = (evName, fn) => {
+            if (!evName) return;
+            eventSource.on(evName, fn);
+            preSendEventHandlers.push([eventSource, evName, fn]);
+        };
+        const markDelta = (stage) => {
+            if (!preSendTracerEnabled || !activePreSend) return;
+            const now = performance.now();
+            const dt = +(now - activePreSend.lastMarkAt).toFixed(1);
+            activePreSend.lastMarkAt = now;
+            if (Object.prototype.hasOwnProperty.call(activePreSend.stages, stage)) {
+                activePreSend.stages[stage] = +(activePreSend.stages[stage] + dt).toFixed(1);
+            }
+        };
+        addHook(eventTypes.GENERATION_STARTED, () => {
+            if (!activePreSend || (performance.now() - activePreSend.startedAt) > 5000) beginPreSendTrace('generation_started');
+            else markDelta('listeners');
+        });
+        addHook(eventTypes.MESSAGE_SENT, () => markDelta('saveChat'));
+        addHook(eventTypes.GENERATION_AFTER_COMMANDS, () => markDelta('listeners'));
+        addHook(eventTypes.WORLDINFO_SCAN_DONE, () => markDelta('worldinfo'));
+        addHook(eventTypes.GENERATE_BEFORE_COMBINE_PROMPTS, () => markDelta('regex'));
+        addHook(eventTypes.GENERATE_AFTER_COMBINE_PROMPTS, () => markDelta('promptAssembly'));
+        addHook(eventTypes.CHAT_COMPLETION_SETTINGS_READY, () => markDelta('promptAssembly'));
+        return true;
+    }
+
+    function startPreSendTracer() {
+        if (preSendBound) return;
+        preSendBound = true;
+        document.addEventListener('click', onPreSendClick, { capture: true, passive: true });
+        document.addEventListener('keydown', onPreSendKeydown, { capture: true, passive: true });
+        if (!bindPreSendEventSource()) {
+            let tries = 0;
+            preSendStHookTimer = setInterval(() => {
+                tries++;
+                if (!preSendTracerEnabled || bindPreSendEventSource() || tries > 60) {
+                    clearInterval(preSendStHookTimer);
+                    preSendStHookTimer = null;
+                }
+            }, 300);
+        }
+        if (typeof PerformanceObserver !== 'undefined' && Array.isArray(PerformanceObserver.supportedEntryTypes) && PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) {
+            try {
+                preSendLoafObs = new PerformanceObserver((list) => {
+                    if (!preSendTracerEnabled || !activePreSend) return;
+                    for (const e of list.getEntries()) {
+                        for (const s of e.scripts || []) {
+                            const d = +(s.duration || 0).toFixed(1);
+                            if (d < 25) continue;
+                            activePreSend.slowScripts.push({
+                                durMs: d,
+                                fn: String(s.sourceFunctionName || s.invoker || '(anon)').slice(0, 60),
+                                url: sanitizeUrl(s.sourceURL),
+                            });
+                        }
+                    }
+                    activePreSend.slowScripts.sort((a, b) => b.durMs - a.durMs);
+                    if (activePreSend.slowScripts.length > 8) activePreSend.slowScripts.length = 8;
+                });
+                preSendLoafObs.observe({ type: 'long-animation-frame', buffered: false });
+            } catch {
+                preSendLoafObs = null;
+            }
+        }
+    }
+
+    function stopPreSendTracer() {
+        if (!preSendBound) return;
+        preSendBound = false;
+        document.removeEventListener('click', onPreSendClick, { capture: true });
+        document.removeEventListener('keydown', onPreSendKeydown, { capture: true });
+        if (preSendStHookTimer) { clearInterval(preSendStHookTimer); preSendStHookTimer = null; }
+        if (preSendTimeoutId) { clearTimeout(preSendTimeoutId); preSendTimeoutId = null; }
+        try { preSendLoafObs?.disconnect(); } catch {}
+        preSendLoafObs = null;
+        for (const [es, evName, fn] of preSendEventHandlers) {
+            try { es.removeListener?.(evName, fn); } catch {}
+            try { es.off?.(evName, fn); } catch {}
+        }
+        preSendEventHandlers = [];
+        activePreSend = null;
+    }
+
+    function setPreSendTracerEnabled(next) {
+        preSendTracerEnabled = !!next;
+        if (preSendTracerEnabled) startPreSendTracer();
+        else stopPreSendTracer();
+        notifySubscribers();
+    }
+
+    function getPreSendTraces() {
+        return preSendTraces.slice();
+    }
+
+    function clearPreSendTraces() {
+        preSendTraces.length = 0;
+        activePreSend = null;
+        notifySubscribers();
+    }
+
     // -------------------------------------------------------------------------
     // 8. Report Generator
     // -------------------------------------------------------------------------
@@ -864,6 +1095,17 @@ export function initLagProfiler({ enabled = true } = {}) {
             lines.push('', `[8. LỖI JAVASCRIPT PHÁT SINH (${state.errors.length})]`);
             for (const er of state.errors) {
                 lines.push(`  - [t=+${er.t}s] ${er.msg} @ ${er.src} (card="${er.card}")`);
+            }
+        }
+
+        if (preSendTraces.length) {
+            lines.push('', `[9. PRESENDTRACER — ĐỘ TRỄ TRƯỚC KHI GỬI (${preSendTraces.length} lượt gần nhất)]`);
+            for (const tr of preSendTraces) {
+                const st = tr.stages;
+                lines.push(`  - [${tr.at}] trigger=${tr.trigger} end=${tr.endReason} total=${st.totalMs}ms | save=${st.saveChat}ms(${tr.apis.saveChat.count}) wi=${st.worldinfo}ms(${tr.apis.worldinfo.count}) tok=${st.tokenizers}ms(${tr.apis.tokenizers.count}) regex=${st.regex}ms prompt=${st.promptAssembly}ms listeners=${st.listeners}ms backend=${st.backendWait}ms firstByte=${st.firstByte}ms`);
+                for (const sc of tr.slowScripts || []) {
+                    lines.push(`      * ${sc.durMs}ms ${sc.fn} @ ${sc.url}`);
+                }
             }
         }
 
@@ -1105,6 +1347,7 @@ export function initLagProfiler({ enabled = true } = {}) {
     }
 
     // Boot
+    if (preSendTracerEnabled) startPreSendTracer();
     if (profilerEnabled) {
         ensureEnvProbed();
         addEvent('BOOT', `ST-LagProfiler v${VERSION} khởi động | GPU: ${state.gpu.renderer}`);
@@ -1137,6 +1380,11 @@ export function initLagProfiler({ enabled = true } = {}) {
     window.__ST_LAG_PROFILER__ = {
         isEnabled: () => profilerEnabled,
         setEnabled,
+        isPreSendTracerEnabled: () => preSendTracerEnabled,
+        setPreSendTracerEnabled,
+        getPreSendTraces,
+        clearPreSendTraces,
+        recordPreSendStage,
         version: VERSION,
         buildReportText,
         downloadReport,

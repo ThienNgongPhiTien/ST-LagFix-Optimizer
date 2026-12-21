@@ -170,7 +170,11 @@ function enqueueCoalescedItem(queueKey, mode, modelOrTok, sig, payload, getHeade
             timer: null,
         };
         pendingQueues.set(queueKey, q);
-        q.timer = setTimeout(() => { void flushQueue(queueKey); }, COALESCE_WINDOW_MS);
+        if (typeof queueMicrotask === 'function') {
+            queueMicrotask(() => { void flushQueue(queueKey); });
+        } else {
+            q.timer = setTimeout(() => { void flushQueue(queueKey); }, COALESCE_WINDOW_MS);
+        }
     }
 
     const promise = new Promise((resolve, reject) => {

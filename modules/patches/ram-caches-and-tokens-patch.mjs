@@ -1304,16 +1304,158 @@ router.post('/save', async function (request, response) {
             if (rScript.status === 'failed') failedParts.push(rScript.reason);
         }
 
-        // D. public/scripts/openai.js — transparent lazy-hydrating Proxy for openai_settings
+        // D. public/scripts/openai.js — transparent lazy-hydrating Proxy + v11.9.0 O(K) squashSystemMessages & Pre-Batch Token Seeding
         const oaiJsPath = path.join(stPath, 'public/scripts/openai.js');
         if (serverLazyReady) {
             const rOai = await patchJsFile(backup, oaiJsPath, (src) => {
-                if (isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', src)) return { status: 'already_applied' };
+                let out = src;
+                let didChange = false;
                 const hasFnHeader = src.includes('function loadOpenAISettings(data, settings) {');
                 const oldBody = `    openai_setting_names = data.openai_setting_names;\n    openai_settings = data.openai_settings;\n    openai_settings.forEach(function (item, i) {\n        openai_settings[i] = JSON.parse(item);\n    });`;
-                if (!hasFnHeader || !src.includes(oldBody)) return { status: 'incompatible' };
-                const newBody = `    openai_setting_names = data.openai_setting_names;\n    if (data.openai_settings_lazy === true) {\n        const _lazyNamesByIdx = Array.isArray(data.openai_setting_names) ? [...data.openai_setting_names] : [];\n        const _lazyBacking = data.openai_settings.map((item) => (typeof item === 'string' ? JSON.parse(item) : item));\n        const _hydrateLazyPreset = (idx) => {\n            if (_lazyBacking[idx] && typeof _lazyBacking[idx] === 'object') return _lazyBacking[idx];\n            let presetName = _lazyNamesByIdx[idx];\n            if (!presetName && openai_setting_names && typeof openai_setting_names === 'object') {\n                for (const [k, v] of Object.entries(openai_setting_names)) {\n                    if (Number(v) === idx) {\n                        presetName = k;\n                        _lazyNamesByIdx[idx] = k;\n                        break;\n                    }\n                }\n            }\n            if (!presetName) return {};\n            try {\n                const xhr = new XMLHttpRequest();\n                xhr.open('POST', '/api/presets/st-get-openai', false);\n                const hdrs = getRequestHeaders();\n                for (const [hk, hv] of Object.entries(hdrs)) {\n                    xhr.setRequestHeader(hk, hv);\n                }\n                xhr.send(JSON.stringify({ name: presetName }));\n                if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {\n                    const parsed = JSON.parse(xhr.responseText);\n                    _lazyBacking[idx] = parsed;\n                    return parsed;\n                }\n            } catch (err) {\n                console.warn('[ST-LagFix] Lazy OpenAI preset fetch failed:', presetName, err);\n            }\n            return {};\n        };\n        openai_settings = new Proxy(_lazyBacking, {\n            get(target, prop, receiver) {\n                if (typeof prop === 'string' && /^(0|[1-9]\\d*)$/.test(prop)) {\n                    const idx = Number(prop);\n                    if (idx < target.length && target[idx] === null) {\n                        return _hydrateLazyPreset(idx);\n                    }\n                    return target[idx];\n                }\n                if (prop === '__stLazyStats') {\n                    const loaded = target.filter((x) => x !== null && x !== undefined).length;\n                    return { total: target.length, loaded, deferred: target.length - loaded };\n                }\n                const val = Reflect.get(target, prop, target);\n                if (typeof val === 'function') {\n                    return (prop === 'push' || prop === 'pop' || prop === 'splice') ? val.bind(target) : val.bind(receiver);\n                }\n                return val;\n            },\n            set(target, prop, value) {\n                target[prop] = value;\n                return true;\n            },\n        });\n    } else {\n        openai_settings = data.openai_settings;\n        openai_settings.forEach(function (item, i) {\n            openai_settings[i] = JSON.parse(item);\n        });\n    }`;
-                return { status: 'applied', content: src.replace(oldBody, newBody) };
+                if (!out.includes('data.openai_settings_lazy === true')) {
+                    if (!hasFnHeader || !out.includes(oldBody)) return { status: 'incompatible' };
+                    const newBody = `    openai_setting_names = data.openai_setting_names;\n    if (data.openai_settings_lazy === true) {\n        const _lazyNamesByIdx = Array.isArray(data.openai_setting_names) ? [...data.openai_setting_names] : [];\n        const _lazyBacking = data.openai_settings.map((item) => (typeof item === 'string' ? JSON.parse(item) : item));\n        const _hydrateLazyPreset = (idx) => {\n            if (_lazyBacking[idx] && typeof _lazyBacking[idx] === 'object') return _lazyBacking[idx];\n            let presetName = _lazyNamesByIdx[idx];\n            if (!presetName && openai_setting_names && typeof openai_setting_names === 'object') {\n                for (const [k, v] of Object.entries(openai_setting_names)) {\n                    if (Number(v) === idx) {\n                        presetName = k;\n                        _lazyNamesByIdx[idx] = k;\n                        break;\n                    }\n                }\n            }\n            if (!presetName) return {};\n            try {\n                const xhr = new XMLHttpRequest();\n                xhr.open('POST', '/api/presets/st-get-openai', false);\n                const hdrs = getRequestHeaders();\n                for (const [hk, hv] of Object.entries(hdrs)) {\n                    xhr.setRequestHeader(hk, hv);\n                }\n                xhr.send(JSON.stringify({ name: presetName }));\n                if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {\n                    const parsed = JSON.parse(xhr.responseText);\n                    _lazyBacking[idx] = parsed;\n                    return parsed;\n                }\n            } catch (err) {\n                console.warn('[ST-LagFix] Lazy OpenAI preset fetch failed:', presetName, err);\n            }\n            return {};\n        };\n        openai_settings = new Proxy(_lazyBacking, {\n            get(target, prop, receiver) {\n                if (typeof prop === 'string' && /^(0|[1-9]\\d*)$/.test(prop)) {\n                    const idx = Number(prop);\n                    if (idx < target.length && target[idx] === null) {\n                        return _hydrateLazyPreset(idx);\n                    }\n                    return target[idx];\n                }\n                if (prop === '__stLazyStats') {\n                    const loaded = target.filter((x) => x !== null && x !== undefined).length;\n                    return { total: target.length, loaded, deferred: target.length - loaded };\n                }\n                const val = Reflect.get(target, prop, target);\n                if (typeof val === 'function') {\n                    return (prop === 'push' || prop === 'pop' || prop === 'splice') ? val.bind(target) : val.bind(receiver);\n                }\n                return val;\n            },\n            set(target, prop, value) {\n                target[prop] = value;\n                return true;\n            },\n        });\n    } else {\n        openai_settings = data.openai_settings;\n        openai_settings.forEach(function (item, i) {\n            openai_settings[i] = JSON.parse(item);\n        });\n    }`;
+                    out = out.replace(oldBody, newBody);
+                    didChange = true;
+                }
+
+                // v11.9.0: O(K) squashSystemMessages (joins contiguous system prompts once before counting tokens)
+                const oldSquash = [
+                    '    async squashSystemMessages() {',
+                    "        const excludeList = ['newMainChat', 'newChat', 'groupNudge'];",
+                    '        this.messages.collection = this.messages.flatten();',
+                    '',
+                    '        let lastMessage = null;',
+                    '        let squashedMessages = [];',
+                    '',
+                    '        for (let message of this.messages.collection) {',
+                    '            // Force exclude empty messages',
+                    "            if (message.role === 'system' && !message.content) {",
+                    '                continue;',
+                    '            }',
+                    '',
+                    '            const shouldSquash = (message) => {',
+                    "                return !excludeList.includes(message.identifier) && message.role === 'system' && !message.name;",
+                    '            };',
+                    '',
+                    '            if (shouldSquash(message)) {',
+                    '                if (lastMessage && shouldSquash(lastMessage)) {',
+                    "                    lastMessage.content += '\\n' + message.content;",
+                    '                    lastMessage.tokens = await tokenHandler.countAsync({ role: lastMessage.role, content: lastMessage.content });',
+                    '                } else {',
+                    '                    squashedMessages.push(message);',
+                    '                    lastMessage = message;',
+                    '                }',
+                    '            } else {',
+                    '                squashedMessages.push(message);',
+                    '                lastMessage = message;',
+                    '            }',
+                    '        }',
+                    '',
+                    '        this.messages.collection = squashedMessages;',
+                    '    }',
+                ].join('\n');
+                const newSquash = [
+                    '    async squashSystemMessages() {',
+                    '        // [ST-LagFix v11.9.0] _stFastSquashV119: O(K) join & single countAsync per contiguous system run',
+                    "        const excludeList = ['newMainChat', 'newChat', 'groupNudge'];",
+                    '        this.messages.collection = this.messages.flatten();',
+                    '        const shouldSquash = (message) => !excludeList.includes(message.identifier) && message.role === \'system\' && !message.name;',
+                    '        let lastMessage = null;',
+                    '        let pendingParts = null;',
+                    '        const squashedMessages = [];',
+                    '        const flushRun = async () => {',
+                    '            if (lastMessage && pendingParts && pendingParts.length > 1) {',
+                    "                lastMessage.content = pendingParts.join('\\n');",
+                    '                lastMessage.tokens = await tokenHandler.countAsync({ role: lastMessage.role, content: lastMessage.content });',
+                    '            }',
+                    '            pendingParts = null;',
+                    '        };',
+                    '        for (const message of this.messages.collection) {',
+                    "            if (message.role === 'system' && !message.content) continue;",
+                    '            if (shouldSquash(message)) {',
+                    '                if (lastMessage && shouldSquash(lastMessage)) {',
+                    '                    if (!pendingParts) pendingParts = [lastMessage.content];',
+                    '                    pendingParts.push(message.content);',
+                    '                } else {',
+                    '                    await flushRun();',
+                    '                    squashedMessages.push(message);',
+                    '                    lastMessage = message;',
+                    '                    pendingParts = [message.content];',
+                    '                }',
+                    '            } else {',
+                    '                await flushRun();',
+                    '                squashedMessages.push(message);',
+                    '                lastMessage = message;',
+                    '            }',
+                    '        }',
+                    '        await flushRun();',
+                    '        this.messages.collection = squashedMessages;',
+                    '    }',
+                ].join('\n');
+                if (out.includes(oldSquash) && !out.includes('_stFastSquashV119')) {
+                    out = out.replace(oldSquash, () => newSquash);
+                    didChange = true;
+                }
+
+                // v11.9.0: Pre-batch token warm-up before populateChatHistory sequential loop
+                const oldHistLoop = '    const chatPool = [...messages].reverse();\n    for (let index = 0; index < chatPool.length; index++) {';
+                const newHistLoop = [
+                    '    // [ST-LagFix v11.9.0] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+                    '    const chatPool = [...messages].reverse();',
+                    '    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === \'function\') {',
+                    '        const _stWarmLimit = Math.min(chatPool.length, 64);',
+                    '        const _stWarmJobs = [];',
+                    '        for (let _wi = 0; _wi < _stWarmLimit; _wi++) {',
+                    '            const _wp = new Prompt(chatPool[_wi]);',
+                    '            const _prepared = promptManager.preparePrompt(_wp);',
+                    '            if (!_prepared?.content) continue;',
+                    '            const _payload = { role: _prepared.role, content: _prepared.content };',
+                    '            if (promptManager.serviceSettings.names_behavior === character_names_behavior.COMPLETION && _wp.name) {',
+                    '                const _nm = promptManager.isValidName(_wp.name) ? _wp.name : promptManager.sanitizeName(_wp.name);',
+                    '                if (_nm) _payload.name = _nm;',
+                    '            }',
+                    '            _stWarmJobs.push(tokenHandler.countAsync(_payload));',
+                    '        }',
+                    '        if (_stWarmJobs.length > 0) await Promise.all(_stWarmJobs).catch(() => {});',
+                    '    }',
+                    '    for (let index = 0; index < chatPool.length; index++) {',
+                ].join('\n');
+                if (out.includes(oldHistLoop) && !out.includes('_stPreBatchTokV119')) {
+                    out = out.replace(oldHistLoop, () => newHistLoop);
+                    didChange = true;
+                }
+
+                const oldPopWiBefore = "    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>\n    // Character and world information\n    await addToChatCompletion('worldInfoBefore');";
+                const newPopWiBefore = [
+                    '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+                    '    // [ST-LagFix v11.9.0] _stPreWarmStaticPromptsV119: warm 7 static prompt slots in 1 microtask burst',
+                    '    if (typeof tokenHandler?.countAsync === \'function\') {',
+                    '        const _stSlots = [\'worldInfoBefore\', \'main\', \'worldInfoAfter\', \'charDescription\', \'charPersonality\', \'scenario\', \'personaDescription\'];',
+                    '        const _stJobs = [];',
+                    '        for (const _sk of _stSlots) {',
+                    '            if (!prompts.has(_sk)) continue;',
+                    '            if (promptManager.isPromptDisabledForActiveCharacter(_sk) && _sk !== \'main\') continue;',
+                    '            const _sp = prompts.get(_sk);',
+                    '            if (!_sp || _sp.injection_position === INJECTION_POSITION.ABSOLUTE || !_sp.content) continue;',
+                    '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
+                    '            if (_sp.name) _pl.name = _sp.name;',
+                    '            _stJobs.push(tokenHandler.countAsync(_pl));',
+                    '        }',
+                    '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+                    '    }',
+                    '    // Character and world information',
+                    "    await addToChatCompletion('worldInfoBefore');",
+                ].join('\n');
+                if (out.includes(oldPopWiBefore) && !out.includes('_stPreWarmStaticPromptsV119')) {
+                    out = out.replace(oldPopWiBefore, () => newPopWiBefore);
+                    didChange = true;
+                }
+
+                if (didChange) return { status: 'applied', content: out };
+                return isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', src)
+                    ? { status: 'already_applied' }
+                    : { status: 'incompatible' };
             });
             if (rOai.changed) appliedParts.push('openai.js Proxy tải lười tức thì khi đổi preset');
             if (rOai.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_openai_presets_lazy', rel: 'public/scripts/openai.js', needle: 'function loadOpenAISettings' });

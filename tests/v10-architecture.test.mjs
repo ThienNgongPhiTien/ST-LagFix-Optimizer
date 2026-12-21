@@ -5068,3 +5068,246 @@ test('P166 [v11.9.0 SafeStUpdater & Git Conflict Seam]: detects <<< markers, blo
         fs.rmSync(tmpBase, { recursive: true, force: true });
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 167 (v11.9.0): Pre-Send Latency Optimizations & Opt-In PreSendTracer
+// ---------------------------------------------------------------------------
+test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash parity, microtask token batching, substituteParamsLegacy fast-skip, lossless full-chat save dedup/coalescing, and default-OFF PreSendTracer', async () => {
+    const vm = await import('node:vm');
+    const ramSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/ram-caches-and-tokens-patch.mjs'), 'utf8');
+    const cbcSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/chats-buffer-client-patch.mjs'), 'utf8');
+    const sbIndexSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    const sbDrawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    const tokenClientSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-token-client.js'), 'utf8');
+
+    // 1. O(K) squashSystemMessages parity & single countAsync per contiguous run
+    const sqMatch = ramSrc.match(/const newSquash = \[\s*([\s\S]*?)\s*\]\.join\('\\n'\);/);
+    assert.ok(sqMatch, 'Missing newSquash block in ram-caches-and-tokens-patch.mjs');
+    const sqMethodSrc = vm.runInNewContext(`[${sqMatch[1]}].join('\\n')`);
+    let countCalls = 0;
+    const tokenHandler = {
+        async countAsync(obj) {
+            countCalls++;
+            return obj.content.length;
+        },
+    };
+    const SquashClass = vm.runInNewContext(`(class { constructor(items) { this.messages = { collection: items, flatten() { return this.collection.slice(); } }; }\n${sqMethodSrc}\n})`, { tokenHandler });
+    const makeItems = () => [
+        { role: 'system', identifier: 'a', content: 'S1', tokens: 2 },
+        { role: 'system', identifier: 'b', content: '', tokens: 0 },
+        { role: 'system', identifier: 'c', content: 'S2', tokens: 2 },
+        { role: 'system', identifier: 'd', content: 'S3', tokens: 2 },
+        { role: 'system', identifier: 'newMainChat', content: 'EXCL', tokens: 4 },
+        { role: 'user', identifier: 'u1', content: 'Hi', tokens: 2 },
+        { role: 'system', identifier: 'e', content: 'T1', tokens: 2 },
+        { role: 'system', identifier: 'f', content: 'T2', tokens: 2 },
+    ];
+    const sqInst = new SquashClass(makeItems());
+    await sqInst.squashSystemMessages();
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(sqInst.messages.collection.map((m) => ({ role: m.role, id: m.identifier, content: m.content, tokens: m.tokens })))),
+        [
+            { role: 'system', id: 'a', content: 'S1\nS2\nS3', tokens: 8 },
+            { role: 'system', id: 'newMainChat', content: 'EXCL', tokens: 4 },
+            { role: 'user', id: 'u1', content: 'Hi', tokens: 2 },
+            { role: 'system', id: 'e', content: 'T1\nT2', tokens: 5 },
+        ],
+    );
+    assert.equal(countCalls, 2, 'Expected exactly 1 countAsync call per contiguous run (2 runs total)');
+
+    // 2. Microtask token batching coalesces concurrent calls into 1 HTTP request without setTimeout
+    assert.ok(tokenClientSrc.includes('queueMicrotask(() => { void flushQueue(queueKey); });'));
+    const origFetch = globalThis.fetch;
+    let batchRequests = 0;
+    try {
+        globalThis.fetch = async (url, init) => {
+            batchRequests++;
+            const body = JSON.parse(init.body);
+            return {
+                ok: true,
+                json: async () => ({ counts: body.items.map((x) => (x.content || '').length) }),
+            };
+        };
+        const { batchCountOpenAIMessages } = await import('../templates/st-v8-token-client.js');
+        const cacheObj = {};
+        const reqs = Array.from({ length: 12 }, (_, i) => batchCountOpenAIMessages({
+            messages: [{ role: 'user', content: `msg-batch-test-${i}-${Date.now()}` }],
+            model: 'gpt-4o',
+            full: false,
+            cacheObject: cacheObj,
+            getStringHashFn: (s) => s,
+            getHeadersFn: () => ({ 'Content-Type': 'application/json' }),
+            fallbackSingleFn: async () => 0,
+        }));
+        const counts = await Promise.all(reqs);
+        assert.equal(batchRequests, 1, 'Expected 12 concurrent calls to coalesce into 1 microtask batch HTTP request');
+        assert.equal(counts.length, 12);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    // 3. substituteParamsLegacy fast-skip on plain strings without {{
+    assert.ok(cbcSrc.includes("if (typeof content === 'string' && !content.includes('{{')) return content;"));
+    assert.ok(cbcSrc.includes('_stSkipOaiShadowTokV119'));
+
+    // 4. Lossless full-chat saveChatConditional dedup + in-flight coalescing
+    const fpHelperMatch = cbcSrc.match(/const saveDedupHelper = \[\s*([\s\S]*?)\s*activeHelperAnchor,/);
+    assert.ok(fpHelperMatch, 'Missing saveDedupHelper in chats-buffer-client-patch.mjs');
+    const fpHelperCode = vm.runInNewContext(`[${fpHelperMatch[1]}].join('\\n')`);
+    const saveState = {
+        chatId: 'chat-1',
+        this_chid: 0,
+        selected_group: null,
+        isChatLoading: false,
+        isChatSaving: false,
+        chatLoadFailed: false,
+        chat_metadata: { turn: 1 },
+        chat: [
+            { is_user: true, is_system: false, name: 'U', mes: 'old message', swipes: ['old message'], swipe_id: 0, variables: [{ hp: 10 }], extra: {} },
+            { is_user: false, is_system: false, name: 'A', mes: 'reply', swipes: ['reply'], swipe_id: 0, variables: [{ hp: 10 }], extra: {} },
+        ],
+        writes: 0,
+        releaseSave: null,
+    };
+    const wrappedSaveCode = `${fpHelperCode}
+async function _stSaveChatConditionalCore() {
+    writes++;
+    await new Promise((res) => { releaseSave = res; });
+}
+async function saveChatConditional() {
+    const _stFp = !isChatLoading && typeof getCurrentChatId === 'function'
+        ? _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group)
+        : null;
+    if (_stFp && _stInFlightSavePromise && _stInFlightSaveFingerprint === _stFp) {
+        await _stInFlightSavePromise;
+        const _stAfterCoalesce = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
+        if (_stAfterCoalesce === _stFp) return;
+    }
+    if (_stFp && _stLastSaveFingerprint === _stFp && (Date.now() - _stLastSaveCompletedAt) < 12000 && !isChatSaving) {
+        return;
+    }
+    const _runP = _stSaveChatConditionalCore();
+    if (_stFp) { _stInFlightSaveFingerprint = _stFp; _stInFlightSavePromise = _runP; }
+    let _res;
+    try { _res = await _runP; } finally {
+        if (_stInFlightSavePromise === _runP) { _stInFlightSavePromise = null; _stInFlightSaveFingerprint = null; }
+    }
+    if (_stFp && !chatLoadFailed) {
+        const _afterFp = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
+        if (_afterFp === _stFp) { _stLastSaveFingerprint = _stFp; _stLastSaveCompletedAt = Date.now(); }
+        else { _stLastSaveFingerprint = null; }
+    }
+    return _res;
+}
+({ saveChatConditional });`;
+    const saveApi = vm.runInNewContext(wrappedSaveCode, {
+        get chat() { return saveState.chat; },
+        get chat_metadata() { return saveState.chat_metadata; },
+        get this_chid() { return saveState.this_chid; },
+        get selected_group() { return saveState.selected_group; },
+        get isChatLoading() { return saveState.isChatLoading; },
+        get isChatSaving() { return saveState.isChatSaving; },
+        get chatLoadFailed() { return saveState.chatLoadFailed; },
+        getCurrentChatId: () => saveState.chatId,
+        get writes() { return saveState.writes; },
+        set writes(v) { saveState.writes = v; },
+        set releaseSave(fn) { saveState.releaseSave = fn; },
+    });
+    // Coalesce 2 identical in-flight saves -> 1 write
+    const p1 = saveApi.saveChatConditional();
+    const p2 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 1);
+    saveState.releaseSave();
+    await Promise.all([p1, p2]);
+    // 3rd identical save after completion -> still 1 write
+    await saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 1);
+    // Mutating 1 older message -> MUST save
+    saveState.chat[0].mes = 'old message EDITED';
+    const p3 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 2);
+    saveState.releaseSave();
+    await p3;
+    // Mutating 1 MVU variable -> MUST save
+    saveState.chat[1].variables[0].hp = 9;
+    const p4 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 3);
+    saveState.releaseSave();
+    await p4;
+    // Mutating chat_metadata -> MUST save
+    saveState.chat_metadata.turn = 2;
+    const p5 = saveApi.saveChatConditional();
+    assert.equal(saveState.writes, 4);
+    saveState.releaseSave();
+    await p5;
+
+    // 5. PreSendTracer defaults OFF, zero listeners when off, caps at 10, privacy-clean report
+    assert.ok(sbIndexSrc.includes('preSendTracer: false'));
+    assert.ok(sbDrawerSrc.includes('id="st_sb_presend_tracer"'));
+    const addedListeners = [];
+    const esListeners = [];
+    const mockWin = {
+        location: { origin: 'http://127.0.0.1:8000' },
+        matchMedia: () => ({ matches: false }),
+        addEventListener: (ev, fn) => addedListeners.push(`win:${ev}`),
+        removeEventListener: () => {},
+        dispatchEvent: () => {},
+        fetch: async () => ({ ok: true, status: 200, headers: { get: () => '' } }),
+        SillyTavern: {
+            getContext: () => ({
+                name2: 'TestCard',
+                eventTypes: {
+                    GENERATION_STARTED: 'gs', MESSAGE_SENT: 'ms', GENERATION_AFTER_COMMANDS: 'gac',
+                    WORLDINFO_SCAN_DONE: 'wsd', GENERATE_BEFORE_COMBINE_PROMPTS: 'gbcp',
+                    GENERATE_AFTER_COMBINE_PROMPTS: 'gacp', CHAT_COMPLETION_SETTINGS_READY: 'ccsr',
+                },
+                eventSource: {
+                    on: (ev, fn) => esListeners.push([ev, fn]),
+                    off: (ev, fn) => { const idx = esListeners.findIndex((x) => x[0] === ev && x[1] === fn); if (idx >= 0) esListeners.splice(idx, 1); },
+                },
+            }),
+        },
+    };
+    const mockDoc = {
+        readyState: 'complete',
+        body: { appendChild: () => {} },
+        addEventListener: (ev) => addedListeners.push(`doc:${ev}`),
+        removeEventListener: () => {},
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        getElementsByTagName: () => [],
+        createElement: () => ({ getContext: () => null, style: {}, attachShadow: () => ({ innerHTML: '', getElementById: () => ({ addEventListener: () => {}, classList: { contains: () => false, toggle: () => {} }, style: {} }) }) }),
+    };
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevScreen = globalThis.screen;
+    try {
+        globalThis.window = mockWin;
+        globalThis.document = mockDoc;
+        globalThis.screen = { width: 1280, height: 720 };
+        const { initLagProfiler } = await import(`../extensions/ST-SpeedBoost/profiler.js?t=${Date.now()}`);
+        const prof = initLagProfiler({ enabled: false, preSendTracer: false });
+        assert.equal(prof.isPreSendTracerEnabled(), false);
+        assert.equal(esListeners.length, 0, 'PreSendTracer must register 0 EventSource listeners when OFF');
+        assert.equal(addedListeners.includes('doc:keydown'), false, 'PreSendTracer must not attach keydown when OFF');
+        prof.setPreSendTracerEnabled(true);
+        assert.equal(prof.isPreSendTracerEnabled(), true);
+        assert.ok(esListeners.length > 0, 'PreSendTracer should bind EventSource when enabled');
+        for (let i = 0; i < 12; i++) {
+            prof.recordPreSendStage('saveChat', 5 + i, { trigger: `test_${i}` });
+            prof.recordPreSendStage('promptAssembly', 10, { finish: true, reason: 'done' });
+        }
+        const traces = prof.getPreSendTraces();
+        assert.equal(traces.length, 10, 'PreSendTracer ring buffer must cap at 10 traces');
+        const rep = prof.buildReportText();
+        assert.ok(rep.includes('[9. PRESENDTRACER'));
+        assert.equal(rep.includes('old message EDITED'), false);
+        prof.setPreSendTracerEnabled(false);
+        assert.equal(esListeners.length, 0, 'Disabling PreSendTracer must detach all EventSource listeners');
+    } finally {
+        globalThis.window = prevWin;
+        globalThis.document = prevDoc;
+        if (prevScreen === undefined) delete globalThis.screen;
+        else globalThis.screen = prevScreen;
+    }
+});

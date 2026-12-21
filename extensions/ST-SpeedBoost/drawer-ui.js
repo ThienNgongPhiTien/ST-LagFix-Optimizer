@@ -328,6 +328,14 @@ export function createDrawerUi(handle = {}) {
                     <button type="button" class="menu_button" id="st_sb_ll_reset">🔄 Ghi lại</button>
                   </div>
                   <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
+                  <label class="st-speedboost-row" style="margin-top:8px;">
+                    <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
+                    <span>
+                      <b>⏱️ Soi độ trễ trước khi gửi (PreSendTracer)</b>
+                      <span class="st-speedboost-hint">Mặc định TẮT (0 listener nền, 0 lưu nội dung chat/prompt). Khi bật sẽ đo chi tiết 10 lượt gửi gần nhất (Lưu chat / World Info / Token / Regex / Prompt / Listeners / Chờ backend).</span>
+                    </span>
+                  </label>
+                  <div id="st_sb_presend_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
                 </div>
               </div>
             </div>
@@ -415,6 +423,10 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_lag_enabled', 'lagProfilerEnabled', () => {
             window.__ST_LAG_PROFILER__?.setEnabled?.(!!prefs.lagProfilerEnabled);
             refreshLagLogUi();
+        });
+        bind('st_sb_presend_tracer', 'preSendTracer', () => {
+            window.__ST_LAG_PROFILER__?.setPreSendTracerEnabled?.(!!prefs.preSendTracer);
+            refreshPreSendUi();
         });
 
         function refreshTabForensicsUi() {
@@ -527,6 +539,36 @@ export function createDrawerUi(handle = {}) {
                     : `<span style="color:#6ee7b7;"><b>🟢 Mượt</b> (0 đợt đơ ≥500ms)</span>`);
             const heapStr = s.heapMB ? ` • Heap ${s.heapMB} MB` : '';
             statusEl.innerHTML = `📡 <b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
+            refreshPreSendUi();
+        }
+
+        function refreshPreSendUi() {
+            const box = document.getElementById('st_sb_presend_box');
+            if (!box) return;
+            const on = prefs.preSendTracer === true;
+            const traces = window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [];
+            if (!on && !traces.length) {
+                box.style.display = 'none';
+                box.innerHTML = '';
+                return;
+            }
+            box.style.display = 'block';
+            if (!traces.length) {
+                box.innerHTML = '⏱️ <b>PreSendTracer đang BẬT:</b> Hãy gửi 1 tin nhắn để xem chi tiết thời gian từng bước (không ghi nội dung chat).';
+                return;
+            }
+            const last = traces[traces.length - 1];
+            const st = last.stages || {};
+            const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const topSc = (last.slowScripts || []).slice(0, 3).map((x) => `${x.durMs}ms ${esc(x.fn)} @ ${esc(x.url)}`).join('<br>');
+            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>⏱️ Lượt gửi gần nhất (${traces.length}/10): ${st.totalMs} ms</b><button type="button" class="menu_button" id="st_sb_presend_clear" style="padding:1px 7px;font-size:11px;">🧹 Xóa</button></div>`
+                + `<div>Lưu chat: <b>${st.saveChat} ms</b> (${last.apis?.saveChat?.count ?? 0}) • WI: <b>${st.worldinfo} ms</b> (${last.apis?.worldinfo?.count ?? 0}) • Token: <b>${st.tokenizers} ms</b> (${last.apis?.tokenizers?.count ?? 0})</div>`
+                + `<div>Regex: <b>${st.regex} ms</b> • Prompt: <b>${st.promptAssembly} ms</b> • Listeners: <b>${st.listeners} ms</b> • Backend: <b>${st.backendWait} ms</b></div>`
+                + (topSc ? `<div style="margin-top:3px;opacity:0.85;">Script chậm:<br>${topSc}</div>` : '');
+            document.getElementById('st_sb_presend_clear')?.addEventListener('click', () => {
+                window.__ST_LAG_PROFILER__?.clearPreSendTraces?.();
+                refreshPreSendUi();
+            });
         }
 
         document.getElementById('st_sb_ll_open')?.addEventListener('click', () => {
@@ -810,8 +852,10 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
+            syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
             refreshScrollWarnUi();
             refreshLagLogUi();
+            refreshPreSendUi();
             refreshWiCacheUi();
             refreshTabForensicsUi();
         };

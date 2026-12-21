@@ -178,7 +178,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave1_pipeline::src/endpoints/tokenizers.js': (src) =>
         src.includes('registerV8TokenBatchRoute('),
     'patch_v8_wave1_pipeline::public/scripts/tokenizers.js': (src) =>
-        src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer('),
+        src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
+        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes('_stDebounceTokCacheV119')),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
 
@@ -223,7 +224,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWiFastSortedV62')
         && src.includes('_stWiQuietLogV63')
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
-        && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114')),
+        && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114'))
+        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV119')),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes('_stStreamCompleteFixV112'))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
@@ -309,7 +311,8 @@ export const CORE_HOOK_PREDICATES = {
             && !src.includes('const _stKeepRecent = 30;')
             && !src.includes('let _stEstHeavy =')
             && !src.includes('(trimmedChat.length === 0 && !metadata?.integrity)')
-            && !hasLegacySaveDispatchCli;
+            && !hasLegacySaveDispatchCli
+            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes('_stPreSendSaveOptV119'));
     },
     'patch_tokenizer_cache::src/endpoints/tokenizers.js': (src) =>
         src.includes('const tokenCountInFlight = new Map()')
@@ -359,7 +362,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_openai_presets_lazy::public/script.js': (src) =>
         src.includes('st_lazy_openai: true'),
     'patch_openai_presets_lazy::public/scripts/openai.js': (src) =>
-        src.includes('data.openai_settings_lazy === true'),
+        src.includes('data.openai_settings_lazy === true')
+        && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119')),
     'patch_macros2_perf::public/scripts/macros/engine/MacroEngine.js': (src) =>
         src.includes("if (!preProcessed.includes('{{'))")
         && (src.includes('_stTrimFastRe') || !src.includes("source: 'core:legacy-trim'")),
@@ -410,7 +414,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('_stFastKeyboardObserverV113'),
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>
         src.includes('_stFastRegexV6')
-        && src.includes('_stFastRegexV114'),
+        && src.includes('_stFastRegexV114')
+        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119')),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>
         src.includes('_stExprNoThrashV114'),
     'patch_frontend_render_perf::public/scripts/util/showdown-patch.js': (src) =>

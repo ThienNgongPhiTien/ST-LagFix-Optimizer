@@ -4,6 +4,24 @@
 
 ---
 
+## v11.9.0 (2026-12-21) — Sửa Lỗi SQLite `1.20.1`, Cập Nhật ST An Toàn 3 Lớp & Tối Ưu Độ Trễ Trước Khi Gửi + `PreSendTracer`
+
+- **Sửa lỗi `patch_sqlite_index` kẹt "Cần tối ưu" trên ST `1.20.1` & dọn 4 file cầu nối cũ (`PR #16`):**
+  - Cập nhật neo `_stSearchPoolV120` trong `modules/patches/sqlite-index-patch.mjs` (`searchPoolAnchorV120` → `searchLoopFts5V120Parallel`) cùng kiểm tra hậu điều kiện `isCoreHookApplied` trên `chats.js`, `worldinfo.js`, `tokenizers.js`, `characters.js`.
+  - Vá xung đột bộ nhớ đệm `_stWiParsedCache` khi xóa file World Info (`_deleteWorldInfoRaw` trong `ram-caches-and-tokens-patch.mjs` + chặn nâng cấp an toàn trong `worldinfo-server-patch.mjs`).
+  - Xóa 4 file cầu nối `@deprecated` (`worldinfo-patches.mjs`, `chats-and-tokens.mjs`, `frontend-and-server.mjs`, `waves-v8-v9-v10.mjs`).
+- **Chống & tự khôi phục xung đột Git khi cập nhật SillyTavern — 3 lớp bảo vệ (`PR #17`):**
+  - Tự phát hiện dấu xung đột `<<<<<<< Updated upstream` (từ `UpdateAndStart.bat` chạy `git pull --rebase --autostash`), không bao giờ ghi file xung đột vào `_st_vanilla_baseline`, và không báo nhầm `already_applied`.
+  - Thêm cảnh báo **1-Click Khôi Phục file lõi** (`POST /api/recover-git-conflicts`), nút **Cập nhật ST An Toàn** (`POST /api/safe-update-st`, `modules/safe-st-updater.mjs`) chạy `git pull --ff-only` (tuyệt đối không đụng `data/`, `config.yaml`, `third-party/`), và tự sinh sẵn `Update-ST-Safe.bat` / `update-st-safe.sh`.
+- **Giảm độ trễ trước khi gửi tin nhắn (`frontend → backend`) & `PreSendTracer` tùy chọn (`PR #18`):**
+  - `st-v8-token-client.js`: gộp lô đếm token bằng `queueMicrotask` (cắt độ trễ `4 ms` mỗi đợt chờ) kèm tiền nạp song song trước các vòng lặp `openai.js` (`populateChatCompletion`, `populateChatHistory`) và `world-info.js` (`_stWiBatchTokV119`).
+  - `openai.js`: viết lại `squashSystemMessages()` từ `O(K²)` về `O(K)` (`_stFastSquashV119`) — chỉ đếm token 1 lần cho mỗi cụm tin `system` liền kề.
+  - `script.js`: bỏ qua nhanh `substituteParamsLegacy` khi chuỗi không chứa `{{` (`_stSubParamsFastSkipV119`), bỏ đếm token bóng thừa khi dùng `main_api === 'openai'` (`_stSkipOaiShadowTokV119`), và khử lưu chat trùng lặp không mất dữ liệu + gộp lệnh đang chạy + lưu song song khi gửi tin (`_stPreSendSaveOptV119` — băm đầy đủ mọi tin nhắn, swipe, metadata và biến MVU; chỉ bỏ qua khi khớp 100%).
+  - `tokenizers.js`: gom ghi `tokenCache` xuống IndexedDB (`_stDebounceTokCacheV119`, tự xả khi đóng/rời trang).
+  - `regex/engine.js`: tắt log `console.debug` dày đặc mỗi lượt bỏ qua regex theo depth (`_stRegexQuietSkipV119`, bật lại bằng `globalThis.__ST_REGEX_VERBOSE_LOG__ = true`).
+  - Thêm **`PreSendTracer`** (mặc định **TẮT**, `0` listener nền, `0` lưu nội dung chat/prompt) trong **Extensions → ⚡ ST-SpeedBoost** đo 10 lượt gửi gần nhất theo 9 bước.
+- **Kiểm thử:** Thêm `P165`, `P166`, `P167`.
+
 ## v11.8.0 (2026-12-21) — Đại Tu Kiến Trúc Sâu (`A1–A3`), Kiểm Tra Nâng Cấp Lorebook `409` & Công Tắc Tạm Dừng Animation Khi Cuộn
 
 - **Một nguồn sự thật cho Chính sách RAM Server & 5 Kho Cache (`A2`) ([st-server-ram-core.js](templates/st-server-ram-core.js), [server-ram-policy.mjs](modules/server-ram-policy.mjs), [worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**

@@ -743,13 +743,22 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const curCmd = existsCmd ? fs.readFileSync(cmdPath, 'utf8') : '';
                 const shFresh = existsSh && curSh.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curSh.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curSh.includes('NODE_COMPILE_CACHE=') && curSh.includes('/opt/homebrew/bin') && curSh.includes('BASH_SOURCE[0]');
                 const cmdFresh = !isMac || (existsCmd && curCmd.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curCmd.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curCmd.includes('NODE_COMPILE_CACHE=') && curCmd.includes('/opt/homebrew/bin') && curCmd.includes('BASH_SOURCE[0]'));
+                const safeShPath = path.join(stPath, 'update-st-safe.sh');
+                const safeShExisted = fs.existsSync(safeShPath);
+                if (!safeShExisted) {
+                    backup.recordCreated(safeShPath);
+                    writeFileAtomic(safeShPath, buildUpdateStSafeSh());
+                    try { fs.chmodSync(safeShPath, 0o755); } catch {}
+                }
                 if (!options.forceUpdateLauncher && shFresh && cmdFresh) {
                     results.push({
                         id: 'create_start_fast',
-                        status: 'skipped',
-                        message: isMac
-                            ? `Start-Fast-Node.command & start-fast.sh đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`
-                            : `start-fast.sh đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`,
+                        status: safeShExisted ? 'skipped' : 'applied',
+                        message: safeShExisted
+                            ? (isMac
+                                ? `Start-Fast-Node.command & start-fast.sh đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`
+                                : `start-fast.sh đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`)
+                            : 'Đã tạo update-st-safe.sh (cập nhật SillyTavern an toàn bằng git pull --ff-only).',
                     });
                 } else {
                     if (existsSh) backup.backupFile(shPath);
@@ -780,8 +789,20 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const batPath = path.join(stPath, 'Start-Fast-Node.bat');
                 const exists = fs.existsSync(batPath);
                 const cur = exists ? fs.readFileSync(batPath, 'utf8') : '';
+                const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
+                const safeBatExisted = fs.existsSync(safeBatPath);
+                if (!safeBatExisted) {
+                    backup.recordCreated(safeBatPath);
+                    writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
+                }
                 if (exists && !options.forceUpdateLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=')) {
-                    results.push({ id: 'create_start_fast', status: 'skipped', message: `Start-Fast-Node.bat đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).` });
+                    results.push({
+                        id: 'create_start_fast',
+                        status: safeBatExisted ? 'skipped' : 'applied',
+                        message: safeBatExisted
+                            ? `Start-Fast-Node.bat đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`
+                            : 'Đã tạo Update-ST-Safe.bat (cập nhật SillyTavern an toàn bằng git pull --ff-only).',
+                    });
                 } else {
                     if (exists) backup.backupFile(batPath);
                     else backup.recordCreated(batPath);

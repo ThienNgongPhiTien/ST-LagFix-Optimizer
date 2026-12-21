@@ -511,7 +511,7 @@
       <span class="pill pill-green">Đã tự động bật ✅</span>
     </div>
     <ul class="rt-list" style="margin-bottom: 6px;">
-      <li><strong>⚡ Bộ gộp <code>ST-SpeedBoost &amp; LagLog v11.8.0</code> (1 thư mục duy nhất trong Extensions):</strong> Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code> + đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code> kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
+      <li><strong>⚡ Bộ gộp <code>ST-SpeedBoost &amp; LagLog v11.9.0</code> (1 thư mục duy nhất trong Extensions):</strong> Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code> + đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code> kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
       <li><strong>🛡️ Chống Android giết ngầm Termux (Signal 9 / OOM):</strong> Tự chia trần RAM cache an toàn (64–512 MB), mở khóa <code>shallowCache</code> siêu nhẹ cho danh sách thẻ, và tạo <code>start-fast.sh</code> kèm <code>termux-wake-lock</code> + <code>UV_THREADPOOL_SIZE</code> + giới hạn trần RAM V8.</li>
       <li><strong>💡 Mẹo Android 12–15:</strong> Luôn mở ST bằng <code>bash start-fast.sh</code> (không dùng <code>./start.sh</code> cũ). Trong Cài đặt điện thoại → Ứng dụng → <strong>Termux</strong> → <strong>Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để không bị mất kết nối server khi chuyển app!</li>
     </ul>
@@ -686,7 +686,7 @@
         <span id="profilerBadge" class="pill pill-gray">Chưa cài</span>
       </div>
       <p style="font-size: 13px; color: var(--text-dim); margin-bottom: 10px;">
-        Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog v11.8.0</code></strong> (mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
+        Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog v11.9.0</code></strong> (mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
       </p>
       <ol style="font-size: 12.8px; color: #cbd5e1; padding-left: 20px; margin-bottom: 12px; line-height: 1.6;">
         <li>Tự động cài sẵn khi bạn bấm <strong>"⚡ Áp Dụng Tối Ưu Ngay"</strong> (hoặc bấm nút cài nhanh bên dưới nếu chỉ muốn cài riêng extension này).</li>
@@ -694,7 +694,7 @@
         <li>Mở <strong>Extensions → <code>⚡ ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</code></strong> để bật/tắt bộ ghi, xem chi tiết hoặc bấm <strong>⬇️ Tải Log (.log)</strong> gửi chẩn đoán!</li>
       </ol>
       <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-        <button id="btnInstallProfiler" class="btn-primary">➕ Cài / Gộp ST-SpeedBoost &amp; LagLog v11.8.0</button>
+        <button id="btnInstallProfiler" class="btn-primary">➕ Cài / Gộp ST-SpeedBoost &amp; LagLog v11.9.0</button>
         <button id="btnRemoveProfiler" class="btn-danger-ghost hidden">🗑️ Gỡ ST-SpeedBoost khỏi ST</button>
         <span id="profilerMsg" style="font-size: 12.8px; color: var(--text-dim);"></span>
       </div>
