@@ -4,6 +4,18 @@
 
 ---
 
+## v11.5.2 (2026-12-21) — Vá Triệt Để Màn Hình Đen Khi Nâng Cấp ST (`st-v8-sw.js`) & Đồng Bộ `saveChat()` / `clearChat()` Cho ST `1.20.1`
+
+- **Vá lỗi màn hình đen trống khi nâng cấp SillyTavern (vd `1.19.1 → 1.20.1`) ([st-v8-sw.js](templates/st-v8-sw.js)):**
+  - Service Worker nay chủ động đối chiếu `/api/plugins/st-lagfix-server/asset-manifest` (fallback `/api/st-v8/asset-manifest`) ngay khi mở/tải lại trang (`navigate`) và khi kích hoạt (`activate`), tự xóa sạch bucket cache phiên bản cũ trước khi trả bất kỳ file `/scripts/*.js` hay `/style.css` nào.
+  - Nếu không xác minh được manifest mới từ server, Service Worker đi thẳng qua mạng thay vì trả file cache cũ gây lỗi lệch ES module (`#preloader` đứng tối).
+  - Bổ sung test hồi quy `P155` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)) và kiểm chứng sống tự phục hồi trên `D:\ST\SillyTavern` (`1.20.1`) khi giả lập cache hỏng `1.19.1`.
+- **Đồng bộ khóa chụp nhanh `saveChat()` & `clearChat()` cho ST `1.20.1` ([chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [chat-and-save-safety.test.mjs](tests/chat-and-save-safety.test.mjs)):**
+  - Giữ trọn vẹn `characterId`, `chatId`, `isLoadStarted`, `isChatLoading` mới của ST `1.20.1` trong khi vẫn chụp nhanh `_stSnapChar` / `_stSnapAvatar` / `_stSnapCharName` để chống ghi nhầm khi đổi thẻ nhanh.
+  - Bọc thêm khóa `_stIsClearingChat` cho `clearChat()` bản ST `1.20.1` (giữ nguyên `chat.length = 0; isChatLoading = true; chatLoadCount++;` ở đầu hàm), và cập nhật `P121` nhận diện cả `export async function readFirstLine` gốc của ST `1.20.0+` (`PR #6472`).
+
+---
+
 ## v11.5.1 (2026-12-21) — Tương Thích Hoàn Toàn SillyTavern `1.20.0 / 1.20.1`, Tăng Tốc Pipeline 3×–7× & Vá 2 Lỗi Ẩn P0
 
 - **Tương thích trọn vẹn SillyTavern `1.20.0` / `1.20.1` (`26/26` áp dụng thành công, kiểm thử sống trên trình duyệt thật):**
