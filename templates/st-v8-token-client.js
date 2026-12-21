@@ -11,6 +11,130 @@ const pendingQueues = new Map(); // queueKey -> { mode, modelOrTok, getHeadersFn
 let prewarmerInstalled = false;
 let prewarmTimer = null;
 
+const TOKEN_WORKER_URL = '/scripts/st-v12-token-worker.js';
+const TOKEN_WORKER_FIRST_TIMEOUT_MS = 6500;
+const TOKEN_WORKER_TIMEOUT_MS = 2500;
+const MOBILE_UA_RE = /Android|webOS|iPhone|iPad|iPod|Mobile/i;
+
+let _tokWorker = null;
+let _tokWorkerFailed = false;
+let _tokWorkerReady = false;
+let _tokWorkerSeq = 1;
+const _tokWorkerPending = new Map();
+const _tokWorkerStats = {
+    workerHits: 0,
+    serverFallbacks: 0,
+    workerErrors: 0,
+    lastBackend: '',
+    lastModel: '',
+};
+
+export function shouldEnableTokenWorker(env = null) {
+    const g = env?.global ?? globalThis;
+    if (g.__ST_V12_DISABLE_TOKEN_WORKER__ === true) return false;
+    if (g.__ST_V8_DISABLE_TOKEN_BATCH__ === true) return false;
+    if (g.__ST_ULTRA_LITE_ACTIVE__ === true) return false;
+
+    const doc = env?.document ?? g.document;
+    try {
+        if (doc?.documentElement?.classList?.contains?.('st-ultra-lite')) return false;
+    } catch {}
+
+    const nav = env?.navigator ?? g.navigator;
+    const ua = String(nav?.userAgent || '');
+    if (MOBILE_UA_RE.test(ua)) return false;
+
+    const hostRamRaw = env?.hostRamGB ?? g.__ST_HOST_RAM_GB__;
+    const hostRamGB = Number(hostRamRaw);
+    if (Number.isFinite(hostRamGB) && hostRamGB > 0 && hostRamGB < 8) return false;
+
+    const devMemRaw = env?.deviceMemory ?? nav?.deviceMemory;
+    const devMem = Number(devMemRaw);
+    if (Number.isFinite(devMem) && devMem > 0 && devMem < 8) return false;
+
+    return true;
+}
+
+export function getTokenWorkerStats() {
+    return {
+        enabled: shouldEnableTokenWorker() && !_tokWorkerFailed,
+        workerHits: _tokWorkerStats.workerHits,
+        serverFallbacks: _tokWorkerStats.serverFallbacks,
+        workerErrors: _tokWorkerStats.workerErrors,
+        workerReady: _tokWorkerReady,
+        lastBackend: _tokWorkerStats.lastBackend,
+        lastModel: _tokWorkerStats.lastModel,
+    };
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ST_V12_TOKEN_WORKER_STATS__ = getTokenWorkerStats;
+}
+
+function getTokenWorker() {
+    if (_tokWorkerFailed || !shouldEnableTokenWorker()) return null;
+    if (_tokWorker) return _tokWorker;
+    if (typeof Worker !== 'function') return null;
+    try {
+        const w = new Worker(TOKEN_WORKER_URL, { type: 'module' });
+        w.onmessage = (event) => {
+            const msg = event?.data;
+            if (!msg || typeof msg !== 'object') return;
+            const slot = _tokWorkerPending.get(msg.id);
+            if (!slot) return;
+            _tokWorkerPending.delete(msg.id);
+            clearTimeout(slot.timer);
+            if (msg.ok) {
+                _tokWorkerReady = true;
+                if (msg.backend) _tokWorkerStats.lastBackend = String(msg.backend);
+                if (msg.modelKey) _tokWorkerStats.lastModel = String(msg.modelKey);
+            }
+            slot.resolve(msg);
+        };
+        w.onerror = () => {
+            _tokWorkerStats.workerErrors++;
+            _tokWorkerFailed = true;
+            for (const slot of _tokWorkerPending.values()) {
+                clearTimeout(slot.timer);
+                slot.resolve(null);
+            }
+            _tokWorkerPending.clear();
+            try { w.terminate(); } catch {}
+            _tokWorker = null;
+            _tokWorkerReady = false;
+        };
+        _tokWorker = w;
+        return w;
+    } catch {
+        _tokWorkerFailed = true;
+        return null;
+    }
+}
+
+async function countBatchInWorker(mode, modelOrTok, items) {
+    if (!Array.isArray(items) || items.length === 0) return null;
+    const w = getTokenWorker();
+    if (!w) return null;
+    const id = _tokWorkerSeq++;
+    const timeoutMs = _tokWorkerReady ? TOKEN_WORKER_TIMEOUT_MS : TOKEN_WORKER_FIRST_TIMEOUT_MS;
+    return await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            _tokWorkerPending.delete(id);
+            _tokWorkerStats.workerErrors++;
+            resolve(null);
+        }, timeoutMs);
+        _tokWorkerPending.set(id, { resolve, timer });
+        try {
+            w.postMessage({ id, op: 'count_batch', mode, modelOrTok, items });
+        } catch {
+            clearTimeout(timer);
+            _tokWorkerPending.delete(id);
+            _tokWorkerStats.workerErrors++;
+            resolve(null);
+        }
+    });
+}
+
 function hashStrPair(s) {
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
@@ -67,25 +191,40 @@ async function flushQueue(queueKey) {
         ));
 
         let counts = null;
-        try {
-            const headers = typeof q.getHeadersFn === 'function'
-                ? q.getHeadersFn()
-                : { 'Content-Type': 'application/json' };
-            const body = q.mode === 'openai_messages'
-                ? { mode: 'openai_messages', model: q.modelOrTok, items }
-                : { mode: 'text', tokenizer: q.modelOrTok, items };
-            const res = await fetch('/api/tokenizers/st-v8-batch-count', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(body),
-            });
-            if (res.ok) {
-                const data = await res.json();
-                if (data && data.counts && typeof data.counts === 'object') {
-                    counts = data.counts;
-                }
+        let remainingItems = items;
+
+        if (shouldEnableTokenWorker() && typeof Worker === 'function') {
+            const wRes = await countBatchInWorker(q.mode, q.modelOrTok, items);
+            if (wRes && wRes.ok && wRes.counts && typeof wRes.counts === 'object') {
+                counts = { ...wRes.counts };
+                const unresolvedSet = new Set(Array.isArray(wRes.unsupportedIds) ? wRes.unsupportedIds : []);
+                remainingItems = items.filter((it) => unresolvedSet.has(it.id) || typeof counts[it.id] !== 'number');
+                _tokWorkerStats.workerHits += (items.length - remainingItems.length);
             }
-        } catch {}
+        }
+
+        if (remainingItems.length > 0) {
+            _tokWorkerStats.serverFallbacks += remainingItems.length;
+            try {
+                const headers = typeof q.getHeadersFn === 'function'
+                    ? q.getHeadersFn()
+                    : { 'Content-Type': 'application/json' };
+                const body = q.mode === 'openai_messages'
+                    ? { mode: 'openai_messages', model: q.modelOrTok, items: remainingItems }
+                    : { mode: 'text', tokenizer: q.modelOrTok, items: remainingItems };
+                const res = await fetch('/api/tokenizers/st-v8-batch-count', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(body),
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && data.counts && typeof data.counts === 'object') {
+                        counts = counts ? { ...counts, ...data.counts } : data.counts;
+                    }
+                }
+            } catch {}
+        }
 
         const resolveItemsSliced = async () => {
             if (globalThis.__ST_IS_SCROLLING__) {
@@ -170,7 +309,11 @@ function enqueueCoalescedItem(queueKey, mode, modelOrTok, sig, payload, getHeade
             timer: null,
         };
         pendingQueues.set(queueKey, q);
-        q.timer = setTimeout(() => { void flushQueue(queueKey); }, COALESCE_WINDOW_MS);
+        if (typeof queueMicrotask === 'function') {
+            queueMicrotask(() => { void flushQueue(queueKey); });
+        } else {
+            q.timer = setTimeout(() => { void flushQueue(queueKey); }, COALESCE_WINDOW_MS);
+        }
     }
 
     const promise = new Promise((resolve, reject) => {
@@ -350,10 +493,24 @@ export function installTokenPrewarmer({
                         await maybeYieldLoop();
                     }
                     if (!items.length) return;
+                    let remaining = items;
+                    if (shouldEnableTokenWorker() && typeof Worker === 'function') {
+                        const wRes = await countBatchInWorker('openai_messages', model, items);
+                        if (wRes && wRes.ok && wRes.counts) {
+                            for (const [sig, val] of Object.entries(wRes.counts)) {
+                                if (typeof val === 'number') setGlobalTokenLru(sig, val);
+                            }
+                            const unresolvedSet = new Set(Array.isArray(wRes.unsupportedIds) ? wRes.unsupportedIds : []);
+                            remaining = items.filter((it) => unresolvedSet.has(it.id) || typeof wRes.counts[it.id] !== 'number');
+                            _tokWorkerStats.workerHits += (items.length - remaining.length);
+                        }
+                    }
+                    if (!remaining.length) return;
+                    _tokWorkerStats.serverFallbacks += remaining.length;
                     const res = await fetch('/api/tokenizers/st-v8-batch-count', {
                         method: 'POST',
                         headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ mode: 'openai_messages', model, items }),
+                        body: JSON.stringify({ mode: 'openai_messages', model, items: remaining }),
                     });
                     if (!res.ok) return;
                     const data = await res.json();
@@ -376,10 +533,24 @@ export function installTokenPrewarmer({
                         await maybeYieldLoop();
                     }
                     if (!items.length) return;
+                    let remaining = items;
+                    if (shouldEnableTokenWorker() && typeof Worker === 'function') {
+                        const wRes = await countBatchInWorker('text', tokSlug, items);
+                        if (wRes && wRes.ok && wRes.counts) {
+                            for (const [sig, val] of Object.entries(wRes.counts)) {
+                                if (typeof val === 'number') setGlobalTokenLru(sig, val);
+                            }
+                            const unresolvedSet = new Set(Array.isArray(wRes.unsupportedIds) ? wRes.unsupportedIds : []);
+                            remaining = items.filter((it) => unresolvedSet.has(it.id) || typeof wRes.counts[it.id] !== 'number');
+                            _tokWorkerStats.workerHits += (items.length - remaining.length);
+                        }
+                    }
+                    if (!remaining.length) return;
+                    _tokWorkerStats.serverFallbacks += remaining.length;
                     const res = await fetch('/api/tokenizers/st-v8-batch-count', {
                         method: 'POST',
                         headers: typeof getHeadersFn === 'function' ? getHeadersFn() : { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ mode: 'text', tokenizer: tokSlug, items }),
+                        body: JSON.stringify({ mode: 'text', tokenizer: tokSlug, items: remaining }),
                     });
                     if (!res.ok) return;
                     const data = await res.json();
@@ -415,4 +586,7 @@ export function clearGlobalTokenClientCaches() {
         if (q.timer) clearTimeout(q.timer);
     }
     pendingQueues.clear();
+    if (_tokWorker) {
+        try { _tokWorker.postMessage({ id: _tokWorkerSeq++, op: 'clear' }); } catch {}
+    }
 }

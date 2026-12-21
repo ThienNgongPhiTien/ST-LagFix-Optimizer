@@ -4,6 +4,120 @@
 
 ---
 
+## v12.1.0 (2026-12-22) — Sửa Lỗi Edge Đứng Khi Stream HTML, Đếm Token WASM Mọi Model, Khóa Phình SQLite WAL & `LagDoctor`
+
+> Thiết kế tổng thể 2 chặng (`v12.1.0` → `v12.2.0`): [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #24` → `PR #25` → PR 3). **0 file `.wasm` tự biên dịch trong repo hay `.zip`.**
+
+### PR 1 (`PR #24`) — `StreamHtmlGuard`: Sửa Triệt Để Lỗi Edge Đứng Khi Stream Gặp HTML/CSS
+- **[templates/st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js):**
+  - Mở rộng tách khối an toàn cho thẻ bọc chính văn cấp 1 (`div`, `section`, `article`, `main`, `blockquote`) và lồng 1 tầng trong `content`/`maintext`/`story`/`response`/`prose` (giữ nguyên `<details>`, `<status>`, code fence và comment HTML không bị cắt ngang).
+  - Thêm `detectUnclosedHeavyHtmlStart(text)`: khi gặp `<style>`, `<script>`, `<iframe>`, `<svg>`, `<html>`, `<head>`, `<!doctype>`, hoặc `<!--` đang mở dở, tạm hiển thị thanh chờ nhẹ `⏳ Đang nạp khung HTML...` và khử lặp ghi DOM để `JS-Slash-Runner` (`MutationObserver`) không bị kích dựng lại liên tục; ngay khi đóng thẻ hoặc `isFinal` sẽ dựng 100% chuẩn pixel.
+  - Thêm `containsHtmlForFadeBypass(html)`: tự bỏ qua `morphdom`/`Stream Fade-In` khi khối HTML chứa thẻ cấu trúc/nặng.
+- **[modules/patches/wave-http-boot-patch.mjs](modules/patches/wave-http-boot-patch.mjs):** Vá `public/scripts/util/stream-fadein.js` (`_stFadeInSafeHtmlV121`) bỏ qua `style, script, svg, iframe, textarea`.
+- **Kiểm thử:** Thêm `P173`.
+
+### PR 2 (`PR #25`) — `AllModelTokenWorker`: Đếm Token Trong Trình Duyệt Cho Mọi Model Sẵn Của ST
+- **[templates/st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs):** Mở rộng danh sách trắng tĩnh `TOKENIZER_ASSET_MAP` phục vụ lại `src/tokenizers/*.model` (`gemma`, `llama`, `mistral`, `yi`, `jamba`, `nerdstash`, `nerdstash_v2`), `claude.json`, `llama3.json`, `web-tokenizers.js`, và các file đã tải sẵn trong `data/_cache/` (`deepseek.json`, `qwen2.json`, `command-r.json`, `command-a.json`, `nemo.json`) với kiểm tra chặn vượt thư mục & trả `404` nếu thiếu.
+- **[templates/st-v12-token-worker.js](templates/st-v12-token-worker.js) & [templates/st-v8-token-client.js](templates/st-v8-token-client.js):**
+  - Nạp `@agnai/web-tokenizers` sẵn của ST bằng native ESM `import()` (0 `eval`/`new Function`).
+  - Chính sách RAM: LRU **tối đa `1` model non-tiktoken**, tự `.dispose()` ngay khi đổi model; tự bật trên PC `>= 8 GB RAM`, tự tắt trên Android/RAM thấp/Ultra-Lite.
+  - Khớp 100% công thức cắt đoạn `\n\n` trên `8192` ký tự của ST (`0` token sai lệch).
+- **Kiểm thử:** Thêm `P174` (100+ mẫu đa ngôn ngữ đối chiếu `0` delta trên `gemma`, `llama`, `claude`, `llama3`, `deepseek`).
+
+### PR 3 — `HeavyCardAccel`, Khóa Phình SQLite WAL & `LagDoctor` ("Bác Sĩ Soi Thủ Phạm Lag")
+- **Khóa phình SQLite WAL ([templates/st-sqlite-store.js](templates/st-sqlite-store.js)):** Đặt `PRAGMA wal_autocheckpoint = 1000;`, `PRAGMA journal_size_limit = 16777216;`, thêm `checkpointWal()` (`PASSIVE` định kỳ khi rảnh & `TRUNCATE` lúc đóng), và báo `walBytes` trong `getStats()`.
+- **Sửa 2 lỗi ẩn từ `v12.0.0`:**
+  - [templates/st-v8-wi-engine.js](templates/st-v8-wi-engine.js): `prewarmBundlesInWorker` xuất đúng `index.sig` và danh sách từ khóa thật (`acPriKeys`/`acSecKeys`).
+  - [templates/st-v12-compute-worker.js](templates/st-v12-compute-worker.js): `computeSaveHash` băm đầy đủ `JSON.stringify(m)` để không bao giờ sót nhánh dữ liệu MVU sâu hay khóa riêng của extension ngoài.
+- **Tối ưu đường chạy Card Nặng:**
+  - [modules/patches/ram-caches-and-tokens-patch.mjs](modules/patches/ram-caches-and-tokens-patch.mjs) (`openai.js`): nâng cấp `_stPreWarmAllPromptsV121` (khớp khóa cache `{ role, content }` với `Message.createAsync`) và `_stPreBatchTokV121` (tái dùng `_stPreparedPool` tránh gọi `preparePrompt` 2 lần mỗi tin).
+  - [modules/patches/frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs) (`extensions.js`): gom bão gọi `saveMetadataDebounced()` trùng lặp liên tiếp trong `60 ms` (`_stMetaDebCoalesceV121`), không bao giờ chạm lệnh `saveMetadata()` trực tiếp.
+  - [templates/st-v9-iframe-scheduler.js](templates/st-v9-iframe-scheduler.js): ưu tiên dựng 2 tin mới nhất khi mở chat dài nhiều `<iframe>`.
+- **`LagDoctor` ([extensions/ST-SpeedBoost/lag-doctor.js](extensions/ST-SpeedBoost/lag-doctor.js), [profiler.js](extensions/ST-SpeedBoost/profiler.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [server-ram-panel.js](extensions/ST-SpeedBoost/server-ram-panel.js)):** Nút **🩺 Khám Nhanh Thủ Phạm Lag** tổng hợp script/extension chậm (`>= 300 ms`), bão gọi Token HTTP, số `<iframe>`, dung lượng SQLite WAL và RAM tab bằng tiếng Việt dễ hiểu (0 lưu nội dung chat/prompt, 0 sửa extension bên thứ 3).
+- **Kiểm thử:** Thêm `P175`, `P176`.
+
+---
+
+## v12.0.1 (2026-12-21) — Sửa Triệt Để Lỗi Hiện 2 Nút Gửi/Dừng Lúc Vừa Bấm Gửi & Tách Rõ Token Chạy Nền Trong `PreSendTracer`
+
+- **Sửa lỗi vừa bấm gửi hiện song song 2 nút (`#mes_stop` + `#send_but`) rồi vài giây sau mới còn 1 nút (2 lớp bảo vệ):**
+  - **Lớp CSS tức thì ([style.css](extensions/ST-SpeedBoost/style.css)):** Thêm quy tắc loại trừ lẫn nhau thuần CSS3 (`#rightSendForm > #mes_stop[style*="flex"] ~ :is(#send_but, #mes_continue, #mes_impersonate)` và `body[data-generating="true"] #rightSendForm > ...`) — không dùng `:has()`, **0 chi phí layout**, ẩn ngay nút Gửi/Tiếp tục/Giả lập ngay khi nút Dừng hiện.
+  - **Lớp JS cho ST `1.20.1` ([wave-network-plugin-patch.mjs](modules/patches/wave-network-plugin-patch.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+    - Bổ sung `_stStopBtnSyncV1201` vào `showStopButton()` để đồng bộ `document.body.dataset.generating = 'true'` ngay khoảnh khắc `#mes_stop` bật lên.
+    - Cập nhật neo `unblockGeneration(type)` khớp với ST `1.20.1` (`isRunningTools || (streamingProcessor && !streamingProcessor.isFinished)`), áp dụng lại lá chắn `_stKeepStopBtnForActiveExtGen` và chặn lệnh mở khóa `quiet` khi lượt gửi chính vẫn đang chạy (`is_send_press`).
+- **Sửa độ chính xác `PreSendTracer` ([profiler.js](extensions/ST-SpeedBoost/profiler.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Chốt mốc `backendSentAt` **ngay lúc bắt đầu gửi request AI** (thay vì chờ AI trả về xong 15s mới chốt).
+  - Tách riêng mọi lượt `/api/tokenizers/` chạy **nền sau khi gửi** (ví dụ `RecentRequestLog`) sang mục `Token chạy nền sau khi gửi (không chặn gửi)` thay vì cộng nhầm vào thời gian `Token` chặn trước khi gửi; đồng thời bỏ qua khung bọc `RecentRequestLog/index.js` (`hookedFetch`) / `st-v9-fetch-shield.js` / `st-v8-token-client.js` để hiện đúng tên script gọi gốc.
+- **Kiểm thử:** Thêm `P172`.
+
+---
+
+## v12.0.0 (2026-12-21) — Kiến Trúc Sidecar Thực Thụ, Compute Worker Siêu Nhẹ & Đếm Token WASM Sẵn Của ST (`0` File `.wasm` Trong Repo)
+
+> Thiết kế tổng thể: [`docs/V12_DESIGN.md`](docs/V12_DESIGN.md) · Triển khai tuần tự 3 đợt (`PR #20` → `PR #21` → `PR #22`).
+
+### Đợt 1 (`PR #20`) — Trụ C: `CoreFilePatchPipeline` & Sidecar Thực Thụ
+- **`CoreFilePatchPipeline` ([modules/core-file-pipeline.mjs](modules/core-file-pipeline.mjs), [modules/patcher.mjs](modules/patcher.mjs)):**
+  - Bổ sung kiểu `Result<Ok, Err>` (`ok`, `err`), bản đồ sở hữu file lõi (`buildFileOwnershipPlan`), và hậu kiểm sau ghi (`verifyCommittedPatchPostConditions`) dùng chính `isCoreHookApplied`, tự động hạ trạng thái nếu vá dở thay vì báo xanh giả.
+- **Tách sidecar `.js` thực thụ khỏi chuỗi inline:**
+  - `templates/st-v12-wi-virtualizer.js` (thuộc sở hữu duy nhất `patch_worldinfo_perf`).
+  - `templates/st-v12-regex-virtualizer.js` (thuộc sở hữu duy nhất `patch_frontend_render_perf`).
+  - Giữ nguyên toàn bộ ID bản vá cũ để nâng cấp 1-Click mượt từ `v11.x → v12.0.0`.
+- **Kiểm thử:** Thêm `P169`.
+
+### Đợt 2 (`PR #21`) — Trụ B: `Compute Worker` Siêu Nhẹ (`< 3 MB` RAM, PC & Android)
+- **Tạo `templates/st-v12-compute-worker.js` và `templates/st-v12-worker-client.js`** (thuộc sở hữu duy nhất `patch_v8_wave3_boot_ui`):
+  - `wi_scan`: Quét Aho-Corasick trả `Uint32Array` Transferable (zero-copy).
+  - `char_index_build`: Dựng chỉ mục tìm kiếm không dấu tiếng Việt chạy ngầm để `fastSearchEntitiesUI` vẫn **100% đồng bộ** (`< 1 ms`/phím).
+  - `save_hash`: Băm 2 làn FNV không mất dữ liệu (phát hiện thay đổi dù chỉ 1 ký tự hoặc 1 biến MVU).
+  - Khởi tạo lười, timeout `2500 ms`, tự lùi an toàn về luồng chính khi Worker bị chặn.
+- **Công tắc trong ST-SpeedBoost:** Thêm `#st_sb_compute_worker` (`drawer-ui.js`, `index.js` `< 650` dòng).
+- **Kiểm thử:** Thêm `P170` (200 lượt đối chiếu Việt/CJK/ASCII).
+
+### Đợt 3 (`PR #22`) — Trụ A: `Browser Worker Tokenizer` (Dùng WASM Sẵn Của ST)
+- **Route danh sách trắng tĩnh trên plugin `st-lagfix-server` (`GET /api/plugins/st-lagfix-server/tokenizer-asset/:assetId`):**
+  - Phục vụ lại `tiktoken/lite/tiktoken_bg.wasm` (`~1.07 MB`), `tiktoken_bg.js`, bảng mã (`o200k_base`, `cl100k_base`, `p50k_base`, `p50k_edit`, `r50k_base`, `gpt2`, `model_to_encoding.json`), và `@agnai/web-tokenizers` **đã cài sẵn trong `node_modules` của SillyTavern** kèm header `immutable`.
+  - Mọi đường dẫn ngoài danh sách trắng (`../secrets.json`, `secrets.json`, `__proto__`, ...) đều trả `404`. **Repo và file `.zip` chứa `0` file `.wasm`.**
+- **`templates/st-v12-token-worker.js` + tích hợp vào `templates/st-v8-token-client.js`:**
+  - Cache tài nguyên vào Cache Storage `st-lagfix-tok-v12`.
+  - Đếm token cục bộ trong Web Worker (`0` vòng mạng HTTP trên PC `>= 8 GB RAM`, sai số **`0` token** so với `tiktoken` của ST); tự lùi về server batch `/api/tokenizers/st-v8-batch-count` cho model không phải `tiktoken` hoặc nội dung multimodal.
+  - Chính sách tự bật: **Tự bật trên PC `>= 8 GB RAM`**, **tự tắt trên Android/RAM thấp/Ultra-Lite** (`0 MB` WASM nạp).
+  - Thêm công tắc `#st_sb_worker_tokenizer` trong **ST-SpeedBoost**.
+- **Kiểm thử:** Thêm `P171` (chặn traversal, xác nhận `0` `.wasm` trong repo, ma trận tự bật, đối chiếu **100/100 mẫu đa ngôn ngữ** với `tiktoken` thật của ST sai số `0` token).
+
+---
+
+## v11.9.1 (2026-12-21) — Gom Đủ Lô Token Preset/World Info (An Toàn 100% Macro Động) & Tách Rõ Frontend/Backend Trong `PreSendTracer`
+
+- **Gom trước token cho toàn bộ prompt trong `openai.js` (`_stPreWarmAllPromptsV1191`):**
+  - Mở rộng từ 7 ô prompt mặc định sang **toàn bộ `prompts.collection` đang bật** (cả preset tùy chỉnh, `absolute` và prompt của extension) trong 1 đợt microtask `Promise.all`; đồng thời nâng mức tiền nạp lịch sử chat (`populateChatHistory`) từ `64` lên **`160`** tin.
+  - Chỉ tính trước vào `tokenCache`, giữ nguyên 100% thứ tự, nội dung và chất lượng prompt gửi AI.
+- **Gom trước token cho tới `500` mục World Info & tránh chạy trùng `substituteParams` (`_stWiBatchTokV1191`):**
+  - Mở rộng giới hạn tiền nạp từ `64` lên **`500`** mục `newEntries` không `ignoreBudget` và tái sử dụng kết quả `substituteParams` cho các mục tĩnh (tránh tính lặp 2 lần).
+  - Tự động **bỏ qua** mọi mục chứa macro có tác dụng phụ hoặc ngẫu nhiên/thời gian (`setvar`, `addvar`, `incvar`, `decvar`, `setglobalvar`, `addglobalvar`, `incglobalvar`, `decglobalvar`, `flushvar`, `flushglobalvar`, `random`, `pick`, `roll`, `time`, `date`, `weekday`, `isotime`, `isodate`, `idle_duration`) để chúng vẫn chạy nguyên vẹn đúng thứ tự gốc (100% bảo toàn MVU và xúc xắc).
+- **Nâng cấp bảng `PreSendTracer` (`ST-LagProfiler v1.5.1`):**
+  - Tách rõ 2 con số **`Trước khi gửi (Frontend)`** và **`Chờ AI (Backend)`** thay vì cộng gộp dễ gây hiểu nhầm.
+  - Ghi thêm danh sách **nguồn gọi Token (`tokenCallers`)** (chỉ lưu đường dẫn script, số request và ms — tuyệt đối không lưu nội dung chat hay prompt).
+- **Kiểm thử:** Thêm `P168`.
+
+## v11.9.0 (2026-12-21) — Sửa Lỗi SQLite `1.20.1`, Cập Nhật ST An Toàn 3 Lớp & Tối Ưu Độ Trễ Trước Khi Gửi + `PreSendTracer`
+
+- **Sửa lỗi `patch_sqlite_index` kẹt "Cần tối ưu" trên ST `1.20.1` & dọn 4 file cầu nối cũ (`PR #16`):**
+  - Cập nhật neo `_stSearchPoolV120` trong `modules/patches/sqlite-index-patch.mjs` (`searchPoolAnchorV120` → `searchLoopFts5V120Parallel`) cùng kiểm tra hậu điều kiện `isCoreHookApplied` trên `chats.js`, `worldinfo.js`, `tokenizers.js`, `characters.js`.
+  - Vá xung đột bộ nhớ đệm `_stWiParsedCache` khi xóa file World Info (`_deleteWorldInfoRaw` trong `ram-caches-and-tokens-patch.mjs` + chặn nâng cấp an toàn trong `worldinfo-server-patch.mjs`).
+  - Xóa 4 file cầu nối `@deprecated` (`worldinfo-patches.mjs`, `chats-and-tokens.mjs`, `frontend-and-server.mjs`, `waves-v8-v9-v10.mjs`).
+- **Chống & tự khôi phục xung đột Git khi cập nhật SillyTavern — 3 lớp bảo vệ (`PR #17`):**
+  - Tự phát hiện dấu xung đột `<<<<<<< Updated upstream` (từ `UpdateAndStart.bat` chạy `git pull --rebase --autostash`), không bao giờ ghi file xung đột vào `_st_vanilla_baseline`, và không báo nhầm `already_applied`.
+  - Thêm cảnh báo **1-Click Khôi Phục file lõi** (`POST /api/recover-git-conflicts`), nút **Cập nhật ST An Toàn** (`POST /api/safe-update-st`, `modules/safe-st-updater.mjs`) chạy `git pull --ff-only` (tuyệt đối không đụng `data/`, `config.yaml`, `third-party/`), và tự sinh sẵn `Update-ST-Safe.bat` / `update-st-safe.sh`.
+- **Giảm độ trễ trước khi gửi tin nhắn (`frontend → backend`) & `PreSendTracer` tùy chọn (`PR #18`):**
+  - `st-v8-token-client.js`: gộp lô đếm token bằng `queueMicrotask` (cắt độ trễ `4 ms` mỗi đợt chờ) kèm tiền nạp song song trước các vòng lặp `openai.js` (`populateChatCompletion`, `populateChatHistory`) và `world-info.js` (`_stWiBatchTokV119`).
+  - `openai.js`: viết lại `squashSystemMessages()` từ `O(K²)` về `O(K)` (`_stFastSquashV119`) — chỉ đếm token 1 lần cho mỗi cụm tin `system` liền kề.
+  - `script.js`: bỏ qua nhanh `substituteParamsLegacy` khi chuỗi không chứa `{{` (`_stSubParamsFastSkipV119`), bỏ đếm token bóng thừa khi dùng `main_api === 'openai'` (`_stSkipOaiShadowTokV119`), và khử lưu chat trùng lặp không mất dữ liệu + gộp lệnh đang chạy + lưu song song khi gửi tin (`_stPreSendSaveOptV119` — băm đầy đủ mọi tin nhắn, swipe, metadata và biến MVU; chỉ bỏ qua khi khớp 100%).
+  - `tokenizers.js`: gom ghi `tokenCache` xuống IndexedDB (`_stDebounceTokCacheV119`, tự xả khi đóng/rời trang).
+  - `regex/engine.js`: tắt log `console.debug` dày đặc mỗi lượt bỏ qua regex theo depth (`_stRegexQuietSkipV119`, bật lại bằng `globalThis.__ST_REGEX_VERBOSE_LOG__ = true`).
+  - Thêm **`PreSendTracer`** (mặc định **TẮT**, `0` listener nền, `0` lưu nội dung chat/prompt) trong **Extensions → ⚡ ST-SpeedBoost** đo 10 lượt gửi gần nhất theo 9 bước.
+- **Kiểm thử:** Thêm `P165`, `P166`, `P167`.
+
 ## v11.8.0 (2026-12-21) — Đại Tu Kiến Trúc Sâu (`A1–A3`), Kiểm Tra Nâng Cấp Lorebook `409` & Công Tắc Tạm Dừng Animation Khi Cuộn
 
 - **Một nguồn sự thật cho Chính sách RAM Server & 5 Kho Cache (`A2`) ([st-server-ram-core.js](templates/st-server-ram-core.js), [server-ram-policy.mjs](modules/server-ram-policy.mjs), [worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**

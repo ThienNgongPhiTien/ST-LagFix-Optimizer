@@ -271,7 +271,7 @@ export const PATCH_REGISTRY = [
             'public/scripts/utils.js',
         ],
         dependsOn: ['patch_chats_buffer'],
-        sidecars: [],
+        sidecars: sidecarsFor('patch_frontend_render_perf'),
         safetyTier: 'core',
     },
     {

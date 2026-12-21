@@ -2138,6 +2138,18 @@ function _stGetWiAutomaton(sortedEntries) {
 
         const _wiRt = applyWorldInfoRuntimeHooks(out);
         if (_wiRt.didChange) { out = _wiRt.content; didChange = true; }
+        // v12.0.0: attach real ESM sidecar st-v12-wi-virtualizer.js seam
+        if (out.includes("import { Fuse } from '../lib.js';") && !out.includes('./st-v12-wi-virtualizer.js')) {
+            out = out.replace(
+                "import { Fuse } from '../lib.js';",
+                () => "import { Fuse } from '../lib.js';\nimport { detectWiScrollerCached as _stDetectWiScrollerV12 } from './st-v12-wi-virtualizer.js';",
+            );
+            const _oldCachedRet = '    detectScroller() {\n        // [ST-LagFix v11.4.0] _stWiScrollerCacheV114\n        if (this._cachedScroller && this._cachedScroller.isConnected && this._cachedScroller.clientHeight > 80) {\n            return this._cachedScroller;\n        }';
+            if (out.includes(_oldCachedRet)) {
+                out = out.replace(_oldCachedRet, () => '    detectScroller() {\n        // [ST-LagFix v11.4.0 / v12.0.0] _stWiScrollerCacheV114 _stWiVirtSidecarV12\n        if (!globalThis.__ST_V12_DISABLE_WI_SIDECAR__) return _stDetectWiScrollerV12(this, document);\n        if (this._cachedScroller && this._cachedScroller.isConnected && this._cachedScroller.clientHeight > 80) {\n            return this._cachedScroller;\n        }');
+            }
+            didChange = true;
+        }
         if (didChange) return { status: 'applied', content: out };
         if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', src)) return { status: 'already_applied' };
         return { status: 'incompatible' };

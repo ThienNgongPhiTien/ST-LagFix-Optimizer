@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { patchJsFile } from '../patch-primitives.mjs';
-import { isCoreHookApplied } from '../core-patch-specs.mjs';
+import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
+import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements } from '../structural-patcher.mjs';
 import { patchRegexEngine, patchRegexUi } from './frontend-regex-patch.mjs';
 
@@ -10,6 +10,10 @@ export async function applyFrontendRenderPatch(ctx) {
     if (selected.has('patch_frontend_render_perf')) {
         const appliedParts = [];
         const failedParts = [];
+
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_frontend_render_perf);
+        if (sidecarRes.appliedLabels?.length) appliedParts.push(...sidecarRes.appliedLabels);
+        if (!sidecarRes.ok && sidecarRes.failedReasons?.length) failedParts.push(...sidecarRes.failedReasons);
 
         // A. public/scripts/templates.js — deduplicated in-flight cache + parallel prefetchTemplates()
         const tplPath = path.join(stPath, 'public/scripts/templates.js');
@@ -1033,27 +1037,88 @@ export async function showMoreMessages(messagesToLoad = null) {
             if (rPm.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'this.handleToggle = (event) =>' });
         }
 
-        // H. public/scripts/extensions.js — Disable permanent Popper scroll listeners on hidden #extensionsMenu
+        // H. public/scripts/extensions.js — Disable permanent Popper scroll listeners on hidden #extensionsMenu + coalesce rapid saveMetadataDebounced bursts (v12.1.0)
         const extJsPath = path.join(stPath, 'public/scripts/extensions.js');
         if (fs.existsSync(extJsPath)) {
             const rExtJs = await patchJsFile(backup, extJsPath, (src) => {
                 if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions.js', src)) return { status: 'already_applied' };
-                const oldExtPop = [
-                    "    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {",
-                    "        placement: 'top-start',",
-                    "    });",
-                ].join('\n');
-                if (!src.includes(oldExtPop)) return { status: 'incompatible' };
-                const newExtPop = [
-                    "    // [ST-LagFix v5.1.0] _stExtPopperNoScroll: ST updates popper on click; avoid scroll reflows on hidden menu",
-                    "    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {",
-                    "        placement: 'top-start',",
-                    "        modifiers: [{ name: 'eventListeners', options: { scroll: false } }],",
-                    "    });",
-                ].join('\n');
-                return { status: 'applied', content: src.replace(oldExtPop, () => newExtPop) };
+                let out = src;
+                let changed = false;
+                if (!out.includes('_stExtPopperNoScroll')) {
+                    const oldExtPop = [
+                        "    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {",
+                        "        placement: 'top-start',",
+                        "    });",
+                    ].join('\n');
+                    if (!out.includes(oldExtPop)) return { status: 'incompatible' };
+                    const newExtPop = [
+                        "    // [ST-LagFix v5.1.0] _stExtPopperNoScroll: ST updates popper on click; avoid scroll reflows on hidden menu",
+                        "    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {",
+                        "        placement: 'top-start',",
+                        "        modifiers: [{ name: 'eventListeners', options: { scroll: false } }],",
+                        "    });",
+                    ].join('\n');
+                    out = out.replace(oldExtPop, () => newExtPop);
+                    changed = true;
+                }
+                if (out.includes('export function saveMetadataDebounced()') && !out.includes('_stMetaDebCoalesceV121')) {
+                    const metaBlockRe = /export function cancelDebouncedMetadataSave\(\) \{\r?\n    if \(saveMetadataTimeout\) \{\r?\n        console\.debug\('Debounced metadata save cancelled'\);\r?\n        clearTimeout\(saveMetadataTimeout\);\r?\n        saveMetadataTimeout = null;\r?\n    \}\r?\n\}\r?\n\r?\nexport function saveMetadataDebounced\(\) \{\r?\n    const context = getContext\(\);\r?\n    const groupId = context\.groupId;\r?\n    const characterId = context\.characterId;\r?\n\r?\n    cancelDebouncedMetadataSave\(\);\r?\n\r?\n    saveMetadataTimeout = setTimeout\(async \(\) => \{\r?\n        const newContext = getContext\(\);\r?\n\r?\n        if \(groupId !== newContext\.groupId\) \{\r?\n            console\.warn\('Group changed, not saving metadata'\);\r?\n            return;\r?\n        \}\r?\n\r?\n        if \(characterId !== newContext\.characterId\) \{\r?\n            console\.warn\('Character changed, not saving metadata'\);\r?\n            return;\r?\n        \}\r?\n\r?\n        console\.debug\('Saving metadata\.\.\.'\);\r?\n        await newContext\.saveMetadata\(\);\r?\n        console\.debug\('Saved metadata\.\.\.'\);\r?\n    \}, debounce_timeout\.relaxed\);/;
+                    if (metaBlockRe.test(out)) {
+                        const metaNew = [
+                            'let _stMetaDebAt = 0;',
+                            "let _stMetaDebKey = '';",
+                            'export function cancelDebouncedMetadataSave() {',
+                            '    _stMetaDebAt = 0;',
+                            "    _stMetaDebKey = '';",
+                            '    if (saveMetadataTimeout) {',
+                            "        console.debug('Debounced metadata save cancelled');",
+                            '        clearTimeout(saveMetadataTimeout);',
+                            '        saveMetadataTimeout = null;',
+                            '    }',
+                            '}',
+                            '',
+                            'export function saveMetadataDebounced() {',
+                            '    const context = getContext();',
+                            '    const groupId = context.groupId;',
+                            '    const characterId = context.characterId;',
+                            '    const _stDebKey = `${groupId ?? \'\'}|${characterId ?? \'\'}`;',
+                            '    // [ST-LagFix v12.1.0] _stMetaDebCoalesceV121: absorb rapid duplicate timer resets for the same chat',
+                            '    if (saveMetadataTimeout && _stMetaDebKey === _stDebKey && (Date.now() - _stMetaDebAt) < 60) {',
+                            '        return;',
+                            '    }',
+                            '',
+                            '    cancelDebouncedMetadataSave();',
+                            '    _stMetaDebAt = Date.now();',
+                            '    _stMetaDebKey = _stDebKey;',
+                            '',
+                            '    saveMetadataTimeout = setTimeout(async () => {',
+                            '        saveMetadataTimeout = null;',
+                            '        _stMetaDebAt = 0;',
+                            "        _stMetaDebKey = '';",
+                            '        const newContext = getContext();',
+                            '',
+                            '        if (groupId !== newContext.groupId) {',
+                            "            console.warn('Group changed, not saving metadata');",
+                            '            return;',
+                            '        }',
+                            '',
+                            '        if (characterId !== newContext.characterId) {',
+                            "            console.warn('Character changed, not saving metadata');",
+                            '            return;',
+                            '        }',
+                            '',
+                            "        console.debug('Saving metadata...');",
+                            '        await newContext.saveMetadata();',
+                            "        console.debug('Saved metadata...');",
+                            '    }, debounce_timeout.relaxed);',
+                        ].join('\n');
+                        out = out.replace(metaBlockRe, () => metaNew);
+                        changed = true;
+                    }
+                }
+                return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
             });
-            if (rExtJs.changed) appliedParts.push('Ngắt Popper scroll reflow ẩn (extensions.js)');
+            if (rExtJs.changed) appliedParts.push('Ngắt Popper scroll reflow ẩn + gom bão metadata debounce (extensions.js)');
             if (rExtJs.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions.js', needle: 'Popper.createPopper' });
             if (rExtJs.status === 'failed') failedParts.push(rExtJs.reason);
         }

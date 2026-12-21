@@ -1,7 +1,7 @@
 # ⚡ ST-LagFix Optimizer — Công Cụ Tối Ưu Toàn Diện SillyTavern
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
-> **Phiên bản hiện tại:** `v11.8.0` · **Giấy phép:** [`CC BY-NC 4.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v12.1.0` · **Giấy phép:** [`CC BY-NC 4.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -124,9 +124,13 @@ bash start-fast.sh
 3. Chạy **`Chay-ST-Optimizer.bat`** *(hoặc `bash Chay-ST-Optimizer.sh` trên Android)* → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** — tool tự nhận các mục mới / bản vá mới và nâng cấp gọn gàng.
 4. Mở lại SillyTavern bằng `Start-Fast-Node.bat` *(hoặc `start-fast.sh`)* → bấm **`Ctrl + F5`**.
 
-### Khi bạn cập nhật SillyTavern (`git pull` / `Update.bat` / Launcher update)
-1. **Trước khi update ST:** Nếu `git pull` báo xung đột ở file đã vá, mở **ST-LagFix Optimizer → ↩️ Khôi Phục Backup (1-Click)** để trả file lõi về nguyên bản rồi hãy update ST.
-2. **Sau khi update ST xong:** Đóng ST → chạy lại **`Chay-ST-Optimizer.bat`** → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** một lần nữa để áp lại các bản vá lên phiên bản ST mới *(tool tự kiểm tra cú pháp và bỏ qua an toàn nếu đoạn code nào ST đã đổi)*.
+### Khi bạn cập nhật SillyTavern (KHUYÊN DÙNG từ `v11.9.0+`)
+> [!TIP]
+> **Không nên dùng `UpdateAndStart.bat` gốc** vì nó chạy `git pull --rebase --autostash` dễ tạo lỗi xung đột `<<<<<<< Updated upstream` trên các file lõi đã tối ưu!
+
+- **Cách dễ nhất (1-Click):** Mở **ST-LagFix Optimizer** → Quét thư mục ST → bấm **Cập nhật ST An Toàn** *(hoặc chạy trực tiếp file **`Update-ST-Safe.bat`** trên Windows / **`bash update-st-safe.sh`** trên Android/macOS nằm ngay trong thư mục gốc SillyTavern)*. Tool dùng `git pull --ff-only`, **chỉ chạm file lõi ST**, giữ nguyên 100% `data/`, `config.yaml` và extension bên thứ ba, rồi tự áp lại bản vá tối ưu.
+- **Nếu lỡ cập nhật bằng `UpdateAndStart.bat` bị lỗi `Unexpected token '<<'`:** Mở **ST-LagFix Optimizer** → tool sẽ tự phát hiện file xung đột và hiện khung **Khôi Phục 1-Click** (hoặc tự trả file lõi sạch khi bấm Áp Dụng Tối Ưu).
+- **Cách thủ công (`git pull` / Launcher):** Nếu `git pull` báo xung đột, bấm **↩️ Khôi Phục Backup (1-Click)** trước khi update ST; update xong chạy lại tool → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** *(tool tự kiểm tra cú pháp và bỏ qua an toàn nếu đoạn code nào ST đã đổi)*.
 
 ---
 

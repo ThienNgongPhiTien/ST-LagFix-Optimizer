@@ -67,10 +67,10 @@ import { createDrawerUi } from './drawer-ui.js';
         lazyIframes: true,
         gpuLiteMode: isMobileUa, pauseAnimOnScroll: false,
         streamSteadyRead: false,
-        lagProfilerEnabled: false,
+        lagProfilerEnabled: false, preSendTracer: false,
         perfHud: false,
         v9CompatMode: false,
-        consoleLogGuard: true,
+        consoleLogGuard: true, computeWorker: true, workerTokenizer: !isMobileUa,
         tabRamWarn: true,
         wiRegexCacheMax: wiCacheHw.recommended,
         ultraLiteMode: false,
@@ -98,8 +98,8 @@ import { createDrawerUi } from './drawer-ui.js';
     }
 
     const prefs = loadPrefs();
-    globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode);
-    try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false }); } catch {}
+    globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode); globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false; globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode);
+    try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false, preSendTracer: prefs.preSendTracer === true }); } catch {}
     installThirdPartyRuntimeGuards(prefs);
     installTabRamWarning({ targetWindow: window, targetDocument: document, prefs });
 
@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.8.0' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.1.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -455,7 +455,7 @@ import { createDrawerUi } from './drawer-ui.js';
             prefs.preUltraLiteSnapshot = null;
             prefs.ultraLiteMode = false;
         }
-        prefs.ultraLiteSyncedState = next;
+        prefs.ultraLiteSyncedState = next; globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || next;
         savePrefs();
 
         if (syncStSettings) {

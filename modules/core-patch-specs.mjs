@@ -20,6 +20,7 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v8-token-engine.js', 'src/st-v8-token-engine.js', 'S2 Backend Token Batch Route'],
         ['templates/st-v8-token-client.js', 'public/scripts/st-v8-token-client.js', 'S2 Frontend Token Batch + Prewarm'],
         ['templates/st-v8-stream-renderer.js', 'public/scripts/st-v8-stream-renderer.js', 'A2 Incremental AI Streaming O(T)'],
+        ['templates/st-v12-token-worker.js', 'public/scripts/st-v12-token-worker.js', 'V12 Browser Worker Tokenizer'],
     ],
     patch_v8_wave2_storage: [
         ['templates/st-v8-storage-engine.js', 'src/st-v8-storage-engine.js', 'S3 Backend Chat Delta-Save Engine'],
@@ -34,6 +35,8 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v9-wi-shared.js', 'public/scripts/st-v9-wi-shared.js', 'A4+S4 World Info Shared Engine'],
         ['templates/st-v9-wi-client.js', 'public/scripts/st-v9-wi-client.js', 'A4+S4 World Info Client Engine'],
         ['templates/st-v8-media-lru.js', 'public/scripts/st-v8-media-lru.js', 'A6 Chat Media Blob LRU'],
+        ['templates/st-v12-compute-worker.js', 'public/scripts/st-v12-compute-worker.js', 'V12 Lightweight Compute Worker'],
+        ['templates/st-v12-worker-client.js', 'public/scripts/st-v12-worker-client.js', 'V12 Compute Worker Client'],
     ],
     patch_v8_wave4_final: [
         ['templates/st-v8-ext-loader.js', 'public/scripts/st-v8-ext-loader.js', 'A1 DAG Parallel Extension Loader'],
@@ -63,6 +66,10 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_worldinfo_perf: [
         ['templates/st-server-ram-core.js', 'src/st-server-ram-core.js', 'Server RAM Core Policy Engine'],
+        ['templates/st-v12-wi-virtualizer.js', 'public/scripts/st-v12-wi-virtualizer.js', 'V12 World Info Virtualizer Sidecar'],
+    ],
+    patch_frontend_render_perf: [
+        ['templates/st-v12-regex-virtualizer.js', 'public/scripts/st-v12-regex-virtualizer.js', 'V12 Regex Virtualizer & Plan Sidecar'],
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
@@ -178,9 +185,12 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave1_pipeline::src/endpoints/tokenizers.js': (src) =>
         src.includes('registerV8TokenBatchRoute('),
     'patch_v8_wave1_pipeline::public/scripts/tokenizers.js': (src) =>
-        src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer('),
+        src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
+        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes('_stDebounceTokCacheV119')),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
+    'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
+        src.includes('_stFadeInSafeHtmlV121'),
 
     // Wave 2
     'patch_v8_wave2_storage::src/endpoints/chats.js': (src) =>
@@ -223,7 +233,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWiFastSortedV62')
         && src.includes('_stWiQuietLogV63')
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
-        && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114')),
+        && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114'))
+        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV1191'))
+        && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js')),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes('_stStreamCompleteFixV112'))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
@@ -309,7 +321,8 @@ export const CORE_HOOK_PREDICATES = {
             && !src.includes('const _stKeepRecent = 30;')
             && !src.includes('let _stEstHeavy =')
             && !src.includes('(trimmedChat.length === 0 && !metadata?.integrity)')
-            && !hasLegacySaveDispatchCli;
+            && !hasLegacySaveDispatchCli
+            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes('_stPreSendSaveOptV119'));
     },
     'patch_tokenizer_cache::src/endpoints/tokenizers.js': (src) =>
         src.includes('const tokenCountInFlight = new Map()')
@@ -359,7 +372,10 @@ export const CORE_HOOK_PREDICATES = {
     'patch_openai_presets_lazy::public/script.js': (src) =>
         src.includes('st_lazy_openai: true'),
     'patch_openai_presets_lazy::public/scripts/openai.js': (src) =>
-        src.includes('data.openai_settings_lazy === true'),
+        src.includes('data.openai_settings_lazy === true')
+        && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119'))
+        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes('_stPreWarmAllPromptsV121'))
+        && (!src.includes('for (let index = 0; index < chatPool.length; index++) {') || src.includes('_stPreBatchTokV121')),
     'patch_macros2_perf::public/scripts/macros/engine/MacroEngine.js': (src) =>
         src.includes("if (!preProcessed.includes('{{'))")
         && (src.includes('_stTrimFastRe') || !src.includes("source: 'core:legacy-trim'")),
@@ -405,12 +421,15 @@ export const CORE_HOOK_PREDICATES = {
             && (src.includes('_stRegexLayoutLockV1148') || !hasRenderFn);
     },
     'patch_frontend_render_perf::public/scripts/extensions.js': (src) =>
-        src.includes('_stExtPopperNoScroll'),
+        src.includes('_stExtPopperNoScroll')
+        && (!src.includes('export function saveMetadataDebounced()') || src.includes('_stMetaDebCoalesceV121')),
     'patch_frontend_render_perf::public/scripts/keyboard.js': (src) =>
         src.includes('_stFastKeyboardObserverV113'),
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>
         src.includes('_stFastRegexV6')
-        && src.includes('_stFastRegexV114'),
+        && src.includes('_stFastRegexV114')
+        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119'))
+        && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js')),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>
         src.includes('_stExprNoThrashV114'),
     'patch_frontend_render_perf::public/scripts/util/showdown-patch.js': (src) =>
@@ -523,13 +542,18 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('installV9PresetMirror('),
     'patch_v9_wave3_final::public/script.js': (src) => {
         const scriptNeedsMvuStop = src.includes('function unblockGeneration(type)')
-            && src.includes("if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished)");
+            && (
+                src.includes("if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished)")
+                || src.includes("if (type === 'quiet' && (isRunningTools || (streamingProcessor && !streamingProcessor.isFinished)))")
+            );
+        const scriptNeedsStopSync = src.includes('function showStopButton()');
         const scriptNeedsFastSearch = src.includes('function initCharacterSearch()');
         return src.includes('createCharListVirtualController(')
             && src.includes('memoizePromptRegexTurn(')
             && src.includes('_v9CharVirt.scrollToAvatar(')
             && src.includes('_v9CharVirt.scrollToGroupId(')
             && (!scriptNeedsMvuStop || src.includes('_stKeepStopBtnForActiveExtGen'))
+            && (!scriptNeedsStopSync || src.includes('_stStopBtnSyncV1201'))
             && (!scriptNeedsFastSearch || src.includes('_stFastCharSearchV1149'));
     },
 };
