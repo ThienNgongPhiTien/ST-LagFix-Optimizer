@@ -523,10 +523,10 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
     if (utilSrv) {
         if (isCoreHookApplied('patch_server_misc', 'src/util.js', utilSrv)) {
             miscAppliedCount++;
-            miscDetails.push('src/util.js: Đã bật MemoryLimitedMap O(1) + dọn backup Schwartzian + đọc .git trực tiếp 0-spawn + readFirstLine đóng handle tức thì & retry EPERM (v11.3.1)');
+            miscDetails.push('src/util.js: Đã bật MemoryLimitedMap O(1) + dọn backup nhanh (ST 1.20 / Schwartzian) + đọc .git trực tiếp 0-spawn + readFirstLine đóng handle an toàn');
         } else if (utilSrv.includes('export class MemoryLimitedMap') && utilSrv.includes('export function removeOldBackups')) {
             miscNeedCount++;
-            miscDetails.push('src/util.js: Cần nâng cấp đọc .git thuần FS (/version) & readFirstLine đóng handle đồng bộ + retry EPERM/EBUSY (v11.3.1)');
+            miscDetails.push('src/util.js: Cần nâng cấp đọc .git thuần FS (/version), dọn backup nhanh & readFirstLine đóng handle an toàn');
         }
     }
     const statsSrv = read('src/endpoints/stats.js');

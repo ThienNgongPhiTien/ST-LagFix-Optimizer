@@ -5,71 +5,71 @@ import { isCoreHookApplied } from '../core-patch-specs.mjs';
 export async function patchWorldInfoClient(ctx, wiServerReady) {
     const { stPath, backup } = ctx;
     const wiCliPath = path.join(stPath, 'public/scripts/world-info.js');
-        const rCli = await patchJsFile(backup, wiCliPath, (src) => {
-            let out = src;
-            let didChange = false;
+    const rCli = await patchJsFile(backup, wiCliPath, (src) => {
+        let out = src;
+        let didChange = false;
 
-            // Part A: /api/worldinfo/names with response-shape guard (also auto-repairs old /api/worldinfo/list collision!)
-            if (wiServerReady && !out.includes('/api/worldinfo/names')) {
-                const newFetch = `export async function updateWorldInfoList() {\n    let result = await fetch('/api/worldinfo/names', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n    let data = result.ok ? await result.json().catch(() => null) : null;\n\n    if (!data || !Array.isArray(data.world_names)) {\n        result = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n        data = result.ok ? await result.json().catch(() => null) : null;\n    }\n\n    if (result.ok && data) {`;
+        // Part A: /api/worldinfo/names with response-shape guard (also auto-repairs old /api/worldinfo/list collision!)
+        if (wiServerReady && !out.includes('/api/worldinfo/names')) {
+            const newFetch = `export async function updateWorldInfoList() {\n    let result = await fetch('/api/worldinfo/names', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n    let data = result.ok ? await result.json().catch(() => null) : null;\n\n    if (!data || !Array.isArray(data.world_names)) {\n        result = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n        data = result.ok ? await result.json().catch(() => null) : null;\n    }\n\n    if (result.ok && data) {`;
 
-                const oldStockFetch = `export async function updateWorldInfoList() {\n    const result = await fetch('/api/settings/get', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (result.ok) {\n        const data = await result.json();`;
+            const oldStockFetch = `export async function updateWorldInfoList() {\n    const result = await fetch('/api/settings/get', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (result.ok) {\n        const data = await result.json();`;
 
-                const oldPatchedListFetch = `export async function updateWorldInfoList() {\n    let result = await fetch('/api/worldinfo/list', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (!result.ok) {\n        result = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n    }\n\n    if (result.ok) {\n        const data = await result.json();`;
+            const oldPatchedListFetch = `export async function updateWorldInfoList() {\n    let result = await fetch('/api/worldinfo/list', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (!result.ok) {\n        result = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n    }\n\n    if (result.ok) {\n        const data = await result.json();`;
 
-                if (out.includes(oldPatchedListFetch)) {
-                    out = out.replace(oldPatchedListFetch, newFetch);
-                    didChange = true;
-                } else if (out.includes(oldStockFetch)) {
-                    out = out.replace(oldStockFetch, newFetch);
+            if (out.includes(oldPatchedListFetch)) {
+                out = out.replace(oldPatchedListFetch, newFetch);
+                didChange = true;
+            } else if (out.includes(oldStockFetch)) {
+                out = out.replace(oldStockFetch, newFetch);
+                didChange = true;
+            }
+        }
+
+        // Part B: O(1) Map + Intl.Collator for worldEntryKeyOptionsCache
+        if (!out.includes('worldEntryKeyOptionsMap')) {
+            const cacheDecl = 'const worldEntryKeyOptionsCache = [];';
+            const oldLoop = `    /** @type {Select2Option[]} */\n    const options = keyOptions.map(x => typeof x === 'string' ? { id: getSelect2OptionId(x), text: x } : x);\n    if (reset) worldEntryKeyOptionsCache.length = 0;\n    options.forEach(option => {\n        // Update the cache list\n        let cachedEntry = worldEntryKeyOptionsCache.find(x => x.id == option.id);\n        if (cachedEntry) {\n            cachedEntry.count += !remove ? 1 : -1;\n        } else if (!remove) {\n            worldEntryKeyOptionsCache.push(option);\n            cachedEntry = option;\n            cachedEntry.count = 1;\n        }\n    });`;
+            const newLoop = `    if (reset) {\n        worldEntryKeyOptionsCache.length = 0;\n        worldEntryKeyOptionsMap.clear();\n    }\n    for (let i = 0; i < keyOptions.length; i++) {\n        const raw = keyOptions[i];\n        /** @type {Select2Option} */\n        const option = typeof raw === 'string' ? { id: getSelect2OptionId(raw), text: raw } : raw;\n        const idKey = String(option.id);\n        const cachedEntry = worldEntryKeyOptionsMap.get(idKey);\n        if (cachedEntry) {\n            cachedEntry.count += !remove ? 1 : -1;\n        } else if (!remove) {\n            option.count = 1;\n            worldEntryKeyOptionsCache.push(option);\n            worldEntryKeyOptionsMap.set(idKey, option);\n        }\n    }`;
+            const oldSort = 'worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || a.text.localeCompare(b.text));';
+            const newSort = 'worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || worldEntryKeyCollator.compare(a.text, b.text));';
+
+            if (out.includes(cacheDecl) && out.includes(oldLoop)) {
+                out = out.replace(
+                    cacheDecl,
+                    `${cacheDecl}\n/** @type {Map<string, Select2Option>} O(1) lookup index for worldEntryKeyOptionsCache */\nconst worldEntryKeyOptionsMap = new Map();\nconst worldEntryKeyCollator = new Intl.Collator();`,
+                );
+                out = out.replace(oldLoop, newLoop);
+                if (out.includes(oldSort)) out = out.replace(oldSort, newSort);
+                didChange = true;
+            }
+        }
+
+        // Part C: Hardware-aware LRU RegExp cache + Active Worldbook/Card Keyword Counter for World Info
+        if (!out.includes('async scanActiveKeywords()')) {
+            const parseFnAnchor = 'export function parseRegexFromString(input) {';
+            const oldMatchKeys = `        // If the needle is a regex, we do regex pattern matching and override all the other options\n        const keyRegex = parseRegexFromString(needle);\n        if (keyRegex) {\n            return keyRegex.test(haystack);\n        }\n\n        // Otherwise we do normal matching of plaintext with the chosen entry settings\n        haystack = this.#transformString(haystack, entry);\n        const transformedString = this.#transformString(needle, entry);\n        const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;\n\n        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        }`;
+            const newMatchKeys = `        // If the needle is a regex, we do regex pattern matching and override all the other options\n        const keyRegex = _wiGetCachedParsedRegex(needle);\n        if (keyRegex) {\n            return keyRegex.test(haystack);\n        }\n\n        // Otherwise we do normal matching of plaintext with the chosen entry settings\n        haystack = this.#transformString(haystack, entry);\n        const transformedString = this.#transformString(needle, entry);\n        const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;\n\n        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = _wiGetCachedWholeWordRegex(transformedString);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        }`;
+
+            const cacheBlock = `const _wiRegexCache = new Map();\nfunction _wiComputeHw(hostRamGB = null) {\n    const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');\n    const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);\n    const cpuCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;\n    const heapLimitMB = (typeof performance !== 'undefined' && performance.memory?.jsHeapSizeLimit)\n        ? Math.round(performance.memory.jsHeapSizeLimit / 1048576)\n        : (isMob ? 1024 : 4096);\n    const effRamGB = (typeof hostRamGB === 'number' && Number.isFinite(hostRamGB) && hostRamGB > 0) ? Math.round(hostRamGB) : null;\n    if (isMob && ((effRamGB ? effRamGB <= 4 : devMemGB <= 4) || heapLimitMB <= 1200)) {\n        return { tier: effRamGB ? \`Điện thoại \${effRamGB} GB RAM\` : 'Điện thoại / RAM thấp (≤4 GB)', recommended: 2500, maxSafe: 6000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: true };\n    }\n    if (isMob || (effRamGB ? effRamGB <= 6 : devMemGB <= 6) || heapLimitMB <= 2200) {\n        return { tier: isMob ? (effRamGB ? \`Điện thoại \${effRamGB} GB RAM\` : 'Điện thoại tầm trung (6–8 GB)') : (effRamGB ? \`Laptop / PC \${effRamGB} GB RAM\` : 'Laptop / PC RAM vừa (≤6 GB)'), recommended: 4000, maxSafe: 12000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob };\n    }\n    if (effRamGB && effRamGB >= 24) {\n        return { tier: \`PC \${effRamGB} GB RAM (64-bit)\`, recommended: 10000, maxSafe: 80000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n    }\n    if ((effRamGB && effRamGB >= 12) || (!effRamGB && cpuCores >= 12 && heapLimitMB >= 3500)) {\n        return { tier: effRamGB ? \`PC \${effRamGB} GB RAM (64-bit)\` : 'PC 64-bit (Đa nhân • trình duyệt ẩn RAM >8 GB)', recommended: 5000, maxSafe: 50000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n    }\n    return { tier: effRamGB ? \`PC / Laptop \${effRamGB} GB RAM (64-bit)\` : 'PC / Laptop (≥8 GB RAM, 64-bit)', recommended: 5000, maxSafe: 25000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n}\nlet _wiRegexHw = _wiComputeHw((() => {\n    try {\n        const v = Number(sessionStorage.getItem('st_speedboost_host_ram_gb'));\n        return Number.isFinite(v) && v > 0 ? v : null;\n    } catch { return null; }\n})());\nlet _wiRegexCacheMax = _wiRegexHw.recommended;\nlet _wiRegexCacheHits = 0;\nlet _wiRegexCacheMisses = 0;\ntry {\n    const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');\n    if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {\n        _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, Math.round(saved.wiRegexCacheMax)));\n    }\n} catch {}\nfunction _wiTrimRegexCache() {\n    if (_wiRegexCacheMax <= 0) {\n        _wiRegexCache.clear();\n        return;\n    }\n    while (_wiRegexCache.size > _wiRegexCacheMax) {\n        _wiRegexCache.delete(_wiRegexCache.keys().next().value);\n    }\n}\nfunction _wiGetCachedParsedRegex(needle) {\n    if (typeof needle !== 'string' || needle.length < 2 || needle.charCodeAt(0) !== 47) return null;\n    if (_wiRegexCacheMax <= 0) return parseRegexFromString(needle);\n    const k = 'r:' + needle;\n    if (_wiRegexCache.has(k)) {\n        const re = _wiRegexCache.get(k);\n        if (_wiRegexCache.size >= _wiRegexCacheMax * 0.9) {\n            _wiRegexCache.delete(k);\n            _wiRegexCache.set(k, re);\n        }\n        _wiRegexCacheHits++;\n        if (re) re.lastIndex = 0;\n        return re;\n    }\n    _wiRegexCacheMisses++;\n    const re = parseRegexFromString(needle);\n    _wiRegexCache.set(k, re);\n    _wiTrimRegexCache();\n    return re;\n}\nfunction _wiGetCachedWholeWordRegex(transformedString) {\n    if (_wiRegexCacheMax <= 0) {\n        return new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n    }\n    const k = 'w:' + transformedString;\n    if (_wiRegexCache.has(k)) {\n        const re = _wiRegexCache.get(k);\n        if (_wiRegexCache.size >= _wiRegexCacheMax * 0.9) {\n            _wiRegexCache.delete(k);\n            _wiRegexCache.set(k, re);\n        }\n        _wiRegexCacheHits++;\n        re.lastIndex = 0;\n        return re;\n    }\n    _wiRegexCacheMisses++;\n    const re = new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n    _wiRegexCache.set(k, re);\n    _wiTrimRegexCache();\n    return re;\n}\nif (typeof window !== 'undefined') {\n    window.__ST_WI_REGEX_CACHE__ = {\n        getHardwareProfile: () => ({ ..._wiRegexHw }),\n        setHostRamGB(gb) {\n            const n = Number(gb);\n            if (!Number.isFinite(n) || n <= 0) return { ..._wiRegexHw };\n            _wiRegexHw = _wiComputeHw(n);\n            try {\n                const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');\n                if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {\n                    _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, Math.round(saved.wiRegexCacheMax)));\n                } else {\n                    _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, _wiRegexCacheMax));\n                }\n            } catch {\n                _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, _wiRegexCacheMax));\n            }\n            _wiTrimRegexCache();\n            return { ..._wiRegexHw };\n        },\n        getLimit: () => _wiRegexCacheMax,\n        setLimit(val) {\n            const num = Number(val);\n            const raw = Number.isFinite(num) ? Math.round(num) : _wiRegexHw.recommended;\n            const clamped = raw > _wiRegexHw.maxSafe;\n            _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, raw));\n            _wiTrimRegexCache();\n            return { applied: _wiRegexCacheMax, clamped, maxSafe: _wiRegexHw.maxSafe };\n        },\n        getStats() {\n            return {\n                size: _wiRegexCache.size,\n                limit: _wiRegexCacheMax,\n                hits: _wiRegexCacheHits,\n                misses: _wiRegexCacheMisses,\n                maxSafe: _wiRegexHw.maxSafe,\n                recommended: _wiRegexHw.recommended,\n                tier: _wiRegexHw.tier,\n                hostRamGB: _wiRegexHw.hostRamGB,\n                heapLimitMB: _wiRegexHw.heapLimitMB,\n                estCurrentMB: +((_wiRegexCache.size * 0.9) / 1024).toFixed(2),\n                estLimitMB: +((_wiRegexCacheMax * 0.9) / 1024).toFixed(2),\n            };\n        },\n        clear() {\n            _wiRegexCache.clear();\n            _wiRegexCacheHits = 0;\n            _wiRegexCacheMisses = 0;\n        },\n        async scanActiveKeywords() {\n            const countBook = async (worldName) => {\n                const data = await loadWorldInfo(worldName).catch(() => null);\n                if (!data || !data.entries) return { name: worldName, enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };\n                const list = Object.values(data.entries);\n                let enabledEntries = 0, keys = 0, regexKeys = 0;\n                const uniqueSet = new Set();\n                for (const e of list) {\n                    if (!e || e.disable) continue;\n                    enabledEntries++;\n                    const allKeys = [\n                        ...(Array.isArray(e.key) ? e.key : []),\n                        ...(Array.isArray(e.keysecondary) ? e.keysecondary : []),\n                    ];\n                    for (const rawK of allKeys) {\n                        if (typeof rawK !== 'string') continue;\n                        const k = rawK.trim();\n                        if (!k) continue;\n                        keys++;\n                        const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;\n                        if (isRegex) regexKeys++;\n                        uniqueSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));\n                    }\n                }\n                return { name: worldName, enabledEntries, keys, regexKeys, uniqueSet };\n            };\n            const globalNames = Array.isArray(selected_world_info) ? [...new Set(selected_world_info.filter(Boolean))] : [];\n            const globalSeen = new Set(globalNames);\n            const character = (typeof this_chid !== 'undefined' && characters?.[this_chid]) ? characters[this_chid] : null;\n            const cardName = character?.name || '';\n            const cardWorldSet = new Set();\n            const baseWorld = character?.data?.extensions?.world;\n            if (baseWorld) cardWorldSet.add(baseWorld);\n            try {\n                if (character) {\n                    const fileName = getCharaFilename(this_chid);\n                    const extraCharLore = world_info?.charLore?.find((e) => e.name === fileName);\n                    if (extraCharLore && Array.isArray(extraCharLore.extraBooks)) {\n                        for (const b of extraCharLore.extraBooks) if (b) cardWorldSet.add(b);\n                    }\n                }\n            } catch {}\n            const cardNames = [...cardWorldSet];\n            const extraNames = [];\n            const chatWorld = chat_metadata?.[METADATA_KEY];\n            if (chatWorld && !globalSeen.has(chatWorld) && !cardWorldSet.has(chatWorld)) extraNames.push(chatWorld);\n            const personaWorld = power_user?.persona_description_lorebook;\n            if (personaWorld && !globalSeen.has(personaWorld) && !cardWorldSet.has(personaWorld) && personaWorld !== chatWorld) extraNames.push(personaWorld);\n            const [globalRes, cardRes, extraRes] = await Promise.all([\n                Promise.all(globalNames.map(countBook)),\n                Promise.all(cardNames.map(countBook)),\n                Promise.all(extraNames.map(countBook)),\n            ]);\n            let embEntries = 0, embKeys = 0, embRegex = 0;\n            const embSet = new Set();\n            if (cardNames.length === 0 && character?.data?.character_book?.entries) {\n                const embList = Array.isArray(character.data.character_book.entries)\n                    ? character.data.character_book.entries\n                    : Object.values(character.data.character_book.entries);\n                for (const e of embList) {\n                    if (!e || e.enabled === false || e.disable === true) continue;\n                    embEntries++;\n                    const ks = [\n                        ...(Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : [])),\n                        ...(Array.isArray(e.secondary_keys) ? e.secondary_keys : (Array.isArray(e.keysecondary) ? e.keysecondary : [])),\n                    ];\n                    for (const rawK of ks) {\n                        if (typeof rawK !== 'string') continue;\n                        const k = rawK.trim();\n                        if (!k) continue;\n                        embKeys++;\n                        const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;\n                        if (isRegex) embRegex++;\n                        embSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));\n                    }\n                }\n            }\n            const summarize = (arr) => {\n                const u = new Set();\n                let enabledEntries = 0, keys = 0, regexKeys = 0;\n                const books = [];\n                for (const r of arr) {\n                    enabledEntries += r.enabledEntries;\n                    keys += r.keys;\n                    regexKeys += r.regexKeys;\n                    for (const x of r.uniqueSet) u.add(x);\n                    books.push({ name: r.name, enabledEntries: r.enabledEntries, keys: r.keys, uniqueKeys: r.uniqueSet.size, regexKeys: r.regexKeys });\n                }\n                return { books, enabledEntries, keys, uniqueKeys: u.size, regexKeys, uniqueSet: u };\n            };\n            const gSum = summarize(globalRes);\n            const cSum = summarize(cardRes);\n            const eSum = summarize(extraRes);\n            const allUnique = new Set([...gSum.uniqueSet, ...cSum.uniqueSet, ...eSum.uniqueSet, ...embSet]);\n            const cardOnlyBooks = cardRes.filter((r) => !globalSeen.has(r.name));\n            const totalEntries = gSum.enabledEntries + cardOnlyBooks.reduce((a, r) => a + r.enabledEntries, 0) + eSum.enabledEntries + embEntries;\n            const totalKeys = gSum.keys + cardOnlyBooks.reduce((a, r) => a + r.keys, 0) + eSum.keys + embKeys;\n            const totalRegexKeys = gSum.regexKeys + cardOnlyBooks.reduce((a, r) => a + r.regexKeys, 0) + eSum.regexKeys + embRegex;\n            const uniqueKeys = allUnique.size;\n            const estMB = +((uniqueKeys * 0.9) / 1024).toFixed(2);\n            const suggestedLimit = Math.min(_wiRegexHw.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));\n            return {\n                cardName,\n                global: { books: gSum.books, enabledEntries: gSum.enabledEntries, keys: gSum.keys, uniqueKeys: gSum.uniqueKeys, regexKeys: gSum.regexKeys },\n                card: { books: cSum.books, enabledEntries: cSum.enabledEntries + embEntries, keys: cSum.keys + embKeys, uniqueKeys: new Set([...cSum.uniqueSet, ...embSet]).size, regexKeys: cSum.regexKeys + embRegex, embeddedOnly: embEntries > 0 },\n                extra: { books: eSum.books, enabledEntries: eSum.enabledEntries, keys: eSum.keys, uniqueKeys: eSum.uniqueKeys },\n                total: { enabledEntries: totalEntries, keys: totalKeys, uniqueKeys, regexKeys: totalRegexKeys, estMB, suggestedLimit },\n            };\n        },\n    };\n    try { window.dispatchEvent(new CustomEvent('st-wi-cache-ready')); } catch {}\n}\n\n`;
+
+            if (out.includes('const _wiRegexCache = new Map();') && out.includes(parseFnAnchor)) {
+                // Upgrade existing v1.3.1/v1.3.2 cache block cleanly in place
+                const startIdx = out.indexOf('const _wiRegexCache = new Map();');
+                const endIdx = out.indexOf(parseFnAnchor, startIdx);
+                if (startIdx >= 0 && endIdx > startIdx) {
+                    out = out.slice(0, startIdx) + cacheBlock + out.slice(endIdx);
                     didChange = true;
                 }
+            } else if (out.includes(parseFnAnchor) && out.includes(oldMatchKeys)) {
+                out = out.replace(parseFnAnchor, cacheBlock + parseFnAnchor);
+                out = out.replace(oldMatchKeys, newMatchKeys);
+                didChange = true;
             }
+        }
 
-            // Part B: O(1) Map + Intl.Collator for worldEntryKeyOptionsCache
-            if (!out.includes('worldEntryKeyOptionsMap')) {
-                const cacheDecl = 'const worldEntryKeyOptionsCache = [];';
-                const oldLoop = `    /** @type {Select2Option[]} */\n    const options = keyOptions.map(x => typeof x === 'string' ? { id: getSelect2OptionId(x), text: x } : x);\n    if (reset) worldEntryKeyOptionsCache.length = 0;\n    options.forEach(option => {\n        // Update the cache list\n        let cachedEntry = worldEntryKeyOptionsCache.find(x => x.id == option.id);\n        if (cachedEntry) {\n            cachedEntry.count += !remove ? 1 : -1;\n        } else if (!remove) {\n            worldEntryKeyOptionsCache.push(option);\n            cachedEntry = option;\n            cachedEntry.count = 1;\n        }\n    });`;
-                const newLoop = `    if (reset) {\n        worldEntryKeyOptionsCache.length = 0;\n        worldEntryKeyOptionsMap.clear();\n    }\n    for (let i = 0; i < keyOptions.length; i++) {\n        const raw = keyOptions[i];\n        /** @type {Select2Option} */\n        const option = typeof raw === 'string' ? { id: getSelect2OptionId(raw), text: raw } : raw;\n        const idKey = String(option.id);\n        const cachedEntry = worldEntryKeyOptionsMap.get(idKey);\n        if (cachedEntry) {\n            cachedEntry.count += !remove ? 1 : -1;\n        } else if (!remove) {\n            option.count = 1;\n            worldEntryKeyOptionsCache.push(option);\n            worldEntryKeyOptionsMap.set(idKey, option);\n        }\n    }`;
-                const oldSort = 'worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || a.text.localeCompare(b.text));';
-                const newSort = 'worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || worldEntryKeyCollator.compare(a.text, b.text));';
-
-                if (out.includes(cacheDecl) && out.includes(oldLoop)) {
-                    out = out.replace(
-                        cacheDecl,
-                        `${cacheDecl}\n/** @type {Map<string, Select2Option>} O(1) lookup index for worldEntryKeyOptionsCache */\nconst worldEntryKeyOptionsMap = new Map();\nconst worldEntryKeyCollator = new Intl.Collator();`,
-                    );
-                    out = out.replace(oldLoop, newLoop);
-                    if (out.includes(oldSort)) out = out.replace(oldSort, newSort);
-                    didChange = true;
-                }
-            }
-
-            // Part C: Hardware-aware LRU RegExp cache + Active Worldbook/Card Keyword Counter for World Info
-            if (!out.includes('async scanActiveKeywords()')) {
-                const parseFnAnchor = 'export function parseRegexFromString(input) {';
-                const oldMatchKeys = `        // If the needle is a regex, we do regex pattern matching and override all the other options\n        const keyRegex = parseRegexFromString(needle);\n        if (keyRegex) {\n            return keyRegex.test(haystack);\n        }\n\n        // Otherwise we do normal matching of plaintext with the chosen entry settings\n        haystack = this.#transformString(haystack, entry);\n        const transformedString = this.#transformString(needle, entry);\n        const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;\n\n        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        }`;
-                const newMatchKeys = `        // If the needle is a regex, we do regex pattern matching and override all the other options\n        const keyRegex = _wiGetCachedParsedRegex(needle);\n        if (keyRegex) {\n            return keyRegex.test(haystack);\n        }\n\n        // Otherwise we do normal matching of plaintext with the chosen entry settings\n        haystack = this.#transformString(haystack, entry);\n        const transformedString = this.#transformString(needle, entry);\n        const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;\n\n        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = _wiGetCachedWholeWordRegex(transformedString);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        }`;
-
-                const cacheBlock = `const _wiRegexCache = new Map();\nfunction _wiComputeHw(hostRamGB = null) {\n    const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');\n    const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);\n    const cpuCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;\n    const heapLimitMB = (typeof performance !== 'undefined' && performance.memory?.jsHeapSizeLimit)\n        ? Math.round(performance.memory.jsHeapSizeLimit / 1048576)\n        : (isMob ? 1024 : 4096);\n    const effRamGB = (typeof hostRamGB === 'number' && Number.isFinite(hostRamGB) && hostRamGB > 0) ? Math.round(hostRamGB) : null;\n    if (isMob && ((effRamGB ? effRamGB <= 4 : devMemGB <= 4) || heapLimitMB <= 1200)) {\n        return { tier: effRamGB ? \`Điện thoại \${effRamGB} GB RAM\` : 'Điện thoại / RAM thấp (≤4 GB)', recommended: 2500, maxSafe: 6000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: true };\n    }\n    if (isMob || (effRamGB ? effRamGB <= 6 : devMemGB <= 6) || heapLimitMB <= 2200) {\n        return { tier: isMob ? (effRamGB ? \`Điện thoại \${effRamGB} GB RAM\` : 'Điện thoại tầm trung (6–8 GB)') : (effRamGB ? \`Laptop / PC \${effRamGB} GB RAM\` : 'Laptop / PC RAM vừa (≤6 GB)'), recommended: 4000, maxSafe: 12000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob };\n    }\n    if (effRamGB && effRamGB >= 24) {\n        return { tier: \`PC \${effRamGB} GB RAM (64-bit)\`, recommended: 10000, maxSafe: 80000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n    }\n    if ((effRamGB && effRamGB >= 12) || (!effRamGB && cpuCores >= 12 && heapLimitMB >= 3500)) {\n        return { tier: effRamGB ? \`PC \${effRamGB} GB RAM (64-bit)\` : 'PC 64-bit (Đa nhân • trình duyệt ẩn RAM >8 GB)', recommended: 5000, maxSafe: 50000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n    }\n    return { tier: effRamGB ? \`PC / Laptop \${effRamGB} GB RAM (64-bit)\` : 'PC / Laptop (≥8 GB RAM, 64-bit)', recommended: 5000, maxSafe: 25000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };\n}\nlet _wiRegexHw = _wiComputeHw((() => {\n    try {\n        const v = Number(sessionStorage.getItem('st_speedboost_host_ram_gb'));\n        return Number.isFinite(v) && v > 0 ? v : null;\n    } catch { return null; }\n})());\nlet _wiRegexCacheMax = _wiRegexHw.recommended;\nlet _wiRegexCacheHits = 0;\nlet _wiRegexCacheMisses = 0;\ntry {\n    const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');\n    if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {\n        _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, Math.round(saved.wiRegexCacheMax)));\n    }\n} catch {}\nfunction _wiTrimRegexCache() {\n    if (_wiRegexCacheMax <= 0) {\n        _wiRegexCache.clear();\n        return;\n    }\n    while (_wiRegexCache.size > _wiRegexCacheMax) {\n        _wiRegexCache.delete(_wiRegexCache.keys().next().value);\n    }\n}\nfunction _wiGetCachedParsedRegex(needle) {\n    if (typeof needle !== 'string' || needle.length < 2 || needle.charCodeAt(0) !== 47) return null;\n    if (_wiRegexCacheMax <= 0) return parseRegexFromString(needle);\n    const k = 'r:' + needle;\n    if (_wiRegexCache.has(k)) {\n        const re = _wiRegexCache.get(k);\n        if (_wiRegexCache.size >= _wiRegexCacheMax * 0.9) {\n            _wiRegexCache.delete(k);\n            _wiRegexCache.set(k, re);\n        }\n        _wiRegexCacheHits++;\n        if (re) re.lastIndex = 0;\n        return re;\n    }\n    _wiRegexCacheMisses++;\n    const re = parseRegexFromString(needle);\n    _wiRegexCache.set(k, re);\n    _wiTrimRegexCache();\n    return re;\n}\nfunction _wiGetCachedWholeWordRegex(transformedString) {\n    if (_wiRegexCacheMax <= 0) {\n        return new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n    }\n    const k = 'w:' + transformedString;\n    if (_wiRegexCache.has(k)) {\n        const re = _wiRegexCache.get(k);\n        if (_wiRegexCache.size >= _wiRegexCacheMax * 0.9) {\n            _wiRegexCache.delete(k);\n            _wiRegexCache.set(k, re);\n        }\n        _wiRegexCacheHits++;\n        re.lastIndex = 0;\n        return re;\n    }\n    _wiRegexCacheMisses++;\n    const re = new RegExp(\`(?:^|\\\\W)(\${escapeRegex(transformedString)})(?:\$|\\\\W)\`);\n    _wiRegexCache.set(k, re);\n    _wiTrimRegexCache();\n    return re;\n}\nif (typeof window !== 'undefined') {\n    window.__ST_WI_REGEX_CACHE__ = {\n        getHardwareProfile: () => ({ ..._wiRegexHw }),\n        setHostRamGB(gb) {\n            const n = Number(gb);\n            if (!Number.isFinite(n) || n <= 0) return { ..._wiRegexHw };\n            _wiRegexHw = _wiComputeHw(n);\n            try {\n                const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');\n                if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {\n                    _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, Math.round(saved.wiRegexCacheMax)));\n                } else {\n                    _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, _wiRegexCacheMax));\n                }\n            } catch {\n                _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, _wiRegexCacheMax));\n            }\n            _wiTrimRegexCache();\n            return { ..._wiRegexHw };\n        },\n        getLimit: () => _wiRegexCacheMax,\n        setLimit(val) {\n            const num = Number(val);\n            const raw = Number.isFinite(num) ? Math.round(num) : _wiRegexHw.recommended;\n            const clamped = raw > _wiRegexHw.maxSafe;\n            _wiRegexCacheMax = Math.max(0, Math.min(_wiRegexHw.maxSafe, raw));\n            _wiTrimRegexCache();\n            return { applied: _wiRegexCacheMax, clamped, maxSafe: _wiRegexHw.maxSafe };\n        },\n        getStats() {\n            return {\n                size: _wiRegexCache.size,\n                limit: _wiRegexCacheMax,\n                hits: _wiRegexCacheHits,\n                misses: _wiRegexCacheMisses,\n                maxSafe: _wiRegexHw.maxSafe,\n                recommended: _wiRegexHw.recommended,\n                tier: _wiRegexHw.tier,\n                hostRamGB: _wiRegexHw.hostRamGB,\n                heapLimitMB: _wiRegexHw.heapLimitMB,\n                estCurrentMB: +((_wiRegexCache.size * 0.9) / 1024).toFixed(2),\n                estLimitMB: +((_wiRegexCacheMax * 0.9) / 1024).toFixed(2),\n            };\n        },\n        clear() {\n            _wiRegexCache.clear();\n            _wiRegexCacheHits = 0;\n            _wiRegexCacheMisses = 0;\n        },\n        async scanActiveKeywords() {\n            const countBook = async (worldName) => {\n                const data = await loadWorldInfo(worldName).catch(() => null);\n                if (!data || !data.entries) return { name: worldName, enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };\n                const list = Object.values(data.entries);\n                let enabledEntries = 0, keys = 0, regexKeys = 0;\n                const uniqueSet = new Set();\n                for (const e of list) {\n                    if (!e || e.disable) continue;\n                    enabledEntries++;\n                    const allKeys = [\n                        ...(Array.isArray(e.key) ? e.key : []),\n                        ...(Array.isArray(e.keysecondary) ? e.keysecondary : []),\n                    ];\n                    for (const rawK of allKeys) {\n                        if (typeof rawK !== 'string') continue;\n                        const k = rawK.trim();\n                        if (!k) continue;\n                        keys++;\n                        const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;\n                        if (isRegex) regexKeys++;\n                        uniqueSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));\n                    }\n                }\n                return { name: worldName, enabledEntries, keys, regexKeys, uniqueSet };\n            };\n            const globalNames = Array.isArray(selected_world_info) ? [...new Set(selected_world_info.filter(Boolean))] : [];\n            const globalSeen = new Set(globalNames);\n            const character = (typeof this_chid !== 'undefined' && characters?.[this_chid]) ? characters[this_chid] : null;\n            const cardName = character?.name || '';\n            const cardWorldSet = new Set();\n            const baseWorld = character?.data?.extensions?.world;\n            if (baseWorld) cardWorldSet.add(baseWorld);\n            try {\n                if (character) {\n                    const fileName = getCharaFilename(this_chid);\n                    const extraCharLore = world_info?.charLore?.find((e) => e.name === fileName);\n                    if (extraCharLore && Array.isArray(extraCharLore.extraBooks)) {\n                        for (const b of extraCharLore.extraBooks) if (b) cardWorldSet.add(b);\n                    }\n                }\n            } catch {}\n            const cardNames = [...cardWorldSet];\n            const extraNames = [];\n            const chatWorld = chat_metadata?.[METADATA_KEY];\n            if (chatWorld && !globalSeen.has(chatWorld) && !cardWorldSet.has(chatWorld)) extraNames.push(chatWorld);\n            const personaWorld = power_user?.persona_description_lorebook;\n            if (personaWorld && !globalSeen.has(personaWorld) && !cardWorldSet.has(personaWorld) && personaWorld !== chatWorld) extraNames.push(personaWorld);\n            const [globalRes, cardRes, extraRes] = await Promise.all([\n                Promise.all(globalNames.map(countBook)),\n                Promise.all(cardNames.map(countBook)),\n                Promise.all(extraNames.map(countBook)),\n            ]);\n            let embEntries = 0, embKeys = 0, embRegex = 0;\n            const embSet = new Set();\n            if (cardNames.length === 0 && character?.data?.character_book?.entries) {\n                const embList = Array.isArray(character.data.character_book.entries)\n                    ? character.data.character_book.entries\n                    : Object.values(character.data.character_book.entries);\n                for (const e of embList) {\n                    if (!e || e.enabled === false || e.disable === true) continue;\n                    embEntries++;\n                    const ks = [\n                        ...(Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : [])),\n                        ...(Array.isArray(e.secondary_keys) ? e.secondary_keys : (Array.isArray(e.keysecondary) ? e.keysecondary : [])),\n                    ];\n                    for (const rawK of ks) {\n                        if (typeof rawK !== 'string') continue;\n                        const k = rawK.trim();\n                        if (!k) continue;\n                        embKeys++;\n                        const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;\n                        if (isRegex) embRegex++;\n                        embSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));\n                    }\n                }\n            }\n            const summarize = (arr) => {\n                const u = new Set();\n                let enabledEntries = 0, keys = 0, regexKeys = 0;\n                const books = [];\n                for (const r of arr) {\n                    enabledEntries += r.enabledEntries;\n                    keys += r.keys;\n                    regexKeys += r.regexKeys;\n                    for (const x of r.uniqueSet) u.add(x);\n                    books.push({ name: r.name, enabledEntries: r.enabledEntries, keys: r.keys, uniqueKeys: r.uniqueSet.size, regexKeys: r.regexKeys });\n                }\n                return { books, enabledEntries, keys, uniqueKeys: u.size, regexKeys, uniqueSet: u };\n            };\n            const gSum = summarize(globalRes);\n            const cSum = summarize(cardRes);\n            const eSum = summarize(extraRes);\n            const allUnique = new Set([...gSum.uniqueSet, ...cSum.uniqueSet, ...eSum.uniqueSet, ...embSet]);\n            const cardOnlyBooks = cardRes.filter((r) => !globalSeen.has(r.name));\n            const totalEntries = gSum.enabledEntries + cardOnlyBooks.reduce((a, r) => a + r.enabledEntries, 0) + eSum.enabledEntries + embEntries;\n            const totalKeys = gSum.keys + cardOnlyBooks.reduce((a, r) => a + r.keys, 0) + eSum.keys + embKeys;\n            const totalRegexKeys = gSum.regexKeys + cardOnlyBooks.reduce((a, r) => a + r.regexKeys, 0) + eSum.regexKeys + embRegex;\n            const uniqueKeys = allUnique.size;\n            const estMB = +((uniqueKeys * 0.9) / 1024).toFixed(2);\n            const suggestedLimit = Math.min(_wiRegexHw.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));\n            return {\n                cardName,\n                global: { books: gSum.books, enabledEntries: gSum.enabledEntries, keys: gSum.keys, uniqueKeys: gSum.uniqueKeys, regexKeys: gSum.regexKeys },\n                card: { books: cSum.books, enabledEntries: cSum.enabledEntries + embEntries, keys: cSum.keys + embKeys, uniqueKeys: new Set([...cSum.uniqueSet, ...embSet]).size, regexKeys: cSum.regexKeys + embRegex, embeddedOnly: embEntries > 0 },\n                extra: { books: eSum.books, enabledEntries: eSum.enabledEntries, keys: eSum.keys, uniqueKeys: eSum.uniqueKeys },\n                total: { enabledEntries: totalEntries, keys: totalKeys, uniqueKeys, regexKeys: totalRegexKeys, estMB, suggestedLimit },\n            };\n        },\n    };\n    try { window.dispatchEvent(new CustomEvent('st-wi-cache-ready')); } catch {}\n}\n\n`;
-
-                if (out.includes('const _wiRegexCache = new Map();') && out.includes(parseFnAnchor)) {
-                    // Upgrade existing v1.3.1/v1.3.2 cache block cleanly in place
-                    const startIdx = out.indexOf('const _wiRegexCache = new Map();');
-                    const endIdx = out.indexOf(parseFnAnchor, startIdx);
-                    if (startIdx >= 0 && endIdx > startIdx) {
-                        out = out.slice(0, startIdx) + cacheBlock + out.slice(endIdx);
-                        didChange = true;
-                    }
-                } else if (out.includes(parseFnAnchor) && out.includes(oldMatchKeys)) {
-                    out = out.replace(parseFnAnchor, cacheBlock + parseFnAnchor);
-                    out = out.replace(oldMatchKeys, newMatchKeys);
-                    didChange = true;
-                }
-            }
-
-            // Part D: Worldbook 500-1000/page Virtualizer v4.2 (True Real-Template Pool keeping ALL real <select> options -> 0.00px shift in EVERY language/theme + In-Place Recycling + Virtualized Open-All 100% + Lazy Select2 + Zero-Layout Search/Sort + Delta Save)
-            const newVirtualCtrlBlock = `let _stWiRealDormantTpl = null;
+        // Part D: Worldbook 500-1000/page Virtualizer v4.2 (True Real-Template Pool keeping ALL real <select> options -> 0.00px shift in EVERY language/theme + In-Place Recycling + Virtualized Open-All 100% + Lazy Select2 + Zero-Layout Search/Sort + Delta Save)
+        const newVirtualCtrlBlock = `let _stWiRealDormantTpl = null;
 let _stWiStateIdxMap = null;
 let _stWiPosIdxMap = null;
 let _stWiDefaultCommentPh = 'Entry Title/Memo';
@@ -891,7 +891,7 @@ if (typeof window !== 'undefined') {
     window.__ST_WI_VIRTUAL__ = _stWiVirtualCtrl;
 }`;
 
-            const newVirtualWiringBlock = `// Virtual Windowed Mode v4 — True Real-Template Pool (100% real WI_ENTRY_HEADER_TEMPLATE, DOM <=34 rows even on 1000/page + Virtualized Open-All 100%!)
+        const newVirtualWiringBlock = `// Virtual Windowed Mode v4 — True Real-Template Pool (100% real WI_ENTRY_HEADER_TEMPLATE, DOM <=34 rows even on 1000/page + Virtualized Open-All 100%!)
                 const session = ++_stWiVirtualCtrl.sessionId;
                 _stWiVirtualCtrl.active = true;
                 _stWiVirtualCtrl.page = page;
@@ -1049,11 +1049,11 @@ if (typeof window !== 'undefined') {
                 listEl.addEventListener('click', _stWiVirtualCtrl.interactHandler, true);
                 _stWiVirtualCtrl.scheduleHydrateVisible(session);`;
 
-            if (!out.includes('_stWiVirtualCtrl')) {
-                // D1: O(1) Fast clearEntryList + Virtualizer Controller v2
-                const oldClearFn = `function clearEntryList($list) {\n    console.time('clearEntryList');\n\n    // List already empty, skipping cleanup\n    if (!$list.children().length) {\n        console.timeEnd('clearEntryList');\n        return;\n    }\n\n    // Unsubscribe from toggle events, so that mass open won't create new drawers\n    $list.find('.inline-drawer').off('inline-drawer-toggle');\n\n    // Step 1: Clean all <option> elements within <select>\n    $list.find('option').each(function () {\n        const $option = $(this);\n        $option.off();\n        $.cleanData([$option[0]]);\n        $option.remove();\n    });\n\n    // Step 2: Clean all <select> elements\n    $list.find('select').each(function () {\n        const $select = $(this);\n        // Remove Select2-related data and container if present\n        if ($select.data('select2')) {\n            try {\n                $select.select2('destroy');\n            } catch (e) {\n                console.debug('Select2 destroy failed:', e);\n            }\n        }\n        const $container = $select.parent();\n        if ($container.length) {\n            $container.find('*').off();\n            $.cleanData($container.find('*').get());\n            $container.remove();\n        }\n\n        $select.off();\n        $.cleanData([$select[0]]);\n    });\n\n    // Step 3: Clean <div>, <span>, <input>\n    $list.find('div, span, input').each(function () {\n        const $elem = $(this);\n        $elem.off();\n        $.cleanData([$elem[0]]);\n        $elem.remove();\n    });\n\n    const totalElementsOfAnyKindLeftInList = $list.children().length;\n\n    // Final cleanup\n    if (totalElementsOfAnyKindLeftInList) {\n        console.time('empty');\n        $list.empty();\n        console.timeEnd('empty');\n    }\n\n    console.timeEnd('clearEntryList');\n}`;
+        if (!out.includes('_stWiVirtualCtrl')) {
+            // D1: O(1) Fast clearEntryList + Virtualizer Controller v2
+            const oldClearFn = `function clearEntryList($list) {\n    console.time('clearEntryList');\n\n    // List already empty, skipping cleanup\n    if (!$list.children().length) {\n        console.timeEnd('clearEntryList');\n        return;\n    }\n\n    // Unsubscribe from toggle events, so that mass open won't create new drawers\n    $list.find('.inline-drawer').off('inline-drawer-toggle');\n\n    // Step 1: Clean all <option> elements within <select>\n    $list.find('option').each(function () {\n        const $option = $(this);\n        $option.off();\n        $.cleanData([$option[0]]);\n        $option.remove();\n    });\n\n    // Step 2: Clean all <select> elements\n    $list.find('select').each(function () {\n        const $select = $(this);\n        // Remove Select2-related data and container if present\n        if ($select.data('select2')) {\n            try {\n                $select.select2('destroy');\n            } catch (e) {\n                console.debug('Select2 destroy failed:', e);\n            }\n        }\n        const $container = $select.parent();\n        if ($container.length) {\n            $container.find('*').off();\n            $.cleanData($container.find('*').get());\n            $container.remove();\n        }\n\n        $select.off();\n        $.cleanData([$select[0]]);\n    });\n\n    // Step 3: Clean <div>, <span>, <input>\n    $list.find('div, span, input').each(function () {\n        const $elem = $(this);\n        $elem.off();\n        $.cleanData([$elem[0]]);\n        $elem.remove();\n    });\n\n    const totalElementsOfAnyKindLeftInList = $list.children().length;\n\n    // Final cleanup\n    if (totalElementsOfAnyKindLeftInList) {\n        console.time('empty');\n        $list.empty();\n        console.timeEnd('empty');\n    }\n\n    console.timeEnd('clearEntryList');\n}`;
 
-                const newClearAndVirtualBlock = `${newVirtualCtrlBlock}
+            const newClearAndVirtualBlock = `${newVirtualCtrlBlock}
 
 let _stWiHydratingDepth = 0;
 const _stWiDirtyMap = new WeakMap();
@@ -1099,15 +1099,15 @@ function clearEntryList($list) {
     el.replaceChildren();
 }`;
 
-                if (out.includes(oldClearFn)) {
-                    out = out.replace(oldClearFn, newClearAndVirtualBlock);
-                    didChange = true;
-                }
+            if (out.includes(oldClearFn)) {
+                out = out.replace(oldClearFn, newClearAndVirtualBlock);
+                didChange = true;
+            }
 
-                // D2: Virtual Windowed displayWorldEntries pagination callback + Zero-Thrash afterPaging
-                const oldPagCallback = `        callback: async function (/** @type {object[]} */ page) {\n            try {\n                clearEntryList(worldEntriesList);\n\n                const keywordHeaders = await renderTemplateAsync('worldInfoKeywordHeaders');\n                const blocks = [];\n\n                for (const entry of page) {\n                    try {\n                        const block = await getWorldEntry(name, data, entry);\n                        if (block) {\n                            blocks.push(block);\n                        }\n                    } catch (error) {\n                        console.error(\`Error while processing entry \${entry.uid}:\`, error);\n                    }\n                }\n\n                const isCustomOrder = $('#world_info_sort_order').find(':selected').data('rule') === 'custom';\n                if (!isCustomOrder) {\n                    blocks.forEach(block => {\n                        block.find('.drag-handle').remove();\n                    });\n                }\n\n                worldEntriesList.append(keywordHeaders);\n                worldEntriesList.append(blocks);\n            } catch (error) {\n                console.error('Error while rendering WI entries:', error);\n            }\n        },\n        afterSizeSelectorChange: function (e) {\n            accountStorage.setItem(storageKey, e.target.value);\n        },\n        afterPaging: function () {\n            $('#world_popup_entries_list textarea[name="comment"]').each(function () {\n                initScrollHeight($(this));\n            });\n        },`;
+            // D2: Virtual Windowed displayWorldEntries pagination callback + Zero-Thrash afterPaging
+            const oldPagCallback = `        callback: async function (/** @type {object[]} */ page) {\n            try {\n                clearEntryList(worldEntriesList);\n\n                const keywordHeaders = await renderTemplateAsync('worldInfoKeywordHeaders');\n                const blocks = [];\n\n                for (const entry of page) {\n                    try {\n                        const block = await getWorldEntry(name, data, entry);\n                        if (block) {\n                            blocks.push(block);\n                        }\n                    } catch (error) {\n                        console.error(\`Error while processing entry \${entry.uid}:\`, error);\n                    }\n                }\n\n                const isCustomOrder = $('#world_info_sort_order').find(':selected').data('rule') === 'custom';\n                if (!isCustomOrder) {\n                    blocks.forEach(block => {\n                        block.find('.drag-handle').remove();\n                    });\n                }\n\n                worldEntriesList.append(keywordHeaders);\n                worldEntriesList.append(blocks);\n            } catch (error) {\n                console.error('Error while rendering WI entries:', error);\n            }\n        },\n        afterSizeSelectorChange: function (e) {\n            accountStorage.setItem(storageKey, e.target.value);\n        },\n        afterPaging: function () {\n            $('#world_popup_entries_list textarea[name="comment"]').each(function () {\n                initScrollHeight($(this));\n            });\n        },`;
 
-                const newPagCallback = `        callback: async function (/** @type {object[]} */ page) {
+            const newPagCallback = `        callback: async function (/** @type {object[]} */ page) {
             try {
                 clearEntryList(worldEntriesList);
                 _stGetWiDirty(data, data?.entries ? Object.keys(data.entries).length : 0);
@@ -1166,15 +1166,15 @@ function clearEntryList($list) {
             });
         },`;
 
-                if (out.includes(oldPagCallback)) {
-                    out = out.replace(oldPagCallback, newPagCallback);
-                    didChange = true;
-                }
+            if (out.includes(oldPagCallback)) {
+                out = out.replace(oldPagCallback, newPagCallback);
+                didChange = true;
+            }
 
-                // D3: Lazy Character Filter options (0 DOM nodes on entry open instead of 300-1000 innerText options!)
-                const oldFillChar = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {\n    const characters = getContext().characters;\n    characters.forEach((character) => {\n        const option = document.createElement('option');\n        const name = character.avatar.replace(/\\.[^/.]+$/, '') ?? character.name;\n        option.innerText = name;\n        option.selected = entry.characterFilter?.names?.includes(name);\n        option.setAttribute('data-type', 'character');\n        characterFilter.append(option);\n    });\n    const tags = getContext().tags;\n    tags.forEach((tag) => {\n        const option = document.createElement('option');\n        option.innerText = \`[Tag] \${tag.name}\`;\n        option.selected = entry.characterFilter?.tags?.includes(tag.id);\n        option.value = tag.id;\n        option.setAttribute('data-type', 'tag');\n        characterFilter.append(option);\n    });\n}`;
+            // D3: Lazy Character Filter options (0 DOM nodes on entry open instead of 300-1000 innerText options!)
+            const oldFillChar = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {\n    const characters = getContext().characters;\n    characters.forEach((character) => {\n        const option = document.createElement('option');\n        const name = character.avatar.replace(/\\.[^/.]+$/, '') ?? character.name;\n        option.innerText = name;\n        option.selected = entry.characterFilter?.names?.includes(name);\n        option.setAttribute('data-type', 'character');\n        characterFilter.append(option);\n    });\n    const tags = getContext().tags;\n    tags.forEach((tag) => {\n        const option = document.createElement('option');\n        option.innerText = \`[Tag] \${tag.name}\`;\n        option.selected = entry.characterFilter?.tags?.includes(tag.id);\n        option.value = tag.id;\n        option.setAttribute('data-type', 'tag');\n        characterFilter.append(option);\n    });\n}`;
 
-                const newFillChar = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {
+            const newFillChar = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {
     const selEl = characterFilter[0];
     if (!selEl) return;
     const selectedNames = new Set(Array.isArray(entry.characterFilter?.names) ? entry.characterFilter.names : []);
@@ -1236,67 +1236,286 @@ function clearEntryList($list) {
     characterFilter.one('focus mousedown pointerdown touchstart select2:opening', populateAll);
 }`;
 
-                if (out.includes(oldFillChar)) {
-                    out = out.replace(oldFillChar, newFillChar);
-                    didChange = true;
-                }
+            if (out.includes(oldFillChar)) {
+                out = out.replace(oldFillChar, newFillChar);
+                didChange = true;
+            }
+            // D3b (ST 1.20.0+ PR #5666): Lazy 3-state Character/Tag/Persona Filter options (preserves optgroups & missing items!)
+            const oldFillCharV120 = `function fillCharacterFilterOptionsHelper({ characterFilter, entry }) {
+    const filterItems = Array.isArray(entry.characterFilter) ? entry.characterFilter : [];
 
-                // D4a: Skip forced layout keyprimaryselect.outerHeight() on initial entry open
-                const oldKeyHeight = `            const keyprimaryselect = $(this).closest('.world_entry').find('.keyprimaryselect');\n            const keyprimaryHeight = keyprimaryselect.outerHeight();\n            keysecondarytextpole.css('height', keyprimaryHeight + 'px');`;
-                const newKeyHeight = `            if (!noSave) {\n                const keyprimaryselect = $(this).closest('.world_entry').find('.keyprimaryselect');\n                const keyprimaryHeight = keyprimaryselect.outerHeight();\n                if (keyprimaryHeight > 0) keysecondarytextpole.css('height', keyprimaryHeight + 'px');\n            }`;
-                if (out.includes(oldKeyHeight)) {
-                    out = out.replace(oldKeyHeight, newKeyHeight);
-                    didChange = true;
-                }
+    /**
+     * Adds selected options for filter items whose character, tag or persona no longer exists.
+     * Without them the item would be invisible, and the next change to the filter would drop it silently.
+     * @param {HTMLOptGroupElement} group Option group of the type
+     * @param {string} type One of CHARACTER_FILTER_TYPES
+     */
+    const appendMissingItems = (group, type) => {
+        const known = new Set([...group.children].map(option => /** @type {HTMLOptionElement} */(option).value));
+        for (const item of filterItems) {
+            if (item.type !== type || known.has(item.name)) continue;
+            const option = document.createElement('option');
+            option.innerText = t\`\${item.name} (missing)\`;
+            option.value = item.name;
+            option.selected = true;
+            option.setAttribute('data-type', type);
+            option.setAttribute('data-missing', 'true');
+            group.append(option);
+            known.add(item.name);
+        }
+    };
 
-                // D4b: Lazy-attach autocomplete on first focus instead of 3x setTimeout on every entry open
-                const oldAc1 = `setTimeout(() => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }), 1);`;
-                const newAc1 = `outletNameInput.one('focus', () => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }));`;
-                const oldAc2 = `setTimeout(() => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }), 1);`;
-                const newAc2 = `groupInput.one('focus', () => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }));`;
-                const oldAc3 = `setTimeout(() => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)), 1);`;
-                const newAc3 = `automationIdInput.one('focus', () => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)));`;
-                if (out.includes(oldAc1)) { out = out.replace(oldAc1, newAc1); didChange = true; }
-                if (out.includes(oldAc2)) { out = out.replace(oldAc2, newAc2); didChange = true; }
-                if (out.includes(oldAc3)) { out = out.replace(oldAc3, newAc3); didChange = true; }
+    // Characters optgroup
+    const charGroup = document.createElement('optgroup');
+    charGroup.label = t\`Characters\`;
+    const characters = getContext().characters;
+    characters.forEach((character) => {
+        const option = document.createElement('option');
+        const name = character.avatar.replace(/\\.[^/.]+$/, '') ?? character.name;
+        option.innerText = name;
+        option.value = name;
+        option.selected = filterItems.some(f => f.type === CHARACTER_FILTER_TYPES.CHARACTER && f.name === name);
+        option.setAttribute('data-type', CHARACTER_FILTER_TYPES.CHARACTER);
+        charGroup.append(option);
+    });
+    appendMissingItems(charGroup, CHARACTER_FILTER_TYPES.CHARACTER);
+    characterFilter.append(charGroup);
 
-                // D4c: Wrap getWorldEntry & addEditorDrawerContent with hydration depth counter so init events don't mark entries dirty
-                const oldGetEntryStart = `export async function getWorldEntry(name, data, entry) {\n    if (!data.entries[entry.uid]) return;`;
-                const newGetEntryStart = `export async function getWorldEntry(name, data, entry) {\n    if (!data.entries[entry.uid]) return;\n    _stWiHydratingDepth++;\n    try {`;
-                const oldGetEntryEnd = `    headerTemplate.find('.inline-drawer-content').css('display', 'none');\n\n    return headerTemplate;\n}`;
-                const newGetEntryEnd = `    headerTemplate.find('.inline-drawer-content').css('display', 'none');\n\n    return headerTemplate;\n    } finally { _stWiHydratingDepth = Math.max(0, _stWiHydratingDepth - 1); }\n}`;
-                const oldAddDrawerStart = `    function addEditorDrawerContent() {\n        const editTemplate = WI_ENTRY_EDIT_TEMPLATE.clone();`;
-                const newAddDrawerStart = `    function addEditorDrawerContent() {\n        _stWiHydratingDepth++;\n        try {\n        const editTemplate = WI_ENTRY_EDIT_TEMPLATE.clone();`;
-                const oldAddDrawerEnd = `        editTemplate.find('.inline-drawer-content').css('display', 'none');\n        editOutlet.append(editTemplate);\n    }`;
-                const newAddDrawerEnd = `        editTemplate.find('.inline-drawer-content').css('display', 'none');\n        editOutlet.append(editTemplate);\n        } finally { _stWiHydratingDepth = Math.max(0, _stWiHydratingDepth - 1); }\n    }`;
-                if (out.includes(oldGetEntryStart) && out.includes(oldGetEntryEnd)) {
-                    out = out.replace(oldGetEntryStart, newGetEntryStart);
-                    out = out.replace(oldGetEntryEnd, newGetEntryEnd);
-                    didChange = true;
-                }
-                if (out.includes(oldAddDrawerStart) && out.includes(oldAddDrawerEnd)) {
-                    out = out.replace(oldAddDrawerStart, newAddDrawerStart);
-                    out = out.replace(oldAddDrawerEnd, newAddDrawerEnd);
-                    didChange = true;
-                }
+    // Tags optgroup
+    const tagGroup = document.createElement('optgroup');
+    tagGroup.label = t\`Tags\`;
+    const tags = getContext().tags;
+    tags.forEach((tag) => {
+        const option = document.createElement('option');
+        option.innerText = tag.name;
+        option.value = tag.id;
+        option.selected = filterItems.some(f => f.type === CHARACTER_FILTER_TYPES.TAG && f.name === tag.id);
+        option.setAttribute('data-type', CHARACTER_FILTER_TYPES.TAG);
+        tagGroup.append(option);
+    });
+    appendMissingItems(tagGroup, CHARACTER_FILTER_TYPES.TAG);
+    characterFilter.append(tagGroup);
 
-                // D5: Replace 475ms forced-layout #WorldInfo scroll listener with O(1) passive zero-layout closer
-                const oldScrollListener = `    $('#WorldInfo').on('scroll', () => {\n        $('.world_entry input[name="group"], .world_entry input[name="automationId"]').each((_, el) => {\n            const instance = $(el).autocomplete('instance');\n\n            if (instance !== undefined) {\n                $(el).autocomplete('close');\n            }\n        });\n    });`;
-                const newScrollListener = `    const _stWiScrollHost = document.getElementById('WorldInfo');\n    if (_stWiScrollHost) {\n        _stWiScrollHost.addEventListener('scroll', () => {\n            const openMenus = document.querySelectorAll('ul.ui-autocomplete');\n            if (!openMenus.length) return;\n            let anyOpen = false;\n            for (let i = 0; i < openMenus.length; i++) {\n                if (openMenus[i].style.display && openMenus[i].style.display !== 'none') { anyOpen = true; break; }\n            }\n            if (!anyOpen) return;\n            const active = document.activeElement;\n            if (active && active.matches?.('.world_entry input[name="group"], .world_entry input[name="automationId"], .world_entry input[name="outletName"]')) {\n                try { if ($(active).autocomplete('instance')) $(active).autocomplete('close'); } catch {}\n            }\n        }, { passive: true });\n    }`;
-                if (out.includes(oldScrollListener)) {
-                    out = out.replace(oldScrollListener, newScrollListener);
-                    didChange = true;
-                }
+    // Personas optgroup
+    const personaGroup = document.createElement('optgroup');
+    personaGroup.label = t\`Personas\`;
+    const personas = power_user.personas;
+    Object.entries(personas).forEach(([avatarId, personaName]) => {
+        const option = document.createElement('option');
+        option.innerText = personaName;
+        option.value = avatarId;
+        option.selected = filterItems.some(f => f.type === CHARACTER_FILTER_TYPES.PERSONA && f.name === avatarId);
+        option.setAttribute('data-type', CHARACTER_FILTER_TYPES.PERSONA);
+        personaGroup.append(option);
+    });
+    appendMissingItems(personaGroup, CHARACTER_FILTER_TYPES.PERSONA);
+    characterFilter.append(personaGroup);
+}`;
+            const newFillCharV120 = `function fillCharacterFilterOptionsHelper({ characterFilter, entry }) {
+    const selEl = characterFilter[0];
+    if (!selEl) return;
+    const filterItems = Array.isArray(entry.characterFilter) ? entry.characterFilter : [];
+    const selectedChars = new Set();
+    const selectedTags = new Set();
+    const selectedPersonas = new Set();
+    for (let i = 0; i < filterItems.length; i++) {
+        const item = filterItems[i];
+        if (!item) continue;
+        if (item.type === CHARACTER_FILTER_TYPES.CHARACTER) selectedChars.add(item.name);
+        else if (item.type === CHARACTER_FILTER_TYPES.TAG) selectedTags.add(item.name);
+        else if (item.type === CHARACTER_FILTER_TYPES.PERSONA) selectedPersonas.add(item.name);
+    }
 
-                // D6: Dirty UID tracker + Smart Delta Save (/api/worldinfo/edit-entry) for large lorebooks (>= 80 entries)
-                const oldSetOrig = `export function setWIOriginalDataValue(data, uid, key, value) {\n    if (data.originalData && Array.isArray(data.originalData.entries)) {\n        let originalEntry = data.originalData.entries.find(x => x.uid === uid);`;
-                const newSetOrig = `export function setWIOriginalDataValue(data, uid, key, value) {\n    _stMarkWiDirty(data, uid, false);\n    if (data.originalData && Array.isArray(data.originalData.entries)) {\n        let originalEntry = data.originalData.entries.find(x => x.uid === uid);`;
-                const oldDelOrig = `export function deleteWIOriginalDataValue(data, uid) {\n    if (data.originalData && Array.isArray(data.originalData.entries)) {`;
-                const newDelOrig = `export function deleteWIOriginalDataValue(data, uid) {\n    _stMarkWiDirty(data, uid, true);\n    if (data.originalData && Array.isArray(data.originalData.entries)) {`;
-                const oldCreateEntry = `    const newEntry = { uid: newUid, ...structuredClone(newWorldInfoEntryTemplate) };\n    data.entries[newUid] = newEntry;`;
-                const newCreateEntry = `    const newEntry = { uid: newUid, ...structuredClone(newWorldInfoEntryTemplate) };\n    data.entries[newUid] = newEntry;\n    _stMarkWiDirty(data, newUid, true);`;
-                const oldSaveFn = `async function _save(name, data) {\n    // Prevent double saving if both immediate and debounced save are called\n    cancelDebounce(saveWorldDebounced);\n\n    await fetch('/api/worldinfo/edit', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({ name: name, data: data }),\n    });\n    await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);\n}`;
-                const newSaveFn = `async function _save(name, data) {
+    const appendMissingItems = (group, type, known) => {
+        for (let i = 0; i < filterItems.length; i++) {
+            const item = filterItems[i];
+            if (!item || item.type !== type || known.has(item.name)) continue;
+            const option = document.createElement('option');
+            option.textContent = t\`\${item.name} (missing)\`;
+            option.value = item.name;
+            option.selected = true;
+            option.setAttribute('data-type', type);
+            option.setAttribute('data-missing', 'true');
+            group.appendChild(option);
+            known.add(item.name);
+        }
+    };
+
+    const charGroup = document.createElement('optgroup');
+    charGroup.label = t\`Characters\`;
+    const tagGroup = document.createElement('optgroup');
+    tagGroup.label = t\`Tags\`;
+    const personaGroup = document.createElement('optgroup');
+    personaGroup.label = t\`Personas\`;
+
+    const knownChars = new Set();
+    const knownTags = new Set();
+    const knownPersonas = new Set();
+    const chars = getContext().characters || [];
+    const tags = getContext().tags || [];
+    const personas = power_user.personas || {};
+
+    if (selectedChars.size) {
+        for (let i = 0; i < chars.length; i++) {
+            const c = chars[i];
+            const name = c.avatar.replace(/\\.[^/.]+$/, '') ?? c.name;
+            if (!selectedChars.has(name)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = name;
+            opt.value = name;
+            opt.selected = true;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.CHARACTER);
+            charGroup.appendChild(opt);
+            knownChars.add(name);
+        }
+        appendMissingItems(charGroup, CHARACTER_FILTER_TYPES.CHARACTER, knownChars);
+    }
+    if (selectedTags.size) {
+        for (let i = 0; i < tags.length; i++) {
+            const tag = tags[i];
+            if (!selectedTags.has(tag.id)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = tag.name;
+            opt.value = tag.id;
+            opt.selected = true;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.TAG);
+            tagGroup.appendChild(opt);
+            knownTags.add(tag.id);
+        }
+        appendMissingItems(tagGroup, CHARACTER_FILTER_TYPES.TAG, knownTags);
+    }
+    if (selectedPersonas.size) {
+        for (const [avatarId, personaName] of Object.entries(personas)) {
+            if (!selectedPersonas.has(avatarId)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = personaName;
+            opt.value = avatarId;
+            opt.selected = true;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.PERSONA);
+            personaGroup.appendChild(opt);
+            knownPersonas.add(avatarId);
+        }
+        appendMissingItems(personaGroup, CHARACTER_FILTER_TYPES.PERSONA, knownPersonas);
+    }
+
+    const initFrag = document.createDocumentFragment();
+    initFrag.appendChild(charGroup);
+    initFrag.appendChild(tagGroup);
+    initFrag.appendChild(personaGroup);
+    selEl.appendChild(initFrag);
+
+    let fullPopulated = false;
+    const populateAll = () => {
+        if (fullPopulated) return;
+        fullPopulated = true;
+        const cFrag = document.createDocumentFragment();
+        const curChars = getContext().characters || [];
+        for (let i = 0; i < curChars.length; i++) {
+            const c = curChars[i];
+            const name = c.avatar.replace(/\\.[^/.]+$/, '') ?? c.name;
+            if (knownChars.has(name)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = name;
+            opt.value = name;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.CHARACTER);
+            cFrag.appendChild(opt);
+            knownChars.add(name);
+        }
+        charGroup.appendChild(cFrag);
+
+        const tFrag = document.createDocumentFragment();
+        const curTags = getContext().tags || [];
+        for (let i = 0; i < curTags.length; i++) {
+            const tag = curTags[i];
+            if (knownTags.has(tag.id)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = tag.name;
+            opt.value = tag.id;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.TAG);
+            tFrag.appendChild(opt);
+            knownTags.add(tag.id);
+        }
+        tagGroup.appendChild(tFrag);
+
+        const pFrag = document.createDocumentFragment();
+        for (const [avatarId, personaName] of Object.entries(power_user.personas || {})) {
+            if (knownPersonas.has(avatarId)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = personaName;
+            opt.value = avatarId;
+            opt.setAttribute('data-type', CHARACTER_FILTER_TYPES.PERSONA);
+            pFrag.appendChild(opt);
+            knownPersonas.add(avatarId);
+        }
+        personaGroup.appendChild(pFrag);
+    };
+    characterFilter.one('focus mousedown pointerdown touchstart select2:opening', populateAll);
+}`;
+
+            if (out.includes(oldFillChar)) {
+                out = out.replace(oldFillChar, newFillChar);
+                didChange = true;
+            } else if (out.includes(oldFillCharV120)) {
+                out = out.replace(oldFillCharV120, newFillCharV120);
+                didChange = true;
+            }
+
+            // D4a: Skip forced layout keyprimaryselect.outerHeight() on initial entry open
+            const oldKeyHeight = `            const keyprimaryselect = $(this).closest('.world_entry').find('.keyprimaryselect');\n            const keyprimaryHeight = keyprimaryselect.outerHeight();\n            keysecondarytextpole.css('height', keyprimaryHeight + 'px');`;
+            const newKeyHeight = `            if (!noSave) {\n                const keyprimaryselect = $(this).closest('.world_entry').find('.keyprimaryselect');\n                const keyprimaryHeight = keyprimaryselect.outerHeight();\n                if (keyprimaryHeight > 0) keysecondarytextpole.css('height', keyprimaryHeight + 'px');\n            }`;
+            if (out.includes(oldKeyHeight)) {
+                out = out.replace(oldKeyHeight, newKeyHeight);
+                didChange = true;
+            }
+
+            // D4b: Lazy-attach autocomplete on first focus instead of 3x setTimeout on every entry open
+            const oldAc1 = `setTimeout(() => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }), 1);`;
+            const newAc1 = `outletNameInput.one('focus', () => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }));`;
+            const oldAc2 = `setTimeout(() => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }), 1);`;
+            const newAc2 = `groupInput.one('focus', () => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }));`;
+            const oldAc3 = `setTimeout(() => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)), 1);`;
+            const newAc3 = `automationIdInput.one('focus', () => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)));`;
+            if (out.includes(oldAc1)) { out = out.replace(oldAc1, newAc1); didChange = true; }
+            if (out.includes(oldAc2)) { out = out.replace(oldAc2, newAc2); didChange = true; }
+            if (out.includes(oldAc3)) { out = out.replace(oldAc3, newAc3); didChange = true; }
+
+            // D4c: Wrap getWorldEntry & addEditorDrawerContent with hydration depth counter so init events don't mark entries dirty
+            const oldGetEntryStart = `export async function getWorldEntry(name, data, entry) {\n    if (!data.entries[entry.uid]) return;`;
+            const newGetEntryStart = `export async function getWorldEntry(name, data, entry) {\n    if (!data.entries[entry.uid]) return;\n    _stWiHydratingDepth++;\n    try {`;
+            const oldGetEntryEnd = `    headerTemplate.find('.inline-drawer-content').css('display', 'none');\n\n    return headerTemplate;\n}`;
+            const newGetEntryEnd = `    headerTemplate.find('.inline-drawer-content').css('display', 'none');\n\n    return headerTemplate;\n    } finally { _stWiHydratingDepth = Math.max(0, _stWiHydratingDepth - 1); }\n}`;
+            const oldAddDrawerStart = `    function addEditorDrawerContent() {\n        const editTemplate = WI_ENTRY_EDIT_TEMPLATE.clone();`;
+            const newAddDrawerStart = `    function addEditorDrawerContent() {\n        _stWiHydratingDepth++;\n        try {\n        const editTemplate = WI_ENTRY_EDIT_TEMPLATE.clone();`;
+            const oldAddDrawerEnd = `        editTemplate.find('.inline-drawer-content').css('display', 'none');\n        editOutlet.append(editTemplate);\n    }`;
+            const newAddDrawerEnd = `        editTemplate.find('.inline-drawer-content').css('display', 'none');\n        editOutlet.append(editTemplate);\n        } finally { _stWiHydratingDepth = Math.max(0, _stWiHydratingDepth - 1); }\n    }`;
+            if (out.includes(oldGetEntryStart) && out.includes(oldGetEntryEnd)) {
+                out = out.replace(oldGetEntryStart, newGetEntryStart);
+                out = out.replace(oldGetEntryEnd, newGetEntryEnd);
+                didChange = true;
+            }
+            if (out.includes(oldAddDrawerStart) && out.includes(oldAddDrawerEnd)) {
+                out = out.replace(oldAddDrawerStart, newAddDrawerStart);
+                out = out.replace(oldAddDrawerEnd, newAddDrawerEnd);
+                didChange = true;
+            }
+
+            // D5: Replace 475ms forced-layout #WorldInfo scroll listener with O(1) passive zero-layout closer
+            const oldScrollListener = `    $('#WorldInfo').on('scroll', () => {\n        $('.world_entry input[name="group"], .world_entry input[name="automationId"]').each((_, el) => {\n            const instance = $(el).autocomplete('instance');\n\n            if (instance !== undefined) {\n                $(el).autocomplete('close');\n            }\n        });\n    });`;
+            const newScrollListener = `    const _stWiScrollHost = document.getElementById('WorldInfo');\n    if (_stWiScrollHost) {\n        _stWiScrollHost.addEventListener('scroll', () => {\n            const openMenus = document.querySelectorAll('ul.ui-autocomplete');\n            if (!openMenus.length) return;\n            let anyOpen = false;\n            for (let i = 0; i < openMenus.length; i++) {\n                if (openMenus[i].style.display && openMenus[i].style.display !== 'none') { anyOpen = true; break; }\n            }\n            if (!anyOpen) return;\n            const active = document.activeElement;\n            if (active && active.matches?.('.world_entry input[name="group"], .world_entry input[name="automationId"], .world_entry input[name="outletName"]')) {\n                try { if ($(active).autocomplete('instance')) $(active).autocomplete('close'); } catch {}\n            }\n        }, { passive: true });\n    }`;
+            if (out.includes(oldScrollListener)) {
+                out = out.replace(oldScrollListener, newScrollListener);
+                didChange = true;
+            }
+
+            // D6: Dirty UID tracker + Smart Delta Save (/api/worldinfo/edit-entry) for large lorebooks (>= 80 entries)
+            const oldSetOrig = `export function setWIOriginalDataValue(data, uid, key, value) {\n    if (data.originalData && Array.isArray(data.originalData.entries)) {\n        let originalEntry = data.originalData.entries.find(x => x.uid === uid);`;
+            const newSetOrig = `export function setWIOriginalDataValue(data, uid, key, value) {\n    _stMarkWiDirty(data, uid, false);\n    if (data.originalData && Array.isArray(data.originalData.entries)) {\n        let originalEntry = data.originalData.entries.find(x => x.uid === uid);`;
+            const oldDelOrig = `export function deleteWIOriginalDataValue(data, uid) {\n    if (data.originalData && Array.isArray(data.originalData.entries)) {`;
+            const newDelOrig = `export function deleteWIOriginalDataValue(data, uid) {\n    _stMarkWiDirty(data, uid, true);\n    if (data.originalData && Array.isArray(data.originalData.entries)) {`;
+            const oldCreateEntry = `    const newEntry = { uid: newUid, ...structuredClone(newWorldInfoEntryTemplate) };\n    data.entries[newUid] = newEntry;`;
+            const newCreateEntry = `    const newEntry = { uid: newUid, ...structuredClone(newWorldInfoEntryTemplate) };\n    data.entries[newUid] = newEntry;\n    _stMarkWiDirty(data, newUid, true);`;
+            const oldSaveFn = `async function _save(name, data) {\n    // Prevent double saving if both immediate and debounced save are called\n    cancelDebounce(saveWorldDebounced);\n\n    await fetch('/api/worldinfo/edit', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({ name: name, data: data }),\n    });\n    await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);\n}`;
+            const newSaveFn = `async function _save(name, data) {
     // Prevent double saving if both immediate and debounced save are called
     cancelDebounce(saveWorldDebounced);
 
@@ -1357,94 +1576,94 @@ function clearEntryList($list) {
     await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);
 }`;
 
-                if (out.includes(oldSetOrig)) { out = out.replace(oldSetOrig, newSetOrig); didChange = true; }
-                if (out.includes(oldDelOrig)) { out = out.replace(oldDelOrig, newDelOrig); didChange = true; }
-                if (out.includes(oldCreateEntry)) { out = out.replace(oldCreateEntry, newCreateEntry); didChange = true; }
-                if (out.includes(oldSaveFn)) { out = out.replace(oldSaveFn, newSaveFn); didChange = true; }
-            } else if (!out.includes("_stWiPosIdxMap") || !out.includes('__stWiVirtV47') || !out.includes("h <= 360") || !out.includes("fillDormantRow(el, entry, isExpanded)") || !out.includes("r.prob.style.width = 'calc(3em + 15px)';")) {
-                // Seamless in-place upgrade from v1.7.x / v1.8.0-1.8.2 -> v1.8.3 Virtualizer v4.2 (real <select> options -> 0.00px horizontal shift in all languages/themes!)
-                let v1CtrlStart = out.indexOf('let _stWiPosLabelMap = null;');
-                if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('let _stWiRealDormantTpl = null;');
-                if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('function _stWiPosLabel(');
-                if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('const _stWiVirtualCtrl = {');
-                const v1CtrlEndAnchor = "if (typeof window !== 'undefined') {\n    window.__ST_WI_VIRTUAL__ = _stWiVirtualCtrl;\n}";
-                const v1CtrlEndIdx = v1CtrlStart >= 0 ? out.indexOf(v1CtrlEndAnchor, v1CtrlStart) : -1;
-                if (v1CtrlStart >= 0 && v1CtrlEndIdx > v1CtrlStart) {
-                    out = out.slice(0, v1CtrlStart) + newVirtualCtrlBlock + out.slice(v1CtrlEndIdx + v1CtrlEndAnchor.length);
-                    didChange = true;
-                }
-                const v1WireStart = out.indexOf('// Virtual Windowed Mode');
-                let v1WireEndAnchor = "_stWiVirtualCtrl.scheduleHydrateVisible(session);";
-                let v1WireEndIdx = v1WireStart >= 0 ? out.indexOf(v1WireEndAnchor, v1WireStart) : -1;
-                if (v1WireEndIdx < 0) {
-                    v1WireEndAnchor = "listEl.addEventListener('click', _stWiVirtualCtrl.clickHandler, true);";
-                    v1WireEndIdx = v1WireStart >= 0 ? out.indexOf(v1WireEndAnchor, v1WireStart) : -1;
-                }
-                if (v1WireStart >= 0 && v1WireEndIdx > v1WireStart) {
-                    out = out.slice(0, v1WireStart) + newVirtualWiringBlock + out.slice(v1WireEndIdx + v1WireEndAnchor.length);
-                    didChange = true;
-                }
+            if (out.includes(oldSetOrig)) { out = out.replace(oldSetOrig, newSetOrig); didChange = true; }
+            if (out.includes(oldDelOrig)) { out = out.replace(oldDelOrig, newDelOrig); didChange = true; }
+            if (out.includes(oldCreateEntry)) { out = out.replace(oldCreateEntry, newCreateEntry); didChange = true; }
+            if (out.includes(oldSaveFn)) { out = out.replace(oldSaveFn, newSaveFn); didChange = true; }
+        } else if (!out.includes("_stWiPosIdxMap") || !out.includes('__stWiVirtV47') || !out.includes("h <= 360") || !out.includes("fillDormantRow(el, entry, isExpanded)") || !out.includes("r.prob.style.width = 'calc(3em + 15px)';")) {
+            // Seamless in-place upgrade from v1.7.x / v1.8.0-1.8.2 -> v1.8.3 Virtualizer v4.2 (real <select> options -> 0.00px horizontal shift in all languages/themes!)
+            let v1CtrlStart = out.indexOf('let _stWiPosLabelMap = null;');
+            if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('let _stWiRealDormantTpl = null;');
+            if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('function _stWiPosLabel(');
+            if (v1CtrlStart < 0) v1CtrlStart = out.indexOf('const _stWiVirtualCtrl = {');
+            const v1CtrlEndAnchor = "if (typeof window !== 'undefined') {\n    window.__ST_WI_VIRTUAL__ = _stWiVirtualCtrl;\n}";
+            const v1CtrlEndIdx = v1CtrlStart >= 0 ? out.indexOf(v1CtrlEndAnchor, v1CtrlStart) : -1;
+            if (v1CtrlStart >= 0 && v1CtrlEndIdx > v1CtrlStart) {
+                out = out.slice(0, v1CtrlStart) + newVirtualCtrlBlock + out.slice(v1CtrlEndIdx + v1CtrlEndAnchor.length);
+                didChange = true;
             }
+            const v1WireStart = out.indexOf('// Virtual Windowed Mode');
+            let v1WireEndAnchor = "_stWiVirtualCtrl.scheduleHydrateVisible(session);";
+            let v1WireEndIdx = v1WireStart >= 0 ? out.indexOf(v1WireEndAnchor, v1WireStart) : -1;
+            if (v1WireEndIdx < 0) {
+                v1WireEndAnchor = "listEl.addEventListener('click', _stWiVirtualCtrl.clickHandler, true);";
+                v1WireEndIdx = v1WireStart >= 0 ? out.indexOf(v1WireEndAnchor, v1WireStart) : -1;
+            }
+            if (v1WireStart >= 0 && v1WireEndIdx > v1WireStart) {
+                out = out.slice(0, v1WireStart) + newVirtualWiringBlock + out.slice(v1WireEndIdx + v1WireEndAnchor.length);
+                didChange = true;
+            }
+        }
 
-            // D7: Keep native Select2 look for Character Filter (fixes "-- Characters not found --" box!) while options stay lazy (0 DOM options until dropdown opened!), skip initScrollHeight when CSS field-sizing active & skip sortable when not custom order
-            const v180LazySelect2Block = `        const characterFilter = editTemplate.find('select[name="characterFilter"]');\n        characterFilter.data('uid', entry.uid);\n        fillCharacterAndTagOptionsHelper({ characterFilter, entry });\n        handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });\n        const _stHasCharFilterSel = (entry.characterFilter?.names?.length > 0) || (entry.characterFilter?.tags?.length > 0);\n        if (_stHasCharFilterSel) {\n            initCharacterFilterSelect2Helper(characterFilter);\n        } else {\n            characterFilter.one('focus mousedown pointerdown touchstart', () => {\n                if (!characterFilter.data('select2')) {\n                    initCharacterFilterSelect2Helper(characterFilter);\n                    try { if (characterFilter.data('select2')) characterFilter.select2('open'); } catch {}\n                }\n            });\n        }`;
-            const stockSelect2Block = `        const characterFilter = editTemplate.find('select[name="characterFilter"]');\n        characterFilter.data('uid', entry.uid);\n        initCharacterFilterSelect2Helper(characterFilter);\n        fillCharacterAndTagOptionsHelper({ characterFilter, entry });\n        handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });`;
-            if (out.includes(v180LazySelect2Block)) {
-                out = out.replace(v180LazySelect2Block, stockSelect2Block);
-                didChange = true;
-            }
-            const oldKeyScrollInit = `        if (!keyInput.isFancy) initScrollHeight(keyInput.control);\n        if (!keySecondaryInput.isFancy) initScrollHeight(keySecondaryInput.control);`;
-            const newKeyScrollInit = `        if (!(CSS.supports('field-sizing', 'content') && document.documentElement.classList.contains('st-wb-ui-boost'))) {\n            if (!keyInput.isFancy) initScrollHeight(keyInput.control);\n            if (!keySecondaryInput.isFancy) initScrollHeight(keySecondaryInput.control);\n        }`;
-            if (out.includes(oldKeyScrollInit)) {
-                out = out.replace(oldKeyScrollInit, newKeyScrollInit);
-                didChange = true;
-            }
-            const oldSortableBlock = `    worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
-            const newSortableBlock = `    if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
-            if (out.includes(oldSortableBlock) && !out.includes("if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({")) {
-                out = out.replace(oldSortableBlock, newSortableBlock);
-                didChange = true;
-            }
+        // D7: Keep native Select2 look for Character Filter (fixes "-- Characters not found --" box!) while options stay lazy (0 DOM options until dropdown opened!), skip initScrollHeight when CSS field-sizing active & skip sortable when not custom order
+        const v180LazySelect2Block = `        const characterFilter = editTemplate.find('select[name="characterFilter"]');\n        characterFilter.data('uid', entry.uid);\n        fillCharacterAndTagOptionsHelper({ characterFilter, entry });\n        handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });\n        const _stHasCharFilterSel = (entry.characterFilter?.names?.length > 0) || (entry.characterFilter?.tags?.length > 0);\n        if (_stHasCharFilterSel) {\n            initCharacterFilterSelect2Helper(characterFilter);\n        } else {\n            characterFilter.one('focus mousedown pointerdown touchstart', () => {\n                if (!characterFilter.data('select2')) {\n                    initCharacterFilterSelect2Helper(characterFilter);\n                    try { if (characterFilter.data('select2')) characterFilter.select2('open'); } catch {}\n                }\n            });\n        }`;
+        const stockSelect2Block = `        const characterFilter = editTemplate.find('select[name="characterFilter"]');\n        characterFilter.data('uid', entry.uid);\n        initCharacterFilterSelect2Helper(characterFilter);\n        fillCharacterAndTagOptionsHelper({ characterFilter, entry });\n        handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });`;
+        if (out.includes(v180LazySelect2Block)) {
+            out = out.replace(v180LazySelect2Block, stockSelect2Block);
+            didChange = true;
+        }
+        const oldKeyScrollInit = `        if (!keyInput.isFancy) initScrollHeight(keyInput.control);\n        if (!keySecondaryInput.isFancy) initScrollHeight(keySecondaryInput.control);`;
+        const newKeyScrollInit = `        if (!(CSS.supports('field-sizing', 'content') && document.documentElement.classList.contains('st-wb-ui-boost'))) {\n            if (!keyInput.isFancy) initScrollHeight(keyInput.control);\n            if (!keySecondaryInput.isFancy) initScrollHeight(keySecondaryInput.control);\n        }`;
+        if (out.includes(oldKeyScrollInit)) {
+            out = out.replace(oldKeyScrollInit, newKeyScrollInit);
+            didChange = true;
+        }
+        const oldSortableBlock = `    worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
+        const newSortableBlock = `    if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
+        if (out.includes(oldSortableBlock) && !out.includes("if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({")) {
+            out = out.replace(oldSortableBlock, newSortableBlock);
+            didChange = true;
+        }
 
-            // D8: Harden saveWorldInfo immediate bulk saves & addMemo dirty tracking so zero edge-case edits can ever be skipped by delta-save
-            const oldSaveImm = `    if (immediately) {\n        return await _save(name, data);\n    }`;
-            const newSaveImm = `    if (immediately) {\n        _stMarkWiDirty(data, 0, true);\n        return await _save(name, data);\n    }`;
-            if (out.includes(oldSaveImm) && !out.includes('_stMarkWiDirty(data, 0, true);')) {
-                out = out.replace(oldSaveImm, newSaveImm);
-                didChange = true;
-            }
-            const oldAddMemo = `            data.entries[uid].addMemo = value;\n            !noSave && await saveWorldInfo(name, data);`;
-            const newAddMemo = `            data.entries[uid].addMemo = value;\n            _stMarkWiDirty(data, uid, false);\n            !noSave && await saveWorldInfo(name, data);`;
-            if (out.includes(oldAddMemo)) {
-                out = out.replace(oldAddMemo, newAddMemo);
-                didChange = true;
-            }
+        // D8: Harden saveWorldInfo immediate bulk saves & addMemo dirty tracking so zero edge-case edits can ever be skipped by delta-save
+        const oldSaveImm = `    if (immediately) {\n        return await _save(name, data);\n    }`;
+        const newSaveImm = `    if (immediately) {\n        _stMarkWiDirty(data, 0, true);\n        return await _save(name, data);\n    }`;
+        if (out.includes(oldSaveImm) && !out.includes('_stMarkWiDirty(data, 0, true);')) {
+            out = out.replace(oldSaveImm, newSaveImm);
+            didChange = true;
+        }
+        const oldAddMemo = `            data.entries[uid].addMemo = value;\n            !noSave && await saveWorldInfo(name, data);`;
+        const newAddMemo = `            data.entries[uid].addMemo = value;\n            _stMarkWiDirty(data, uid, false);\n            !noSave && await saveWorldInfo(name, data);`;
+        if (out.includes(oldAddMemo)) {
+            out = out.replace(oldAddMemo, newAddMemo);
+            didChange = true;
+        }
 
-            // D9 (Phase 4A v4.3.1): Smart-Pin LRU for browser worldInfoCache (relaxed 20 books / 5-min window, zero DOM queries in .set) + Memoized parseDecorators
-            const wiCacheDecl = `export const worldInfoCache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: false });`;
-            const wiCacheSmartLru = `${wiCacheDecl}\n// [ST-LagFix Phase 4A v4.3.1] Smart-Pin LRU for browser worldInfoCache (pins active Global/Char/Chat/Persona & recent 5-min books; zero DOM queries in .set)\nconst _stWiTouchTimes = new Map();\nlet _stWiEvictedCount = 0;\nconst _stWiMaxBooks = (typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024)) ? 10 : 20;\nfunction _stGetPinnedWorldBooks() {\n    const pinned = new Set();\n    try {\n        if (Array.isArray(selected_world_info)) { for (const n of selected_world_info) if (n) pinned.add(n); }\n    } catch {}\n    try {\n        const ch = characters?.[this_chid];\n        if (ch?.data?.extensions?.world) pinned.add(ch.data.extensions.world);\n        const fn = typeof getCharaFilename === 'function' ? getCharaFilename(this_chid) : null;\n        const ex = fn && world_info?.charLore?.find?.((e) => e.name === fn);\n        if (ex && Array.isArray(ex.extraBooks)) { for (const n of ex.extraBooks) if (n) pinned.add(n); }\n    } catch {}\n    try { if (chat_metadata?.[METADATA_KEY]) pinned.add(chat_metadata[METADATA_KEY]); } catch {}\n    try { if (power_user?.persona_description_lorebook) pinned.add(power_user.persona_description_lorebook); } catch {}\n    return pinned;\n}\n(function _stWrapWorldInfoCacheLru() {\n    const _origGet = worldInfoCache.get.bind(worldInfoCache);\n    const _origSet = worldInfoCache.set.bind(worldInfoCache);\n    const _origDel = worldInfoCache.delete.bind(worldInfoCache);\n    const _origClr = worldInfoCache.clear.bind(worldInfoCache);\n    worldInfoCache.get = function (k) {\n        const v = _origGet(k);\n        if (v !== undefined) { _stWiTouchTimes.delete(k); _stWiTouchTimes.set(k, Date.now()); }\n        return v;\n    };\n    worldInfoCache.set = function (k, v) {\n        const res = _origSet(k, v);\n        _stWiTouchTimes.delete(k);\n        _stWiTouchTimes.set(k, Date.now());\n        if (worldInfoCache.size > _stWiMaxBooks) {\n            const pinned = _stGetPinnedWorldBooks();\n            const now = Date.now();\n            for (const [cand, ts] of _stWiTouchTimes) {\n                if (worldInfoCache.size <= _stWiMaxBooks) break;\n                if (cand === k || pinned.has(cand) || (now - ts) < 300000) continue;\n                if (_origDel(cand)) { _stWiTouchTimes.delete(cand); _stWiEvictedCount++; }\n            }\n        }\n        return res;\n    };\n    worldInfoCache.delete = function (k) { _stWiTouchTimes.delete(k); return _origDel(k); };\n    worldInfoCache.clear = function () { _stWiTouchTimes.clear(); return _origClr(); };\n    if (typeof window !== 'undefined') {\n        window.__ST_WI_LRU_STATS__ = () => ({ size: worldInfoCache.size, maxBooks: _stWiMaxBooks, evicted: _stWiEvictedCount, pinnedCount: _stGetPinnedWorldBooks().size });\n    }\n})();`;
-            if (out.includes(wiCacheDecl) && !out.includes('window.__ST_WI_LRU_STATS__')) {
-                out = out.replace(wiCacheDecl, wiCacheSmartLru);
-                didChange = true;
-            } else if (out.includes('(now - ts) < 30000)') || out.includes('(now - ts) < 3000000)')) {
-                out = out
-                    .replace('? 6 : 12;', '? 10 : 20;')
-                    .replace("    try {\n        const selTxt = document.querySelector('#world_editor_select option:checked')?.textContent?.trim();\n        if (selTxt) pinned.add(selTxt);\n    } catch {}\n", '')
-                    .replace('(now - ts) < 3000000)', '(now - ts) < 300000)')
-                    .replace('(now - ts) < 30000)', '(now - ts) < 300000)');
-                didChange = true;
-            }
+        // D9 (Phase 4A v4.3.1): Smart-Pin LRU for browser worldInfoCache (relaxed 20 books / 5-min window, zero DOM queries in .set) + Memoized parseDecorators
+        const wiCacheDecl = `export const worldInfoCache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: false });`;
+        const wiCacheSmartLru = `${wiCacheDecl}\n// [ST-LagFix Phase 4A v4.3.1] Smart-Pin LRU for browser worldInfoCache (pins active Global/Char/Chat/Persona & recent 5-min books; zero DOM queries in .set)\nconst _stWiTouchTimes = new Map();\nlet _stWiEvictedCount = 0;\nconst _stWiMaxBooks = (typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024)) ? 10 : 20;\nfunction _stGetPinnedWorldBooks() {\n    const pinned = new Set();\n    try {\n        if (Array.isArray(selected_world_info)) { for (const n of selected_world_info) if (n) pinned.add(n); }\n    } catch {}\n    try {\n        const ch = characters?.[this_chid];\n        if (ch?.data?.extensions?.world) pinned.add(ch.data.extensions.world);\n        const fn = typeof getCharaFilename === 'function' ? getCharaFilename(this_chid) : null;\n        const ex = fn && world_info?.charLore?.find?.((e) => e.name === fn);\n        if (ex && Array.isArray(ex.extraBooks)) { for (const n of ex.extraBooks) if (n) pinned.add(n); }\n    } catch {}\n    try { if (chat_metadata?.[METADATA_KEY]) pinned.add(chat_metadata[METADATA_KEY]); } catch {}\n    try { if (power_user?.persona_description_lorebook) pinned.add(power_user.persona_description_lorebook); } catch {}\n    return pinned;\n}\n(function _stWrapWorldInfoCacheLru() {\n    const _origGet = worldInfoCache.get.bind(worldInfoCache);\n    const _origSet = worldInfoCache.set.bind(worldInfoCache);\n    const _origDel = worldInfoCache.delete.bind(worldInfoCache);\n    const _origClr = worldInfoCache.clear.bind(worldInfoCache);\n    worldInfoCache.get = function (k) {\n        const v = _origGet(k);\n        if (v !== undefined) { _stWiTouchTimes.delete(k); _stWiTouchTimes.set(k, Date.now()); }\n        return v;\n    };\n    worldInfoCache.set = function (k, v) {\n        const res = _origSet(k, v);\n        _stWiTouchTimes.delete(k);\n        _stWiTouchTimes.set(k, Date.now());\n        if (worldInfoCache.size > _stWiMaxBooks) {\n            const pinned = _stGetPinnedWorldBooks();\n            const now = Date.now();\n            for (const [cand, ts] of _stWiTouchTimes) {\n                if (worldInfoCache.size <= _stWiMaxBooks) break;\n                if (cand === k || pinned.has(cand) || (now - ts) < 300000) continue;\n                if (_origDel(cand)) { _stWiTouchTimes.delete(cand); _stWiEvictedCount++; }\n            }\n        }\n        return res;\n    };\n    worldInfoCache.delete = function (k) { _stWiTouchTimes.delete(k); return _origDel(k); };\n    worldInfoCache.clear = function () { _stWiTouchTimes.clear(); return _origClr(); };\n    if (typeof window !== 'undefined') {\n        window.__ST_WI_LRU_STATS__ = () => ({ size: worldInfoCache.size, maxBooks: _stWiMaxBooks, evicted: _stWiEvictedCount, pinnedCount: _stGetPinnedWorldBooks().size });\n    }\n})();`;
+        if (out.includes(wiCacheDecl) && !out.includes('window.__ST_WI_LRU_STATS__')) {
+            out = out.replace(wiCacheDecl, wiCacheSmartLru);
+            didChange = true;
+        } else if (out.includes('(now - ts) < 30000)') || out.includes('(now - ts) < 3000000)')) {
+            out = out
+                .replace('? 6 : 12;', '? 10 : 20;')
+                .replace("    try {\n        const selTxt = document.querySelector('#world_editor_select option:checked')?.textContent?.trim();\n        if (selTxt) pinned.add(selTxt);\n    } catch {}\n", '')
+                .replace('(now - ts) < 3000000)', '(now - ts) < 300000)')
+                .replace('(now - ts) < 30000)', '(now - ts) < 300000)');
+            didChange = true;
+        }
 
-            const parseDecoAnchor = `function parseDecorators(content) {\n    /**`;
-            const parseDecoCached = `const _stDecoCache = new Map();\nfunction parseDecorators(content) {\n    if (typeof content !== 'string' || !content.startsWith('@@')) return [[], content];\n    const _canCache = content.length <= 32768;\n    if (_canCache && _stDecoCache.has(content)) {\n        const _hit = _stDecoCache.get(content);\n        return [_hit[0].slice(), _hit[1]];\n    }\n    const _res = _stParseDecoratorsRaw(content);\n    if (_canCache) {\n        if (_stDecoCache.size >= 3000) _stDecoCache.delete(_stDecoCache.keys().next().value);\n        _stDecoCache.set(content, [_res[0].slice(), _res[1]]);\n    }\n    return _res;\n}\nfunction _stParseDecoratorsRaw(content) {\n    /**`;
-            if (out.includes(parseDecoAnchor) && !out.includes('_stParseDecoratorsRaw')) {
-                out = out.replace(parseDecoAnchor, parseDecoCached);
-                didChange = true;
-            }
+        const parseDecoAnchor = `function parseDecorators(content) {\n    /**`;
+        const parseDecoCached = `const _stDecoCache = new Map();\nfunction parseDecorators(content) {\n    if (typeof content !== 'string' || !content.startsWith('@@')) return [[], content];\n    const _canCache = content.length <= 32768;\n    if (_canCache && _stDecoCache.has(content)) {\n        const _hit = _stDecoCache.get(content);\n        return [_hit[0].slice(), _hit[1]];\n    }\n    const _res = _stParseDecoratorsRaw(content);\n    if (_canCache) {\n        if (_stDecoCache.size >= 3000) _stDecoCache.delete(_stDecoCache.keys().next().value);\n        _stDecoCache.set(content, [_res[0].slice(), _res[1]]);\n    }\n    return _res;\n}\nfunction _stParseDecoratorsRaw(content) {\n    /**`;
+        if (out.includes(parseDecoAnchor) && !out.includes('_stParseDecoratorsRaw')) {
+            out = out.replace(parseDecoAnchor, parseDecoCached);
+            didChange = true;
+        }
 
-            // D10 (v6.0.0): O(Haystack) Aho-Corasick Multi-Pattern Keyword Engine + Bundle Caching + O(K) Incremental Token Budget
-            if (!out.includes('_stWiHyperEngineV6')) {
-                const wiAcHelpers = `// [ST-LagFix v6.0.0 _stWiHyperEngineV6]
+        // D10 (v6.0.0): O(Haystack) Aho-Corasick Multi-Pattern Keyword Engine + Bundle Caching + O(K) Incremental Token Budget
+        if (!out.includes('_stWiHyperEngineV6')) {
+            const wiAcHelpers = `// [ST-LagFix v6.0.0 _stWiHyperEngineV6]
 function _stIsAsciiWord(ch) {
     return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95;
 }
@@ -1820,11 +2039,11 @@ function _stGetWiAutomaton(sortedEntries) {
     return res;
 }
 `;
-                const wiClassAnchor = `/**\n * Represents a scanning buffer for one evaluation of World Info.\n */\nclass WorldInfoBuffer {`;
-                const wiSkewDecl = `    #startDepth = 0;`;
-                const wiSkewWithCache = `    #startDepth = 0;\n    #bundleCache = new Map();\n    #depthBaseCache = new Map();\n    #warnedInvalidDepths = new Set();`;
-                const wiGetStart = `    get(entry, scanState) {`;
-                const wiGetBundleMethod = `    getBundle(entry, scanState) {
+            const wiClassAnchor = `/**\n * Represents a scanning buffer for one evaluation of World Info.\n */\nclass WorldInfoBuffer {`;
+            const wiSkewDecl = `    #startDepth = 0;`;
+            const wiSkewWithCache = `    #startDepth = 0;\n    #bundleCache = new Map();\n    #depthBaseCache = new Map();\n    #warnedInvalidDepths = new Set();`;
+            const wiGetStart = `    get(entry, scanState) {`;
+            const wiGetBundleMethod = `    getBundle(entry, scanState) {
         let depth = entry.scanDepth ?? this.getDepth();
         if (depth <= this.#startDepth || depth < 0) {
             if (depth < 0 && !this.#warnedInvalidDepths.has(depth)) {
@@ -1874,44 +2093,44 @@ function _stGetWiAutomaton(sortedEntries) {
         return cached;
     }
     get(entry, scanState) {`;
-                const wiOldPlainMatch = `        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = _wiGetCachedWholeWordRegex(transformedString);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        } else {\n            return haystack.includes(transformedString);\n        }`;
-                const wiNewPlainMatch = `        if (matchWholeWords && transformedString.length > 0 && !/\\s/.test(transformedString)) {\n            return _stHasWholeWord(haystack, transformedString);\n        }\n        return haystack.includes(transformedString);`;
-                const wiAddRecOld = `    addRecurse(message) {\n        this.#recurseBuffer.push(message);\n    }`;
-                const wiAddRecNew = `    addRecurse(message) {\n        this.#recurseBuffer.push(message);\n        this.#bundleCache.clear();\n    }`;
-                const wiAddInjOld = `    addInject(message) {\n        this.#injectBuffer.push(message);\n    }`;
-                const wiAddInjNew = `    addInject(message) {\n        this.#injectBuffer.push(message);\n        this.#bundleCache.clear();\n    }`;
+            const wiOldPlainMatch = `        if (matchWholeWords) {\n            const keyWords = transformedString.split(/\\s+/);\n\n            if (keyWords.length > 1) {\n                return haystack.includes(transformedString);\n            } else {\n                // Use custom boundaries to include punctuation and other non-alphanumeric characters\n                const regex = _wiGetCachedWholeWordRegex(transformedString);\n                if (regex.test(haystack)) {\n                    return true;\n                }\n            }\n        } else {\n            return haystack.includes(transformedString);\n        }`;
+            const wiNewPlainMatch = `        if (matchWholeWords && transformedString.length > 0 && !/\\s/.test(transformedString)) {\n            return _stHasWholeWord(haystack, transformedString);\n        }\n        return haystack.includes(transformedString);`;
+            const wiAddRecOld = `    addRecurse(message) {\n        this.#recurseBuffer.push(message);\n    }`;
+            const wiAddRecNew = `    addRecurse(message) {\n        this.#recurseBuffer.push(message);\n        this.#bundleCache.clear();\n    }`;
+            const wiAddInjOld = `    addInject(message) {\n        this.#injectBuffer.push(message);\n    }`;
+            const wiAddInjNew = `    addInject(message) {\n        this.#injectBuffer.push(message);\n        this.#bundleCache.clear();\n    }`;
 
-                const wiOldSearchLoopHead = `    console.debug(\`[WI] --- SEARCHING ENTRIES (on \${sortedEntries.length} entries) ---\`);\n\n    while (scanState) {`;
-                const wiNewSearchLoopHead = `    console.debug(\`[WI] --- SEARCHING ENTRIES (on \${sortedEntries.length} entries) ---\`);\n    const _stWiAutoInit = _stGetWiAutomaton(sortedEntries);\n    const _stPassScanCache = new Map();\n\n    while (scanState) {\n        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        _stPassScanCache.clear();`;
-                const wiOldForEntry = `        for (const entry of sortedEntries) {`;
-                const wiNewForEntry = `        for (let _stEntryIdx = 0; _stEntryIdx < sortedEntries.length; _stEntryIdx++) {\n            const entry = sortedEntries[_stEntryIdx];`;
-                const wiOldKeyEval = `            // Cache the text to scan before the loop, it won't change its content\n            const textToScan = buffer.get(entry, scanState);\n\n            // PRIMARY KEYWORDS\n            let primaryKeyMatch = entry.key.find(key => {\n                const substituted = substituteParams(key);\n                return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);\n            });\n\n            if (!primaryKeyMatch) {\n                // Don't write logs for simple no-matches\n                continue;\n            }\n\n            const hasSecondaryKeywords = (\n                entry.selective && //all entries are selective now\n                Array.isArray(entry.keysecondary) && //always true\n                entry.keysecondary.length //ignore empties\n            );\n\n            if (!hasSecondaryKeywords) {\n                // Handle cases where secondary is empty\n                log('activated by primary key match', primaryKeyMatch);\n                activatedNow.add(entry);\n                continue;\n            }\n\n\n            // SECONDARY KEYWORDS\n            const selectiveLogic = entry.selectiveLogic ?? 0; // If selectiveLogic isn't found, assume it's AND, only do this once per entry\n            log('Entry with primary key match', primaryKeyMatch, 'has secondary keywords. Checking with logic logic', Object.entries(world_info_logic).find(x => x[1] === entry.selectiveLogic));\n\n            /** @type {() => boolean} */\n            function matchSecondaryKeys() {\n                let hasAnyMatch = false;\n                let hasAllMatch = true;\n                for (let keysecondary of entry.keysecondary) {\n                    const secondarySubstituted = substituteParams(keysecondary);\n                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);\n\n                    if (hasSecondaryMatch) hasAnyMatch = true;\n                    if (!hasSecondaryMatch) hasAllMatch = false;\n\n                    // Simplified AND ANY / NOT ALL if statement. (Proper fix for PR#1356 by Bronya)\n                    // If AND ANY logic and the main checks pass OR if NOT ALL logic and the main checks do not pass\n                    if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) {\n                        log('activated. (AND ANY) Found match secondary keyword', secondarySubstituted);\n                        return true;\n                    }\n                    if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) {\n                        log('activated. (NOT ALL) Found not matching secondary keyword', secondarySubstituted);\n                        return true;\n                    }\n                }\n\n                // Handle NOT ANY logic\n                if (selectiveLogic === world_info_logic.NOT_ANY && !hasAnyMatch) {\n                    log('activated. (NOT ANY) No secondary keywords found', entry.keysecondary);\n                    return true;\n                }\n\n                // Handle AND ALL logic\n                if (selectiveLogic === world_info_logic.AND_ALL && hasAllMatch) {\n                    log('activated. (AND ALL) All secondary keywords found', entry.keysecondary);\n                    return true;\n                }\n\n                return false;\n            }\n\n            const matched = matchSecondaryKeys();\n            if (!matched) {\n                log('skipped. Secondary keywords not satisfied', entry.keysecondary);\n                continue;\n            }`;
-                const wiNewKeyEval = `            const _stBundle = buffer.getBundle(entry, scanState);\n            const textToScan = _stBundle.text;\n            const _stEm = _stWiAuto.entryMeta[_stEntryIdx];\n            const _stScanVec = _stWiAuto.scanBundle(_stBundle, _stPassScanCache);\n\n            // PRIMARY KEYWORDS (O(1) Aho-Corasick + dynamic macro/regex fallback)\n            let primaryKeyMatch = null;\n            if (_stEm) {\n                if (_stScanVec.priHit[_stEntryIdx]) {\n                    primaryKeyMatch = _stEm.firstAcPri || true;\n                } else if (_stEm.dynPri) {\n                    for (let _di = 0; _di < _stEm.dynPri.length; _di++) {\n                        const _dk = _stEm.dynPri[_di];\n                        const _sub = substituteParams(_dk);\n                        if (_sub && buffer.matchKeys(textToScan, _sub.trim(), entry)) {\n                            primaryKeyMatch = _dk;\n                            break;\n                        }\n                    }\n                }\n            } else {\n                primaryKeyMatch = entry.key.find(key => {\n                    const substituted = substituteParams(key);\n                    return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);\n                });\n            }\n\n            if (!primaryKeyMatch) {\n                continue;\n            }\n\n            const hasSecondaryKeywords = (\n                entry.selective && //all entries are selective now\n                Array.isArray(entry.keysecondary) && //always true\n                entry.keysecondary.length //ignore empties\n            );\n\n            if (!hasSecondaryKeywords) {\n                log('activated by primary key match', primaryKeyMatch);\n                activatedNow.add(entry);\n                continue;\n            }\n\n            // SECONDARY KEYWORDS\n            const selectiveLogic = entry.selectiveLogic ?? 0;\n            let matched = false;\n            if (_stEm && !_stEm.dynSec) {\n                const totalSec = entry.keysecondary.length;\n                const hits = _stScanVec.secCount[_stEntryIdx];\n                if (selectiveLogic === world_info_logic.AND_ANY) matched = hits > 0;\n                else if (selectiveLogic === world_info_logic.NOT_ALL) matched = hits < totalSec;\n                else if (selectiveLogic === world_info_logic.NOT_ANY) matched = hits === 0;\n                else if (selectiveLogic === world_info_logic.AND_ALL) matched = hits === totalSec;\n            } else if (_stEm) {\n                let hits = _stScanVec.secCount[_stEntryIdx];\n                const totalSec = entry.keysecondary.length;\n                if (selectiveLogic === world_info_logic.AND_ANY && hits > 0) {\n                    matched = true;\n                } else if (selectiveLogic === world_info_logic.NOT_ALL && hits < _stEm.acSecCount) {\n                    matched = true;\n                } else {\n                    let earlyDone = false;\n                    for (let _si = 0; _si < _stEm.dynSec.length; _si++) {\n                        const secondarySubstituted = substituteParams(_stEm.dynSec[_si]);\n                        const hasSecondaryMatch = Boolean(secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry));\n                        if (hasSecondaryMatch) hits++;\n                        if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) { matched = true; earlyDone = true; break; }\n                        if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) { matched = true; earlyDone = true; break; }\n                    }\n                    if (!earlyDone) {\n                        if (selectiveLogic === world_info_logic.NOT_ALL) matched = hits < totalSec;\n                        else if (selectiveLogic === world_info_logic.NOT_ANY) matched = hits === 0;\n                        else if (selectiveLogic === world_info_logic.AND_ALL) matched = hits === totalSec;\n                    }\n                }\n            } else {\n                let hasAnyMatch = false;\n                let hasAllMatch = true;\n                for (let keysecondary of entry.keysecondary) {\n                    const secondarySubstituted = substituteParams(keysecondary);\n                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);\n                    if (hasSecondaryMatch) hasAnyMatch = true;\n                    if (!hasSecondaryMatch) hasAllMatch = false;\n                    if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) { matched = true; break; }\n                    if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) { matched = true; break; }\n                }\n                if (!matched) {\n                    if (selectiveLogic === world_info_logic.NOT_ANY && !hasAnyMatch) matched = true;\n                    else if (selectiveLogic === world_info_logic.AND_ALL && hasAllMatch) matched = true;\n                }\n            }\n            if (!matched) {\n                log('skipped. Secondary keywords not satisfied', entry.keysecondary);\n                continue;\n            }`;
+            const wiOldSearchLoopHead = `    console.debug(\`[WI] --- SEARCHING ENTRIES (on \${sortedEntries.length} entries) ---\`);\n\n    while (scanState) {`;
+            const wiNewSearchLoopHead = `    console.debug(\`[WI] --- SEARCHING ENTRIES (on \${sortedEntries.length} entries) ---\`);\n    const _stWiAutoInit = _stGetWiAutomaton(sortedEntries);\n    const _stPassScanCache = new Map();\n\n    while (scanState) {\n        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        _stPassScanCache.clear();`;
+            const wiOldForEntry = `        for (const entry of sortedEntries) {`;
+            const wiNewForEntry = `        for (let _stEntryIdx = 0; _stEntryIdx < sortedEntries.length; _stEntryIdx++) {\n            const entry = sortedEntries[_stEntryIdx];`;
+            const wiOldKeyEval = `            // Cache the text to scan before the loop, it won't change its content\n            const textToScan = buffer.get(entry, scanState);\n\n            // PRIMARY KEYWORDS\n            let primaryKeyMatch = entry.key.find(key => {\n                const substituted = substituteParams(key);\n                return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);\n            });\n\n            if (!primaryKeyMatch) {\n                // Don't write logs for simple no-matches\n                continue;\n            }\n\n            const hasSecondaryKeywords = (\n                entry.selective && //all entries are selective now\n                Array.isArray(entry.keysecondary) && //always true\n                entry.keysecondary.length //ignore empties\n            );\n\n            if (!hasSecondaryKeywords) {\n                // Handle cases where secondary is empty\n                log('activated by primary key match', primaryKeyMatch);\n                activatedNow.add(entry);\n                continue;\n            }\n\n\n            // SECONDARY KEYWORDS\n            const selectiveLogic = entry.selectiveLogic ?? 0; // If selectiveLogic isn't found, assume it's AND, only do this once per entry\n            log('Entry with primary key match', primaryKeyMatch, 'has secondary keywords. Checking with logic logic', Object.entries(world_info_logic).find(x => x[1] === entry.selectiveLogic));\n\n            /** @type {() => boolean} */\n            function matchSecondaryKeys() {\n                let hasAnyMatch = false;\n                let hasAllMatch = true;\n                for (let keysecondary of entry.keysecondary) {\n                    const secondarySubstituted = substituteParams(keysecondary);\n                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);\n\n                    if (hasSecondaryMatch) hasAnyMatch = true;\n                    if (!hasSecondaryMatch) hasAllMatch = false;\n\n                    // Simplified AND ANY / NOT ALL if statement. (Proper fix for PR#1356 by Bronya)\n                    // If AND ANY logic and the main checks pass OR if NOT ALL logic and the main checks do not pass\n                    if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) {\n                        log('activated. (AND ANY) Found match secondary keyword', secondarySubstituted);\n                        return true;\n                    }\n                    if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) {\n                        log('activated. (NOT ALL) Found not matching secondary keyword', secondarySubstituted);\n                        return true;\n                    }\n                }\n\n                // Handle NOT ANY logic\n                if (selectiveLogic === world_info_logic.NOT_ANY && !hasAnyMatch) {\n                    log('activated. (NOT ANY) No secondary keywords found', entry.keysecondary);\n                    return true;\n                }\n\n                // Handle AND ALL logic\n                if (selectiveLogic === world_info_logic.AND_ALL && hasAllMatch) {\n                    log('activated. (AND ALL) All secondary keywords found', entry.keysecondary);\n                    return true;\n                }\n\n                return false;\n            }\n\n            const matched = matchSecondaryKeys();\n            if (!matched) {\n                log('skipped. Secondary keywords not satisfied', entry.keysecondary);\n                continue;\n            }`;
+            const wiNewKeyEval = `            const _stBundle = buffer.getBundle(entry, scanState);\n            const textToScan = _stBundle.text;\n            const _stEm = _stWiAuto.entryMeta[_stEntryIdx];\n            const _stScanVec = _stWiAuto.scanBundle(_stBundle, _stPassScanCache);\n\n            // PRIMARY KEYWORDS (O(1) Aho-Corasick + dynamic macro/regex fallback)\n            let primaryKeyMatch = null;\n            if (_stEm) {\n                if (_stScanVec.priHit[_stEntryIdx]) {\n                    primaryKeyMatch = _stEm.firstAcPri || true;\n                } else if (_stEm.dynPri) {\n                    for (let _di = 0; _di < _stEm.dynPri.length; _di++) {\n                        const _dk = _stEm.dynPri[_di];\n                        const _sub = substituteParams(_dk);\n                        if (_sub && buffer.matchKeys(textToScan, _sub.trim(), entry)) {\n                            primaryKeyMatch = _dk;\n                            break;\n                        }\n                    }\n                }\n            } else {\n                primaryKeyMatch = entry.key.find(key => {\n                    const substituted = substituteParams(key);\n                    return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);\n                });\n            }\n\n            if (!primaryKeyMatch) {\n                continue;\n            }\n\n            const hasSecondaryKeywords = (\n                entry.selective && //all entries are selective now\n                Array.isArray(entry.keysecondary) && //always true\n                entry.keysecondary.length //ignore empties\n            );\n\n            if (!hasSecondaryKeywords) {\n                log('activated by primary key match', primaryKeyMatch);\n                activatedNow.add(entry);\n                continue;\n            }\n\n            // SECONDARY KEYWORDS\n            const selectiveLogic = entry.selectiveLogic ?? 0;\n            let matched = false;\n            if (_stEm && !_stEm.dynSec) {\n                const totalSec = entry.keysecondary.length;\n                const hits = _stScanVec.secCount[_stEntryIdx];\n                if (selectiveLogic === world_info_logic.AND_ANY) matched = hits > 0;\n                else if (selectiveLogic === world_info_logic.NOT_ALL) matched = hits < totalSec;\n                else if (selectiveLogic === world_info_logic.NOT_ANY) matched = hits === 0;\n                else if (selectiveLogic === world_info_logic.AND_ALL) matched = hits === totalSec;\n            } else if (_stEm) {\n                let hits = _stScanVec.secCount[_stEntryIdx];\n                const totalSec = entry.keysecondary.length;\n                if (selectiveLogic === world_info_logic.AND_ANY && hits > 0) {\n                    matched = true;\n                } else if (selectiveLogic === world_info_logic.NOT_ALL && hits < _stEm.acSecCount) {\n                    matched = true;\n                } else {\n                    let earlyDone = false;\n                    for (let _si = 0; _si < _stEm.dynSec.length; _si++) {\n                        const secondarySubstituted = substituteParams(_stEm.dynSec[_si]);\n                        const hasSecondaryMatch = Boolean(secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry));\n                        if (hasSecondaryMatch) hits++;\n                        if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) { matched = true; earlyDone = true; break; }\n                        if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) { matched = true; earlyDone = true; break; }\n                    }\n                    if (!earlyDone) {\n                        if (selectiveLogic === world_info_logic.NOT_ALL) matched = hits < totalSec;\n                        else if (selectiveLogic === world_info_logic.NOT_ANY) matched = hits === 0;\n                        else if (selectiveLogic === world_info_logic.AND_ALL) matched = hits === totalSec;\n                    }\n                }\n            } else {\n                let hasAnyMatch = false;\n                let hasAllMatch = true;\n                for (let keysecondary of entry.keysecondary) {\n                    const secondarySubstituted = substituteParams(keysecondary);\n                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);\n                    if (hasSecondaryMatch) hasAnyMatch = true;\n                    if (!hasSecondaryMatch) hasAllMatch = false;\n                    if (selectiveLogic === world_info_logic.AND_ANY && hasSecondaryMatch) { matched = true; break; }\n                    if (selectiveLogic === world_info_logic.NOT_ALL && !hasSecondaryMatch) { matched = true; break; }\n                }\n                if (!matched) {\n                    if (selectiveLogic === world_info_logic.NOT_ANY && !hasAnyMatch) matched = true;\n                    else if (selectiveLogic === world_info_logic.AND_ALL && hasAllMatch) matched = true;\n                }\n            }\n            if (!matched) {\n                log('skipped. Secondary keywords not satisfied', entry.keysecondary);\n                continue;\n            }`;
 
-                const wiOldBudgetInit = `        let newContent = '';\n        const textToScanTokens = await getTokenCountAsync(allActivatedText);`;
-                const wiNewBudgetInit = `        let _stPendingTokenText = '';\n        let _stAccNewTokens = 0;\n        const textToScanTokens = allActivatedText ? (await getTokenCountAsync(allActivatedText)) : 0;`;
-                const wiOldBudgetStep = `            // Substitute macros inline, for both this checking and also future processing\n            entry.content = substituteParams(entry.content);\n            newContent += \`\${entry.content}\\n\`;\n\n            if (!entry.ignoreBudget && (textToScanTokens + (await getTokenCountAsync(newContent))) >= budget) {`;
-                const wiNewBudgetStep = `            // Substitute macros inline, for both this checking and also future processing\n            entry.content = substituteParams(entry.content);\n            _stPendingTokenText += \`\${entry.content}\\n\`;\n\n            let _stOverBudget = false;\n            if (!entry.ignoreBudget) {\n                if (_stPendingTokenText) {\n                    _stAccNewTokens += await getTokenCountAsync(_stPendingTokenText);\n                    _stPendingTokenText = '';\n                }\n                _stOverBudget = (textToScanTokens + _stAccNewTokens) >= budget;\n            }\n            if (_stOverBudget) {`;
+            const wiOldBudgetInit = `        let newContent = '';\n        const textToScanTokens = await getTokenCountAsync(allActivatedText);`;
+            const wiNewBudgetInit = `        let _stPendingTokenText = '';\n        let _stAccNewTokens = 0;\n        const textToScanTokens = allActivatedText ? (await getTokenCountAsync(allActivatedText)) : 0;`;
+            const wiOldBudgetStep = `            // Substitute macros inline, for both this checking and also future processing\n            entry.content = substituteParams(entry.content);\n            newContent += \`\${entry.content}\\n\`;\n\n            if (!entry.ignoreBudget && (textToScanTokens + (await getTokenCountAsync(newContent))) >= budget) {`;
+            const wiNewBudgetStep = `            // Substitute macros inline, for both this checking and also future processing\n            entry.content = substituteParams(entry.content);\n            _stPendingTokenText += \`\${entry.content}\\n\`;\n\n            let _stOverBudget = false;\n            if (!entry.ignoreBudget) {\n                if (_stPendingTokenText) {\n                    _stAccNewTokens += await getTokenCountAsync(_stPendingTokenText);\n                    _stPendingTokenText = '';\n                }\n                _stOverBudget = (textToScanTokens + _stAccNewTokens) >= budget;\n            }\n            if (_stOverBudget) {`;
 
-                if (out.includes(wiClassAnchor) && out.includes(wiOldKeyEval) && out.includes(wiOldBudgetStep)) {
-                    out = out.replace(wiClassAnchor, wiAcHelpers + wiClassAnchor);
-                    out = out.replace(wiSkewDecl, wiSkewWithCache);
-                    out = out.replace(wiGetStart, wiGetBundleMethod);
-                    out = out.replace(wiOldPlainMatch, wiNewPlainMatch);
-                    out = out.replace(wiAddRecOld, wiAddRecNew);
-                    out = out.replace(wiAddInjOld, wiAddInjNew);
-                    out = out.replace(wiOldSearchLoopHead, wiNewSearchLoopHead);
-                    out = out.replace(wiOldForEntry, wiNewForEntry);
-                    out = out.replace(wiOldKeyEval, wiNewKeyEval);
-                    out = out.replace(wiOldBudgetInit, wiNewBudgetInit);
-                    out = out.replace(wiOldBudgetStep, wiNewBudgetStep);
-                    didChange = true;
-                }
+            if (out.includes(wiClassAnchor) && out.includes(wiOldKeyEval) && out.includes(wiOldBudgetStep)) {
+                out = out.replace(wiClassAnchor, wiAcHelpers + wiClassAnchor);
+                out = out.replace(wiSkewDecl, wiSkewWithCache);
+                out = out.replace(wiGetStart, wiGetBundleMethod);
+                out = out.replace(wiOldPlainMatch, wiNewPlainMatch);
+                out = out.replace(wiAddRecOld, wiAddRecNew);
+                out = out.replace(wiAddInjOld, wiAddInjNew);
+                out = out.replace(wiOldSearchLoopHead, wiNewSearchLoopHead);
+                out = out.replace(wiOldForEntry, wiNewForEntry);
+                out = out.replace(wiOldKeyEval, wiNewKeyEval);
+                out = out.replace(wiOldBudgetInit, wiNewBudgetInit);
+                out = out.replace(wiOldBudgetStep, wiNewBudgetStep);
+                didChange = true;
             }
+        }
 
-            // Part M (v6.1.0): In-flight deduplication in loadWorldInfo() so concurrent CHAT_CHANGED callers share 1 fetch + parse
-            if (!out.includes('_stWiInFlightV61')) {
-                const wiLoadOld = `export async function loadWorldInfo(name) {
+        // Part M (v6.1.0): In-flight deduplication in loadWorldInfo() so concurrent CHAT_CHANGED callers share 1 fetch + parse
+        if (!out.includes('_stWiInFlightV61')) {
+            const wiLoadOld = `export async function loadWorldInfo(name) {
     if (!name) {
         return;
     }
@@ -1935,7 +2154,7 @@ function _stGetWiAutomaton(sortedEntries) {
 
     return null;
 }`;
-                const wiLoadNew = `// [ST-LagFix v6.1.0] _stWiInFlightV61
+            const wiLoadNew = `// [ST-LagFix v6.1.0] _stWiInFlightV61
 const _stWiInFlight = new Map();
 export async function loadWorldInfo(name) {
     if (!name) {
@@ -1977,33 +2196,33 @@ export async function loadWorldInfo(name) {
         if (_stWiInFlight.get(name) === _req) _stWiInFlight.delete(name);
     }
 }`;
-                if (out.includes(wiLoadOld)) {
-                    out = out.replace(wiLoadOld, wiLoadNew);
-                    didChange = true;
-                }
+            if (out.includes(wiLoadOld)) {
+                out = out.replace(wiLoadOld, wiLoadNew);
+                didChange = true;
             }
+        }
 
-            // Part N (v6.2.0): Non-blocking CHAT_CHANGED worldinfo warmup + _stFastCloneWi & exact entry hash cache in getSortedEntries()
-            if (!out.includes('_stWiFastSortedV62')) {
-                const wiWarmOld = `    eventSource.on(event_types.CHAT_CHANGED, async () => {
+        // Part N (v6.2.0): Non-blocking CHAT_CHANGED worldinfo warmup + _stFastCloneWi & exact entry hash cache in getSortedEntries()
+        if (!out.includes('_stWiFastSortedV62')) {
+            const wiWarmOld = `    eventSource.on(event_types.CHAT_CHANGED, async () => {
         const hasWorldInfo = !!chat_metadata[METADATA_KEY] && world_names.includes(chat_metadata[METADATA_KEY]);
         $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
         // Pre-cache the world info data for the chat for quicker first prompt generation
         await getSortedEntries();
     });`;
-                const wiWarmNew = `    eventSource.on(event_types.CHAT_CHANGED, () => {
+            const wiWarmNew = `    eventSource.on(event_types.CHAT_CHANGED, () => {
         const hasWorldInfo = !!chat_metadata[METADATA_KEY] && world_names.includes(chat_metadata[METADATA_KEY]);
         $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
         // [ST-LagFix v6.2.0] _stWiFastSortedV62: defer warmup off critical chat-open path
         clearTimeout(window.__stWiWarmTimer);
         window.__stWiWarmTimer = setTimeout(() => { getSortedEntries().catch(() => {}); }, 350);
     });`;
-                if (out.includes(wiWarmOld)) {
-                    out = out.replace(wiWarmOld, () => wiWarmNew);
-                    didChange = true;
-                }
+            if (out.includes(wiWarmOld)) {
+                out = out.replace(wiWarmOld, () => wiWarmNew);
+                didChange = true;
+            }
 
-                const wiSortTailOld = `        // Calculate hash and parse decorators. Split maps to preserve old hashes.
+            const wiSortTailOld = `        // Calculate hash and parse decorators. Split maps to preserve old hashes.
         entries = entries.map((entry) => {
             const [decorators, content] = parseDecorators(entry.content || '');
             return { ...entry, decorators, content };
@@ -2016,12 +2235,12 @@ export async function loadWorldInfo(name) {
 
         // Need to deep clone the entries to avoid modifying the cached data
         return structuredClone(entries);`;
-                const wiSortTailNew = `        entries = _stMapSortedEntriesFast(entries);
+            const wiSortTailNew = `        entries = _stMapSortedEntriesFast(entries);
 
         console.debug(\`[WI] Found \${entries.length} world lore entries. Sorted by strategy\`, Object.entries(world_info_insertion_strategy).find((x) => x[1] === world_info_character_strategy));
 
         return _stFastCloneWi(entries);`;
-                const wiSortedHelpers = `// [ST-LagFix v6.2.0] Fast plain-JSON clone + exact entry metadata/hash cache for getSortedEntries()
+            const wiSortedHelpers = `// [ST-LagFix v6.2.0] Fast plain-JSON clone + exact entry metadata/hash cache for getSortedEntries()
 const _stWiEntryMetaCache = new Map();
 function _stArrShallowEq(a, b) {
     if (a === b) return true;
@@ -2095,16 +2314,16 @@ function _stMapSortedEntriesFast(entries) {
 }
 const _stDecoCache = new Map();`;
 
-                if (out.includes(wiSortTailOld) && out.includes('const _stDecoCache = new Map();')) {
-                    out = out.replace('const _stDecoCache = new Map();', () => wiSortedHelpers);
-                    out = out.replace(wiSortTailOld, () => wiSortTailNew);
-                    didChange = true;
-                }
+            if (out.includes(wiSortTailOld) && out.includes('const _stDecoCache = new Map();')) {
+                out = out.replace('const _stDecoCache = new Map();', () => wiSortedHelpers);
+                out = out.replace(wiSortTailOld, () => wiSortTailNew);
+                didChange = true;
             }
+        }
 
-            // Part O (v6.3.0): Eliminate hot-loop per-entry log closure & console.debug(entry) calls unless __ST_WI_VERBOSE_LOG__ is enabled
-            if (!out.includes('_stWiQuietLogV63')) {
-                const wiLogOld = `        for (let _stEntryIdx = 0; _stEntryIdx < sortedEntries.length; _stEntryIdx++) {
+        // Part O (v6.3.0): Eliminate hot-loop per-entry log closure & console.debug(entry) calls unless __ST_WI_VERBOSE_LOG__ is enabled
+        if (!out.includes('_stWiQuietLogV63')) {
+            const wiLogOld = `        for (let _stEntryIdx = 0; _stEntryIdx < sortedEntries.length; _stEntryIdx++) {
             const entry = sortedEntries[_stEntryIdx];
             // Logging preparation
             let headerLogged = false;
@@ -2115,7 +2334,7 @@ const _stDecoCache = new Map();`;
                 }
                 console.debug(\`[WI] Entry \${entry.uid}\`, ...args);
             }`;
-                const wiLogNew = `        // [ST-LagFix v6.3.0] _stWiQuietLogV63: zero-alloc noop logger in hot loop (set window.__ST_WI_VERBOSE_LOG__ = true to debug)
+            const wiLogNew = `        // [ST-LagFix v6.3.0] _stWiQuietLogV63: zero-alloc noop logger in hot loop (set window.__ST_WI_VERBOSE_LOG__ = true to debug)
         const _stWiNoopLog = () => {};
         for (let _stEntryIdx = 0; _stEntryIdx < sortedEntries.length; _stEntryIdx++) {
             const entry = sortedEntries[_stEntryIdx];
@@ -2131,35 +2350,35 @@ const _stDecoCache = new Map();`;
                     };
                 })()
                 : _stWiNoopLog;`;
-                if (out.includes(wiLogOld)) {
-                    out = out.replace(wiLogOld, () => wiLogNew);
-                    didChange = true;
-                }
-            }
-
-            // Part P (v10.7.1): Guard undefined extensionPrompts[NOTE_MODULE_NAME] when switching chats rapidly while async checkWorldInfo is in-flight
-            const wiAnOld = 'const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;';
-            if (out.includes(wiAnOld)) {
-                out = out.replace(wiAnOld, () => "const originalAN = context.extensionPrompts?.[NOTE_MODULE_NAME]?.value ?? ''; /* _stWiSafeAnV1071 */");
+            if (out.includes(wiLogOld)) {
+                out = out.replace(wiLogOld, () => wiLogNew);
                 didChange = true;
             }
+        }
 
-            // Part Q (v11.4.0): Cache connected detectScroller() across search renders to avoid repeated getComputedStyle/scrollHeight reflows
-            if (!out.includes('_stWiScrollerCacheV114')) {
-                const oldDetectScroller = `    detectScroller() {\n        const isScrollable = (el) => {\n            if (!el || el.clientHeight <= 80 || el.scrollHeight <= el.clientHeight + 20) return false;\n            const ov = getComputedStyle(el).overflowY;\n            return ov === 'auto' || ov === 'scroll' || ov === 'overlay';\n        };\n        const wiEl = document.getElementById('WorldInfo');\n        const popupEl = document.getElementById('world_popup');\n        const listEl = this.listEl;\n        if (isScrollable(wiEl)) return wiEl;\n        if (isScrollable(popupEl)) return popupEl;\n        if (isScrollable(listEl)) return listEl;\n        return wiEl || popupEl || document.documentElement;\n    },`;
-                const newDetectScroller = `    detectScroller() {\n        // [ST-LagFix v11.4.0] _stWiScrollerCacheV114\n        if (this._cachedScroller && this._cachedScroller.isConnected && this._cachedScroller.clientHeight > 80) {\n            return this._cachedScroller;\n        }\n        const isScrollable = (el) => {\n            if (!el || el.clientHeight <= 80 || el.scrollHeight <= el.clientHeight + 20) return false;\n            const ov = getComputedStyle(el).overflowY;\n            return ov === 'auto' || ov === 'scroll' || ov === 'overlay';\n        };\n        const wiEl = document.getElementById('WorldInfo');\n        const popupEl = document.getElementById('world_popup');\n        const listEl = this.listEl;\n        const chosen = isScrollable(wiEl)\n            ? wiEl\n            : (isScrollable(popupEl) ? popupEl : (isScrollable(listEl) ? listEl : (wiEl || popupEl || document.documentElement)));\n        if (chosen && chosen !== document.documentElement && chosen.clientHeight > 80) {\n            this._cachedScroller = chosen;\n        }\n        return chosen;\n    },`;
-                if (out.includes(oldDetectScroller)) {
-                    out = out.replace(oldDetectScroller, () => newDetectScroller);
-                    out = out.replace('                this.listEl = null;\n        this.scrollerEl = null;', '                this.listEl = null;\n        this.scrollerEl = null;\n        this._cachedScroller = null;');
-                    out = out.replace('        this.listEl = null;\n        this.scrollerEl = null;', '        this.listEl = null;\n        this.scrollerEl = null;\n        this._cachedScroller = null;');
-                    out = out.replace('                _stWiVirtualCtrl.resizeHandler = () => { _stWiVirtualCtrl._cachedViewH = 0; };', '                _stWiVirtualCtrl.resizeHandler = () => { _stWiVirtualCtrl._cachedViewH = 0; _stWiVirtualCtrl._cachedScroller = null; _stWiVirtualCtrl.scrollerEl = null; };');
-                    didChange = true;
-                }
+        // Part P (v10.7.1): Guard undefined extensionPrompts[NOTE_MODULE_NAME] when switching chats rapidly while async checkWorldInfo is in-flight
+        const wiAnOld = 'const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;';
+        if (out.includes(wiAnOld)) {
+            out = out.replace(wiAnOld, () => "const originalAN = context.extensionPrompts?.[NOTE_MODULE_NAME]?.value ?? ''; /* _stWiSafeAnV1071 */");
+            didChange = true;
+        }
+
+        // Part Q (v11.4.0): Cache connected detectScroller() across search renders to avoid repeated getComputedStyle/scrollHeight reflows
+        if (!out.includes('_stWiScrollerCacheV114')) {
+            const oldDetectScroller = `    detectScroller() {\n        const isScrollable = (el) => {\n            if (!el || el.clientHeight <= 80 || el.scrollHeight <= el.clientHeight + 20) return false;\n            const ov = getComputedStyle(el).overflowY;\n            return ov === 'auto' || ov === 'scroll' || ov === 'overlay';\n        };\n        const wiEl = document.getElementById('WorldInfo');\n        const popupEl = document.getElementById('world_popup');\n        const listEl = this.listEl;\n        if (isScrollable(wiEl)) return wiEl;\n        if (isScrollable(popupEl)) return popupEl;\n        if (isScrollable(listEl)) return listEl;\n        return wiEl || popupEl || document.documentElement;\n    },`;
+            const newDetectScroller = `    detectScroller() {\n        // [ST-LagFix v11.4.0] _stWiScrollerCacheV114\n        if (this._cachedScroller && this._cachedScroller.isConnected && this._cachedScroller.clientHeight > 80) {\n            return this._cachedScroller;\n        }\n        const isScrollable = (el) => {\n            if (!el || el.clientHeight <= 80 || el.scrollHeight <= el.clientHeight + 20) return false;\n            const ov = getComputedStyle(el).overflowY;\n            return ov === 'auto' || ov === 'scroll' || ov === 'overlay';\n        };\n        const wiEl = document.getElementById('WorldInfo');\n        const popupEl = document.getElementById('world_popup');\n        const listEl = this.listEl;\n        const chosen = isScrollable(wiEl)\n            ? wiEl\n            : (isScrollable(popupEl) ? popupEl : (isScrollable(listEl) ? listEl : (wiEl || popupEl || document.documentElement)));\n        if (chosen && chosen !== document.documentElement && chosen.clientHeight > 80) {\n            this._cachedScroller = chosen;\n        }\n        return chosen;\n    },`;
+            if (out.includes(oldDetectScroller)) {
+                out = out.replace(oldDetectScroller, () => newDetectScroller);
+                out = out.replace('                this.listEl = null;\n        this.scrollerEl = null;', '                this.listEl = null;\n        this.scrollerEl = null;\n        this._cachedScroller = null;');
+                out = out.replace('        this.listEl = null;\n        this.scrollerEl = null;', '        this.listEl = null;\n        this.scrollerEl = null;\n        this._cachedScroller = null;');
+                out = out.replace('                _stWiVirtualCtrl.resizeHandler = () => { _stWiVirtualCtrl._cachedViewH = 0; };', '                _stWiVirtualCtrl.resizeHandler = () => { _stWiVirtualCtrl._cachedViewH = 0; _stWiVirtualCtrl._cachedScroller = null; _stWiVirtualCtrl.scrollerEl = null; };');
+                didChange = true;
             }
+        }
 
-            if (didChange) return { status: 'applied', content: out };
-            if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', src)) return { status: 'already_applied' };
-            return { status: 'incompatible' };
-        });
+        if (didChange) return { status: 'applied', content: out };
+        if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', src)) return { status: 'already_applied' };
+        return { status: 'incompatible' };
+    });
     return rCli;
 }

@@ -546,7 +546,7 @@ test('P71 [Wave 6 Patch Primitives, Core Patch Inspector & v9.1.0]: BackupSessio
     const { listBackups: patcherListBackups, restoreBackup: patcherRestoreBackup } = await import('../modules/patcher.mjs');
     const { TOOL_VERSION } = await import('../modules/logger.mjs');
 
-    assert.equal(TOOL_VERSION, '11.5.0');
+    assert.equal(TOOL_VERSION, '11.5.1');
     assert.equal(scannerSidecarUpToDate, sidecarUpToDate);
     assert.equal(patcherListBackups, listBackups);
     assert.equal(patcherRestoreBackup, restoreBackup);

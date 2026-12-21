@@ -187,8 +187,12 @@ export function fastBackfillWorldInfoFields(entries, template) {
         }
         if (!Array.isArray(entry.key)) entry.key = [];
         if (!Array.isArray(entry.keysecondary)) entry.keysecondary = [];
-        if (!entry.characterFilter || typeof entry.characterFilter !== 'object' || Array.isArray(entry.characterFilter)) {
-            entry.characterFilter = { isExclude: false, names: [], tags: [] };
+        // Preserve ST 1.20.0 Array characterFilter ([{type,name,state}]) AND ST <=1.19 Object characterFilter ({isExclude,names,tags})
+        if (entry.characterFilter === null || entry.characterFilter === undefined || typeof entry.characterFilter !== 'object') {
+            const tplCf = template ? template.characterFilter : cachedTemplateRef?.characterFilter;
+            entry.characterFilter = Array.isArray(tplCf)
+                ? []
+                : { isExclude: false, names: [], tags: [] };
         }
     }
     return entries;

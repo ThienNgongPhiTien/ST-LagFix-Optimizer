@@ -86,7 +86,7 @@ test('P15 [v7.0.0 ST-SpeedBoost Guards]: Hidden-Popper wrapper + Safe #chat-only
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/manifest.json'), 'utf8'));
 
-    assert.equal(manifest.version, '11.5.0');
+    assert.equal(manifest.version, '11.5.1');
     assert.ok(idxSrc.includes("from './runtime-guards.js'") && idxSrc.includes("from './chat-viewport.js'") && idxSrc.includes("from './stream-steady-read.js'"));
     assert.ok(vpSrc.includes('__ST_IS_SCROLLING__'));
     assert.ok(vpSrc.includes('__ST_WAIT_SCROLL_IDLE__'));

@@ -174,8 +174,8 @@ export async function applyPngAndCharsPatches(ctx) {
                 }
             }
 
-            // 2. Fix DiskCache.verify() leak
-            if (!out.includes('fs.promises.unlink(path.join(this.cachePath, key))')) {
+            // 2. Fix DiskCache.verify() leak (ST 1.20.0 PR #6342 already uses cache.deleteFile)
+            if (!out.includes('fs.promises.unlink(path.join(this.cachePath, key))') && !out.includes('cache.deleteFile(path.join(this.cachePath, key))')) {
                 const oldVerify = `            for (const key of this.hashedKeys) {\n                if (!validKeys.has(key)) {\n                    await cache.removeItem(key);\n                }\n            }`;
                 const newVerify = `            for (const key of this.hashedKeys) {\n                if (!validKeys.has(key)) {\n                    await fs.promises.unlink(path.join(this.cachePath, key)).catch(() => {});\n                }\n            }`;
                 if (out.includes(oldVerify)) {

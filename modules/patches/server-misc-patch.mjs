@@ -369,7 +369,8 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
                 }
             }
 
-            if (!out.includes('_stFastBackupPruneV52')) {
+            const hasUpstreamBackupPrune = out.includes('function getBackupTimestamp(') && out.includes('backupPattern');
+            if (!out.includes('_stFastBackupPruneV52') && !hasUpstreamBackupPrune) {
                 const oldRemoveBk = `export function removeOldBackups(directory, prefix, limit = null) {\n    const MAX_BACKUPS = limit ?? Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));\n\n    let files = fs.readdirSync(directory).filter(f => f.startsWith(prefix));\n    if (files.length > MAX_BACKUPS) {\n        files = files.map(f => path.join(directory, f));\n        files.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);\n\n        while (files.length > MAX_BACKUPS) {\n            const oldest = files.shift();\n            if (!oldest) {\n                break;\n            }\n\n            fs.unlinkSync(oldest);\n        }\n    }\n}`;
                 const newRemoveBk = `// [ST-LagFix v5.2.0] _stFastBackupPruneV52\nexport function removeOldBackups(directory, prefix, limit = null) {\n    const MAX_BACKUPS = limit ?? Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));\n\n    const files = fs.readdirSync(directory).filter(f => f.startsWith(prefix));\n    if (files.length > MAX_BACKUPS) {\n        const withTime = files.map(f => {\n            const full = path.join(directory, f);\n            let mtimeMs = 0;\n            try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}\n            return { full, mtimeMs };\n        });\n        withTime.sort((a, b) => a.mtimeMs - b.mtimeMs);\n        const removeCount = withTime.length - Math.max(0, MAX_BACKUPS);\n        for (let i = 0; i < removeCount; i++) {\n            try { fs.unlinkSync(withTime[i].full); } catch {}\n        }\n    }\n}`;
                 if (out.includes(oldRemoveBk)) {
@@ -497,7 +498,10 @@ export async function getVersion() {
                 }
             }
 
-            if ((!out.includes('_stSyncFirstLineV112') || !out.includes('_stSyncFirstLineV1131')) && (out.includes('export function readFirstLine(filePath)') || out.includes('export async function readFirstLine(filePath)'))) {
+            const hasUpstreamReadFirstLine = out.includes('export async function readFirstLine(filePath)')
+                && out.includes('stream.destroy();')
+                && out.includes('await closed;');
+            if (!hasUpstreamReadFirstLine && (!out.includes('_stSyncFirstLineV112') || !out.includes('_stSyncFirstLineV1131')) && (out.includes('export function readFirstLine(filePath)') || out.includes('export async function readFirstLine(filePath)'))) {
                 const stockReadFirstLine = [
                     'export function readFirstLine(filePath) {',
                     "    const stream = fs.createReadStream(filePath, { encoding: 'utf8' });",

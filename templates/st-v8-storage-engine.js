@@ -8,13 +8,13 @@ const fileWriteQueues = new Map();
 
 function enqueueFileOp(filePath, taskFn) {
     const prev = fileWriteQueues.get(filePath) || Promise.resolve();
-    const next = prev.catch(() => {}).then(taskFn);
+    const next = prev.catch(() => { }).then(taskFn);
     fileWriteQueues.set(filePath, next);
     next.finally(() => {
         if (fileWriteQueues.get(filePath) === next) {
             fileWriteQueues.delete(filePath);
         }
-    }).catch(() => {});
+    }).catch(() => { });
     return next;
 }
 
@@ -24,7 +24,7 @@ async function countNonEmptyJsonlLines(filePath) {
         const buf = Buffer.allocUnsafe(1024 * 1024);
         let count = 0;
         let hasContentOnLine = false;
-        for (;;) {
+        for (; ;) {
             const { bytesRead } = await fd.read(buf, 0, buf.length, null);
             if (bytesRead <= 0) break;
             for (let i = 0; i < bytesRead; i++) {
@@ -156,7 +156,20 @@ export async function processChatDeltaSave(params, deps) {
         }
 
         if (!force && typeof deps.checkChatIntegrity === 'function') {
-            const okIntegrity = await deps.checkChatIntegrity(chatFilePath, integritySlug);
+            let okIntegrity = false;
+            if (deps.checkChatIntegrity.length >= 3) {
+                const before = fs.statSync(chatFilePath, { bigint: true, throwIfNoEntry: false });
+                const valid = await deps.checkChatIntegrity(chatFilePath, integritySlug, before);
+                const after = fs.statSync(chatFilePath, { bigint: true, throwIfNoEntry: false });
+                okIntegrity = Boolean(
+                    valid &&
+                    before?.ino === after?.ino &&
+                    before?.ctimeNs === after?.ctimeNs &&
+                    before?.size === after?.size,
+                );
+            } else {
+                okIntegrity = Boolean(await deps.checkChatIntegrity(chatFilePath, integritySlug));
+            }
             if (!okIntegrity) {
                 return { status: 400, payload: { error: 'integrity' } };
             }
@@ -264,13 +277,13 @@ export async function processChatDeltaSave(params, deps) {
                 payload: { ok: true, op: 'replace_tail', diskSize: validatedBytes, totalLines: targetLines },
             };
         } finally {
-            try { rl?.close(); } catch {}
+            try { rl?.close(); } catch { }
             if (!aborted) {
-                try { await outFh.close(); } catch {}
+                try { await outFh.close(); } catch { }
             }
             try {
                 if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
-            } catch {}
+            } catch { }
         }
     });
 }

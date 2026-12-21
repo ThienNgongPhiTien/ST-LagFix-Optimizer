@@ -42,11 +42,22 @@ export async function applyFrontendRenderPatch(ctx) {
                 let out = src;
                 let didChange = false;
 
-                if (!out.includes('const _stMid = Number(messageId);')) {
+                const newDepthV1151 = `        // [ST-LagFix v11.5.1] O(depth) zero-alloc depth count — matches ST 1.20.0 PR #6455 (hidden messages also have depth)\n        let depth;\n        const _stMid = Number(messageId);\n        if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length) {\n            depth = 0;\n            for (let _stI = _stMid + 1; _stI < chat.length; _stI++) {\n                if ((_stI in chat) && chat[_stI] && !chat[_stI].is_system) depth++;\n            }\n        }`;
+                const oldDepthV440Line = 'if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length && (_stMid in chat) && chat[_stMid] && !chat[_stMid].is_system) {';
+                if (out.includes(oldDepthV440Line)) {
+                    out = out.replace(
+                        oldDepthV440Line,
+                        'if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length) {',
+                    );
+                    didChange = true;
+                } else if (!out.includes('const _stMid = Number(messageId);')) {
                     const oldDepth = `        const usableMessages = chat.map((x, index) => ({ message: x, index: index })).filter(x => !x.message.is_system);\n        const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));\n        const depth = messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;`;
-                    if (out.includes(oldDepth)) {
-                        const newDepth = `        // [ST-LagFix v4.4.0] O(depth) zero-alloc depth count (replaces O(N^2) chat.map().filter().findIndex())\n        let depth;\n        const _stMid = Number(messageId);\n        if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length && (_stMid in chat) && chat[_stMid] && !chat[_stMid].is_system) {\n            depth = 0;\n            for (let _stI = _stMid + 1; _stI < chat.length; _stI++) {\n                if ((_stI in chat) && chat[_stI] && !chat[_stI].is_system) depth++;\n            }\n        }`;
-                        out = out.replace(oldDepth, newDepth);
+                    const oldDepthV120 = `        const isChatMessage = messageId >= 0 && messageId < chat.length;\n        const depth = isChatMessage ? chat.slice(Number(messageId) + 1).filter(x => !x.is_system).length : undefined;`;
+                    if (out.includes(oldDepthV120)) {
+                        out = out.replace(oldDepthV120, newDepthV1151);
+                        didChange = true;
+                    } else if (out.includes(oldDepth)) {
+                        out = out.replace(oldDepth, newDepthV1151);
                         didChange = true;
                     }
                 }

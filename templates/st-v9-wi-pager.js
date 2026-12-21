@@ -49,15 +49,22 @@ const DEFAULT_FIELDS = {
     cooldown: 0,
     delay: 0,
     triggers: [],
-    characterFilter: { isExclude: false, names: [], tags: [] },
+    characterFilter: null,
 };
 
-function normalizeEntry(raw) {
+function normalizeEntry(raw, defaultFilterFactory = null) {
     const e = { ...raw };
     for (const [k, def] of Object.entries(DEFAULT_FIELDS)) {
+        if (k === 'characterFilter') {
+            // Preserve ST 1.20.0 Array ([{type,name,state}]) and ST <=1.19 Object ({isExclude,names,tags}) intact
+            if (e.characterFilter === undefined || e.characterFilter === null || typeof e.characterFilter !== 'object') {
+                e.characterFilter = defaultFilterFactory ? defaultFilterFactory() : [];
+            }
+            continue;
+        }
         if (e[k] === undefined) {
             if (Array.isArray(def)) e[k] = [];
-            else if (def && typeof def === 'object') e[k] = { ...def, names: [], tags: [] };
+            else if (def && typeof def === 'object') e[k] = { ...def };
             else e[k] = def;
         }
     }
@@ -71,11 +78,21 @@ export function buildBookIndex(book) {
     const rawEntries = book?.entries && typeof book.entries === 'object' ? book.entries : {};
     const entries = [];
     const searchRecs = [];
+    let hasObjectFilter = false;
+    let hasArrayFilter = false;
+    for (const uid of Object.keys(rawEntries)) {
+        const cf = rawEntries[uid]?.characterFilter;
+        if (Array.isArray(cf)) { hasArrayFilter = true; break; }
+        if (cf && typeof cf === 'object') hasObjectFilter = true;
+    }
+    const defaultFilterFactory = (hasArrayFilter || !hasObjectFilter)
+        ? () => []
+        : () => ({ isExclude: false, names: [], tags: [] });
 
     for (const uid of Object.keys(rawEntries)) {
         const raw = rawEntries[uid];
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-        const entry = normalizeEntry(raw);
+        const entry = normalizeEntry(raw, defaultFilterFactory);
         entries.push(entry);
         searchRecs.push(buildWiSearchRecord(entry));
     }

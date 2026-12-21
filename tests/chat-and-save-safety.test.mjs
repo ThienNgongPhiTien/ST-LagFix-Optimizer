@@ -856,7 +856,7 @@ test('P56 [v9.0.8 Save Safety & Backup Protection]: zero save mutation, strict i
         const upgradedScript = fs.readFileSync(sPath, 'utf8');
         assert.equal(upgradedChats.includes('_stSaveSafetyShieldV908'), true);
         assert.equal(upgradedChats.includes('function _stCompactChatArrayInPlace() {}'), true);
-        assert.equal(upgradedChats.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug))'), true);
+        assert.equal(upgradedChats.includes('if (doIntegrityCheck && !await _stCheckChatIntegritySafe(filePath, chatIntegritySlug))'), true);
         assert.equal(upgradedChats.includes("response.status(503).json({ error: 'Temporary chat read error' })"), true);
         assert.equal(upgradedChats.includes('_stFlushLargeChatBackupsSync();'), true);
 
