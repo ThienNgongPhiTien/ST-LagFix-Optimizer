@@ -168,8 +168,8 @@ export function createDrawerUi(handle = {}) {
                 <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_gpu_lite" ${prefs.gpuLiteMode ? 'checked' : ''} />
                   <span>
-                    <b>Chế độ Lite giảm tải GPU (Laptop yếu / Điện thoại)</b>
-                    <span class="st-speedboost-hint">Tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
+                    <b>Chế độ Lite giảm tải GPU (Laptop yếu / Điện thoại / Edge khựng bóng đổ)</b>
+                    <span class="st-speedboost-hint">Mặc định TẮT trên PC. Khi bật sẽ tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ (<code>box-shadow</code>, <code>text-shadow</code>, <code>filter: drop-shadow</code>) bên trong <code>#chat</code> và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
                   </span>
                 </label>
 

@@ -439,6 +439,21 @@ export function classifyBrowserCompatibility(input = {}) {
         });
     }
 
+    const isWindowsEdge = osPlatform === 'win32' && /Edge/i.test(String(browserName || ''));
+    const labsList = Array.isArray(auditData?.enabledLabsExperiments) ? auditData.enabledLabsExperiments.map(String) : [];
+    const hasSkiaGraphiteDisabled = labsList.some(f => /skia-graphite@(?:disabled|5|0)/i.test(f));
+    const hasAngleD3d11 = labsList.some(f => /use-angle@(?:1|d3d11)/i.test(f));
+    if (isWindowsEdge && !(hasSkiaGraphiteDisabled && hasAngleD3d11)) {
+        findings.push({
+            severity: 'warning',
+            code: 'EDGE_SKIA_GRAPHITE_ADVISORY',
+            title: 'Microsoft Edge trên Windows: nên tắt Skia Graphite & cố định ANGLE D3D11 để cuộn thẻ nặng mượt hơn',
+            evidence: `Trình duyệt: ${browserName} | Flags: Skia Graphite Disabled=${hasSkiaGraphiteDisabled ? 'có' : 'chưa'}, ANGLE D3D11=${hasAngleD3d11 ? 'có' : 'chưa'}`,
+            explanation: 'Trên một số phiên bản Microsoft Edge mới, backend Skia Graphite có thể gây khựng tiến trình GPU khi cuộn qua tin nhắn chứa nhiều filter drop-shadow, box-shadow hoặc iframe HTML nặng.',
+            actionHint: 'Mở edge://flags → đặt "Choose ANGLE graphics backend" = D3D11 (KHÔNG chọn D3D11 WARP) và "Skia Graphite" = Disabled → bấm Relaunch. Nếu vẫn khựng, bạn có thể bật thêm "Chế độ Lite giảm tải GPU" trong Extensions → ST-SpeedBoost.',
+        });
+    }
+
     if (findings.length === 0) {
         findings.push({
             severity: 'info',

@@ -4,6 +4,19 @@
 
 ---
 
+## v11.7.4 (2026-12-21) — Giữ Tạm Dừng Animation Theo Nhịp Cuộn Dài, Quét Đủ Shadow DOM Trực Tiếp, Nâng Cấp Lite GPU Tùy Chọn & Nhắc Cờ Edge
+
+- **Giữ WAAPI pause/resume theo nhịp cuộn dài `heavyScrolling` (~`950 ms`) thay vì `140 ms` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Khi người dùng lăn chuột theo từng nấc cách nhau ~`200 ms`, mốc `140 ms` khiến animation lặp vô hạn bị dừng rồi chạy lại liên tục giữa hai nấc cuộn, kéo vọt chi phí `Paint` và `UpdateLayoutTree`. Chuyển sang giữ tạm dừng suốt nhịp `heavyScrolling` (`950 ms`) và chỉ chạy lại khi dừng cuộn hẳn.
+- **Quét trước các host Shadow DOM trực tiếp của `document.body` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Quét thẳng `body.children` kiểm tra `shadowRoot` (với ngân sách riêng `500` nút cho shadow con) trước khi duyệt sâu cây light-DOM (`2.000` nút), để các widget gắn cuối `<body>` không bị bỏ sót khi các phần tử đứng trước có quá nhiều nút con.
+- **Nâng cấp tùy chọn `Chế độ Lite giảm tải GPU` (mặc định TẮT trên PC) ([style.css](extensions/ST-SpeedBoost/style.css), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Khi người dùng chủ động bật, `html.st-mobile-lite` sẽ tắt thêm `box-shadow`, `text-shadow` và `filter` (gồm `drop-shadow` / `brightness`) bên trong `#chat .mes *` cùng pseudo-element `::before`/`::after` để giảm áp lực rasterize trên trình duyệt bị khựng bóng đổ.
+- **Nhắc cờ `edge://flags` tự động cho Microsoft Edge trên Windows ([browser-audit.mjs](modules/browser-audit.mjs), [dashboard-model.mjs](public/js/dashboard-model.mjs)):**
+  - Bổ sung cảnh báo `EDGE_SKIA_GRAPHITE_ADVISORY` (severity `warning`, bật `suggestSkia`) khi quét Microsoft Edge trên Windows nếu `Local State` chưa tắt `Skia Graphite` (`Disabled`) và cố định `Choose ANGLE graphics backend` = `D3D11` (lưu ý không chọn `D3D11 WARP`).
+- **Tài liệu:** Lưu kế hoạch kiến trúc đã chốt `v11.8.0` tại [V11.8_ARCHITECTURE_PLAN.md](docs/V11.8_ARCHITECTURE_PLAN.md).
+- **Kiểm thử:** Cập nhật `P159`/`P160` theo nhịp `heavySettleMs`, thêm `P161` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)).
+
 ## v11.7.3 (2026-12-21) — Tạm Dừng Sâu Animation Lặp Vô Hạn Trong Shadow DOM & `<iframe>` Tin Nhắn
 
 - **Mở rộng WAAPI pause/resume xuống Shadow DOM mở và `<iframe>` cùng nguồn trong `#chat` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
