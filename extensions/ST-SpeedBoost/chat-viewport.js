@@ -326,6 +326,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!chatEl) return false;
         chatHoverLockInstalled = true;
 
+        const hasPendingWake = () => {
+            for (const shouldHib of pendingHibernationMap.values()) {
+                if (!shouldHib) return true;
+            }
+            return false;
+        };
+
         const unlock = () => {
             if (chatScrollLockTimer) {
                 clearTimeout(chatScrollLockTimer);
@@ -335,11 +342,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 isChatActivelyScrolling = false;
             }
             updateGlobalScrollingFlag();
-            if (pendingHibernationMap.size > 0) scheduleHibernationDrain(0);
-            if (pendingRestoreSet.size > 0) scheduleRestoreDrain(0);
+            if (pendingHibernationMap.size > 0) scheduleHibernationDrain(hasPendingWake() ? 0 : 380);
+            if (pendingRestoreSet.size > 0) scheduleRestoreDrain(380);
         };
 
         chatEl.addEventListener('scroll', () => {
+            cancelRestoreDrain();
+            cancelHibernationDrain();
             if (!isChatActivelyScrolling) {
                 isChatActivelyScrolling = true;
                 updateGlobalScrollingFlag();
@@ -786,7 +795,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                         clearIframeRestoreTimer(target);
                         pendingRestoreSet.add(target);
                         if (!isChatActivelyScrolling) {
-                            scheduleRestoreDrain(40);
+                            scheduleRestoreDrain(220);
                         }
                     } else {
                         pendingRestoreSet.delete(target);

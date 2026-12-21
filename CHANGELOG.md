@@ -4,6 +4,22 @@
 
 ---
 
+## v11.6.1 (2026-12-21) — Hotfix Hồi Quy Cuộn `v11.6.0` (Khởi Động `applyCssModes()` & Khoảng Nghỉ Xả Iframe Trên Edge/Chrome)
+
+- **Khôi phục `applyCssModes()` ngay khi khởi động ([index.js](extensions/ST-SpeedBoost/index.js)):**
+  - Sửa hồi quy của `v11.6.0` (vô tình làm rơi lệnh gọi `applyCssModes()` lúc khởi động khi thay `setInterval(250ms)` ở Phase 2), đảm bảo `html.st-smooth-gpu` / `html.st-cv-auto` được gắn ngay từ frame đầu.
+  - Kéo dài chuỗi thử lại `bootBackoffDelays` từ `[300, 1000, 2500]` (`3.8s`) lên `[300, 600, 1200, 2000, 3000, 4000, 4000]` (`~15s`) để không trượt bước gắn giao diện khi thẻ/extension nặng khởi động chậm.
+- **Giảm khựng cuộn liên tiếp trên thẻ nhiều iframe ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Bổ sung `hasPendingWake()`: khi có iframe cần đánh thức vào vùng nhìn thấy thì vẫn xử lý ngay (`0 ms`), còn tác vụ ngủ đông (`pendingHibernationMap`) và khôi phục lười (`pendingRestoreSet`) chờ đủ `380 ms` sau khi dừng cuộn (và `220 ms` trong `syncLazyIframeObservers` thay vì `40 ms`).
+  - Gọi `cancelRestoreDrain()` và `cancelHibernationDrain()` ngay trong sự kiện `scroll` để các nhịp lăn chuột liên tiếp không bị chen ngang bởi đợt ngủ đông/nạp iframe.
+- **Kiểm chứng thực tế trên Microsoft Edge `159` (`1920×1080`, `Luân Hồi Lạc Viên zod`, bánh xe chuột thật):**
+  - `v11.6.0`: `COLD = 78 FPS / max 608.8 ms / 5 shJ`.
+  - `v11.6.1`: **`COLD = 96 FPS / max 69.9 ms / 0 shJ`**, **`WARM = 99 FPS / max 59.9 ms / 0 shJ`** (tương đương `v11.5.2`: `97/99 FPS`).
+  - Đã đối chiếu đảo thứ tự CSS (`BASE_1/2/3` vs `OVERSCROLL_CONTAIN` vs `NO_CONTAIN` vs `CONTAIN_CHAT_ONLY`) trên Edge `159` với cả `Luân Hồi Lạc Viên zod` và `Truyền Thuyết Đô Thị v3.7.1`: `BASE_2` đạt `100 FPS / max 10.1–10.2 ms / 0 gt15` nên giữ nguyên `contain: layout style` và không bật `will-change: scroll-position` (bảo toàn độ nét LCD ClearType).
+- **Kiểm định:** Cập nhật unit test `P156` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)), đồng bộ phiên bản `11.6.1`.
+
+---
+
 ## v11.6.0 (2026-12-21) — Cuộn Mượt Thẻ Nặng, Tối Ưu ST `1.20.1+` & Node `26`, Event Gốc & Nền Cộng Tác `0 skipped`
 
 - **Cuộn mượt trên thẻ nặng ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
