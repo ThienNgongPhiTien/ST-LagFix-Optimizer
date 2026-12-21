@@ -4,6 +4,40 @@
 
 ---
 
+## v12.1.0 (2026-12-22) — Sửa Lỗi Edge Đứng Khi Stream HTML, Đếm Token WASM Mọi Model, Khóa Phình SQLite WAL & `LagDoctor`
+
+> Thiết kế tổng thể 2 chặng (`v12.1.0` → `v12.2.0`): [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #24` → `PR #25` → PR 3). **0 file `.wasm` tự biên dịch trong repo hay `.zip`.**
+
+### PR 1 (`PR #24`) — `StreamHtmlGuard`: Sửa Triệt Để Lỗi Edge Đứng Khi Stream Gặp HTML/CSS
+- **[templates/st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js):**
+  - Mở rộng tách khối an toàn cho thẻ bọc chính văn cấp 1 (`div`, `section`, `article`, `main`, `blockquote`) và lồng 1 tầng trong `content`/`maintext`/`story`/`response`/`prose` (giữ nguyên `<details>`, `<status>`, code fence và comment HTML không bị cắt ngang).
+  - Thêm `detectUnclosedHeavyHtmlStart(text)`: khi gặp `<style>`, `<script>`, `<iframe>`, `<svg>`, `<html>`, `<head>`, `<!doctype>`, hoặc `<!--` đang mở dở, tạm hiển thị thanh chờ nhẹ `⏳ Đang nạp khung HTML...` và khử lặp ghi DOM để `JS-Slash-Runner` (`MutationObserver`) không bị kích dựng lại liên tục; ngay khi đóng thẻ hoặc `isFinal` sẽ dựng 100% chuẩn pixel.
+  - Thêm `containsHtmlForFadeBypass(html)`: tự bỏ qua `morphdom`/`Stream Fade-In` khi khối HTML chứa thẻ cấu trúc/nặng.
+- **[modules/patches/wave-http-boot-patch.mjs](modules/patches/wave-http-boot-patch.mjs):** Vá `public/scripts/util/stream-fadein.js` (`_stFadeInSafeHtmlV121`) bỏ qua `style, script, svg, iframe, textarea`.
+- **Kiểm thử:** Thêm `P173`.
+
+### PR 2 (`PR #25`) — `AllModelTokenWorker`: Đếm Token Trong Trình Duyệt Cho Mọi Model Sẵn Của ST
+- **[templates/st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs):** Mở rộng danh sách trắng tĩnh `TOKENIZER_ASSET_MAP` phục vụ lại `src/tokenizers/*.model` (`gemma`, `llama`, `mistral`, `yi`, `jamba`, `nerdstash`, `nerdstash_v2`), `claude.json`, `llama3.json`, `web-tokenizers.js`, và các file đã tải sẵn trong `data/_cache/` (`deepseek.json`, `qwen2.json`, `command-r.json`, `command-a.json`, `nemo.json`) với kiểm tra chặn vượt thư mục & trả `404` nếu thiếu.
+- **[templates/st-v12-token-worker.js](templates/st-v12-token-worker.js) & [templates/st-v8-token-client.js](templates/st-v8-token-client.js):**
+  - Nạp `@agnai/web-tokenizers` sẵn của ST bằng native ESM `import()` (0 `eval`/`new Function`).
+  - Chính sách RAM: LRU **tối đa `1` model non-tiktoken**, tự `.dispose()` ngay khi đổi model; tự bật trên PC `>= 8 GB RAM`, tự tắt trên Android/RAM thấp/Ultra-Lite.
+  - Khớp 100% công thức cắt đoạn `\n\n` trên `8192` ký tự của ST (`0` token sai lệch).
+- **Kiểm thử:** Thêm `P174` (100+ mẫu đa ngôn ngữ đối chiếu `0` delta trên `gemma`, `llama`, `claude`, `llama3`, `deepseek`).
+
+### PR 3 — `HeavyCardAccel`, Khóa Phình SQLite WAL & `LagDoctor` ("Bác Sĩ Soi Thủ Phạm Lag")
+- **Khóa phình SQLite WAL ([templates/st-sqlite-store.js](templates/st-sqlite-store.js)):** Đặt `PRAGMA wal_autocheckpoint = 1000;`, `PRAGMA journal_size_limit = 16777216;`, thêm `checkpointWal()` (`PASSIVE` định kỳ khi rảnh & `TRUNCATE` lúc đóng), và báo `walBytes` trong `getStats()`.
+- **Sửa 2 lỗi ẩn từ `v12.0.0`:**
+  - [templates/st-v8-wi-engine.js](templates/st-v8-wi-engine.js): `prewarmBundlesInWorker` xuất đúng `index.sig` và danh sách từ khóa thật (`acPriKeys`/`acSecKeys`).
+  - [templates/st-v12-compute-worker.js](templates/st-v12-compute-worker.js): `computeSaveHash` băm đầy đủ `JSON.stringify(m)` để không bao giờ sót nhánh dữ liệu MVU sâu hay khóa riêng của extension ngoài.
+- **Tối ưu đường chạy Card Nặng:**
+  - [modules/patches/ram-caches-and-tokens-patch.mjs](modules/patches/ram-caches-and-tokens-patch.mjs) (`openai.js`): nâng cấp `_stPreWarmAllPromptsV121` (khớp khóa cache `{ role, content }` với `Message.createAsync`) và `_stPreBatchTokV121` (tái dùng `_stPreparedPool` tránh gọi `preparePrompt` 2 lần mỗi tin).
+  - [modules/patches/frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs) (`extensions.js`): gom bão gọi `saveMetadataDebounced()` trùng lặp liên tiếp trong `60 ms` (`_stMetaDebCoalesceV121`), không bao giờ chạm lệnh `saveMetadata()` trực tiếp.
+  - [templates/st-v9-iframe-scheduler.js](templates/st-v9-iframe-scheduler.js): ưu tiên dựng 2 tin mới nhất khi mở chat dài nhiều `<iframe>`.
+- **`LagDoctor` ([extensions/ST-SpeedBoost/lag-doctor.js](extensions/ST-SpeedBoost/lag-doctor.js), [profiler.js](extensions/ST-SpeedBoost/profiler.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [server-ram-panel.js](extensions/ST-SpeedBoost/server-ram-panel.js)):** Nút **🩺 Khám Nhanh Thủ Phạm Lag** tổng hợp script/extension chậm (`>= 300 ms`), bão gọi Token HTTP, số `<iframe>`, dung lượng SQLite WAL và RAM tab bằng tiếng Việt dễ hiểu (0 lưu nội dung chat/prompt, 0 sửa extension bên thứ 3).
+- **Kiểm thử:** Thêm `P175`, `P176`.
+
+---
+
 ## v12.0.1 (2026-12-21) — Sửa Triệt Để Lỗi Hiện 2 Nút Gửi/Dừng Lúc Vừa Bấm Gửi & Tách Rõ Token Chạy Nền Trong `PreSendTracer`
 
 - **Sửa lỗi vừa bấm gửi hiện song song 2 nút (`#mes_stop` + `#send_but`) rồi vài giây sau mới còn 1 nút (2 lớp bảo vệ):**

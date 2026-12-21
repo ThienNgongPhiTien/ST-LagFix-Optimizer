@@ -1430,6 +1430,24 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         notifySubscribers();
     }
 
+    function getDiagnosisSnapshot() {
+        const heap = getHeapSnapshot();
+        return {
+            preSendTraces: getPreSendTraces(),
+            freezes: state.freezes.slice(-30),
+            slowApis: state.slowApis.slice(-30),
+            tokenWorkerStats: typeof globalThis.__ST_V12_TOKEN_WORKER_STATS__ === 'function'
+                ? globalThis.__ST_V12_TOKEN_WORKER_STATS__()
+                : null,
+            iframeStats: globalThis.__ST_V9_IFRAME_SCHED_STATS__ || null,
+            domStats: {
+                heapMB: heap ? heap.usedMB : 0,
+                domCount: typeof document !== 'undefined' ? document.getElementsByTagName('*').length : 0,
+                iframeCount: typeof document !== 'undefined' ? document.getElementsByTagName('iframe').length : 0,
+            },
+        };
+    }
+
     window.__ST_LAG_PROFILER__ = {
         isEnabled: () => profilerEnabled,
         setEnabled,
@@ -1437,6 +1455,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         setPreSendTracerEnabled,
         getPreSendTraces,
         clearPreSendTraces,
+        getDiagnosisSnapshot,
         recordPreSendStage,
         version: VERSION,
         buildReportText,

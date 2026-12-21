@@ -364,6 +364,8 @@ class StSqliteStore {
         this.fts5Enabled = false;
         this.healedCount = 0;
         this.writesSincePrune = 0;
+        this.writesSinceCheckpoint = 0;
+        this.walCheckpointTimer = null;
         this.flushTimer = null;
         this.stmts = {};
 
@@ -390,6 +392,7 @@ class StSqliteStore {
             process.once('beforeExit', () => this.flush());
             process.once('exit', () => {
                 this.flush();
+                try { this.checkpointWal('TRUNCATE'); } catch {}
                 try { this.db?.exec('PRAGMA optimize;'); } catch {}
             });
         }
@@ -409,15 +412,52 @@ class StSqliteStore {
 
     close() {
         this.flush();
+        if (this.walCheckpointTimer) {
+            clearTimeout(this.walCheckpointTimer);
+            this.walCheckpointTimer = null;
+        }
         if (this._bgChatFtsTimer) {
             clearTimeout(this._bgChatFtsTimer);
             this._bgChatFtsTimer = null;
         }
         this._bgChatFtsQueue = [];
+        try { this.checkpointWal('TRUNCATE'); } catch {}
         try { this.db?.close(); } catch {}
         this.db = null;
         this.available = false;
         this.fts5Enabled = false;
+    }
+
+    getWalBytes() {
+        if (this.journalMode !== 'wal' || !this.dbPath) return 0;
+        try {
+            const walPath = `${this.dbPath}-wal`;
+            if (!fs.existsSync(walPath)) return 0;
+            return Math.max(0, Number(fs.statSync(walPath).size) || 0);
+        } catch {
+            return 0;
+        }
+    }
+
+    checkpointWal(mode = 'PASSIVE') {
+        if (!this.available || !this.db || this.journalMode !== 'wal') return false;
+        const safeMode = mode === 'TRUNCATE' || mode === 'RESTART' ? mode : 'PASSIVE';
+        try {
+            this.db.exec(`PRAGMA wal_checkpoint(${safeMode});`);
+            this.writesSinceCheckpoint = 0;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    _scheduleWalCheckpoint() {
+        if (!this.available || this.journalMode !== 'wal' || this.walCheckpointTimer) return;
+        this.walCheckpointTimer = setTimeout(() => {
+            this.walCheckpointTimer = null;
+            this.checkpointWal('PASSIVE');
+        }, 1500);
+        if (typeof this.walCheckpointTimer.unref === 'function') this.walCheckpointTimer.unref();
     }
 
     _removeDbFiles() {
@@ -469,6 +509,10 @@ class StSqliteStore {
                 activeJournal = 'delete';
             }
             this.journalMode = activeJournal;
+            if (activeJournal === 'wal') {
+                try { db.exec('PRAGMA wal_autocheckpoint = 1000;'); } catch {}
+                try { db.exec('PRAGMA journal_size_limit = 16777216;'); } catch {}
+            }
             db.exec('PRAGMA synchronous = NORMAL;');
             db.exec('PRAGMA temp_store = MEMORY;');
             db.exec(`PRAGMA cache_size = ${this.isAndroid ? -4000 : -16000};`);
@@ -853,7 +897,12 @@ class StSqliteStore {
             }
 
             this.writesSincePrune += p.tokUpserts.size;
+            this.writesSinceCheckpoint += total;
             this._clearPending();
+
+            if (this.journalMode === 'wal' && (this.writesSinceCheckpoint >= 250 || this.getWalBytes() > 16777216)) {
+                this._scheduleWalCheckpoint();
+            }
 
             if (this.writesSincePrune >= 500) {
                 this.writesSincePrune = 0;
@@ -1714,6 +1763,7 @@ class StSqliteStore {
             fts5HwInfo: this.fts5HwInfo,
             dbPath: this.dbPath,
             dbSizeBytes,
+            walBytes: this.getWalBytes(),
             tables,
             vault,
             hits: { ...this.hits },

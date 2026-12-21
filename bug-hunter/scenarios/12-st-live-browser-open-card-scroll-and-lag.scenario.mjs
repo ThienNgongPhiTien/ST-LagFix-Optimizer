@@ -194,7 +194,6 @@ export default {
                 return { triggered: false, targetChid, targetFile, charsCount: chars.length };
             })()`, evalTimeout);
 
-            let fallbackTriggered = false;
             if (clickRes.triggered && clickRes.method === 'real-click-ready' && clickRes.selector) {
                 let realClicked = false;
                 if (typeof browser.realClick === 'function') {
@@ -202,7 +201,6 @@ export default {
                     realClicked = Boolean(rc?.ok && !rc?.covered);
                 }
                 if (!realClicked) {
-                    fallbackTriggered = true;
                     await browser.evaluate(`(() => {
                         const el = document.querySelector(${JSON.stringify(clickRes.selector)});
                         if (el) el.click();
@@ -216,6 +214,8 @@ export default {
             const pollEvalTimeout = Math.min(evalTimeout, scaleTimeout(18000));
             let ready = false;
             let switchedAvatar = false;
+            let lastRetryAt = tOpenStart;
+            let retryCount = 0;
             const waitDeadline = tOpenStart + openTimeout;
             while (Date.now() < waitDeadline) {
                 let pollState = null;
@@ -251,9 +251,15 @@ export default {
                     ready = true;
                     break;
                 }
-                if (!switchedAvatar && !fallbackTriggered && (Date.now() - tOpenStart) >= 1500) {
-                    fallbackTriggered = true;
+                if (!switchedAvatar && retryCount < 8 && (Date.now() - lastRetryAt) >= 2000) {
+                    retryCount++;
+                    lastRetryAt = Date.now();
                     await browser.evaluate(`(() => {
+                        const icon = document.getElementById('rightNavDrawerIcon');
+                        const panel = document.getElementById('right-nav-panel');
+                        if (panel && (panel.classList.contains('closedDrawer') || getComputedStyle(panel).display === 'none') && icon) {
+                            icon.click();
+                        }
                         const sel = ${JSON.stringify(clickRes.selector || '')};
                         const el = sel ? document.querySelector(sel) : null;
                         if (el) el.click();

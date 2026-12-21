@@ -156,19 +156,27 @@ export function createComputeKernel() {
             const h = [2166136261, 0x9e3779b9];
             for (let i = 0; i < len; i++) {
                 const m = messages[i];
-                if (!m) { hashStrUpdate(h, '\0'); continue; }
-                hashStrUpdate(h, `|${i}:${m.is_user ? 1 : 0}${m.is_system ? 1 : 0}:${m.swipe_id ?? ''}:${m.name ?? ''}:${m.send_date ?? ''}:${m.force_avatar ?? ''}`);
-                hashStrUpdate(h, m.mes);
-                if (Array.isArray(m.swipes)) {
-                    hashStrUpdate(h, `S${m.swipes.length}`);
-                    for (let j = 0; j < m.swipes.length; j++) {
-                        hashStrUpdate(h, typeof m.swipes[j] === 'string' ? m.swipes[j] : JSON.stringify(m.swipes[j] ?? ''));
-                    }
+                if (m === null || m === undefined) {
+                    hashStrUpdate(h, `|${i}:\0`);
+                    continue;
                 }
-                if (m.variables !== undefined) hashStrUpdate(h, `V${JSON.stringify(m.variables)}`);
-                if (m.extra !== undefined) hashStrUpdate(h, `E${JSON.stringify(m.extra)}`);
+                // Hash the full serialized message so deep MVU mutations and arbitrary extension fields are never skipped.
+                let serialized;
+                try {
+                    serialized = JSON.stringify(m);
+                } catch {
+                    serialized = `${Date.now()}:${Math.random()}`;
+                }
+                hashStrUpdate(h, `|${i}:${serialized.length}:`);
+                hashStrUpdate(h, serialized);
             }
-            return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${JSON.stringify(metadata ?? null)}`;
+            let metaStr;
+            try {
+                metaStr = JSON.stringify(metadata ?? null);
+            } catch {
+                metaStr = `${Date.now()}:${Math.random()}`;
+            }
+            return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${metaStr}`;
         },
 
         clear() {

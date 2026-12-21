@@ -5395,7 +5395,7 @@ test('P168 [v11.9.1 Full Token Pre-Warm & PreSendTracer Split]: upgrades v11.9.0
             });
             const oaiOut = read('public/scripts/openai.js');
             const wiOut = read('public/scripts/world-info.js');
-            assert.ok(oaiOut.includes('_stPreWarmAllPromptsV1191'), `openai.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
+            assert.ok(oaiOut.includes('_stPreWarmAllPromptsV121'), `openai.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
             assert.ok(oaiOut.includes('Math.min(chatPool.length, 160)'), 'populateChatHistory cap should be bumped to 160');
             assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', oaiOut), true);
             assert.ok(wiOut.includes('_stWiBatchTokV1191'), `world-info.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
@@ -6156,4 +6156,257 @@ test('P174 [v12.1.0 AllModelTokenWorker]: no dynamic eval, expanded static allow
         }
         assert.ok(totalChecks >= 100, `Expected >=100 parity checks, ran ${totalChecks}`);
     }
+});
+
+// ---------------------------------------------------------------------------
+// Property 175 (v12.1.0 PR 3): SQLite WAL Cap + WI Worker Prewarm Fix + Lossless Save Hash
+// ---------------------------------------------------------------------------
+test('P175 [v12.1.0 WAL Cap & v12.0.0 Bug Fixes]: SQLite WAL pragmas/checkpoint/walBytes, WI worker keywords+sig, full JSON save_hash', async () => {
+    const { createSqliteStore } = await import('../templates/st-sqlite-store.js');
+    const { getOrBuildWiIndex, prewarmBundlesInWorker, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+
+    // 1. SQLite WAL cap pragmas, checkpointWal(), and walBytes in getStats()
+    await withTempDir('v121-wal-cap-', async (tmpDir) => {
+        const dbPath = path.join(tmpDir, 'index.sqlite');
+        const store = createSqliteStore({ dbPath, isAndroid: false });
+        if (store.available && store.journalMode === 'wal') {
+            const ac = Number(store.db.prepare('PRAGMA wal_autocheckpoint').get()?.wal_autocheckpoint ?? 0);
+            const jsl = Number(store.db.prepare('PRAGMA journal_size_limit').get()?.journal_size_limit ?? 0);
+            assert.equal(ac, 1000, 'Expected wal_autocheckpoint = 1000');
+            assert.equal(jsl, 16777216, 'Expected journal_size_limit = 16 MB');
+            for (let i = 0; i < 40; i++) store.putTokenCount(`tok:test:${i}`, i + 1);
+            store.flush();
+            const statsBefore = store.getStats();
+            assert.equal(typeof statsBefore.walBytes, 'number');
+            assert.ok(statsBefore.walBytes >= 0);
+            assert.equal(store.checkpointWal('TRUNCATE'), true);
+            assert.equal(store.checkpointWal('INVALID_MODE'), true, 'Invalid mode must fall back cleanly to PASSIVE');
+        }
+        store.close();
+    });
+
+    // 2. prewarmBundlesInWorker sends real keywords & index.sig (not undefined index.key / empty arrays)
+    clearWiV8Caches();
+    const entries = [
+        { uid: 1, key: ['Dragon'], keysecondary: ['Fire'], caseSensitive: false, matchWholeWords: false },
+        { uid: 2, key: ['Phoenix'], keysecondary: [], caseSensitive: false, matchWholeWords: false },
+    ];
+    const wiIdx = getOrBuildWiIndex(entries, false, false, null);
+    let captured = null;
+    await prewarmBundlesInWorker(wiIdx, [{ id: 'b0', text: 'dragon breathes fire' }], {
+        async prewarmWorldInfoBundles(indexKey, entryCount, keywords, bundles) {
+            captured = { indexKey, entryCount, keywords, bundles };
+            return new Map();
+        },
+    });
+    assert.ok(captured, 'Expected worker client to be invoked');
+    assert.equal(captured.indexKey, wiIdx.sig, 'Must send index.sig, not undefined index.key');
+    assert.equal(captured.entryCount, 2);
+    assert.ok(captured.keywords.some((k) => k.key === 'dragon' && k.eIdx === 0 && k.isSec === false));
+    assert.ok(captured.keywords.some((k) => k.key === 'fire' && k.eIdx === 0 && k.isSec === true));
+    assert.ok(captured.keywords.some((k) => k.key === 'phoenix' && k.eIdx === 1 && k.isSec === false));
+
+    // 3. computeSaveHash hashes full serialized message (catches deep MVU & custom 3rd-party keys)
+    const kernel = createComputeKernel();
+    const baseMsg = {
+        name: 'A',
+        mes: 'Hello',
+        is_user: false,
+        variables: [{ stat_data: { level1: { level2: { hp: 100 } } } }],
+        swipe_info: [{ note: 'v1' }],
+        tableEditMatches: [1, 2],
+        hash_sheets: { s1: 'abc' },
+        mqzn_chat_data: { k: 'v' },
+    };
+    const hBase = kernel.computeSaveHash({ chatId: 'c1', characterId: 0, groupId: null, messages: [baseMsg], metadata: {} });
+    const mutate = (fn) => {
+        const copy = structuredClone(baseMsg);
+        fn(copy);
+        return kernel.computeSaveHash({ chatId: 'c1', characterId: 0, groupId: null, messages: [copy], metadata: {} });
+    };
+    assert.notEqual(mutate((m) => { m.variables[0].stat_data.level1.level2.hp = 99; }), hBase, 'Must detect deep MVU mutation');
+    assert.notEqual(mutate((m) => { m.swipe_info[0].note = 'v2'; }), hBase, 'Must detect swipe_info mutation');
+    assert.notEqual(mutate((m) => { m.tableEditMatches.push(3); }), hBase, 'Must detect tableEditMatches mutation');
+    assert.notEqual(mutate((m) => { m.hash_sheets.s1 = 'xyz'; }), hBase, 'Must detect hash_sheets mutation');
+    assert.notEqual(mutate((m) => { m.mqzn_chat_data.k = 'v2'; }), hBase, 'Must detect mqzn_chat_data mutation');
+    assert.notEqual(mutate((m) => { m.custom_ext_flag = true; }), hBase, 'Must detect arbitrary custom extension key');
+});
+
+// ---------------------------------------------------------------------------
+// Property 176 (v12.1.0 PR 3): HeavyCardAccel, Iframe Prioritization, LagDoctor & Budgets
+// ---------------------------------------------------------------------------
+test('P176 [v12.1.0 HeavyCardAccel & LagDoctor]: openai V121 upgrade (LF/CRLF), metadata coalesce, iframe newest-2, LagDoctor pure diagnosis & line budgets', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { ST_SPEEDBOOST_FILES } = await import('../modules/st-workspace.mjs');
+    const { createThIframeScheduler } = await import('../templates/st-v9-iframe-scheduler.js');
+    const { analyzeLagDiagnosis, renderLagDoctorHtml } = await import('../extensions/ST-SpeedBoost/lag-doctor.js');
+
+    // 1. Line budgets & ST_SPEEDBOOST_FILES registration
+    assert.ok(ST_SPEEDBOOST_FILES.includes('lag-doctor.js'));
+    const sbIdxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(sbIdxLines < 650, `ST-SpeedBoost/index.js must stay < 650 lines, got ${sbIdxLines}`);
+    assert.ok(patcherLines < 600, `modules/patcher.mjs must stay < 600 lines, got ${patcherLines}`);
+
+    // 2. openai.js upgrade (_stPreWarmAllPromptsV1191 -> V121 & _stPreBatchTokV119 -> V121) + extensions.js _stMetaDebCoalesceV121 (LF & CRLF)
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox(async ({ root: stPath, write, read }) => {
+            const oaiV1191 = [
+                "import { Fuse, DOMPurify } from '../lib.js';",
+                'function loadOpenAISettings(data, settings) {',
+                '    if (data.openai_settings_lazy === true) {}',
+                '}',
+                'async function populateChatHistory(messages) {',
+                '    // [ST-LagFix v11.9.1] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+                '    const chatPool = [...messages].reverse();',
+                "    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === 'function') {",
+                '        const _stWarmLimit = Math.min(chatPool.length, 160);',
+                '        const _stWarmJobs = [];',
+                '        for (let _wi = 0; _wi < _stWarmLimit; _wi++) {',
+                '            const _wp = new Prompt(chatPool[_wi]);',
+                '            const _prepared = promptManager.preparePrompt(_wp);',
+                '            if (!_prepared?.content) continue;',
+                '            const _payload = { role: _prepared.role, content: _prepared.content };',
+                '            _stWarmJobs.push(tokenHandler.countAsync(_payload));',
+                '        }',
+                '        if (_stWarmJobs.length > 0) await Promise.all(_stWarmJobs).catch(() => {});',
+                '    }',
+                '    for (let index = 0; index < chatPool.length; index++) {',
+                '        const chatPrompt = chatPool[index];',
+                '',
+                '        // We do not want to mutate the prompt',
+                '        const prompt = new Prompt(chatPrompt);',
+                '        prompt.identifier = `chatHistory-${messages.length - index}`;',
+                '        const chatMessage = await Message.fromPromptAsync(promptManager.preparePrompt(prompt));',
+                '    }',
+                '}',
+                'async function populateChatCompletion() {',
+                '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+                '    // [ST-LagFix v11.9.1] _stPreWarmAllPromptsV1191: warm ALL enabled prompt slots (preset, custom, absolute, extension) in 1 microtask burst',
+                "    if (typeof tokenHandler?.countAsync === 'function' && Array.isArray(prompts?.collection)) {",
+                '        const _stJobs = [];',
+                '        for (let _pi = 0; _pi < prompts.collection.length; _pi++) {',
+                '            const _sp = prompts.collection[_pi];',
+                '            if (!_sp || !_sp.content) continue;',
+                "            if (_sp.identifier && _sp.identifier !== 'main' && promptManager.isPromptDisabledForActiveCharacter?.(_sp.identifier)) continue;",
+                "            const _pl = { role: _sp.role || 'system', content: _sp.content };",
+                '            if (_sp.name) _pl.name = _sp.name;',
+                '            _stJobs.push(tokenHandler.countAsync(_pl));',
+                '        }',
+                '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+                '    }',
+                '    // Character and world information',
+                "    await addToChatCompletion('worldInfoBefore');",
+                '}',
+            ].join(eol);
+            const extJs = [
+                'export function cancelDebouncedMetadataSave() {',
+                '    if (saveMetadataTimeout) {',
+                "        console.debug('Debounced metadata save cancelled');",
+                '        clearTimeout(saveMetadataTimeout);',
+                '        saveMetadataTimeout = null;',
+                '    }',
+                '}',
+                '',
+                'export function saveMetadataDebounced() {',
+                '    const context = getContext();',
+                '    const groupId = context.groupId;',
+                '    const characterId = context.characterId;',
+                '',
+                '    cancelDebouncedMetadataSave();',
+                '',
+                '    saveMetadataTimeout = setTimeout(async () => {',
+                '        const newContext = getContext();',
+                '',
+                '        if (groupId !== newContext.groupId) {',
+                "            console.warn('Group changed, not saving metadata');",
+                '            return;',
+                '        }',
+                '',
+                '        if (characterId !== newContext.characterId) {',
+                "            console.warn('Character changed, not saving metadata');",
+                '            return;',
+                '        }',
+                '',
+                "        console.debug('Saving metadata...');",
+                '        await newContext.saveMetadata();',
+                "        console.debug('Saved metadata...');",
+                '    }, debounce_timeout.relaxed);',
+                '}',
+                'function initMenu() {',
+                '    let popper = Popper.createPopper(button.get(0), dropdown.get(0), {',
+                "        placement: 'top-start',",
+                '    });',
+                '}',
+            ].join(eol);
+            write('public/scripts/openai.js', oaiV1191);
+            write('public/scripts/extensions.js', extJs);
+            write('src/endpoints/presets.js', "export const router = express.Router();\nrouter.post('/st-get-openai', () => {});\n// caches.presets Math.round(mb * 0.04) _stAsyncPresetSaveV52 _stPresetBufSendV6");
+            write('src/endpoints/settings.js', 'const wantsLazyOpenAI = request.body?.st_lazy_openai === true;');
+            write('public/script.js', 'st_lazy_openai: true');
+
+            await applyOptimizations(stPath, 'default-user', ['patch_openai_presets_lazy', 'patch_frontend_render_perf'], { skipPermanentBackup: true });
+            const oaiAfter = read('public/scripts/openai.js');
+            assert.ok(oaiAfter.includes('_stPreWarmAllPromptsV121'));
+            assert.ok(oaiAfter.includes('_stPreBatchTokV121'));
+            assert.equal(oaiAfter.includes('if (_sp.name) _pl.name = _sp.name;'), false, 'V121 prompt prewarm must match Message.createAsync {role, content}');
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', oaiAfter), true);
+
+            const extAfter = read('public/scripts/extensions.js');
+            assert.ok(extAfter.includes('_stExtPopperNoScroll'));
+            assert.ok(extAfter.includes('_stMetaDebCoalesceV121'));
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions.js', extAfter), true);
+        });
+    }
+
+    // 3. Iframe scheduler prioritizes newest 2 messages during CHAT_CHANGED bursts
+    const applied = [];
+    let now = 1000;
+    const sched = createThIframeScheduler({
+        messageHeavyBytes: 10,
+        messageSettleMs: 100,
+        chatSwitchMaxHoldMs: 500,
+        perTick: 10,
+        nowFn: () => now,
+        isChatSwitching: () => true,
+        scheduleTick: (fn) => setTimeout(fn, 0),
+        applySrcdoc: (el) => applied.push(el.id),
+    });
+    const mk = (id) => ({ id, name: id, tagName: 'IFRAME', isConnected: true });
+    sched.setSrcdoc(mk('TH-message--1--0'), 'x'.repeat(30));
+    sched.setSrcdoc(mk('TH-message--8--0'), 'x'.repeat(30));
+    sched.setSrcdoc(mk('TH-message--9--0'), 'x'.repeat(30));
+    assert.equal(sched.getStats().maxMesId, 9);
+    now = 1150;
+    sched.flushAll();
+    assert.equal(applied[0], 'TH-message--9--0');
+    assert.equal(applied[1], 'TH-message--8--0');
+    assert.equal(applied[2], 'TH-message--1--0');
+
+    // 4. LagDoctor pure diagnosis & HTML escaping (0 PII)
+    const cleanDiag = analyzeLagDiagnosis({});
+    assert.equal(cleanDiag.severity, 'ok');
+    assert.equal(cleanDiag.score, 100);
+    assert.equal(cleanDiag.culprits.length, 0);
+
+    const badDiag = analyzeLagDiagnosis({
+        preSendTraces: [{
+            stages: { tokenizers: 2400 },
+            apis: { tokenizers: { count: 40 } },
+            tokenCallers: [{ caller: '/scripts/extensions/third-party/SomeExt/index.js?tok=secret', count: 40, ms: 2400 }],
+            slowScripts: [{ url: 'https://cdn.example.com/heavy.js?v=1', fn: 'parse', durMs: 3200 }],
+        }],
+        sqliteStats: { walBytes: 104 * 1048576 },
+        domStats: { iframeCount: 12, heapMB: 2400 },
+        tokenWorkerStats: { enabled: true, workerHits: 0, serverFallbacks: 50 },
+    });
+    assert.equal(badDiag.severity, 'crit');
+    assert.ok(badDiag.score < 55);
+    assert.ok(badDiag.culprits.length >= 5);
+    assert.equal(badDiag.culprits[0].source, 'https://cdn.example.com/heavy.js');
+    const html = renderLagDoctorHtml({ ...badDiag, summaryLine: '<script>alert(1)</script>' });
+    assert.equal(html.includes('<script>'), false, 'LagDoctor HTML must escape untrusted strings');
+    assert.ok(html.includes('&lt;script&gt;'));
 });

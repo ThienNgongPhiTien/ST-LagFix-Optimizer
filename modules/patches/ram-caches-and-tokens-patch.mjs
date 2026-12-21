@@ -1398,85 +1398,86 @@ router.post('/save', async function (request, response) {
                     didChange = true;
                 }
 
-                // v11.9.0: Pre-batch token warm-up before populateChatHistory sequential loop
-                const oldHistLoop = '    const chatPool = [...messages].reverse();\n    for (let index = 0; index < chatPool.length; index++) {';
-                const newHistLoop = [
-                    '    // [ST-LagFix v11.9.1] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+                // v12.1.0: Pre-batch token warm-up reuses prepared prompts & matches Message.createAsync cache keys (LF & CRLF safe)
+                const oldHistLoopV119 = /    \/\/ \[ST-LagFix v11\.9\.\d+\] _stPreBatchTokV119:[^\n]*\r?\n    const chatPool = \[\.\.\.messages\]\.reverse\(\);\r?\n    if \(chatPool\.length > 1 && typeof tokenHandler\?\.countAsync === 'function'\) \{[\s\S]*?    \}\r?\n    for \(let index = 0; index < chatPool\.length; index\+\+\) \{\r?\n        const chatPrompt = chatPool\[index\];\r?\n\r?\n        \/\/ We do not want to mutate the prompt\r?\n        const prompt = new Prompt\(chatPrompt\);\r?\n        prompt\.identifier = `chatHistory-\$\{messages\.length - index\}`;\r?\n        const chatMessage = await Message\.fromPromptAsync\(promptManager\.preparePrompt\(prompt\)\);/;
+                const oldHistLoopVanilla = /    const chatPool = \[\.\.\.messages\]\.reverse\(\);\r?\n    for \(let index = 0; index < chatPool\.length; index\+\+\) \{\r?\n        const chatPrompt = chatPool\[index\];\r?\n\r?\n        \/\/ We do not want to mutate the prompt\r?\n        const prompt = new Prompt\(chatPrompt\);\r?\n        prompt\.identifier = `chatHistory-\$\{messages\.length - index\}`;\r?\n        const chatMessage = await Message\.fromPromptAsync\(promptManager\.preparePrompt\(prompt\)\);/;
+                const newHistLoopV121 = [
+                    '    // [ST-LagFix v12.1.0] _stPreBatchTokV121: reuse prepared prompts & warm both base and named payloads',
                     '    const chatPool = [...messages].reverse();',
+                    '    const _stPreparedPool = new Array(Math.min(chatPool.length, 160));',
                     '    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === \'function\') {',
-                    '        const _stWarmLimit = Math.min(chatPool.length, 160);',
+                    '        const _stWarmLimit = _stPreparedPool.length;',
                     '        const _stWarmJobs = [];',
                     '        for (let _wi = 0; _wi < _stWarmLimit; _wi++) {',
                     '            const _wp = new Prompt(chatPool[_wi]);',
                     '            const _prepared = promptManager.preparePrompt(_wp);',
+                    '            _stPreparedPool[_wi] = _prepared;',
                     '            if (!_prepared?.content) continue;',
-                    '            const _payload = { role: _prepared.role, content: _prepared.content };',
+                    '            _stWarmJobs.push(tokenHandler.countAsync({ role: _prepared.role, content: _prepared.content }));',
                     '            if (promptManager.serviceSettings.names_behavior === character_names_behavior.COMPLETION && _wp.name) {',
                     '                const _nm = promptManager.isValidName(_wp.name) ? _wp.name : promptManager.sanitizeName(_wp.name);',
-                    '                if (_nm) _payload.name = _nm;',
+                    '                if (_nm) _stWarmJobs.push(tokenHandler.countAsync({ role: _prepared.role, content: _prepared.content, name: _nm }));',
                     '            }',
-                    '            _stWarmJobs.push(tokenHandler.countAsync(_payload));',
                     '        }',
                     '        if (_stWarmJobs.length > 0) await Promise.all(_stWarmJobs).catch(() => {});',
                     '    }',
                     '    for (let index = 0; index < chatPool.length; index++) {',
+                    '        const chatPrompt = chatPool[index];',
+                    '',
+                    '        // We do not want to mutate the prompt',
+                    '        const prompt = new Prompt(chatPrompt);',
+                    '        prompt.identifier = `chatHistory-${messages.length - index}`;',
+                    '        const _stPrepped = index < _stPreparedPool.length && _stPreparedPool[index] ? _stPreparedPool[index] : promptManager.preparePrompt(prompt);',
+                    '        if (_stPrepped) _stPrepped.identifier = prompt.identifier;',
+                    '        const chatMessage = await Message.fromPromptAsync(_stPrepped);',
                 ].join('\n');
-                if (out.includes(oldHistLoop) && !out.includes('_stPreBatchTokV119')) {
-                    out = out.replace(oldHistLoop, () => newHistLoop);
-                    didChange = true;
-                } else if (out.includes('const _stWarmLimit = Math.min(chatPool.length, 64);')) {
-                    out = out.replace(
-                        'const _stWarmLimit = Math.min(chatPool.length, 64);',
-                        () => 'const _stWarmLimit = Math.min(chatPool.length, 160);',
-                    );
-                    didChange = true;
+                if (!out.includes('_stPreBatchTokV121')) {
+                    if (oldHistLoopV119.test(out)) {
+                        out = out.replace(oldHistLoopV119, () => newHistLoopV121);
+                        didChange = true;
+                    } else if (oldHistLoopVanilla.test(out)) {
+                        out = out.replace(oldHistLoopVanilla, () => newHistLoopV121);
+                        didChange = true;
+                    } else {
+                        const oldHistLoopShort = '    const chatPool = [...messages].reverse();\n    for (let index = 0; index < chatPool.length; index++) {';
+                        const newHistLoopShort = newHistLoopV121.split('\n    for (let index = 0; index < chatPool.length; index++) {')[0] + '\n    for (let index = 0; index < chatPool.length; index++) {';
+                        if (out.includes(oldHistLoopShort)) {
+                            out = out.replace(oldHistLoopShort, () => newHistLoopShort);
+                            didChange = true;
+                        } else if (out.includes('const _stWarmLimit = Math.min(chatPool.length, 64);')) {
+                            out = out.replace(
+                                'const _stWarmLimit = Math.min(chatPool.length, 64);',
+                                () => 'const _stWarmLimit = Math.min(chatPool.length, 160);',
+                            );
+                            didChange = true;
+                        }
+                    }
                 }
 
                 const newPopWiBefore = [
                     '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
-                    '    // [ST-LagFix v11.9.1] _stPreWarmAllPromptsV1191: warm ALL enabled prompt slots (preset, custom, absolute, extension) in 1 microtask burst',
+                    '    // [ST-LagFix v12.1.0] _stPreWarmAllPromptsV121: match Message.createAsync {role, content} cache keys across ALL enabled slots',
                     '    if (typeof tokenHandler?.countAsync === \'function\' && Array.isArray(prompts?.collection)) {',
                     '        const _stJobs = [];',
                     '        for (let _pi = 0; _pi < prompts.collection.length; _pi++) {',
                     '            const _sp = prompts.collection[_pi];',
                     '            if (!_sp || !_sp.content) continue;',
                     '            if (_sp.identifier && _sp.identifier !== \'main\' && promptManager.isPromptDisabledForActiveCharacter?.(_sp.identifier)) continue;',
-                    '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
-                    '            if (_sp.name) _pl.name = _sp.name;',
-                    '            _stJobs.push(tokenHandler.countAsync(_pl));',
+                    '            _stJobs.push(tokenHandler.countAsync({ role: _sp.role || \'system\', content: _sp.content }));',
                     '        }',
                     '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
                     '    }',
                     '    // Character and world information',
                     "    await addToChatCompletion('worldInfoBefore');",
                 ].join('\n');
-                const oldPopWiBefore = "    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>\n    // Character and world information\n    await addToChatCompletion('worldInfoBefore');";
-                const oldPopWiBeforeV119 = [
-                    '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
-                    '    // [ST-LagFix v11.9.0] _stPreWarmStaticPromptsV119: warm 7 static prompt slots in 1 microtask burst',
-                    '    if (typeof tokenHandler?.countAsync === \'function\') {',
-                    '        const _stSlots = [\'worldInfoBefore\', \'main\', \'worldInfoAfter\', \'charDescription\', \'charPersonality\', \'scenario\', \'personaDescription\'];',
-                    '        const _stJobs = [];',
-                    '        for (const _sk of _stSlots) {',
-                    '            if (!prompts.has(_sk)) continue;',
-                    '            if (promptManager.isPromptDisabledForActiveCharacter(_sk) && _sk !== \'main\') continue;',
-                    '            const _sp = prompts.get(_sk);',
-                    '            if (!_sp || _sp.injection_position === INJECTION_POSITION.ABSOLUTE || !_sp.content) continue;',
-                    '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
-                    '            if (_sp.name) _pl.name = _sp.name;',
-                    '            _stJobs.push(tokenHandler.countAsync(_pl));',
-                    '        }',
-                    '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
-                    '    }',
-                    '    // Character and world information',
-                    "    await addToChatCompletion('worldInfoBefore');",
-                ].join('\n');
-                if (!out.includes('_stPreWarmAllPromptsV1191')) {
-                    if (out.includes(oldPopWiBeforeV119)) {
-                        out = out.replace(oldPopWiBeforeV119, () => newPopWiBefore);
+                const oldPopWiBeforeRe = /    chatCompletion\.reserveBudget\(3\); \/\/ every reply is primed with <\|start\|>assistant<\|message\|>\r?\n    \/\/ \[ST-LagFix v11\.9\.\d+\] _stPreWarm(?:All|Static)PromptsV1191?:[\s\S]*?    await addToChatCompletion\('worldInfoBefore'\);/;
+                const oldPopWiBeforeVanillaRe = /    chatCompletion\.reserveBudget\(3\); \/\/ every reply is primed with <\|start\|>assistant<\|message\|>\r?\n    \/\/ Character and world information\r?\n    await addToChatCompletion\('worldInfoBefore'\);/;
+                if (!out.includes('_stPreWarmAllPromptsV121')) {
+                    if (oldPopWiBeforeRe.test(out)) {
+                        out = out.replace(oldPopWiBeforeRe, () => newPopWiBefore);
                         didChange = true;
-                    } else if (out.includes(oldPopWiBefore)) {
-                        out = out.replace(oldPopWiBefore, () => newPopWiBefore);
+                    } else if (oldPopWiBeforeVanillaRe.test(out)) {
+                        out = out.replace(oldPopWiBeforeVanillaRe, () => newPopWiBefore);
                         didChange = true;
                     }
                 }
