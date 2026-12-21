@@ -61,13 +61,12 @@ npm test
 
 ---
 
-## 3. Việc còn lại trước khi phát hành `v11.5.1`
+## 3. Trạng thái phát hành `v11.5.1` & lộ trình tiếp theo
 
-1. **Chờ tác giả duyệt merge** `perf/project-optimization` → `main` (chưa merge, chưa gắn tag).
-2. **Cập nhật `CHANGELOG.md`** mục `v11.5.1` khi chốt phát hành.
-3. **Test trình duyệt sống trên bản ST `1.20.1` thật** (đã verify patch `26/26` + `node --check` + inspector sạch; chưa mở trình duyệt live trên ST `1.20.1`).
-4. **Tùy chọn để sau:** tách worker pool cho `getRootChatFiles` (`PR #6428`), badge cảnh báo chỉ-đọc `/inject` filters (`PR #6393`).
-5. **Tạo Release `v11.5.1`** + đóng gói file `.zip` gửi Discord (cùng mã SHA-256).
+1. **Đã vá 2 lỗi P0 trước phát hành:** khôi phục SQLite Chat FTS5 (`templates/st-sqlite-store.js:syncAndSearchChats`) và thêm `AbortSignal.timeout(15000)` cho `templates/st-v9-cdn-cache.js` (kèm regression test, `165/165 PASS`).
+2. **Đã test trình duyệt sống trên ST `1.20.1` thật (Chromium headless):** plugin `/health` `200 OK` (16 routes), `/api/chats/search` FTS5 `200 OK`, `Custom CSS toggle` (`#customCSSEnabled`), side panel rộng `1440×900`, `World Info characterFilter` 3 `<optgroup>`, `st-context.js` `dynamicKeys` an toàn — **0 lỗi JS / HTTP**.
+3. **Kế hoạch `v11.6.0` (chỉ lập kế hoạch, chưa code):** xem [`docs/V11.6_PLAN.md`](V11.6_PLAN.md).
+4. **Cập nhật `CHANGELOG.md`:** đã ghi mục `v11.5.1` (2026-12-21).
 
 ---
 

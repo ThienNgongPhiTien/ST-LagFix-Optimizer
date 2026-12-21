@@ -1351,35 +1351,6 @@ class StSqliteStore {
         if (!matchExpr) return null;
 
         try {
-            const existingSet = new Set(files.map(f => f.fp));
-            const staleDeleted = [];
-            try {
-                const resolvedWorlds = path.resolve(worldsDir);
-                const prefixSep = resolvedWorlds.endsWith(path.sep) ? resolvedWorlds : resolvedWorlds + path.sep;
-                for (const row of this.stmts.listWiFtsBooks.all()) {
-                    const fp = String(row?.file_path || '');
-                    if (fp && fp.startsWith(prefixSep) && !existingSet.has(fp)) {
-                        staleDeleted.push(fp);
-                    }
-                }
-            } catch {}
-
-            if (staleDeleted.length > 0) {
-                this.db.exec('BEGIN IMMEDIATE');
-                try {
-                    for (const fp of staleDeleted) {
-                        const oldIds = this.stmts.getWiFtsEntryIds.all(fp);
-                        for (const r of oldIds) this.stmts.delWiFts.run(r.id);
-                        this.stmts.delWiFtsEntriesByFp.run(fp);
-                        this.stmts.delWiFtsBook.run(fp);
-                    }
-                    this.db.exec('COMMIT');
-                } catch (e) {
-                    try { this.db.exec('ROLLBACK'); } catch {}
-                    throw e;
-                }
-            }
-
             const toIndex = [];
             for (const fp of chatFiles) {
                 let st;

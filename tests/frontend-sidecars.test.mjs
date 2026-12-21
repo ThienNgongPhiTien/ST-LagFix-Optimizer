@@ -746,6 +746,20 @@ test('P35 [v9.0.0 S2-v9 CDN & Comfy Breaker]: enforces whitelist, dedups 6 concu
         assert.equal(diskHit.buf.toString('utf8'), '{"ok":true,"n":1}');
         assert.equal(upstreamCalls, 1);
 
+        // Timeout guard: hung upstream must receive an AbortSignal and release inFlight cleanly
+        const timeoutStore = createCdnCacheStore({ cacheDir: tmpDir, fetchTimeoutMs: 50 });
+        let sawSignal = false;
+        const hungFetch = (_url, opts) => new Promise((_resolve, reject) => {
+            sawSignal = Boolean(opts?.signal);
+            if (!opts?.signal) return;
+            if (opts.signal.aborted) return reject(opts.signal.reason || new Error('aborted'));
+            opts.signal.addEventListener('abort', () => reject(opts.signal.reason || new Error('aborted')), { once: true });
+        });
+        const hungUrl = 'https://huggingface.co/Xenova/t5-small/resolve/main/hung-timeout-test.json';
+        await assert.rejects(() => timeoutStore.getOrFetch(hungUrl, hungFetch));
+        assert.equal(sawSignal, true, 'fetchFn must receive AbortSignal.timeout');
+        assert.equal(timeoutStore.stats().inFlight, 0, 'inFlight must clear after timeout abort');
+
         // ComfyUI circuit breaker test
         const breaker = createComfyCircuitBreaker({ cooldownMs: 60000 });
         const callPing = (comfyUrl, simStatus) => new Promise((resolve) => {

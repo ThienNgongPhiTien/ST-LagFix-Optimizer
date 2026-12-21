@@ -4,6 +4,30 @@
 
 ---
 
+## v11.5.1 (2026-12-21) — Tương Thích Hoàn Toàn SillyTavern `1.20.0 / 1.20.1`, Tăng Tốc Pipeline 3×–7× & Vá 2 Lỗi Ẩn P0
+
+- **Tương thích trọn vẹn SillyTavern `1.20.0` / `1.20.1` (`26/26` áp dụng thành công, kiểm thử sống trên trình duyệt thật):**
+  - **World Info `characterFilter` (`PR #5666`):** Hỗ trợ đầy đủ cả định dạng mảng mới `[{ type, name, state }]` lẫn object cũ (`<= 1.19`) trong [st-v9-wi-client.js](templates/st-v9-wi-client.js), [st-v9-wi-pager.js](templates/st-v9-wi-pager.js) và [worldinfo-client-patch.mjs](modules/patches/worldinfo-client-patch.mjs); giữ nguyên `migrateCharacterFilter(entry)` và `migrateWorldInfoData(name, data)` cùng bộ chọn 3 `<optgroup>`.
+  - **Bảo mật & endpoint lõi:** Giữ nguyên lời gọi `setUserFileHeaders(filePath, res)` trong `src/users.js`, hỗ trợ `clientRelativeUrl(...)` trong `assets.js` & `sprites.js`, hỗ trợ kiểm tra symlink `realpathSync` (`PR #6369`), giữ nguyên `removeOldBackups` (`#6343`) và `async readFirstLine` (`#6472`).
+  - **Chat, UI & Config `1.20.1`:** Tương thích `startChatLoad()` / `isStale()` / `reloadAfterChatLoadError`, `saveChatConditional({ newChat })`, `doNewChat` (`isOpenOutdated()`), dòng lý do `chat.is_empty`, `chat.splice(...)`, `import { Fuse, DOMPurify, yaml } from '../lib.js'` (`openai.js`), `messageFormatting` depth cho tin nhắn ẩn (`PR #6455`), `/api/chats/search` tìm toàn bộ chat (`PR #6428`), và `parseConfigYaml` đọc thêm `privateAddressWhitelist.mode`, `forwardedHeaders.trustedProxies`, `uploads.maxFileSizeMb`.
+  - **Đã kiểm chứng sống trên SillyTavern `1.20.1` thật (Chromium headless):** `plugin /health` `200 OK` (`16` route), `Custom CSS toggle` (`#customCSSEnabled`), `side panel` rộng ở `1440×900` (`--sheldWidth: 100vw`), `World Info characterFilter` 3 `<optgroup>`, và `POST /api/chats/search` `200 OK` với **0 lỗi JS / HTTP**.
+- **Tăng tốc Pipeline tối ưu của chính công cụ (đo trực tiếp trên mã nguồn ST `1.20.1` thật):**
+  - `apply1` (vá lần đầu): **`6,494.6 ms → 2,069.0 ms`** (**−68.1%, nhanh 3.14×**; `20/6 lỗi → 26/0 lỗi`).
+  - `apply2_idempotent` (chạy lại): **`3,197.8 ms → 443.6 ms`** (**−86.1%, nhanh 7.21×**).
+  - `runDryRunPreflight`: **`6,747.3 ms → 2,209.7 ms`** (**−67.3%, nhanh 3.05×**).
+  - `deployTemplateSidecars`: **`1,751.1 ms → 543.9 ms`** (**−68.9%, nhanh 3.22×**); `deploySpeedBoostFiles`: **`449.6 ms → 167.3 ms`** (**−62.8%, nhanh 2.69×**).
+  - Batch `patchJsFile()` theo file (1 lần đọc / 1 lần ghi / 1 lần `node --check` mỗi file), memoize `inspectCorePatches()`, async pool cho `scanner.mjs` (event-loop lag tối đa giảm `−84.9%`), và fallback cấu trúc bằng `structural-patcher.mjs`.
+- **Vá 2 lỗi ẩn P0 & lỗi Windows `P23`:**
+  - **Khôi phục SQLite Chat FTS5 ([st-sqlite-store.js](templates/st-sqlite-store.js)):** Xóa đoạn code Worldbook dán nhầm gây `ReferenceError` trong `syncAndSearchChats()`, giúp tìm kiếm chat siêu tốc FTS5 hoạt động trở lại (kèm unit test hồi quy).
+  - **Thêm giới hạn chờ `AbortSignal.timeout(15000)` cho tải CDN ([st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js)):** Tránh kẹt yêu cầu vĩnh viễn trong `inFlight` khi máy chủ ngoài bị treo (kèm unit test).
+  - **Sửa lỗi Windows `P23` ([chat-cleaner.mjs](modules/chat-cleaner.mjs)):** Đợi sự kiện `'close'` cả `rsTail` & `ws` trước khi `renameSync` để hết lỗi `EPERM`.
+- **Kiến trúc & Plugin v10:**
+  - Chuyển client ưu tiên gọi Plugin `st-lagfix-server` (giữ nguyên fallback `404` khi tắt plugin) và mirror 9 route độc lập (`/presets-etags`, `/quick-replies-list`, `/worldinfo-names`, `/host-ram`, `/server-ram-clear`, `/sqlite-clear`, `/sqlite-fts`, `/sqlite-vault-list`, `/sqlite-vault-restore`).
+  - Tách 3 file patch lớn theo đúng chức năng (giữ nguyên export cũ), tách [foreign-var-classifier.mjs](modules/foreign-var-classifier.mjs) gỡ phụ thuộc ngược từ `modules/` sang `templates/`, bổ sung JSDoc `@typedef` (giữ nguyên `0 npm install`).
+  - Lập sẵn lộ trình kiến trúc đợt tiếp theo trong [docs/V11.6_PLAN.md](docs/V11.6_PLAN.md).
+
+---
+
 ## v11.5.0 (2026-12-20) — Lá Chắn `console.log` Đa Tầng, Cảnh Báo Sớm RAM Tab & Radar Phát Hiện Rò Rỉ `Out of Memory`
 
 - **Lá chắn `console.log` đa tầng luôn giữ lớp ngoài cùng ([runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js), [index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
