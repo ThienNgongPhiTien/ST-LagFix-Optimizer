@@ -1,0 +1,122 @@
+{
+  "plugins": [
+    "eslint",
+    "unicorn",
+    "node",
+    "promise",
+    "oxc"
+  ],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "perf": "warn"
+  },
+  "env": {
+    "es2024": true,
+    "node": true
+  },
+  "rules": {
+    "eslint/no-undef": "error",
+    "eslint/no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrors": "none"
+      }
+    ],
+    "eslint/no-eval": "error",
+    "eslint/no-implied-eval": "error",
+    "eslint/no-new-func": "error",
+    "eslint/no-empty": [
+      "warn",
+      {
+        "allowEmptyCatch": true
+      }
+    ],
+    "eslint/eqeqeq": [
+      "warn",
+      "smart"
+    ],
+    "eslint/no-setter-return": "warn",
+    "eslint/no-extra-boolean-cast": "warn",
+    "eslint/no-useless-escape": "warn",
+    "eslint/no-control-regex": "warn",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-useless-fallback-in-spread": "warn",
+    "unicorn/no-useless-spread": "warn"
+  },
+  "overrides": [
+    {
+      "files": [
+        "extensions/**/*.js",
+        "public/**/*.mjs",
+        "templates/st-v10-plugin-client.js",
+        "templates/st-v8-chat-io.js",
+        "templates/st-v8-event-lanes.js",
+        "templates/st-v8-ext-loader.js",
+        "templates/st-v8-hover-prewarm.js",
+        "templates/st-v8-media-lru.js",
+        "templates/st-v8-settings-client.js",
+        "templates/st-v8-stream-renderer.js",
+        "templates/st-v8-token-client.js",
+        "templates/st-v8-vars-intern.js",
+        "templates/st-v8-wi-engine.js",
+        "templates/st-v9-charlist-virtual.js",
+        "templates/st-v9-closed-dom.js",
+        "templates/st-v9-fetch-shield.js",
+        "templates/st-v9-iframe-scheduler.js",
+        "templates/st-v9-preset-mirror.js",
+        "templates/st-v9-prompt-memo.js",
+        "templates/st-v9-selection-guard.js",
+        "templates/st-v9-switch-guard.js",
+        "templates/st-v9-wi-client.js",
+        "templates/st-v9-wi-shared.js"
+      ],
+      "env": {
+        "es2024": true,
+        "browser": true,
+        "node": false
+      },
+      "globals": {
+        "$": "readonly",
+        "jQuery": "readonly",
+        "toastr": "readonly",
+        "SillyTavern": "readonly"
+      }
+    },
+    {
+      "files": [
+        "templates/st-v8-media-lru.js"
+      ],
+      "globals": {
+        "Buffer": "readonly"
+      }
+    },
+    {
+      "files": [
+        "templates/st-v8-sw.js"
+      ],
+      "env": {
+        "es2024": true,
+        "serviceworker": true,
+        "node": false
+      }
+    },
+    {
+      "files": [
+        "tests/**/*.test.mjs"
+      ],
+      "rules": {
+        "eslint/no-new-func": "off"
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "tests/fixtures/**",
+    "logs/**",
+    "graphify-out/**",
+    "_st_optimizer_backups/**",
+    "_st_permanent_backups/**"
+  ]
+}
