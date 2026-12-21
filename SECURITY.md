@@ -20,7 +20,7 @@ Mỗi bản phát hành trên trang [**Releases**](https://github.com/ThienNgong
 Trên Windows (mở **PowerShell** tại thư mục chứa file `.zip`):
 
 ```powershell
-Get-FileHash .\ST-LagFix-Optimizer-v11.7.4.zip -Algorithm SHA256
+Get-FileHash .\ST-LagFix-Optimizer-v11.8.0.zip -Algorithm SHA256
 ```
 
 Nếu chuỗi **Hash** in ra khớp từng ký tự với mã **`sha256:`** trên trang Release của GitHub, file trên máy bạn **chính xác 100%** là bản gốc chưa bị ai chỉnh sửa.

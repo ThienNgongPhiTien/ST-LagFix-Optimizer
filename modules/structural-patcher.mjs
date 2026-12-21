@@ -467,3 +467,31 @@ export function replaceTokenSequence(src, patternSnippet, marker, replacement, {
         content: text.slice(0, anchor.start) + String(replacement) + text.slice(anchor.end),
     };
 }
+
+function findAnchorRange(src, anchor, preTokens = null) {
+    const exactIdx = src.indexOf(anchor);
+    if (exactIdx !== -1) {
+        return { start: exactIdx, end: exactIdx + anchor.length, text: anchor };
+    }
+    return findStatementAnchor(src, anchor, { preTokens });
+}
+
+export function applyAnchorReplacements(src, specs) {
+    const needsTokens = specs.some(([anchor]) => !src.includes(anchor));
+    const preTokens = needsTokens ? tokenizeJs(src) : null;
+    const resolved = [];
+    for (const [anchor, buildReplacement] of specs) {
+        const hit = findAnchorRange(src, anchor, preTokens);
+        if (!hit) return null;
+        resolved.push({ start: hit.start, end: hit.end, buildReplacement, text: hit.text });
+    }
+    resolved.sort((a, b) => b.start - a.start);
+    for (let i = 1; i < resolved.length; i++) {
+        if (resolved[i].end > resolved[i - 1].start) return null;
+    }
+    let out = src;
+    for (const item of resolved) {
+        out = out.slice(0, item.start) + item.buildReplacement(item.text) + out.slice(item.end);
+    }
+    return out;
+}

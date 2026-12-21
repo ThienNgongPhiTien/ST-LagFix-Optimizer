@@ -198,6 +198,7 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes("router.post('/server-ram'")
         && src.includes('../st-server-ram-core.js')
         && src.includes("router.post('/edit-entry'")
+        && src.includes('characterFilter_schema_migration')
         && src.includes('_stWiParsedCache')
         && !src.includes('raw: jsonText, buf: null')
         && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__'),
@@ -556,3 +557,5 @@ export function areCoreHooksApplied(patchId, targetPaths, readFn) {
     if (!Array.isArray(targetPaths) || targetPaths.length === 0) return true;
     return targetPaths.every((relPath) => isCoreHookApplied(patchId, relPath, readFn(relPath)));
 }
+
+export { CORE_PATCH_UNITS } from './patch-units.mjs';

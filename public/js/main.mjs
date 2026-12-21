@@ -191,7 +191,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '11.7.4';
+    const latestVer = state.toolVersion || '11.8.0';
     if (prof.installed && prof.unified && !(prof.legacyFolders && prof.legacyFolders.length)) {
         $('profilerBadge').className = 'pill pill-green';
         $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer} ✅`;
@@ -299,7 +299,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '11.7.4')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '11.8.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);

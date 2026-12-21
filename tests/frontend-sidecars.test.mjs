@@ -2546,7 +2546,8 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
     const { createSettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
     const { createSelectionChangeThrottle } = await import('../templates/st-v9-selection-guard.js');
     const { installV9FetchShield: installIsolatedFetchShield } = await import('../templates/st-v9-fetch-shield.js?p124=1');
-    const { applyChatsAndTokensPatches } = await import('../modules/patches/chats-and-tokens.mjs');
+    const { patchChatsBufferServer } = await import('../modules/patches/chats-buffer-server-patch.mjs');
+    const { patchChatsBufferClient } = await import('../modules/patches/chats-buffer-client-patch.mjs');
     const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
 
     // 1. chat-viewport.js message-level virtualization thresholds & exact measured height
@@ -2630,7 +2631,8 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
             results: [],
             incompatibleFiles: [],
         };
-        await applyChatsAndTokensPatches(ctx);
+        await patchChatsBufferServer(ctx);
+        await patchChatsBufferClient(ctx);
         const { execFileSync } = await import('node:child_process');
         execFileSync(process.execPath, ['--check', sPath]);
 
@@ -2745,8 +2747,9 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
 // Sliced showMoreMessages & WorldInfo Scroller Cache
 // ---------------------------------------------------------------------------
 test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions guard, lazy sortable, sliced showMoreMessages & WI scroller cache', async (t) => {
-    const { applyFrontendAndServerPatches } = await import('../modules/patches/frontend-and-server.mjs');
-    const { applyWorldInfoPatches } = await import('../modules/patches/worldinfo-patches.mjs');
+    const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { patchWorldInfoClient } = await import('../modules/patches/worldinfo-client-patch.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
 
@@ -2766,7 +2769,7 @@ test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions 
         const results = [];
         const incompatibleFiles = [];
         const backup = new BackupSession(sb.root, 'default-user', ['patch_frontend_render_perf', 'patch_worldinfo_perf']);
-        await applyFrontendAndServerPatches({
+        await applyFrontendRenderPatch({
             stPath: sb.root,
             selected: new Set(['patch_frontend_render_perf']),
             backup,
@@ -2774,13 +2777,9 @@ test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions 
             incompatibleFiles,
             recordHookOutcome: () => {},
         });
-        await applyWorldInfoPatches({
-            stPath: sb.root,
-            selected: new Set(['patch_worldinfo_perf']),
-            backup,
-            results,
-            incompatibleFiles,
-        });
+        const wiCtx = { stPath: sb.root, selected: new Set(['patch_worldinfo_perf']), backup, results, incompatibleFiles };
+        const wiSrvRes = await patchWorldInfoServer(wiCtx);
+        await patchWorldInfoClient(wiCtx, wiSrvRes.changed || wiSrvRes.status === 'already_applied');
 
         const patchedRegex = sb.read('public/scripts/extensions/regex/engine.js');
         const patchedExpr = sb.read('public/scripts/extensions/expressions/index.js');
@@ -3056,7 +3055,7 @@ test('P128 [v11.4.0 Tab Anti-Reset & Forensics]: undefined/NaN deviceMemory trea
 test('P129 [v11.4.0 CDN Normalize & Thumbnail Cache]: strips volatile ts/cb params on manifests, preserves ref, caches missing thumbs 30s', async (t) => {
     const { normalizeCacheUrl } = await import('../templates/st-v9-fetch-shield.js?p129=1');
     const { normalizeCdnCacheUrl } = await import('../templates/st-v9-cdn-cache.js');
-    const { applyChatsAndTokensPatches } = await import('../modules/patches/chats-and-tokens.mjs');
+    const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
 
@@ -3074,7 +3073,7 @@ test('P129 [v11.4.0 CDN Normalize & Thumbnail Cache]: strips volatile ts/cb para
         sb.write('src/endpoints/thumbnails.js', fs.readFileSync(fxThumb.path, 'utf8'));
         const backup = new BackupSession(sb.root, 'default-user', ['patch_ram_caches']);
         const results = [];
-        await applyChatsAndTokensPatches({
+        await applyRamCachesPatch({
             stPath: sb.root,
             selected: new Set(['patch_ram_caches']),
             backup,
@@ -3380,7 +3379,8 @@ test('P137 [v11.4.2 Dynamic Target Collection & Preflight]: dynamically includes
 test('P138 [v11.4.3 Pass-Through Removal & Import Upgrade]: deleted 4 redundant templates & rewrites legacy ST shim imports cleanly', async () => {
     const { CORE_PATCH_SIDECARS, isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
     const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
-    const { applyWavePatches } = await import('../modules/patches/waves-v8-v9-v10.mjs');
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { applyWave9And10Patches } = await import('../modules/patches/wave-network-plugin-patch.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
 
     const deleted = [
@@ -3447,7 +3447,7 @@ test('P138 [v11.4.3 Pass-Through Removal & Import Upgrade]: deleted 4 redundant 
 
         const backup = new BackupSession(sb.root, 'default-user', ['patch_v8_wave3_boot_ui', 'patch_v8_wave4_final', 'patch_v9_wave2_boot_dom']);
         const results = [];
-        await applyWavePatches({
+        const wCtx = {
             stPath: sb.root,
             selected: new Set(['patch_v8_wave3_boot_ui', 'patch_v8_wave4_final', 'patch_v9_wave2_boot_dom']),
             backup,
@@ -3455,7 +3455,9 @@ test('P138 [v11.4.3 Pass-Through Removal & Import Upgrade]: deleted 4 redundant 
             incompatibleFiles: [],
             configPath: path.join(sb.root, 'config.yaml'),
             recordHookOutcome: () => {},
-        });
+        };
+        await applyWave8Patches(wCtx);
+        await applyWave9And10Patches(wCtx);
 
         const filtersOut = sb.read('public/scripts/filters.js');
         const wiOut = sb.read('public/scripts/world-info.js');
@@ -4116,7 +4118,8 @@ test('P147 [v11.4.8 Regex Layout Lock, PermBackup Toggle & Auto-Log]: locks colu
 // ---------------------------------------------------------------------------
 test('P148 [v11.4.9 Fast Character Search]: accent-folded matching, typo fallback, zero-match speed, cache invalidation & filters/script LF+CRLF upgrades', async () => {
     const { fastSearchEntitiesUI } = await import('../templates/st-v9-wi-client.js');
-    const { applyWavePatches } = await import('../modules/patches/waves-v8-v9-v10.mjs');
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { applyWave9And10Patches } = await import('../modules/patches/wave-network-plugin-patch.mjs');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
 
@@ -4313,7 +4316,7 @@ test('P148 [v11.4.9 Fast Character Search]: accent-folded matching, typo fallbac
 
         const results = [];
         const incompatibleFiles = [];
-        await applyWavePatches({
+        const wCtx = {
             stPath: sb.root,
             configPath: path.join(sb.root, 'config.yaml'),
             selected: new Set(['patch_v8_wave3_boot_ui', 'patch_v9_wave3_final']),
@@ -4325,7 +4328,9 @@ test('P148 [v11.4.9 Fast Character Search]: accent-folded matching, typo fallbac
                 if (r.status === 'incompatible') incompatibleFiles.push({ checkId, rel, needle: label });
                 if (r.status === 'failed') fail.push(r.reason);
             },
-        });
+        };
+        await applyWave8Patches(wCtx);
+        await applyWave9And10Patches(wCtx);
         assert.equal(incompatibleFiles.length, 0, `Unexpected incompat: ${JSON.stringify(incompatibleFiles)}`);
         const outFilters = fs.readFileSync(filtersAbs, 'utf8');
         const outScript = fs.readFileSync(scriptAbs, 'utf8');
@@ -4398,7 +4403,8 @@ test('P149 [v11.4.9 Ultra-Lite EJS Restore]: snapshots and restores EjsTemplate.
 // ---------------------------------------------------------------------------
 test('P150 [v11.4.9 Single-Owner Sidecars & Structural saveSettings]: zero duplicate templates in CORE_PATCH_SIDECARS and patches drifted saveSettings', async () => {
     const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
-    const { applyWavePatches } = await import('../modules/patches/waves-v8-v9-v10.mjs');
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { applyWave9And10Patches } = await import('../modules/patches/wave-network-plugin-patch.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
 
     const seen = new Map();
@@ -4481,7 +4487,7 @@ test('P150 [v11.4.9 Single-Owner Sidecars & Structural saveSettings]: zero dupli
             ].join('\n'));
 
             const incompatibleFiles = [];
-            await applyWavePatches({
+            await applyWave8Patches({
                 stPath: sb.root,
                 configPath: path.join(sb.root, 'config.yaml'),
                 selected: new Set(['patch_v8_wave2_storage']),

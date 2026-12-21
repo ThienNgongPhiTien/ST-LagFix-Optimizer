@@ -330,7 +330,7 @@ test('P140 [v11.4.4 Unified Server RAM Policy & Safe In-Place Upgrade]: server/c
             "router.post('/sqlite-vault-list', () => {});",
             "router.post('/sqlite-vault-restore', () => {});",
             "router.post('/names', () => {});",
-            "router.post('/edit-entry', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
             'const _stWiParsedCache = new Map();',
             'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
             'const worldInfoMetaCache = new Map();',
@@ -446,7 +446,7 @@ test('P162 [v11.8.0 A2 Single-Source Server RAM Core]: policy math parity, updat
                 '    return response.send({ ok: true, ..._stBuildServerRamPayload() });',
                 '});',
                 "router.post('/names', () => {});",
-                "router.post('/edit-entry', () => {});",
+                "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
                 'const _stWiParsedCache = new Map();',
                 'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
             ].join(crlf ? '\r\n' : '\n');

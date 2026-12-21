@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied } from '../core-patch-specs.mjs';
+import { applyAnchorReplacements } from '../structural-patcher.mjs';
 
 export async function applyTokenizerCachePatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
@@ -88,6 +89,9 @@ export async function applyTokenizerCachePatch(ctx) {
                 out = out.replace(prevSpArr, newSpArr);
             } else if (out.includes(oldSpArr)) {
                 out = out.replace(oldSpArr, newSpArr);
+            } else {
+                const patchedSp = applyAnchorReplacements(out, [[oldSpArr, () => newSpArr]]);
+                if (patchedSp) out = patchedSp;
             }
 
             // 5. v5.2.0 _stWebTokChunkV52: add countWebTextChunked + wire countWebTokenizerTokens

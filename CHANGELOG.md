@@ -4,6 +4,25 @@
 
 ---
 
+## v11.8.0 (2026-12-21) — Đại Tu Kiến Trúc Sâu (`A1–A3`), Kiểm Tra Nâng Cấp Lorebook `409` & Công Tắc Tạm Dừng Animation Khi Cuộn
+
+- **Một nguồn sự thật cho Chính sách RAM Server & 5 Kho Cache (`A2`) ([st-server-ram-core.js](templates/st-server-ram-core.js), [server-ram-policy.mjs](modules/server-ram-policy.mjs), [worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**
+  - Tách toàn bộ bảng hệ số RAM, tính toán giới hạn 5 kho cache, đọc/ghi `st-server-ram.json`, đồng bộ file khởi chạy và quét dung lượng đĩa vào duy nhất `src/st-server-ram-core.js`.
+  - Xóa bỏ phần lớn code trùng lặp trong `server-ram-policy.mjs`, `worldinfo-server-patch.mjs` và plugin server `v10`, giúp 2 đường gọi `/api/worldinfo/*` và `/api/plugins/st-lagfix-server/*` luôn trả số liệu khớp 100%.
+- **Hợp nhất lớp gọi Plugin `v10` & bổ sung route RAM Server (`A3`) ([st-v10-plugin-client.js](templates/st-v10-plugin-client.js), [st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs), [server-ram-panel.js](extensions/ST-SpeedBoost/server-ram-panel.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Đưa `POST /server-ram` và `POST /server-ram-scan` lên plugin `st-lagfix-server`.
+  - Tạo helper dùng chung `fetchPluginFirst` nhớ trạng thái `pluginAvailable`: khi tắt plugin chỉ dò 1 lần (hết bắn `404` lặp lại); lỗi `404` dạng JSON hợp lệ từ plugin (như thiếu file) không làm tắt cờ plugin.
+  - Chuyển toàn bộ 5 file client (`st-v8-ext-loader.js`, `st-v9-fetch-shield.js`, `st-v9-wi-client.js`, `st-v9-preset-mirror.js`, `server-ram-panel.js`) sang helper chung; dọn bỏ `normalizeDrawerHandle` thừa trong `drawer-ui.js`.
+- **Gom metadata/predicate/inspector thành `PatchUnit` sâu & mở rộng `structural-patcher.mjs` (`A1`) ([patch-units.mjs](modules/patch-units.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [patch-registry.mjs](modules/patch-registry.mjs), [structural-patcher.mjs](modules/structural-patcher.mjs)):**
+  - Đưa `applyAnchorReplacements` vào `modules/structural-patcher.mjs` và bổ sung dự phòng token-level cho các neo dễ vỡ trong các patcher lớn.
+  - Gom 22 đơn vị vá lõi vào `CORE_PATCH_UNITS`, suy diễn động `PATCH_INSPECTOR_STATUS_KEY` và rút gọn `core-patch-inspector.mjs` từ `978` xuống `< 160` dòng.
+  - Chuyển `modules/patcher.mjs` và test nội bộ sang import trực tiếp các patcher lá; giữ tạm 4 file cầu nối mỏng thêm 1 bản minor (đã đánh dấu `@deprecated`) để an toàn cho nhánh cộng tác viên.
+- **Kiểm tra nâng cấp Lorebook `409 characterFilter_schema_migration` ([worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+  - Phát hiện và tự nâng cấp các máy đã vá `src/endpoints/worldinfo.js` từ bản `v11.5.1` còn thiếu lá chắn `409 characterFilter_schema_migration` trong `/edit-entry`.
+- **Thêm công tắc `Tạm dừng animation lặp khi đang cuộn` (mặc định TẮT) ([index.js](extensions/ST-SpeedBoost/index.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Người dùng muốn giữ nguyên hiệu ứng khi cuộn thì để mặc định TẮT; máy yếu hoặc thẻ nặng có thể bật công tắc `⏸️ Tạm dừng animation lặp khi đang cuộn` trong **Extensions → ST-SpeedBoost** để tạm dừng animation lặp vô hạn (cả Shadow DOM & `<iframe>`) khi đang cuộn và tự chạy lại ngay khi dừng hoặc tắt công tắc.
+- **Kiểm thử:** Thêm `P162`, `P163`, `P164`; cập nhật `P159`/`P160`/`P161`.
+
 ## v11.7.4 (2026-12-21) — Giữ Tạm Dừng Animation Theo Nhịp Cuộn Dài, Quét Đủ Shadow DOM Trực Tiếp, Nâng Cấp Lite GPU Tùy Chọn & Nhắc Cờ Edge
 
 - **Giữ WAAPI pause/resume theo nhịp cuộn dài `heavyScrolling` (~`950 ms`) thay vì `140 ms` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**

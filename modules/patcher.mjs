@@ -37,10 +37,21 @@ import {
     toggleUltraLiteMode,
 } from './patches/config-and-settings.mjs';
 import { applyPngAndCharsPatches } from './patches/png-and-chars.mjs';
-import { applyWorldInfoPatches } from './patches/worldinfo-patches.mjs';
-import { applyChatsAndTokensPatches } from './patches/chats-and-tokens.mjs';
-import { applyFrontendAndServerPatches } from './patches/frontend-and-server.mjs';
-import { applyWavePatches } from './patches/waves-v8-v9-v10.mjs';
+import { patchWorldInfoServer } from './patches/worldinfo-server-patch.mjs';
+import { patchWorldInfoClient } from './patches/worldinfo-client-patch.mjs';
+import { patchChatsBufferServer } from './patches/chats-buffer-server-patch.mjs';
+import { patchChatsBufferClient } from './patches/chats-buffer-client-patch.mjs';
+import {
+    applyTokenizerCachePatch,
+    applyRamCachesPatch,
+    applyOpenAiPresetsLazyPatch,
+    applyMacros2PerfPatch,
+} from './patches/ram-caches-and-tokens-patch.mjs';
+import { applyFrontendRenderPatch } from './patches/frontend-render-patch.mjs';
+import { applyServerMiscPatch, applyExtFetchHooksPatch } from './patches/server-misc-patch.mjs';
+import { applySqliteIndexPatch } from './patches/sqlite-index-patch.mjs';
+import { applyWave8Patches } from './patches/wave-http-boot-patch.mjs';
+import { applyWave9And10Patches } from './patches/wave-network-plugin-patch.mjs';
 
 export {
     listBackups,
@@ -184,10 +195,51 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         const cfgRes = await applyConfigAndSettingsPatches(runCtx);
         if (cfgRes?.aborted) return cfgRes.aborted;
         await applyPngAndCharsPatches(runCtx);
-        await applyWorldInfoPatches(runCtx);
-        await applyChatsAndTokensPatches(runCtx);
-        await applyFrontendAndServerPatches(runCtx);
-        await applyWavePatches(runCtx);
+        if (runCtx.selected.has('patch_worldinfo_perf')) {
+            const rSrv = await patchWorldInfoServer(runCtx);
+            const wiServerReady = rSrv.changed || rSrv.status === 'already_applied';
+            if (rSrv.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_worldinfo_perf', rel: 'src/endpoints/worldinfo.js', needle: 'Router' });
+            const rCli = await patchWorldInfoClient(runCtx, wiServerReady);
+            const failed = [rSrv, rCli].find((r) => r.status === 'failed');
+            if (rCli.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_worldinfo_perf', rel: 'public/scripts/world-info.js', needle: 'worldInfoCache / displayWorldEntries' });
+            if (failed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'failed', message: failed.reason });
+            else if (rSrv.changed || rCli.changed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'applied', message: 'Đã vá World Info v6.3.0: Aho-Corasick O(Haystack) + Chống tải trùng song song loadWorldInfo() + Fast Clone & Cache Hash getSortedEntries() + Tách warmup + Quiet Hot-Loop Log + Virtualizer v4.7.' });
+            else if (rSrv.status === 'incompatible' || rCli.status === 'incompatible') runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'incompatible', message: 'Phiên bản World Info khác chuẩn — cần đưa về bản gốc ST hoặc dùng nút Cài lại sạch.' });
+            else runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'skipped', message: 'World Info đã được cập nhật lên bản tối ưu mới nhất sẵn rồi.' });
+        }
+        if (runCtx.selected.has('patch_chats_buffer')) {
+            const r = await patchChatsBufferServer(runCtx);
+            const rChatClient = await patchChatsBufferClient(runCtx);
+            if (r.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_chats_buffer', rel: 'src/endpoints/chats.js', needle: 'getChatInfo' });
+            const chatCombinedOk = (r.changed || rChatClient.changed);
+            const chatIncompatParts = [];
+            if (r.status === 'incompatible') chatIncompatParts.push('src/endpoints/chats.js');
+            if (rChatClient.status === 'incompatible') chatIncompatParts.push('public/script.js');
+            const chatCombinedFail = (r.status === 'failed'
+                ? r.reason
+                : (rChatClient.status === 'failed'
+                    ? rChatClient.reason
+                    : (chatIncompatParts.length > 0
+                        ? `${chatIncompatParts.join(' & ')} không khớp anchor (cấu trúc phiên bản ST khác chuẩn)`
+                        : null)));
+            runCtx.results.push({
+                id: 'patch_chats_buffer',
+                status: chatCombinedFail ? 'failed' : (chatCombinedOk ? 'applied' : 'skipped'),
+                message: chatCombinedFail || (chatCombinedOk
+                    ? 'Đã bật Streaming Load/Save giữ nguyên vẹn (>500 MB) + Gộp lưu chat v9.1.1 + Quét Buffer 1 MB + Hot Chat RAM Cache.'
+                    : 'chats.js & script.js đã bật tối ưu Streaming >500 MB & Lá chắn an toàn save v9.1.1.'),
+            });
+        }
+        await applyTokenizerCachePatch(runCtx);
+        await applyRamCachesPatch(runCtx);
+        await applyOpenAiPresetsLazyPatch(runCtx);
+        await applyMacros2PerfPatch(runCtx);
+        await applyFrontendRenderPatch(runCtx);
+        await applyServerMiscPatch(runCtx);
+        await applyExtFetchHooksPatch(runCtx);
+        await applySqliteIndexPatch(runCtx);
+        await applyWave8Patches(runCtx);
+        await applyWave9And10Patches(runCtx);
         await applyMaintenancePatches(runCtx);
         return null;
     };
