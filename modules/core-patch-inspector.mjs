@@ -40,8 +40,8 @@ export function readTextSafe(filePath) {
 /**
  * Detects the status of each core SillyTavern code patch.
  */
-export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform) {
-    const _fileCache = new Map();
+export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform, { fileCache = null } = {}) {
+    const _fileCache = fileCache instanceof Map ? fileCache : new Map();
     const read = (rel) => {
         const key = String(rel).replace(/\\/g, '/');
         if (_fileCache.has(key)) return _fileCache.get(key);

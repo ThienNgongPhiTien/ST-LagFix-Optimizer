@@ -32,7 +32,7 @@ export async function applyFrontendRenderPatch(ctx) {
             if (rTpl.changed) appliedParts.push('Tiền tải song song Template khởi động (templates.js)');
             if (rTpl.status === 'failed') failedParts.push(rTpl.reason);
             if (rTpl.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/templates.js', needle: 'fetchTemplateAsync' });
-            templatesReady = fs.readFileSync(tplPath, 'utf8').includes('export function prefetchTemplates');
+            templatesReady = (typeof backup.readCurrentText === 'function' ? backup.readCurrentText(tplPath) : fs.readFileSync(tplPath, 'utf8')).includes('export function prefetchTemplates');
         }
 
         // B. public/script.js — O(depth) chat formatting depth (zero-alloc) & strip startup HTTP/1.1 prefetch contention
