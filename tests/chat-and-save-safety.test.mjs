@@ -1130,9 +1130,10 @@ test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB
             assert.equal(scriptPatched.includes('if (deleteCurrentChat && chat.length > 0) {'), true);
             assert.equal(scriptPatched.includes('_stIsClearingChat = true;'), true);
 
-            // Verify util.js readFirstLine retry
-            assert.equal(utilPatched.includes('_stSyncFirstLineV1131'), true);
-            assert.equal(utilPatched.includes('export function readFirstLine(filePath)'), true);
+            // Verify util.js readFirstLine (ST <=1.19 patched sync retry OR ST 1.20+ native async readFirstLine)
+            const hasLegacyUtil = utilPatched.includes('_stSyncFirstLineV1131') && utilPatched.includes('export function readFirstLine(filePath)');
+            const hasNativeV120Util = utilPatched.includes('export async function readFirstLine(filePath)');
+            assert.equal(hasLegacyUtil || hasNativeV120Util, true);
 
             // Verify inspectCorePatches reports already_applied (zero false needs_patch)
             const insp = inspectCorePatches(sb.root, false, 'win32');

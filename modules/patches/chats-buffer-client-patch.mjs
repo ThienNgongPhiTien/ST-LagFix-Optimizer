@@ -746,7 +746,63 @@ export async function patchChatsBufferClient(ctx) {
                         '',
                         '    if (_stSnapChar) _stSnapChar.date_last_chat = Date.now();',
                     ].join('\n');
-                    if (out.includes(oldSnapBlock)) {
+                    const oldSnapBlockV1201 = [
+                        '    const metadata = { ...chat_metadata, ...(withMetadata || {}) };',
+                        '    const fileName = chatName ?? characters[this_chid]?.chat;',
+                        '    const characterId = this_chid;',
+                        '    const chatId = getCurrentChatId();',
+                        '    const isLoadStarted = watchChatLoads();',
+                        '',
+                        '    if (!fileName && name2 === neutralCharacterName) {',
+                        '        // TODO: Do something for a temporary chat with no character.',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    if (!fileName) {',
+                        '        console.warn(\'saveChat called without chat_name and no chat file found\');',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.',
+                        '    if (isChatLoading && !Array.isArray(chatData)) {',
+                        '        console.warn(\'saveChat skipped: the chat is still loading\');',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    characters[this_chid].date_last_chat = Date.now();',
+                    ].join('\n');
+                    const newSnapBlockV1201 = [
+                        '    const _stSnapChar = characters[this_chid];',
+                        '    const _stSnapAvatar = String(_stSnapChar?.avatar || \'\');',
+                        '    const _stSnapCharName = String(_stSnapChar?.name || \'\');',
+                        '    const metadata = { ...chat_metadata, ...(withMetadata || {}) };',
+                        '    const fileName = chatName ?? _stSnapChar?.chat;',
+                        '    const characterId = this_chid;',
+                        '    const chatId = getCurrentChatId();',
+                        '    const isLoadStarted = watchChatLoads();',
+                        '',
+                        '    if (!fileName && name2 === neutralCharacterName) {',
+                        '        // TODO: Do something for a temporary chat with no character.',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    if (!fileName || !_stSnapAvatar) {',
+                        '        console.warn(\'saveChat called without chat_name or character snapshot\');',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.',
+                        '    if (isChatLoading && !Array.isArray(chatData)) {',
+                        '        console.warn(\'saveChat skipped: the chat is still loading\');',
+                        '        return;',
+                        '    }',
+                        '',
+                        '    if (_stSnapChar) _stSnapChar.date_last_chat = Date.now();',
+                    ].join('\n');
+                    if (out.includes(oldSnapBlockV1201)) {
+                        out = out.replace(oldSnapBlockV1201, () => newSnapBlockV1201);
+                        changed = true;
+                    } else if (out.includes(oldSnapBlock)) {
                         out = out.replace(oldSnapBlock, () => newSnapBlock);
                         changed = true;
                     }
@@ -832,6 +888,8 @@ export async function patchChatsBufferClient(ctx) {
                     // 9d. Guard clearChat({ clearData = false }) async window with _stIsClearingChat
                     const clearChatAnchor = 'export async function clearChat({ clearData = false } = {}) {\n    cancelDebouncedChatSave();\n    cancelDebouncedMetadataSave();';
                     const clearChatEndAnchor = '    if (clearData) chat.length = 0;\n}';
+                    const clearChatAnchorV1201 = 'export async function clearChat({ clearData = false } = {}) {\n    // Before any wait, so that a clear that finishes late can\'t empty a chat that was opened in the meantime.';
+                    const clearChatEndAnchorV1201 = '    await saveItemizedPrompts(getCurrentChatId());\n    itemizedPrompts.length = 0;\n}';
                     if (out.includes(clearChatAnchor) && !out.includes('if (clearData && typeof _stIsClearingChat !== \'undefined\') _stIsClearingChat = true;')) {
                         const ccStart = out.indexOf(clearChatAnchor);
                         const ccEnd = out.indexOf(clearChatEndAnchor, ccStart);
@@ -848,6 +906,24 @@ export async function patchChatsBufferClient(ctx) {
                                 '}',
                             ].join('\n');
                             out = out.slice(0, ccStart) + ccWrapped + out.slice(ccEnd + clearChatEndAnchor.length);
+                            changed = true;
+                        }
+                    } else if (out.includes(clearChatAnchorV1201) && !out.includes('if (clearData && typeof _stIsClearingChat !== \'undefined\') _stIsClearingChat = true;')) {
+                        const ccStart = out.indexOf(clearChatAnchorV1201);
+                        const ccEnd = out.indexOf(clearChatEndAnchorV1201, ccStart);
+                        if (ccEnd > ccStart && (ccEnd - ccStart) < 2500) {
+                            const ccBody = out.slice(ccStart + 'export async function clearChat({ clearData = false } = {}) {\n'.length, ccEnd);
+                            const ccWrapped = [
+                                'export async function clearChat({ clearData = false } = {}) {',
+                                '    if (clearData && typeof _stIsClearingChat !== \'undefined\') _stIsClearingChat = true;',
+                                '    try {',
+                                ccBody + '    await saveItemizedPrompts(getCurrentChatId());\n    itemizedPrompts.length = 0;',
+                                '    } finally {',
+                                '        if (clearData && typeof _stIsClearingChat !== \'undefined\') _stIsClearingChat = false;',
+                                '    }',
+                                '}',
+                            ].join('\n');
+                            out = out.slice(0, ccStart) + ccWrapped + out.slice(ccEnd + clearChatEndAnchorV1201.length);
                             changed = true;
                         }
                     }

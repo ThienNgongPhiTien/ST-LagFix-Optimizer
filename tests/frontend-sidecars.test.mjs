@@ -86,7 +86,7 @@ test('P15 [v7.0.0 ST-SpeedBoost Guards]: Hidden-Popper wrapper + Safe #chat-only
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/manifest.json'), 'utf8'));
 
-    assert.equal(manifest.version, '11.5.1');
+    assert.equal(manifest.version, '11.5.2');
     assert.ok(idxSrc.includes("from './runtime-guards.js'") && idxSrc.includes("from './chat-viewport.js'") && idxSrc.includes("from './stream-steady-read.js'"));
     assert.ok(vpSrc.includes('__ST_IS_SCROLLING__'));
     assert.ok(vpSrc.includes('__ST_WAIT_SCROLL_IDLE__'));
@@ -4821,4 +4821,116 @@ test('P153 [v11.5.0 Console OOM Shield & Tab RAM Warning]: late wrapper guard, W
     const ids = new Set(scenarios.map((s) => s.id));
     assert.equal(ids.size, 42);
     assert.ok(ids.has('42-st-live-console-oom-guard'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 155 (v11.5.2): SW Stale-Cache Upgrade Deadlock Prevention
+// ---------------------------------------------------------------------------
+test('P155 [v11.5.2 SW Nav-Sync]: stale 1.19.1 cache bucket is evicted on navigate before serving /scripts/*.js', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-sw.js'), 'utf8');
+    const swListeners = {};
+    const buckets = new Map();
+    const makeCacheObj = (name) => {
+        if (!buckets.has(name)) buckets.set(name, new Map());
+        const map = buckets.get(name);
+        return {
+            async match(req) {
+                const key = typeof req === 'string' ? req : new URL(req.url).pathname;
+                return map.get(key) || map.get(req.url) || undefined;
+            },
+            async put(req, res) {
+                const key = typeof req === 'string'
+                    ? (req.startsWith('http') ? new URL(req).pathname : req)
+                    : new URL(req.url).pathname;
+                map.set(key, res);
+            },
+        };
+    };
+
+    class FakeResponse {
+        constructor(body, init = {}) {
+            this.body = body;
+            this.init = init;
+            this.ok = true;
+            this.type = 'basic';
+        }
+        clone() { return new FakeResponse(this.body, this.init); }
+        async json() { return JSON.parse(this.body); }
+        async text() { return String(this.body); }
+    }
+
+    const oldBucket = 'st-v9-assets-old1191';
+    buckets.set(oldBucket, new Map([
+        ['/__st_v9_sw_meta__', new FakeResponse(JSON.stringify({ versionHash: 'old1191', files: ['/scripts/world-info.js'] }))],
+        ['/scripts/world-info.js', new FakeResponse('old-1.19.1')],
+    ]));
+
+    const fetchLog = [];
+    const swCtx = vm.createContext({
+        URL,
+        Set,
+        Promise,
+        Date,
+        Response: FakeResponse,
+        self: {
+            location: { origin: 'http://127.0.0.1:8000' },
+            addEventListener(type, fn) { swListeners[type] = fn; },
+            skipWaiting: async () => {},
+            clients: { claim: async () => {} },
+        },
+        caches: {
+            async keys() { return Array.from(buckets.keys()); },
+            async open(name) { return makeCacheObj(name); },
+            async delete(name) { return buckets.delete(name); },
+        },
+        fetch: async (req) => {
+            const url = typeof req === 'string' ? req : req.url;
+            fetchLog.push(url);
+            if (url.includes('/asset-manifest')) {
+                return new FakeResponse(JSON.stringify({
+                    ok: true,
+                    versionHash: 'new1201',
+                    files: { '/scripts/world-info.js': '2-2' },
+                }));
+            }
+            if (url.endsWith('/scripts/world-info.js')) {
+                return new FakeResponse('fresh-1.20.1');
+            }
+            return new FakeResponse('other');
+        },
+    });
+    vm.runInContext(swSrc, swCtx, { filename: 'st-v8-sw.js' });
+
+    const dispatchFetch = (req) => {
+        let responded = false;
+        let responsePromise = null;
+        const waited = [];
+        swListeners.fetch({
+            request: req,
+            respondWith(p) { responded = true; responsePromise = p; },
+            waitUntil(p) { waited.push(p); },
+        });
+        return { responded, responsePromise, waited };
+    };
+
+    // 1. Navigate must NOT call respondWith, and triggers manifest sync
+    const nav = dispatchFetch({ method: 'GET', mode: 'navigate', destination: 'document', url: 'http://127.0.0.1:8000/' });
+    assert.equal(nav.responded, false, 'navigate must bypass respondWith');
+
+    // 2. Subsequent static module fetch waits for manifest sync, evicts old bucket, and returns fresh 1.20.1 file
+    const wi1 = dispatchFetch({ method: 'GET', mode: 'cors', destination: 'script', url: 'http://127.0.0.1:8000/scripts/world-info.js' });
+    assert.equal(wi1.responded, true);
+    const res1 = await wi1.responsePromise;
+    await Promise.all(nav.waited);
+    assert.equal(await res1.text(), 'fresh-1.20.1', 'must serve fresh 1.20.1 instead of stale 1.19.1 cache');
+    assert.equal(buckets.has(oldBucket), false, 'stale 1.19.1 bucket must be deleted');
+    assert.equal(buckets.has('st-v9-assets-new1201'), true, 'new 1.20.1 bucket must be created');
+    assert.equal(fetchLog.some((u) => u.includes('/api/plugins/st-lagfix-server/asset-manifest')), true);
+
+    // 3. Cached second fetch in same version hits new bucket without network re-fetch
+    const fetchesBefore = fetchLog.length;
+    const wi2 = dispatchFetch({ method: 'GET', mode: 'cors', destination: 'script', url: 'http://127.0.0.1:8000/scripts/world-info.js' });
+    const res2 = await wi2.responsePromise;
+    assert.equal(await res2.text(), 'fresh-1.20.1');
+    assert.equal(fetchLog.length, fetchesBefore, 'second fetch in verified bucket must hit cache');
 });
