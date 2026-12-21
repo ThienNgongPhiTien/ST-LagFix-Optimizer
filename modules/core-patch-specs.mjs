@@ -538,13 +538,18 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('installV9PresetMirror('),
     'patch_v9_wave3_final::public/script.js': (src) => {
         const scriptNeedsMvuStop = src.includes('function unblockGeneration(type)')
-            && src.includes("if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished)");
+            && (
+                src.includes("if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished)")
+                || src.includes("if (type === 'quiet' && (isRunningTools || (streamingProcessor && !streamingProcessor.isFinished)))")
+            );
+        const scriptNeedsStopSync = src.includes('function showStopButton()');
         const scriptNeedsFastSearch = src.includes('function initCharacterSearch()');
         return src.includes('createCharListVirtualController(')
             && src.includes('memoizePromptRegexTurn(')
             && src.includes('_v9CharVirt.scrollToAvatar(')
             && src.includes('_v9CharVirt.scrollToGroupId(')
             && (!scriptNeedsMvuStop || src.includes('_stKeepStopBtnForActiveExtGen'))
+            && (!scriptNeedsStopSync || src.includes('_stStopBtnSyncV1201'))
             && (!scriptNeedsFastSearch || src.includes('_stFastCharSearchV1149'));
     },
 };

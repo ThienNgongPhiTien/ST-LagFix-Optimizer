@@ -353,12 +353,20 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     function extractFetchCaller() {
         try {
             const stack = String(new Error().stack || '').split('\n');
+            let fallbackCaller = '';
             for (let i = 1; i < stack.length; i++) {
                 const line = stack[i];
-                if (!line || line.includes('ST-SpeedBoost')) continue;
+                if (!line || line.includes('ST-SpeedBoost') || line.includes('st-v9-fetch-shield.js') || line.includes('st-v8-token-client.js')) continue;
                 const m = line.match(/https?:\/\/[^/\s)]+(\/[^\s):?]+)/);
-                if (m && m[1]) return m[1].slice(0, 96);
+                if (!m || !m[1]) continue;
+                const p = m[1].slice(0, 96);
+                if (p.includes('RecentRequestLog/index.js') && /hookedFetch\b/.test(line)) {
+                    if (!fallbackCaller) fallbackCaller = p;
+                    continue;
+                }
+                return p;
             }
+            return fallbackCaller;
         } catch {}
         return '';
     }
@@ -377,6 +385,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 ? (traceCaller || extractFetchCaller())
                 : traceCaller;
             const t0 = performance.now();
+            if (traceApiBucket === 'backendWait' && activePreSend && activePreSend.backendSentAt === null) {
+                activePreSend.backendSentAt = t0;
+            }
             return origFetch.apply(this, arguments).then(
                 (resp) => {
                     const ms = +(performance.now() - t0).toFixed(1);
@@ -802,6 +813,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 worldinfo: { count: 0, ms: 0 },
                 backendWait: { count: 0, ms: 0 },
             },
+            postSendApis: {
+                tokenizers: { count: 0, ms: 0 },
+            },
             tokenCallers: new Map(),
             slowScripts: [],
             done: false,
@@ -832,6 +846,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 saveChat: { ...tr.apis.saveChat },
                 worldinfo: { ...tr.apis.worldinfo },
                 backendWait: { ...tr.apis.backendWait },
+            },
+            postSendApis: {
+                tokenizers: { ...tr.postSendApis.tokenizers },
             },
             tokenCallers,
             slowScripts: tr.slowScripts.slice(0, 6),
@@ -866,6 +883,19 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     function recordPreSendFetch(bucket, url, status, ms, t0, callerPath) {
         const tr = activePreSend;
         if (!tr || !tr.apis[bucket]) return;
+        const isPostSend = bucket !== 'backendWait' && tr.backendSentAt !== null && typeof t0 === 'number' && t0 >= tr.backendSentAt;
+        if (isPostSend) {
+            if (bucket === 'tokenizers') {
+                tr.postSendApis.tokenizers.count++;
+                tr.postSendApis.tokenizers.ms = +(tr.postSendApis.tokenizers.ms + ms).toFixed(1);
+                const key = `${callerPath ? sanitizeUrl(callerPath) : '(unknown)'} (nền sau gửi)`;
+                const cur = tr.tokenCallers.get(key) || { count: 0, ms: 0 };
+                cur.count++;
+                cur.ms = +(cur.ms + ms).toFixed(1);
+                tr.tokenCallers.set(key, cur);
+            }
+            return;
+        }
         tr.apis[bucket].count++;
         tr.apis[bucket].ms = +(tr.apis[bucket].ms + ms).toFixed(1);
         tr.stages[bucket] = +(tr.stages[bucket] + ms).toFixed(1);

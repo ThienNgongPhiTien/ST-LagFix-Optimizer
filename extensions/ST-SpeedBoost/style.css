@@ -1173,3 +1173,9 @@ textarea.st-preview-locked {
     overflow: hidden;
     overflow-wrap: anywhere;
 }
+
+#rightSendForm > #mes_stop[style*="flex"] ~ :is(#send_but, #mes_continue, #mes_impersonate),
+#rightSendForm > #mes_stop[style*="block"] ~ :is(#send_but, #mes_continue, #mes_impersonate),
+body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes_impersonate) {
+    display: none !important;
+}
