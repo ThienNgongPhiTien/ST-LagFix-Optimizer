@@ -266,6 +266,8 @@ export const PATCH_REGISTRY = [
             'public/scripts/request-compression.js',
             'public/scripts/a11y.js',
             'public/scripts/chats.js',
+            'public/scripts/dom-handlers.js',
+            'public/scripts/utils.js',
         ],
         dependsOn: ['patch_chats_buffer'],
         sidecars: [],

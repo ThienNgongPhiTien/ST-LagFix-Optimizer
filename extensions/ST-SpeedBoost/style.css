@@ -204,6 +204,10 @@ html.st-smooth-gpu #chat .del_checkbox {
     filter: none !important;
 }
 
+html.st-smooth-gpu #chat details.custom-thinking-description {
+    will-change: auto !important;
+}
+
 html.st-smooth-gpu #form_sheld,
 html.st-smooth-gpu #send_form {
     contain: layout style;

@@ -421,6 +421,10 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('_stFastCloneV62'),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>
         src.includes('_stFastContextV62'),
+    'patch_frontend_render_perf::public/scripts/dom-handlers.js': (src) =>
+        src.includes('_stLazyInputWheelV1172'),
+    'patch_frontend_render_perf::public/scripts/utils.js': (src) =>
+        src.includes('_stPassiveLongPressV1172'),
     'patch_server_misc::src/server-main.js': (src) =>
         src.includes('isLoopback')
         && src.includes('compression({')

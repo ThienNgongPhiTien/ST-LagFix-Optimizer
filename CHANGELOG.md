@@ -4,6 +4,19 @@
 
 ---
 
+## v11.7.2 (2026-12-21) — Gỡ Chặn GPU Compositor Scroll (`dom-handlers.js`, `utils.js`) & Tạm Dừng Animation `#chat` Đúng Lúc Cuộn
+
+- **Gỡ listener `wheel { passive: false }` toàn cục ở lõi SillyTavern ([frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+  - `public/scripts/dom-handlers.js` mặc định gắn `document.addEventListener('wheel', ..., { passive: false })` vĩnh viễn chỉ để chỉnh ô `<input type="number" step>`, khiến trình duyệt buộc tạo vùng chặn `WheelEventHandler` phủ kín toàn bộ `#chat` và kéo luồng cuộn về main thread (`HitTest` / `EventDispatch` / `Commit`).
+  - Đổi sang gắn lười (`_stLazyInputWheelV1172`): chỉ gắn listener `wheel` đúng khi người dùng focus vào ô số có `step`, tự gỡ ngay khi `focusout` hoặc `window.blur` — giữ nguyên hành vi lăn chuột trên ô số, trả lại GPU compositor scroll cho `#chat`.
+- **Chuyển `addLongPressEvent` sang passive touch listener ([frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs)):**
+  - `public/scripts/utils.js` trước đó gắn `touchstart { passive: false }` toàn cục (trong khi `event.preventDefault()` nằm trong `setTimeout(500)` nên vốn không còn tác dụng ở trình duyệt) và `touchmove` không khai báo `passive: true`.
+  - Đổi cả hai sang `{ passive: true }` (`_stPassiveLongPressV1172`) để bỏ vùng chặn `TouchEventHandler` trên `#chat`.
+- **Tạm dừng animation lặp vô hạn bằng Web Animations API (`document.getAnimations()`) không gây recalc style toàn trang ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Tránh bật/tắt class toàn cục lên `#chat .mes *` (vì sẽ ép trình duyệt quét lại style hàng nghìn nút DOM mỗi lần bắt đầu/dừng cuộn). Thay vào đó, `ScrollActivityScheduler` chỉ tạm dừng đúng các animation lặp vô hạn (`iterations === Infinity`) đang chạy trong `140 ms` khi đang cuộn (`uiChatScrolling`), giữ nguyên animation hữu hạn và các animation đã tạm dừng sẵn, rồi tự khôi phục khi dừng cuộn (giữ rule CSS cũ làm fallback nếu thiếu `getAnimations`). Không đổi màu, `opacity`, `filter`, `shadow` hay ClearType.
+  - Gỡ `will-change: height` vô hiệu trên `#chat details.custom-thinking-description` (`will-change: auto !important;`).
+- **Kiểm thử:** Cập nhật `P157` (không dùng bộ chọn rộng `#chat .mes *` trên `st-active-scroll`), thêm test hồi quy `P159` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)) kiểm tra LF/CRLF, parity, idempotency, runtime `focusin`/`focusout`/`blur`, WAAPI pause/resume theo `st-smooth-gpu` và `will-change: auto`.
+
 ## v11.7.1 (2026-12-21) — Cảnh Báo Hồ Sơ Tắt Tối Ưu Cuộn, Mở Rộng `loading="lazy"` Ảnh & Ghi Nhận Khựng Nhẹ `100–349 ms`
 
 - **Cảnh báo cấu hình cuộn bị tắt riêng trên từng hồ sơ trình duyệt ([drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
