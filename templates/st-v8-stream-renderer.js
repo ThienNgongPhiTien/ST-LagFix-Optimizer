@@ -1,5 +1,4 @@
 // ST-LagFix v8.0.0 Sidecar (A2): O(T) Incremental Block + rAF-Coalesced AI Stream Renderer
-import { wasmDetectUnclosedHeavyHtmlStart, wasmSplitSafeStreamBlocks } from './st-v12-wasm-bridge.js';
 
 const VOID_HTML_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -57,10 +56,6 @@ function isTagNameChar(ch) {
 export function splitSafeStreamBlocks(text) {
     if (typeof text !== 'string' || text.length === 0) {
         return { committed: [], tail: '', tailStart: 0 };
-    }
-    if (text.length >= 256) {
-        const wasmRes = wasmSplitSafeStreamBlocks(text);
-        if (wasmRes !== null) return wasmRes;
     }
 
     const len = text.length;
@@ -274,10 +269,7 @@ const STREAM_SPACING_STYLE_ID = 'st-v8-stream-spacing-css';
 
 export function detectUnclosedHeavyHtmlStart(text) {
     if (typeof text !== 'string' || text.length === 0) return null;
-    if (text.length >= 256) {
-        const wasmRes = wasmDetectUnclosedHeavyHtmlStart(text);
-        if (wasmRes !== undefined) return wasmRes;
-    }
+    if (text.indexOf('<') === -1) return null;
     const len = text.length;
     let fenceChar = 0;
     let fenceLen = 0;

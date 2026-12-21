@@ -78,14 +78,19 @@ function isWasmDisabled() {
     return false;
 }
 
+let memViewCache = { buf: null, u8: null, u16: null, u32: null, dv: null };
+
 function getMemViews() {
     const buf = wasmState.memory.buffer;
-    return {
+    if (memViewCache.buf === buf) return memViewCache;
+    memViewCache = {
+        buf,
         u8: new Uint8Array(buf),
         u16: new Uint16Array(buf),
         u32: new Uint32Array(buf),
         dv: new DataView(buf),
     };
+    return memViewCache;
 }
 
 function formatHex16(u8, offset) {
@@ -203,6 +208,7 @@ export function getWasmCoreStats() {
 }
 
 export function resetWasmCoreForTest({ overrideSource = null, forceDisabled = false } = {}) {
+    memViewCache = { buf: null, u8: null, u16: null, u32: null, dv: null };
     wasmState = {
         instance: null,
         exports: null,

@@ -6649,10 +6649,9 @@ test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold pa
         if (i % 7 === 0) sample += '<!-- tail';
 
         bridge.setWasmCoreEnabled(true);
-        const wSplit = splitSafeStreamBlocks(sample);
-        const wHeavy = detectUnclosedHeavyHtmlStart(sample);
+        const wSplit = bridge.wasmSplitSafeStreamBlocks(sample);
+        const wHeavy = bridge.wasmDetectUnclosedHeavyHtmlStart(sample);
 
-        bridge.setWasmCoreEnabled(false);
         const jSplit = splitSafeStreamBlocks(sample);
         const jHeavy = detectUnclosedHeavyHtmlStart(sample);
 
@@ -7146,5 +7145,47 @@ test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW
     assert.equal(/D:\\ST\\SillyTavern/i.test(changelog), false, 'CHANGELOG.md must not contain local Windows disk path');
     const optPlan = fs.readFileSync(path.join(ROOT_DIR, 'docs/OPTIMIZATION_PLAN.md'), 'utf8');
     assert.equal(/C:\\Users\\/i.test(optPlan), false, 'docs/OPTIMIZATION_PLAN.md must not contain local user directory path');
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 186 (v12.2.2): Pure-JS HTML stream scanner + cached WASM mem views
+// ---------------------------------------------------------------------------
+test('P186 [v12.2.2 Stream Pure-JS & Cached MemViews]: stream renderer stays decoupled from WASM, fast-skips prose-only chunks, and memViewCache refreshes safely on reset', async () => {
+    const streamSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-stream-renderer.js'), 'utf8');
+    assert.equal(streamSrc.includes('st-v12-wasm-bridge.js'), false, 'stream renderer must stay pure JS without WASM detour');
+    assert.equal(streamSrc.includes("text.indexOf('<') === -1"), true);
+
+    const { detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+    assert.equal(detectUnclosedHeavyHtmlStart('Đoạn truyện tiếng Việt có dấu đ/Đ và 漢字 🔥 không có thẻ HTML.'.repeat(20)), null);
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <style>.card{color:red;'), { index: 9, tag: 'style' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <iframe srcdoc="x">'), { index: 9, tag: 'iframe' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <!-- pending'), { index: 9, tag: 'comment' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('<!doctype html><html><body>'), { index: 0, tag: 'html' });
+    assert.equal(detectUnclosedHeavyHtmlStart('```html\n<style>.x{}\n```\nXong.'), null);
+
+    const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-wasm-bridge.js'), 'utf8');
+    assert.equal(bridgeSrc.includes('if (memViewCache.buf === buf) return memViewCache;'), true);
+
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+    const sample = 'Kiểm thử cache view Đẹp Trai 漢字 🔥 '.repeat(120);
+    const h1 = bridge.hashStr128(sample);
+    const f1 = bridge.wasmFoldVietnamese('Đường Phố Sài Gòn 漢字 🔥');
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+    const h2 = bridge.hashStr128(sample);
+    const f2 = bridge.wasmFoldVietnamese('Đường Phố Sài Gòn 漢字 🔥');
+    assert.equal(h2, h1);
+    assert.equal(f2, f1);
+    assert.equal(f2, 'duong pho sai gon 漢字 🔥');
+    assert.equal(bridge.wasmAcReset(0, 1, 'p186'), true);
+    assert.equal(bridge.wasmAcAddPattern(0, 'sai gon', 0, false), true);
+    assert.equal(bridge.wasmAcBuild(0), true);
+    const pri = new Uint32Array(1);
+    const sec = new Uint32Array(1);
+    assert.equal(bridge.wasmAcScan(0, 'duong pho sai gon', pri, sec, null), true);
+    assert.equal(pri[0], 1);
     bridge.resetWasmCoreForTest();
 });
