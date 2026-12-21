@@ -53,6 +53,7 @@ let wasmState = {
     fallbacks: 0,
     overrideSource: null,
     forceDisabled: false,
+    slotOwners: ['', '', '', ''],
 };
 
 function isWasmDisabled() {
@@ -199,6 +200,7 @@ export function resetWasmCoreForTest({ overrideSource = null, forceDisabled = fa
         fallbacks: 0,
         overrideSource,
         forceDisabled: Boolean(forceDisabled),
+        slotOwners: ['', '', '', ''],
     };
 }
 
@@ -564,9 +566,18 @@ export function hashStreamingChunks(chunks) {
     return `x3b:${totalBytes}:${formatHex16(u8, wasmState.auxPtr)}`;
 }
 
-export function wasmAcReset(slot, entryCount) {
+export function wasmAcReset(slot, entryCount, ownerTag = '') {
     if (!isWasmCoreReady()) return false;
-    return wasmState.exports.ac_reset(slot | 0, entryCount | 0) === 1;
+    const s = slot | 0;
+    if (s < 0 || s >= 4) return false;
+    const ok = wasmState.exports.ac_reset(s, entryCount | 0) === 1;
+    if (ok) wasmState.slotOwners[s] = String(ownerTag || '');
+    return ok;
+}
+
+export function wasmAcIsOwner(slot, ownerTag) {
+    const s = slot | 0;
+    return isWasmCoreReady() && s >= 0 && s < 4 && wasmState.slotOwners[s] === String(ownerTag || '');
 }
 
 export function wasmAcAddPattern(slot, pat, slotCode, isWholeWord) {

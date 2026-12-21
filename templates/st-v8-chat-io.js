@@ -1,4 +1,5 @@
 // ST-LagFix v8.0.0 Sidecar (S3 Frontend): Chat Delta-Save Tracker (Noop / Append / Replace-Tail)
+import { hashStrPair } from './st-v12-wasm-bridge.js';
 
 const state = {
     chatKey: null,
@@ -8,18 +9,6 @@ const state = {
     lineSigs: [],
     lineMeta: [],
 };
-
-function hashStrPair(s) {
-    const len = s.length;
-    let h1 = (2166136261 ^ len) | 0;
-    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-    for (let i = 0; i < len; i++) {
-        const c = s.charCodeAt(i);
-        h1 = Math.imul(h1 ^ c, 16777619);
-        h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
-    }
-    return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
-}
 
 function computeMetadataSigFast(metadata) {
     if (!metadata || typeof metadata !== 'object') return 'empty';

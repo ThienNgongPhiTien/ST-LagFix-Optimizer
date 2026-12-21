@@ -31,7 +31,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
         const regEngPath = path.join(stPath, 'public/scripts/extensions/regex/engine.js');
         if (fs.existsSync(regEngPath)) {
             const rReg = await patchJsFile(backup, regEngPath, (src) => {
-                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119') && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js'))) return { status: 'already_applied' };
+                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119') && src.includes('_stRegexBatchPrefilterV122') && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js'))) return { status: 'already_applied' };
                 let out = src;
                 let didChange = false;
 
@@ -153,17 +153,103 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     out = out.replace(planHelpersAnchor, () => planHelpers + '\n' + planHelpersAnchor);
                     didChange = true;
                 }
-                // v12.0.0: attach real ESM sidecar st-v12-regex-virtualizer.js seam
+                // v12.0.0 / v12.2.0: attach real ESM sidecar st-v12-regex-virtualizer.js seam + batch AC prefilter
                 if (out.includes("import { lodash } from '../../../lib.js';") && !out.includes('../../st-v12-regex-virtualizer.js')) {
                     out = out.replace(
                         "import { lodash } from '../../../lib.js';",
-                        () => "import { lodash } from '../../../lib.js';\nimport { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+                        () => "import { lodash } from '../../../lib.js';\nimport { compileRegexReplacePlan as _stCompileReplPlanV12, prefilterRegexBatch as _stPrefilterRegexBatchV122 } from '../../st-v12-regex-virtualizer.js';",
                     );
                     const oldPlanFn = 'function _stGetReplPlan(rawRepl) {\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;';
                     if (out.includes(oldPlanFn)) {
                         out = out.replace(oldPlanFn, () => 'function _stGetReplPlan(rawRepl) {\n    if (typeof _stCompileReplPlanV12 === \'function\' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__) return _stCompileReplPlanV12(rawRepl);\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;');
                     }
                     didChange = true;
+                } else if (out.includes("import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';")) {
+                    out = out.replace(
+                        "import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+                        () => "import { compileRegexReplacePlan as _stCompileReplPlanV12, prefilterRegexBatch as _stPrefilterRegexBatchV122 } from '../../st-v12-regex-virtualizer.js';",
+                    );
+                    didChange = true;
+                }
+                if (!out.includes('_stRegexBatchPrefilterV122') && out.includes('const _stHasDepth = typeof depth === \'number\';')) {
+                    const prevLoopBody = [
+                        "    const allRegex = getRegexScripts({ allowedOnly: true });",
+                        "    const _stHasDepth = typeof depth === 'number';",
+                        "    for (let _ri = 0; _ri < allRegex.length; _ri++) {",
+                        "        const script = allRegex[_ri];",
+                        "        if (!script || script.disabled) continue;",
+                        "        if (",
+                        "            (script.markdownOnly && isMarkdown) ||",
+                        "            (script.promptOnly && isPrompt) ||",
+                        "            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)",
+                        "        ) {",
+                        "            if (!script.placement?.includes(placement)) continue;",
+                        "            if (isEdit && !script.runOnEdit) {",
+                        "                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
+                        "                continue;",
+                        "            }",
+                        "            if (_stHasDepth) {",
+                        "                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "            }",
+                        "            finalString = runRegexScript(script, finalString, { characterOverride });",
+                        "        }",
+                        "    }",
+                    ].join('\n');
+                    const nextLoopBody = [
+                        "    // [ST-LagFix v12.2.0] _stRegexBatchPrefilterV122",
+                        "    const allRegex = getRegexScripts({ allowedOnly: true });",
+                        "    const _stHasDepth = typeof depth === 'number';",
+                        "    const _stEligible = [];",
+                        "    for (let _ri = 0; _ri < allRegex.length; _ri++) {",
+                        "        const script = allRegex[_ri];",
+                        "        if (!script || script.disabled) continue;",
+                        "        if (",
+                        "            (script.markdownOnly && isMarkdown) ||",
+                        "            (script.promptOnly && isPrompt) ||",
+                        "            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)",
+                        "        ) {",
+                        "            if (!script.placement?.includes(placement)) continue;",
+                        "            if (isEdit && !script.runOnEdit) {",
+                        "                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
+                        "                continue;",
+                        "            }",
+                        "            if (_stHasDepth) {",
+                        "                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "            }",
+                        "            _stEligible.push(script);",
+                        "        }",
+                        "    }",
+                        "    const _stBatch = (_stEligible.length >= 6 && finalString.length >= 64 && typeof _stPrefilterRegexBatchV122 === 'function' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__)",
+                        "        ? _stPrefilterRegexBatchV122(_stEligible, finalString, regexFromString)",
+                        "        : null;",
+                        "    let _stMask = (_stBatch && _stBatch.prefilterableCount >= 4) ? _stBatch.mask : null;",
+                        "    for (let _ei = 0; _ei < _stEligible.length; _ei++) {",
+                        "        if (_stMask && !_stMask[_ei]) continue;",
+                        "        const _stNext = runRegexScript(_stEligible[_ei], finalString, { characterOverride });",
+                        "        if (_stNext !== finalString) {",
+                        "            finalString = _stNext;",
+                        "            _stMask = (_stBatch && _stBatch.prefilterableCount >= 4 && (_stEligible.length - _ei - 1) >= 4) ? _stBatch.rescan(finalString) : null;",
+                        "        }",
+                        "    }",
+                    ].join('\n');
+                    if (out.includes(prevLoopBody)) {
+                        out = out.replace(prevLoopBody, () => nextLoopBody);
+                        didChange = true;
+                    }
                 }
 
                 const accelHelpers = [

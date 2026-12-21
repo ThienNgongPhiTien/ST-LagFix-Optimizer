@@ -431,7 +431,7 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('_stFastRegexV6')
         && src.includes('_stFastRegexV114')
         && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119'))
-        && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js')),
+        && (!src.includes("import { lodash } from '../../../lib.js';") || (src.includes('../../st-v12-regex-virtualizer.js') && src.includes('_stRegexBatchPrefilterV122'))),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>
         src.includes('_stExprNoThrashV114'),
     'patch_frontend_render_perf::public/scripts/util/showdown-patch.js': (src) =>
