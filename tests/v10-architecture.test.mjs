@@ -5563,3 +5563,81 @@ test('P169 [v12.0.0 Wave 1 Pipeline & Sidecars]: Result<Ok,Err> catches false-gr
     const sp = computeRegexSpacerHeights({ total: 120, start: wr.start, end: wr.end, stride: wr.stride, gap: 4 });
     assert.ok(sp.topPx >= 0 && sp.bottomPx >= 0);
 });
+
+// ---------------------------------------------------------------------------
+// Property 170 (v12.0.0 Wave 2): Compute Worker (WI Aho-Corasick, Char Index, Lossless Save Hash)
+// ---------------------------------------------------------------------------
+test('P170 [v12.0.0 Wave 2 Compute Worker]: verifies wi_scan Vietnamese/CJK/ASCII parity (200 trials), sync char search index, lossless save_hash & safe fallback', async () => {
+    const { createRng, pick } = await import('./helpers/mock-st-sandbox.mjs');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    const { computeSaveHashWorker, getReadyCharIndex, getComputeWorkerStats } = await import('../templates/st-v12-worker-client.js');
+    const { fastSearchEntitiesUI } = await import('../templates/st-v9-wi-client.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave3_boot_ui.some(([tpl]) => tpl === 'templates/st-v12-compute-worker.js'));
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave3_boot_ui.some(([tpl]) => tpl === 'templates/st-v12-worker-client.js'));
+
+    const kernel = createComputeKernel();
+
+    // 1. 200 random Vietnamese / CJK / ASCII wi_scan parity trials (returns Transferable Uint32Array buffers)
+    const vocab = ['đồng nhân', 'lạc viên', 'ma pháp', '龍族', '魔法', 'sword', 'shield', 'potion', 'hệ thống'];
+    const rng = createRng(1202026);
+    for (let t = 0; t < 200; t++) {
+        const keywords = [
+            { key: vocab[t % vocab.length], eIdx: 0, isSec: false },
+            { key: vocab[(t + 3) % vocab.length], eIdx: 1, isSec: false },
+            { key: vocab[(t + 5) % vocab.length], eIdx: 1, isSec: true },
+        ];
+        const text = `${pick(rng, vocab)} hello ${pick(rng, vocab)} ${pick(rng, vocab)}`.toLowerCase();
+        const out = kernel.wiScan({
+            indexKey: `k_${t}`,
+            entryCount: 2,
+            keywords,
+            bundles: [{ id: 'b0', text }],
+        });
+        assert.equal(out.results.length, 1);
+        assert.equal(out.transfer.length, 2);
+        const r = out.results[0];
+        assert.equal(r.priHit[0], text.includes(keywords[0].key) ? 1 : 0);
+        assert.equal(r.priHit[1], text.includes(keywords[1].key) ? 1 : 0);
+        assert.equal(r.secCount[1], text.includes(keywords[2].key) ? 1 : 0);
+    }
+
+    // 2. Vietnamese accent-folded char_index_build + synchronous fastSearchEntitiesUI
+    const descriptors = [
+        { key: 'character.0', name: 'Đặng Thiên Long', tags: ['Kiếm Hiệp', 'Cổ Trang'], highMeta: 'Tác giả A', body: 'Nội dung mẫu' },
+        { key: 'character.1', name: 'Alice Wonderland', tags: ['Fantasy'], highMeta: 'Author B', body: 'Tea party' },
+    ];
+    const idx = kernel.buildCharIndex({ sig: '2:0:1', descriptors });
+    assert.equal(idx.entries[0].nameFold, 'dang thien long');
+    assert.ok(idx.entries[0].tagsFold.includes('kiem hiep'));
+    const entities = descriptors.map((d, i) => ({ type: 'character', id: i, item: { name: d.name, data: { description: d.body, creator: d.highMeta } } }));
+    const found = fastSearchEntitiesUI(entities, 'thien long', { getTagNamesFn: (e) => descriptors[e.id].tags });
+    assert.equal(found.filteredData.length, 1);
+    assert.equal(found.filteredData[0].id, 0);
+
+    // 3. Lossless save_hash parity & mutation sensitivity (1 char edit / 1 MVU var change)
+    const basePayload = {
+        chatId: 'c1', characterId: 0, groupId: null,
+        messages: [
+            { is_user: true, is_system: false, name: 'U', mes: 'Xin chào', swipes: ['Xin chào'], swipe_id: 0, variables: [{ hp: 100 }], extra: {} },
+            { is_user: false, is_system: false, name: 'A', mes: 'Chào bạn', swipes: ['Chào bạn'], swipe_id: 0, variables: [{ hp: 100 }], extra: {} },
+        ],
+        metadata: { turn: 1 },
+    };
+    const h1 = kernel.computeSaveHash(basePayload);
+    const h1Repeat = kernel.computeSaveHash(JSON.parse(JSON.stringify(basePayload)));
+    assert.equal(h1, h1Repeat);
+    const editedMsg = JSON.parse(JSON.stringify(basePayload));
+    editedMsg.messages[0].mes = 'Xin chao';
+    assert.notEqual(h1, kernel.computeSaveHash(editedMsg));
+    const editedVar = JSON.parse(JSON.stringify(basePayload));
+    editedVar.messages[1].variables[0].hp = 99;
+    assert.notEqual(h1, kernel.computeSaveHash(editedVar));
+
+    // 4. Clean fallback when Worker is absent in Node
+    const fb = await computeSaveHashWorker(basePayload, () => h1);
+    assert.equal(fb, h1);
+    assert.equal(getReadyCharIndex('missing-sig'), null);
+    assert.equal(typeof getComputeWorkerStats().enabled, 'boolean');
+});

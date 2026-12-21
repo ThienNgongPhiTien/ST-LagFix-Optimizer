@@ -558,6 +558,23 @@ export function computeEntryScoreFast(index, entry, scanVec, bufferStateText, ma
     return primaryScore;
 }
 
+export async function prewarmBundlesInWorker(index, bundles, workerClient) {
+    if (!index || !Array.isArray(bundles) || !bundles.length || typeof workerClient?.prewarmWorldInfoBundles !== 'function') {
+        return null;
+    }
+    if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ === true) return null;
+    const keywords = [];
+    if (Array.isArray(index.entryMeta)) {
+        for (let i = 0; i < index.entryMeta.length; i++) {
+            const em = index.entryMeta[i];
+            if (!em) continue;
+            for (const kw of em.acPriKeys || []) keywords.push({ key: kw, eIdx: i, isSec: false });
+            for (const kw of em.acSecKeys || []) keywords.push({ key: kw, eIdx: i, isSec: true });
+        }
+    }
+    return await workerClient.prewarmWorldInfoBundles(index.key || 'default', index.n || 0, keywords, bundles);
+}
+
 export function clearWiV8Caches() {
     indexLru.clear();
     scanLru.clear();

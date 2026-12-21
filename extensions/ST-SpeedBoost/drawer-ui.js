@@ -153,6 +153,14 @@ export function createDrawerUi(handle = {}) {
                 </label>
 
                 <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_compute_worker" ${prefs.computeWorker !== false ? 'checked' : ''} />
+                  <span>
+                    <b>🧵 Worker nền tính toán (World Info, chỉ mục kho Card &amp; băm Save)</b>
+                    <span class="st-speedboost-hint">Đẩy việc nặng sang Web Worker (&lt;3 MB RAM, chạy cả PC &amp; Android) để gõ tìm thẻ và cuộn luôn mượt.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
                   <span>
                     <b>🛡️ Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
@@ -404,6 +412,9 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
         bind('st_sb_pause_anim_scroll', 'pauseAnimOnScroll', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
+        bind('st_sb_compute_worker', 'computeWorker', () => {
+            globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false;
+        });
         bind('st_sb_console_guard', 'consoleLogGuard');
         bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {
             if (prefs.tabRamWarn !== false) window.__ST_TAB_RAM_GUARD__?.checkNow?.();
@@ -854,6 +865,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_wb_ui', prefs.worldbookUiBoost);
             syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
             syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
+            syncCb('st_sb_compute_worker', prefs.computeWorker !== false);
             syncCb('st_sb_console_guard', prefs.consoleLogGuard !== false);
             syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);

@@ -5,6 +5,7 @@ import {
     tokenizeWiQuery,
 } from './st-v9-wi-shared.js';
 import { fetchPluginFirst } from './st-v10-plugin-client.js';
+import { scheduleCharIndexBuild, getReadyCharIndex } from './st-v12-worker-client.js';
 
 const stats = typeof globalThis !== 'undefined'
     ? (globalThis.__ST_V9_WI_PAGER_STATS__ ||= {
@@ -528,9 +529,34 @@ export function fastSearchEntitiesUI(entities, rawTerm, { getTagNamesFn = null, 
     const filteredData = [];
     const scoreMap = new Map();
 
+    // v12.0.0: synchronously read worker-built normalized index when ready; schedule background rebuild on list change
+    let workerIdx = null;
+    if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ !== true && list.length >= 64) {
+        const listSig = `${list.length}:${list[0]?.id ?? ''}:${list[list.length - 1]?.id ?? ''}`;
+        workerIdx = getReadyCharIndex(listSig);
+        if (!workerIdx) {
+            const descriptors = [];
+            for (let i = 0; i < list.length; i++) {
+                const ent = list[i];
+                const it = ent?.item;
+                if (!it) continue;
+                const d = it.data || it;
+                descriptors.push({
+                    key: `${ent.type}.${ent.id}`,
+                    name: it.name || '',
+                    tags: typeof getTagNamesFn === 'function' ? getTagNamesFn(ent) : [],
+                    highMeta: `${d.creator || ''} ${d.creator_notes || ''}`,
+                    body: `${d.description || ''} ${d.personality || ''} ${d.scenario || ''}`.slice(0, 600),
+                });
+            }
+            scheduleCharIndexBuild(listSig, descriptors);
+        }
+    }
+
     for (let i = 0; i < list.length; i++) {
         const entity = list[i];
-        const rec = getCachedEntitySearchRecord(entity, getTagNamesFn);
+        const wKey = `${entity?.type}.${entity?.id}`;
+        const rec = (workerIdx && workerIdx.get(wKey)) || getCachedEntitySearchRecord(entity, getTagNamesFn);
         if (!rec) continue;
 
         let allIn = true;
