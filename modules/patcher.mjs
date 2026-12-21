@@ -65,7 +65,54 @@ function collectCoreTargetsForPatch(id) {
 }
 
 /**
+ * @typedef {object} PatchOutcome
+ * @property {string} id
+ * @property {'applied'|'skipped'|'already_applied'|'incompatible'|'failed'} status
+ * @property {string} message
+ */
+
+/**
+ * @typedef {object} IncompatibleHookInfo
+ * @property {string} checkId
+ * @property {string} rel
+ * @property {string} needle
+ */
+
+/**
+ * @typedef {object} ApplyOptimizationsOptions
+ * @property {boolean} [forceCleanReinstall]
+ * @property {boolean} [cleanBaseUpgrade]
+ * @property {string} [sourceStPath]
+ * @property {boolean} [isAndroid]
+ * @property {string} [platform]
+ * @property {boolean} [dryRunPreflight]
+ * @property {boolean} [skipPermanentBackup]
+ * @property {number} [permanentBackupMaxMB]
+ * @property {number} [permanentBackupMaxCount]
+ * @property {number} [ramMB]
+ */
+
+/**
+ * @typedef {object} ApplyOptimizationsResult
+ * @property {boolean} ok
+ * @property {string} [error]
+ * @property {string|null} [backupId]
+ * @property {string|null} [backupDir]
+ * @property {Array<{action: string, relPath: string}>} [backedUpFiles]
+ * @property {IncompatibleHookInfo[]} [incompatibleFiles]
+ * @property {object} [cleanBaseReport]
+ * @property {{applied: number, skipped: number, incompatible: number, failed: number}} [summary]
+ * @property {PatchOutcome[]} [results]
+ * @property {object} [permanentBackup]
+ */
+
+/**
  * Applies selected optimization fixes safely with automatic backup, Clean-Base Re-Apply, and syntax verification.
+ * @param {string} rawStPath
+ * @param {string} userHandle
+ * @param {string[]} [selectedIds]
+ * @param {ApplyOptimizationsOptions} [options]
+ * @returns {Promise<ApplyOptimizationsResult>}
  */
 export async function applyOptimizations(rawStPath, userHandle, selectedIds = [], options = {}) {
     let ws;
@@ -385,6 +432,10 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
 /**
  * Resets SillyTavern core code files back to pristine vanilla source (without touching `data/`)
  * and re-applies the latest optimization suite cleanly in one pass.
+ * @param {string} rawStPath
+ * @param {string} [userHandle]
+ * @param {ApplyOptimizationsOptions & { selectedIds?: string[] }} [options]
+ * @returns {Promise<ApplyOptimizationsResult>}
  */
 export async function cleanReinstallOptimizations(rawStPath, userHandle = 'default-user', options = {}) {
     const requested = Array.isArray(options.selectedIds) && options.selectedIds.length > 0

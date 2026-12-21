@@ -1038,6 +1038,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
  * @param {string} rawStPath Path to SillyTavern root folder
  * @param {object} sysInfo Output of getSystemInfo()
  * @param {string} [requestedUser] Optional user handle
+ * @returns {Promise<{ ok: boolean, error?: string, scanMs?: number, stPath?: string, stVersion?: string, dataRoot?: string, userHandles?: string[], userHandle?: string, stRunning?: boolean, config?: object, recommendations?: object, currentServerRamMB?: number, healthScore?: number, lagProfiler?: object, ultraLite?: object, xray?: object, stats?: object, checks?: import('./scan-checklist.mjs').ScanCheckItem[] }>}
  */
 export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
     const facts = await collectWorkspaceFacts(rawStPath, sysInfo, requestedUser);

@@ -1,5 +1,7 @@
 /**
  * Escapes HTML special characters for safe template literal interpolation.
+ * @param {unknown} s
+ * @returns {string}
  */
 export function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -13,6 +15,9 @@ export function esc(s) {
 
 /**
  * JSON fetch wrapper with consistent HTTP error fallback messages.
+ * @param {string} url
+ * @param {RequestInit} [opts]
+ * @returns {Promise<{ ok?: boolean, error?: string, [key: string]: any }>}
  */
 export async function api(url, opts = {}) {
     const res = await fetch(url, {

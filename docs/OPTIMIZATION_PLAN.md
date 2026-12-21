@@ -335,7 +335,7 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
     - *Số liệu Before → After:* —
     - *Kết quả test:* —
 
-- [ ] **Task 3.2 — Bổ sung JSDoc định kiểu (`@typedef` / `@param` / `@returns`) cho các ranh giới module**
+- [x] **Task 3.2 — Bổ sung JSDoc định kiểu (`@typedef` / `@param` / `@returns`) cho các ranh giới module**
   - **Phân loại:** `Logic`
   - **Mức độ rủi ro:** `Thấp`
   - **File & Hàm liên quan:** `modules/patcher.mjs`, `modules/patch-registry.mjs`, `modules/scan-checklist.mjs`, `modules/scanner.mjs`, `public/js/api-client.mjs`, `public/js/dashboard-model.mjs`
@@ -345,10 +345,16 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
     - Không phát sinh cảnh báo/lỗi kiểu trên các file đã đánh dấu `@ts-check` (khi mở bằng IDE hỗ trợ TS language server).
     - Chạy `npm test` và `npm run version:check`.
   - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
-    - *Trạng thái:* Chưa làm
-    - *Thay đổi thực tế (`git diff`):* —
-    - *Số liệu Before → After:* —
-    - *Kết quả test:* —
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):* Chỉ thêm JSDoc `@typedef` / `@param` / `@returns` (0 dòng logic runtime thay đổi, 0 package mới):
+      - `modules/patch-registry.mjs` (`+21`): `@typedef PatchDescriptor`, chú thích `resolvePatchOrder`, `collectTargetFiles`.
+      - `modules/patcher.mjs` (`+51`): `@typedef PatchOutcome`, `IncompatibleHookInfo`, `ApplyOptimizationsOptions`, `ApplyOptimizationsResult`.
+      - `modules/scan-checklist.mjs` (`+39`): `@typedef ScanCheckItem`, `WorkspaceFacts`, chú thích `parseCapacityToMB`, `computeHealthScore`, `synthesizeScanChecklist`.
+      - `modules/scanner.mjs` (`+1`): `@returns` trên `scanSillyTavern`.
+      - `public/js/api-client.mjs` (`+5`): chú thích `esc`, `api`.
+      - `public/js/dashboard-model.mjs` (`+52`): bật `// @ts-check`, `@typedef PlatformUiInfo`, `DiagnosticCheckLike`, chú thích toàn bộ 11 hàm xuất.
+    - *Số liệu Before → After:* Không đổi runtime; toàn bộ ranh giới lõi và UI có autocomplete/kiểm tra kiểu tĩnh trong IDE.
+    - *Kết quả test:* `node --check` 6/6 file OK; `VERSION_OK: all 9 files match 11.5.1`; `tests/core-invariants.test.mjs` & `tests/optimizer-ui-and-controller.test.mjs` pass **`16/16`** (`3.9s`).
 
 - [ ] **Task 3.3 — Rà soát ranh giới các file tắt mặc định & safety lock (KHÔNG gỡ bỏ mù)**
   - **Phân loại:** `Logic`

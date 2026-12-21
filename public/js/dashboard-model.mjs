@@ -1,7 +1,33 @@
+// @ts-check
 import { esc } from './api-client.mjs';
 
 /**
+ * @typedef {object} PlatformUiInfo
+ * @property {boolean} isAndroid
+ * @property {boolean} isMac
+ * @property {boolean} isWin
+ * @property {string} osName
+ * @property {string} osUpper
+ * @property {string} nodeLauncher
+ * @property {string} [nodeAlt]
+ * @property {string} bunLauncher
+ * @property {string} [bunAlt]
+ * @property {string} oldLauncher
+ * @property {string} reloadKey
+ * @property {string} bunInstallCmd
+ */
+
+/**
+ * @typedef {object} DiagnosticCheckLike
+ * @property {string} [category]
+ * @property {string} [status]
+ * @property {boolean} [defaultSelected]
+ */
+
+/**
  * Computes OS-specific launcher names, reload shortcuts, and Bun instructions.
+ * @param {{ isAndroid?: boolean, platform?: string } | null | undefined} sys
+ * @returns {PlatformUiInfo}
  */
 export function getPlatformUi(sys) {
     const isAndroid = Boolean(sys?.isAndroid);
@@ -54,6 +80,11 @@ export function getPlatformUi(sys) {
 
 /**
  * Formats the live sub-cache breakdown line under the Server RAM input.
+ * @param {number|string} valMB
+ * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number }} [recObj]
+ * @param {number} [maxSafeMB]
+ * @param {boolean} [isAndroid]
+ * @returns {string}
  */
 export function formatServerRamSub(valMB, recObj = {}, maxSafeMB = 8192, isAndroid = false) {
     const numVal = Number(valMB) || 4096;
@@ -69,6 +100,9 @@ export function formatServerRamSub(valMB, recObj = {}, maxSafeMB = 8192, isAndro
 
 /**
  * Clamps UI Server RAM input against hardware safety bounds and reports if min/max warning applies.
+ * @param {number|string} rawVal
+ * @param {{ serverMaxRamSafeMB?: number, serverMaxRamMinMB?: number }} [recObj]
+ * @returns {{ valueMB: number, warnKind: 'min'|'max'|null, minSafe: number, maxSafe: number }}
  */
 export function clampServerRamInput(rawVal, recObj = {}) {
     const maxSafe = Number(recObj?.serverMaxRamSafeMB) || 8192;
@@ -85,6 +119,8 @@ export function clampServerRamInput(rawVal, recObj = {}) {
 
 /**
  * Computes SVG stroke offset, color, and status label for a 0-100 health score.
+ * @param {number} score
+ * @returns {{ color: string, label: string, offset: number }}
  */
 export function getScorePresentation(score) {
     const clamped = Math.max(0, Math.min(100, Number(score) || 0));
@@ -101,6 +137,8 @@ export function getScorePresentation(score) {
 
 /**
  * Returns HTML badge markup for a diagnostic check status.
+ * @param {string|undefined} status
+ * @returns {string}
  */
 export function statusBadge(status) {
     switch (status) {
@@ -115,6 +153,8 @@ export function statusBadge(status) {
 
 /**
  * Determines whether a diagnostic check checkbox is non-interactive.
+ * @param {DiagnosticCheckLike|null|undefined} check
+ * @returns {boolean}
  */
 export function isCheckDisabled(check) {
     const st = check?.status;
@@ -123,6 +163,8 @@ export function isCheckDisabled(check) {
 
 /**
  * Determines whether a diagnostic check should start checked by default.
+ * @param {DiagnosticCheckLike|null|undefined} check
+ * @returns {boolean}
  */
 export function isCheckDefaultChecked(check) {
     return Boolean(check?.defaultSelected) && !isCheckDisabled(check);
@@ -130,6 +172,8 @@ export function isCheckDefaultChecked(check) {
 
 /**
  * Partitions scan checks into the three UI checklist groups.
+ * @param {DiagnosticCheckLike[]} [checks]
+ * @returns {Array<{ key: 'data'|'core'|'optional', title: string, items: DiagnosticCheckLike[] }>}
  */
 export function groupScanChecks(checks = []) {
     const list = Array.isArray(checks) ? checks : [];
@@ -142,6 +186,9 @@ export function groupScanChecks(checks = []) {
 
 /**
  * Derives UI badges and suggested launcher flags from server classifyLiveBrowserProbe output.
+ * @param {{ status?: string, gpuMode?: string, findings?: Array<{ code?: string }> }} [classification]
+ * @param {{ browserName?: string }} [probe]
+ * @returns {{ pillClass: string, pillText: string, gpuRoleLabel: string, suggestSkia: boolean, suggestSmooth: boolean }}
  */
 export function getBrowserCompatPresentation(classification = {}, probe = {}) {
     const status = classification?.status || 'ok';
@@ -174,6 +221,8 @@ export function getBrowserCompatPresentation(classification = {}, probe = {}) {
 
 /**
  * Builds the post-apply instruction message telling users which launcher & reload key to use.
+ * @param {PlatformUiInfo} ui
+ * @returns {string}
  */
 export function buildLaunchHint(ui) {
     if (ui.isAndroid) {
@@ -187,6 +236,9 @@ export function buildLaunchHint(ui) {
 
 /**
  * Matches a dropped/picked .jsonl chat path prefix against available character directory names.
+ * @param {string} filePath
+ * @param {Array<{ dirName?: string }>} [characters]
+ * @returns {string}
  */
 export function guessCharacterDirFromPath(filePath, characters = []) {
     const trimmed = String(filePath || '').trim();
