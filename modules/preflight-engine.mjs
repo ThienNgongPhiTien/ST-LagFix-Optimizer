@@ -8,24 +8,34 @@ import { applyOptimizations } from './patcher.mjs';
 import { inspectCorePatches } from './core-patch-inspector.mjs';
 
 const MAX_PREFLIGHT_SETTINGS_BYTES = 32 * 1024 * 1024;
+const PREFLIGHT_COPY_CONCURRENCY = 12;
 
-function copyExistingTarget(srcRoot, dstRoot, relPath) {
-    const srcAbs = path.join(srcRoot, relPath);
-    if (!fs.existsSync(srcAbs)) return false;
+async function copyFileToSandbox(srcAbs, dstAbs, isSettingsJson) {
     try {
-        const st = fs.statSync(srcAbs);
+        const st = await fs.promises.stat(srcAbs);
         if (!st.isFile()) return false;
-        const dstAbs = path.join(dstRoot, relPath);
-        fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-        if (relPath.endsWith('settings.json') && st.size > MAX_PREFLIGHT_SETTINGS_BYTES) {
-            fs.writeFileSync(dstAbs, JSON.stringify({ extension_settings: { disabledExtensions: [] } }), 'utf8');
+        await fs.promises.mkdir(path.dirname(dstAbs), { recursive: true });
+        if (isSettingsJson && st.size > MAX_PREFLIGHT_SETTINGS_BYTES) {
+            await fs.promises.writeFile(dstAbs, JSON.stringify({ extension_settings: { disabledExtensions: [] } }), 'utf8');
         } else {
-            fs.copyFileSync(srcAbs, dstAbs);
+            await fs.promises.copyFile(srcAbs, dstAbs);
         }
         return true;
     } catch {
         return false;
     }
+}
+
+async function runCopyPool(items, concurrency = PREFLIGHT_COPY_CONCURRENCY) {
+    if (!items.length) return;
+    let nextIdx = 0;
+    const workers = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+        while (nextIdx < items.length) {
+            const job = items[nextIdx++];
+            await copyFileToSandbox(job.srcAbs, job.dstAbs, job.isSettingsJson);
+        }
+    }));
 }
 
 /**
@@ -56,24 +66,27 @@ export async function runDryRunPreflight(rawStPath, requestedUser = 'default-use
 
     try {
         const targets = collectTargetFiles(orderedIds, userHandle);
+        const queuedDsts = new Set();
+        const copyJobs = [];
+        const enqueueCopy = (srcAbs, relPath, isSettingsJson) => {
+            const normKey = String(relPath).replace(/\\/g, '/');
+            if (queuedDsts.has(normKey)) return;
+            queuedDsts.add(normKey);
+            copyJobs.push({ srcAbs, dstAbs: path.join(tmpSandbox, relPath), isSettingsJson });
+        };
+
         for (const rel of targets) {
             if (rel.startsWith(`data/${userHandle}/`)) {
                 const subRel = rel.slice(`data/${userHandle}/`.length);
-                const realSrc = path.join(dataRootAbs, userHandle, subRel);
-                if (fs.existsSync(realSrc)) {
-                    const st = fs.statSync(realSrc);
-                    const dstAbs = path.join(tmpSandbox, rel);
-                    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-                    if (subRel === 'settings.json' && st.size > MAX_PREFLIGHT_SETTINGS_BYTES) {
-                        fs.writeFileSync(dstAbs, JSON.stringify({ extension_settings: { disabledExtensions: [] } }), 'utf8');
-                    } else if (st.isFile()) {
-                        fs.copyFileSync(realSrc, dstAbs);
-                    }
-                }
+                enqueueCopy(path.join(dataRootAbs, userHandle, subRel), rel, subRel === 'settings.json');
                 continue;
             }
-            copyExistingTarget(stPath, tmpSandbox, rel);
+            enqueueCopy(path.join(stPath, rel), rel, rel.endsWith('settings.json'));
         }
+        for (const rel of collectAllShippedSidecarTargets()) {
+            enqueueCopy(path.join(stPath, rel), rel, rel.endsWith('settings.json'));
+        }
+        await runCopyPool(copyJobs);
 
         // Normalize config.yaml dataRoot inside ephemeral sandbox so settings resolve consistently
         const sbConfigPath = path.join(tmpSandbox, 'config.yaml');
@@ -82,10 +95,6 @@ export async function runDryRunPreflight(rawStPath, requestedUser = 'default-use
             if (/^dataRoot:/m.test(rawCfg)) {
                 fs.writeFileSync(sbConfigPath, rawCfg.replace(/^dataRoot:.*$/m, 'dataRoot: ./data'), 'utf8');
             }
-        }
-
-        for (const rel of collectAllShippedSidecarTargets()) {
-            copyExistingTarget(stPath, tmpSandbox, rel);
         }
 
         const applyRes = await applyOptimizations(tmpSandbox, userHandle, orderedIds, {

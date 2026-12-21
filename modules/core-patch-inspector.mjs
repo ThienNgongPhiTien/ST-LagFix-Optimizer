@@ -41,7 +41,14 @@ export function readTextSafe(filePath) {
  * Detects the status of each core SillyTavern code patch.
  */
 export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform) {
-    const read = (rel) => readTextSafe(path.join(stPath, rel));
+    const _fileCache = new Map();
+    const read = (rel) => {
+        const key = String(rel).replace(/\\/g, '/');
+        if (_fileCache.has(key)) return _fileCache.get(key);
+        const content = readTextSafe(path.join(stPath, rel));
+        _fileCache.set(key, content);
+        return content;
+    };
 
     // 1. PNG SIMD patch (src/png/encode.js + src/character-card-parser.js)
     const encodeSrc = read('src/png/encode.js');

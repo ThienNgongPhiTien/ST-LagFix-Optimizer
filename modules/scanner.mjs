@@ -13,6 +13,7 @@ const MB = 1024 * 1024;
 const KB = 1024;
 const SCAN_CACHE_VERSION = 'v7.0.0';
 const SCAN_CACHE_MAX_FILES = 4000;
+const SCAN_STAT_CONCURRENCY = 10;
 const _memScanCaches = new Map();
 
 function loadPersistentScanCache(cacheFile) {
@@ -278,22 +279,23 @@ export function isPatchedCotRedos(content) {
         (content.includes('Chống ReDoS') || content.includes('!</(?:ECoT|think'));
 }
 
-function getDirSizeStats(dirPath, maxFiles = 50000) {
+async function getDirSizeStats(dirPath, maxFiles = 50000) {
     let count = 0;
     let totalBytes = 0;
-    if (!fs.existsSync(dirPath)) return { count: 0, totalBytes: 0, totalMB: 0 };
     try {
-        const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+        const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+        const fileEntries = [];
         for (const e of entries) {
-            if (count >= maxFiles) break;
-            if (e.isFile()) {
-                try {
-                    const st = fs.statSync(path.join(dirPath, e.name));
-                    count++;
-                    totalBytes += st.size;
-                } catch {}
-            }
+            if (fileEntries.length >= maxFiles) break;
+            if (e.isFile()) fileEntries.push(e);
         }
+        await runPool(fileEntries, SCAN_STAT_CONCURRENCY, async (e) => {
+            try {
+                const st = await fs.promises.stat(path.join(dirPath, e.name));
+                count++;
+                totalBytes += st.size;
+            } catch {}
+        });
     } catch {}
     return { count, totalBytes, totalMB: +(totalBytes / MB).toFixed(2) };
 }
@@ -866,40 +868,65 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 }
             }
             const uImgDir = path.join(userDir, 'user', 'images');
-            if (fs.existsSync(uImgDir)) {
-                let ic = 0, ib = 0;
-                const walkImg = (p, dep) => {
-                    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
-                        const fp = path.join(p, e.name);
-                        if (e.isDirectory() && dep < 3) walkImg(fp, dep + 1);
-                        else if (e.isFile()) { ic++; try { ib += fs.statSync(fp).size; } catch {} }
+            try {
+                const imgFiles = [];
+                const walkImgAsync = async (p, dep) => {
+                    let entries;
+                    try {
+                        entries = await fs.promises.readdir(p, { withFileTypes: true });
+                    } catch {
+                        return;
                     }
+                    const subDirs = [];
+                    for (const e of entries) {
+                        const fp = path.join(p, e.name);
+                        if (e.isDirectory() && dep < 3) subDirs.push(walkImgAsync(fp, dep + 1));
+                        else if (e.isFile()) imgFiles.push(fp);
+                    }
+                    if (subDirs.length) await Promise.all(subDirs);
                 };
-                walkImg(uImgDir, 0);
+                await walkImgAsync(uImgDir, 0);
+                let ic = imgFiles.length;
+                let ib = 0;
+                await runPool(imgFiles, SCAN_STAT_CONCURRENCY, async (fp) => {
+                    try {
+                        const st = await fs.promises.stat(fp);
+                        ib += st.size;
+                    } catch {}
+                });
                 xray.userImages = { count: ic, totalMB: +(ib / MB).toFixed(1) };
-            }
+            } catch {}
             const chatsRoot = path.join(userDir, 'chats');
             if (fs.existsSync(chatsRoot)) {
+                const chatDirs = (await fs.promises.readdir(chatsRoot, { withFileTypes: true }))
+                    .filter((d) => d.isDirectory())
+                    .map((d) => ({ name: d.name, cd: path.join(chatsRoot, d.name) }));
+                const chatCandidates = [];
+                await runPool(chatDirs, SCAN_STAT_CONCURRENCY, async ({ name, cd }) => {
+                    try {
+                        for (const f of await fs.promises.readdir(cd)) {
+                            if (f.endsWith('.jsonl')) {
+                                chatCandidates.push({ char: name, file: f, fp: path.join(cd, f) });
+                            }
+                        }
+                    } catch {}
+                });
                 const bigChats = [];
-                for (const d of await fs.promises.readdir(chatsRoot, { withFileTypes: true })) {
-                    if (!d.isDirectory()) continue;
-                    const cd = path.join(chatsRoot, d.name);
-                    for (const f of await fs.promises.readdir(cd)) {
-                        if (!f.endsWith('.jsonl')) continue;
-                        const fp = path.join(cd, f);
-                        try {
-                            const st = fs.statSync(fp);
-                            if (st.size >= 10 * MB) bigChats.push({ char: d.name, file: f, fp, sz: st.size, mtimeMs: st.mtimeMs });
-                        } catch {}
-                    }
-                }
+                await runPool(chatCandidates, SCAN_STAT_CONCURRENCY, async (c) => {
+                    try {
+                        const st = await fs.promises.stat(c.fp);
+                        if (st.size >= 10 * MB) {
+                            bigChats.push({ char: c.char, file: c.file, fp: c.fp, sz: st.size, mtimeMs: st.mtimeMs });
+                        }
+                    } catch {}
+                });
                 bigChats.sort((a, b) => b.sz - a.sz);
                 const top8 = bigChats.slice(0, 8);
                 const topRes = await runPool(top8, 4, async (c) => {
                     try {
                         const cached = getScanCacheEntry(scanCache, `xray:${c.fp}`, c.mtimeMs, c.sz);
                         if (cached) return cached;
-                        const fd = fs.openSync(c.fp, 'r');
+                        const fh = await fs.promises.open(c.fp, 'r');
                         const chunk = Buffer.allocUnsafe(262144);
                         let pos = 0;
                         const maxHeader = Math.min(c.sz, 180 * MB);
@@ -907,7 +934,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         let foundNl = false;
                         try {
                             while (pos < maxHeader) {
-                                const n = fs.readSync(fd, chunk, 0, chunk.length, pos);
+                                const { bytesRead: n } = await fh.read(chunk, 0, chunk.length, pos);
                                 if (n <= 0) break;
                                 const nlIdx = chunk.indexOf(0x0A, 0);
                                 if (nlIdx !== -1 && nlIdx < n) {
@@ -919,7 +946,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                                 pos += n;
                             }
                         } finally {
-                            fs.closeSync(fd);
+                            await fh.close();
                         }
                         let item = null;
                         if (foundNl && chunks.length) {
@@ -955,17 +982,16 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     const platform = sysInfo?.platform || process.platform;
     const isMac = !isAndroid && platform === 'darwin';
 
-    const [stRunning, presetsStats, worldsStats, cardStats, duplicateExtensions, xray] = await Promise.all([
+    const [stRunning, presetsStats, worldsStats, cardStats, duplicateExtensions, xray, charCacheStats, backupsStats] = await Promise.all([
         stRunningPromise,
         scanPresetsAsync(),
         scanWorldsAsync(),
         scanCardsAsync(),
         scanDupExtAsync(),
         scanXrayAsync(),
+        getDirSizeStats(charCacheDir),
+        getDirSizeStats(backupsDir),
     ]);
-
-    const charCacheStats = getDirSizeStats(charCacheDir);
-    const backupsStats = getDirSizeStats(backupsDir);
     await savePersistentScanCache(scanCachePath, scanCache);
 
     // --- Compute Hardware-Aware Recommendations ---

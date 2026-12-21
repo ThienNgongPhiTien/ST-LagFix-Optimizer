@@ -42,6 +42,8 @@ export function assertInsideRoot(rootAbs, targetAbs) {
     }
 }
 
+const SYNTAX_CHECK_CONCURRENCY = 4;
+
 /**
  * Verifies JavaScript syntax using `node --check`.
  */
@@ -52,6 +54,28 @@ export async function syntaxCheckJs(filePath) {
     } catch (err) {
         return { ok: false, error: (err.stderr || err.message || 'Syntax error').trim() };
     }
+}
+
+async function runBoundedSyntaxChecks(items, getPath, concurrency = SYNTAX_CHECK_CONCURRENCY) {
+    if (!items.length) return null;
+    const checks = new Array(items.length);
+    let nextIdx = 0;
+    let hasFailure = false;
+    const workers = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+        while (!hasFailure && nextIdx < items.length) {
+            const i = nextIdx++;
+            const chk = await syntaxCheckJs(getPath(items[i]));
+            checks[i] = chk;
+            if (!chk.ok) hasFailure = true;
+        }
+    }));
+    for (let i = 0; i < checks.length; i++) {
+        if (checks[i] && !checks[i].ok) {
+            return { item: items[i], error: checks[i].error };
+        }
+    }
+    return null;
 }
 
 /**
@@ -328,12 +352,10 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             copied++;
             if (f.endsWith('.js')) copiedJs.push([f, dst]);
         }
-        for (const [f, dst] of copiedJs) {
-            const chk = await syntaxCheckJs(dst);
-            if (!chk.ok) {
-                rollbackAll();
-                return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${f}): ${chk.error}`, copied: 0 };
-            }
+        const failedChk = await runBoundedSyntaxChecks(copiedJs, ([, dst]) => dst);
+        if (failedChk) {
+            rollbackAll();
+            return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${failedChk.item[0]}): ${failedChk.error}`, copied: 0 };
         }
         return { ok: true, copied };
     } catch (err) {
@@ -365,6 +387,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
         }
     };
 
+    const pendingChecks = [];
     for (const [templateRel, targetRel, label] of (sidecarSpecs || [])) {
         const displayLabel = label || targetRel;
         const srcAbs = path.join(optRootDir, templateRel);
@@ -389,16 +412,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 touched.push({ dstAbs, exists, prevBuf, label: displayLabel });
 
                 if (dstAbs.endsWith('.js') || dstAbs.endsWith('.mjs')) {
-                    const chk = await syntaxCheckJs(dstAbs);
-                    if (!chk.ok) {
-                        rollbackTouched();
-                        return {
-                            ok: false,
-                            appliedLabels: [],
-                            failedReasons: [`${displayLabel} lỗi cú pháp: ${chk.error}`],
-                            changedCount: 0,
-                        };
-                    }
+                    pendingChecks.push([dstAbs, displayLabel]);
                 }
                 appliedLabels.push(displayLabel);
             }
@@ -411,6 +425,17 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 changedCount: 0,
             };
         }
+    }
+
+    const failedChk = await runBoundedSyntaxChecks(pendingChecks, ([dstAbs]) => dstAbs);
+    if (failedChk) {
+        rollbackTouched();
+        return {
+            ok: false,
+            appliedLabels: [],
+            failedReasons: [`${failedChk.item[1]} lỗi cú pháp: ${failedChk.error}`],
+            changedCount: 0,
+        };
     }
 
     return {
