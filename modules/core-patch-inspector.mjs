@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
 import { CORE_PATCH_UNITS } from './patch-units.mjs';
+import { hasGitConflictMarkers } from './vanilla-baseline.mjs';
 
 const OPT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const _shippedTemplateCache = new Map();
@@ -129,17 +130,39 @@ function inspectSpeedBoostAndProfiler(stPath, read) {
  */
 export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform, { fileCache = null } = {}) {
     const _fileCache = fileCache instanceof Map ? fileCache : new Map();
+    const conflictCache = new Map();
+    let unitConflictFiles = [];
     const read = (rel) => {
         const key = String(rel).replace(/\\/g, '/');
-        if (_fileCache.has(key)) return _fileCache.get(key);
-        const content = readTextSafe(path.join(stPath, rel));
-        _fileCache.set(key, content);
+        let content;
+        if (_fileCache.has(key)) {
+            content = _fileCache.get(key);
+        } else {
+            content = readTextSafe(path.join(stPath, rel));
+            _fileCache.set(key, content);
+        }
+        if (content !== null) {
+            let conflicted = conflictCache.get(key);
+            if (conflicted === undefined) {
+                conflicted = hasGitConflictMarkers(content);
+                conflictCache.set(key, conflicted);
+            }
+            if (conflicted && !unitConflictFiles.includes(key)) unitConflictFiles.push(key);
+        }
         return content;
     };
     const ctx = { stPath, isAndroid, platform, read, sidecarUpToDate };
     const out = {};
     for (const unit of CORE_PATCH_UNITS) {
+        unitConflictFiles = [];
         const res = unit.evaluate(ctx);
+        if (unitConflictFiles.length > 0) {
+            out[unit.statusKey] = 'incompatible';
+            if (unit.detailsKey) {
+                out[unit.detailsKey] = [`Phát hiện dấu xung đột Git (<<<<<<<) trong ${unitConflictFiles.join(', ')} — cần Cứu xung đột Git 1-Click`];
+            }
+            continue;
+        }
         out[unit.statusKey] = res.status;
         if (unit.detailsKey) out[unit.detailsKey] = Array.isArray(res.details) ? res.details : [];
         if (res.extra && typeof res.extra === 'object') Object.assign(out, res.extra);

@@ -24,6 +24,7 @@ import {
     removeLagProfiler,
     toggleUltraLiteMode,
 } from './patcher.mjs';
+import { recoverGitConflictsAndReapply, runSafeStUpdate } from './safe-st-updater.mjs';
 import {
     inspectChatJsonl,
     cleanChatJsonl,
@@ -107,6 +108,8 @@ export function createOptimizerController(deps = {}) {
         scanSillyTavern: deps.scanSillyTavern || scanSillyTavern,
         applyOptimizations: deps.applyOptimizations || applyOptimizations,
         cleanReinstallOptimizations: deps.cleanReinstallOptimizations || cleanReinstallOptimizations,
+        recoverGitConflictsAndReapply: deps.recoverGitConflictsAndReapply || recoverGitConflictsAndReapply,
+        runSafeStUpdate: deps.runSafeStUpdate || runSafeStUpdate,
         listBackups: deps.listBackups || listBackups,
         restoreBackup: deps.restoreBackup || restoreBackup,
         createPermanentBackup: deps.createPermanentBackup || createPermanentBackup,
@@ -788,6 +791,50 @@ export function createOptimizerController(deps = {}) {
                 });
                 logger.info('PREFLIGHT', `Dry-run (${body.stPath}): status=${preRes.status} ready=${preRes.summary?.ready ?? 0}`);
                 return sendJson(res, preRes.error ? 400 : 200, preRes);
+            },
+        );
+
+        reg.postJson(
+            '/api/recover-git-conflicts',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const mergedOptions = {
+                    ...(body.options || {}),
+                    isAndroid: sys.isAndroid,
+                    platform: sys.platform,
+                };
+                const recRes = await svc.recoverGitConflictsAndReapply(body.stPath, body.userHandle || '', mergedOptions);
+                logger.info('GIT_RECOVER', `Recover conflicts (${body.stPath}): ok=${recRes.ok} files=${recRes.recoveredFiles?.length ?? 0}`);
+                const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
+                return sendJson(res, recRes.ok ? 200 : 400, {
+                    ...recRes,
+                    updatedScan: tail.updatedScan,
+                    backups: tail.backups,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                });
+            },
+        );
+
+        reg.postJson(
+            '/api/safe-update-st',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const sys = await ensureSystemInfo();
+                const mergedOptions = {
+                    ...(body.options || {}),
+                    isAndroid: sys.isAndroid,
+                    platform: sys.platform,
+                };
+                const updRes = await svc.runSafeStUpdate(body.stPath, body.userHandle || '', mergedOptions);
+                logger.info('SAFE_ST_UPDATE', `Safe update (${body.stPath}): ok=${updRes.ok} ${updRes.beforeVersion || '?'} -> ${updRes.afterVersion || '?'} stage=${updRes.stage || 'done'}`);
+                const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
+                return sendJson(res, updRes.ok ? 200 : 400, {
+                    ...updRes,
+                    updatedScan: tail.updatedScan,
+                    backups: tail.backups,
+                    permanentBackups: svc.listPermanentBackups(body.stPath),
+                });
             },
         );
 

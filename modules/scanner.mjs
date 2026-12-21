@@ -5,6 +5,7 @@ import { computeRecommendations } from './system-info.mjs';
 import { readCardJsonFastFromFile } from './png-utils.mjs';
 import { parseConfigYaml, listUserHandles, resolveStWorkspace } from './st-workspace.mjs';
 import { sidecarUpToDate, inspectCorePatches } from './core-patch-inspector.mjs';
+import { inspectGitConflicts } from './vanilla-baseline.mjs';
 import { parseCapacityToMB, synthesizeScanChecklist, computeHealthScore } from './scan-checklist.mjs';
 
 export { parseConfigYaml, listUserHandles, sidecarUpToDate, parseCapacityToMB, synthesizeScanChecklist, computeHealthScore };
@@ -1001,8 +1002,10 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         cardCount: cardStats.cardCount,
     });
 
-    // --- Inspect Core Code Patches ---
-    const core = inspectCorePatches(stPath, isAndroid, platform);
+    // --- Inspect Core Code Patches & Git Conflicts ---
+    const coreFileCache = new Map();
+    const core = inspectCorePatches(stPath, isAndroid, platform, { fileCache: coreFileCache });
+    const gitConflicts = inspectGitConflicts(stPath, { fileCache: coreFileCache });
     const hasStartBunPrimary = Boolean(core.startBunPrimary && fs.existsSync(path.join(stPath, core.startBunPrimary)));
 
     return {
@@ -1025,6 +1028,8 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         backupsStats,
         recommendations,
         core,
+        hasGit: gitConflicts.hasGit,
+        gitConflicts,
         isAndroid,
         isMac,
         platform,
@@ -1058,6 +1063,8 @@ export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
         userHandles: facts.userHandles,
         userHandle: facts.userHandle,
         stRunning: facts.stRunning,
+        hasGit: Boolean(facts.hasGit),
+        gitConflicts: facts.gitConflicts || { hasGit: false, inProgressMerge: false, inProgressRebase: false, files: [], count: 0 },
         config: facts.config,
         recommendations: facts.recommendations,
         currentServerRamMB: facts.core.currentServerRamMB,

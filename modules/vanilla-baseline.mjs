@@ -8,6 +8,17 @@ export const VANILLA_BASELINE_DIR = '_st_vanilla_baseline';
 export const LAGFIX_STATE_FILE = '_st_lagfix_state.json';
 
 const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle/;
+const GIT_CONFLICT_MARKER_RE = /^<{7}(?: [^\r\n]*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}(?: [^\r\n]*)?/m;
+
+export function hasGitConflictMarkers(text) {
+    return GIT_CONFLICT_MARKER_RE.test(String(text || ''));
+}
+
+export function isRecoverableGitCorePath(relPath) {
+    const norm = normalizeCoreRelPath(relPath);
+    if (!norm) return false;
+    return norm === 'public/index.html' || isSafeCoreCodeRelPath(norm);
+}
 
 export function normalizeCoreRelPath(relPath) {
     return String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
@@ -124,7 +135,7 @@ function loadVaultManifest(absRoot) {
 
 export function captureVanillaBaseline(stPath, relPath, content, source = 'unknown') {
     const norm = normalizeCoreRelPath(relPath);
-    if (!isSafeCoreCodeRelPath(norm) || typeof content !== 'string') return false;
+    if (!isSafeCoreCodeRelPath(norm) || typeof content !== 'string' || hasGitConflictMarkers(content)) return false;
     const absRoot = path.resolve(String(stPath || ''));
     const vaultRoot = path.join(absRoot, VANILLA_BASELINE_DIR);
     const dest = path.join(vaultRoot, 'files', norm);
@@ -230,7 +241,7 @@ export function resolveCleanCoreSource(stPath, relPath, { preferGitHead = true, 
         }
     } catch {}
 
-    if (diskText !== null && !isLikelyStLagFixModified(diskText)) {
+    if (diskText !== null && !isLikelyStLagFixModified(diskText) && !hasGitConflictMarkers(diskText)) {
         if (!readOnly) {
             try { captureVanillaBaseline(absRoot, norm, diskText, 'disk_unpatched'); } catch {}
         }
@@ -238,12 +249,12 @@ export function resolveCleanCoreSource(stPath, relPath, { preferGitHead = true, 
     }
 
     const vaultText = readVanillaVaultFile(absRoot, norm);
-    if (vaultText !== null && !isLikelyStLagFixModified(vaultText)) {
+    if (vaultText !== null && !isLikelyStLagFixModified(vaultText) && !hasGitConflictMarkers(vaultText)) {
         return { ok: true, content: vaultText, source: 'vanilla_vault', hash: sha256Normalized(vaultText) };
     }
 
     const oldestBkText = harvestOldestBackupCleanFile(absRoot, norm);
-    if (oldestBkText !== null) {
+    if (oldestBkText !== null && !hasGitConflictMarkers(oldestBkText)) {
         if (!readOnly) {
             try { captureVanillaBaseline(absRoot, norm, oldestBkText, 'oldest_backup'); } catch {}
         }
@@ -284,8 +295,9 @@ export function prepareCleanCoreFiles({
         const curText = fs.readFileSync(targetAbs, 'utf8');
         const usesCrlf = curText.includes('\r\n');
         const curModified = isLikelyStLagFixModified(curText);
+        const curConflicted = hasGitConflictMarkers(curText);
 
-        if (!forceReset && !curModified) {
+        if (!forceReset && !curModified && !curConflicted) {
             if (!readOnlySource) {
                 try { captureVanillaBaseline(absSource, norm, curText, 'disk_unpatched'); } catch {}
             }
@@ -330,5 +342,201 @@ export function prepareCleanCoreFiles({
             fallback: fallbackFiles.length,
             alreadyClean: alreadyCleanFiles.length,
         },
+    };
+}
+
+const DEFAULT_CONFLICT_SCAN_FILES = [
+    'server.js',
+    'src/server-main.js',
+    'src/util.js',
+    'src/users.js',
+    'src/middleware/webpack-serve.js',
+    'src/endpoints/chats.js',
+    'src/endpoints/worldinfo.js',
+    'src/endpoints/tokenizers.js',
+    'src/endpoints/characters.js',
+    'src/endpoints/settings.js',
+    'src/endpoints/presets.js',
+    'src/endpoints/extensions.js',
+    'src/endpoints/thumbnails.js',
+    'src/endpoints/stats.js',
+    'src/endpoints/assets.js',
+    'public/index.html',
+    'public/script.js',
+    'public/scripts/world-info.js',
+    'public/scripts/tokenizers.js',
+    'public/scripts/extensions.js',
+    'public/scripts/events.js',
+    'public/scripts/filters.js',
+    'public/scripts/chats.js',
+    'public/scripts/openai.js',
+    'public/scripts/st-context.js',
+    'public/scripts/utils.js',
+    'public/scripts/dom-handlers.js',
+    'public/scripts/extensions/regex/index.js',
+    'public/scripts/extensions/regex/engine.js',
+];
+
+function parseGitUnmergedPaths(porcelainOutput) {
+    const out = new Set();
+    const unmergedCodes = new Set(['UU', 'AA', 'DU', 'UD', 'DD', 'AU', 'UA']);
+    for (const rawLine of String(porcelainOutput || '').split(/\r?\n/)) {
+        if (rawLine.length < 4) continue;
+        const code = rawLine.slice(0, 2);
+        if (!unmergedCodes.has(code)) continue;
+        let filePart = rawLine.slice(3).trim();
+        if (filePart.startsWith('"') && filePart.endsWith('"')) filePart = filePart.slice(1, -1);
+        const norm = normalizeCoreRelPath(filePart);
+        if (isRecoverableGitCorePath(norm)) out.add(norm);
+    }
+    return out;
+}
+
+export function inspectGitConflicts(stPath, { fileCache = null, extraRelPaths = [] } = {}) {
+    const absRoot = path.resolve(String(stPath || ''));
+    const hasGit = hasGitRepo(absRoot);
+    const gitDir = path.join(absRoot, '.git');
+    const inProgressMerge = hasGit && fs.existsSync(path.join(gitDir, 'MERGE_HEAD'));
+    const inProgressRebase = hasGit && (fs.existsSync(path.join(gitDir, 'rebase-merge')) || fs.existsSync(path.join(gitDir, 'rebase-apply')));
+
+    let unmergedSet = new Set();
+    if (hasGit) {
+        try {
+            const porcelain = execFileSync('git', ['status', '--porcelain=v1'], {
+                cwd: absRoot,
+                encoding: 'utf8',
+                timeout: 3000,
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            unmergedSet = parseGitUnmergedPaths(porcelain);
+        } catch {}
+    }
+
+    const candidates = new Set([...DEFAULT_CONFLICT_SCAN_FILES, ...unmergedSet]);
+    for (const r of extraRelPaths || []) {
+        const norm = normalizeCoreRelPath(r);
+        if (isRecoverableGitCorePath(norm)) candidates.add(norm);
+    }
+
+    const files = [];
+    for (const rel of candidates) {
+        if (!isRecoverableGitCorePath(rel)) continue;
+        let txt = null;
+        if (fileCache instanceof Map && fileCache.has(rel)) {
+            txt = fileCache.get(rel);
+        } else {
+            const absF = path.join(absRoot, rel);
+            try {
+                assertInsideRoot(absRoot, absF);
+                if (fs.existsSync(absF)) txt = fs.readFileSync(absF, 'utf8');
+            } catch {}
+        }
+        const markers = txt !== null && hasGitConflictMarkers(txt);
+        const unmerged = unmergedSet.has(rel);
+        if (markers || unmerged) {
+            files.push({ relPath: rel, markers, unmerged });
+        }
+    }
+    files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+    return {
+        hasGit,
+        inProgressMerge,
+        inProgressRebase,
+        files,
+        count: files.length,
+    };
+}
+
+export function recoverGitConflictedCoreFiles(stPath, backup = null, relPaths = []) {
+    const absRoot = path.resolve(String(stPath || ''));
+    const safeTargets = [];
+    const seen = new Set();
+    for (const r of relPaths || []) {
+        const norm = normalizeCoreRelPath(r);
+        if (!norm || seen.has(norm) || !isRecoverableGitCorePath(norm)) continue;
+        seen.add(norm);
+        safeTargets.push(norm);
+    }
+
+    const recovered = [];
+    const failed = [];
+    if (safeTargets.length === 0) {
+        return { ok: true, recovered, failed };
+    }
+
+    for (const norm of safeTargets) {
+        const absF = path.join(absRoot, norm);
+        try {
+            assertInsideRoot(absRoot, absF);
+            if (backup && fs.existsSync(absF)) backup.backupFile(absF);
+        } catch (err) {
+            failed.push({ relPath: norm, error: err?.message || 'backup_failed' });
+        }
+    }
+
+    const hasGit = hasGitRepo(absRoot);
+    let gitCheckoutOk = false;
+    if (hasGit) {
+        try {
+            execFileSync('git', ['checkout', 'HEAD', '--', ...safeTargets], {
+                cwd: absRoot,
+                encoding: 'utf8',
+                timeout: 10000,
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            gitCheckoutOk = true;
+        } catch {}
+    }
+
+    if (gitCheckoutOk) {
+        for (const norm of safeTargets) recovered.push({ relPath: norm, source: 'git_checkout_head' });
+    } else {
+        for (const norm of safeTargets) {
+            const absF = path.join(absRoot, norm);
+            try {
+                assertInsideRoot(absRoot, absF);
+                let cleanText = hasGit ? readGitHeadFile(absRoot, norm) : null;
+                if (cleanText === null && norm === 'public/index.html' && hasGit) {
+                    cleanText = execFileSync('git', ['show', `HEAD:${norm}`], {
+                        cwd: absRoot,
+                        encoding: 'utf8',
+                        timeout: 4000,
+                        windowsHide: true,
+                        stdio: ['ignore', 'pipe', 'pipe'],
+                    });
+                }
+                if (cleanText === null) {
+                    const resolved = resolveCleanCoreSource(absRoot, norm, { preferGitHead: true, readOnly: true });
+                    if (resolved.ok) cleanText = resolved.content;
+                }
+                if (cleanText === null || hasGitConflictMarkers(cleanText)) {
+                    failed.push({ relPath: norm, error: 'no_clean_head' });
+                    continue;
+                }
+                writeFileAtomic(absF, cleanText);
+                recovered.push({ relPath: norm, source: hasGit ? 'git_show_head' : 'baseline' });
+            } catch (err) {
+                failed.push({ relPath: norm, error: err?.message || 'recover_failed' });
+            }
+        }
+    }
+
+    if (recovered.length > 0) {
+        const statePath = path.join(absRoot, LAGFIX_STATE_FILE);
+        try {
+            if (fs.existsSync(statePath)) {
+                if (backup) backup.backupFile(statePath);
+                fs.rmSync(statePath, { force: true });
+            }
+        } catch {}
+    }
+
+    return {
+        ok: failed.length === 0,
+        recovered,
+        failed,
     };
 }
