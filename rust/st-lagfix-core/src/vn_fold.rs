@@ -38,7 +38,7 @@ fn fold_unit(u: u16) -> Option<Option<u16>> {
         0x1EF2..=0x1EF9 => b'y' as u16,
         // Safe passthrough: common punctuation, arrows, CJK, Hangul, Kana, fullwidth, emoji surrogates
         0x0080..=0x00BF | 0x00D7 | 0x00F7 => u,
-        0x2000..=0x2FFF | 0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xD800..=0xDFFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF => {
+        0x2000..=0x2FFF | 0x3000..=0x9FFF | 0xD800..=0xDFFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF => {
             // Exclude fullwidth Latin uppercase A-Z (0xFF21..=0xFF3A) to match JS toLowerCase safely.
             if (0xFF21..=0xFF3A).contains(&u) {
                 return None;

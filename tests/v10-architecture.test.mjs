@@ -6421,3 +6421,435 @@ test('P176 [v12.1.0 HeavyCardAccel & LagDoctor]: openai V121 upgrade (LF/CRLF), 
     assert.equal(html.includes('<script>'), false, 'LagDoctor HTML must escape untrusted strings');
     assert.ok(html.includes('&lt;script&gt;'));
 });
+
+test('P177 [v12.2.0 Safety Gates 4-7]: WASM binary audit (0 imports, <=160KB), 100MB mem cap <=4MB, 4 forced fallbacks & UI toggle', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { splitSafeStreamBlocks } = await import('../templates/st-v8-stream-renderer.js');
+    const { SettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+    const { getOrBuildWiIndex, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { renderLagDoctorHtml } = await import('../extensions/ST-SpeedBoost/lag-doctor.js');
+
+    // Gate 6: Binary audit
+    const wasmPath = path.join(ROOT_DIR, 'templates', 'st-lagfix-core.wasm');
+    assert.equal(fs.existsSync(wasmPath), true, 'templates/st-lagfix-core.wasm must exist');
+    const wasmBytes = fs.readFileSync(wasmPath);
+    assert.ok(wasmBytes.byteLength > 0 && wasmBytes.byteLength <= 160 * 1024, `Unexpected WASM size: ${wasmBytes.byteLength}`);
+    const mod = await WebAssembly.compile(wasmBytes);
+    assert.deepEqual(WebAssembly.Module.imports(mod), [], 'WASM must have 0 imports');
+    const inst = await WebAssembly.instantiate(mod, {});
+    assert.equal(inst.exports.abi_version(), 1);
+    assert.equal(inst.exports.io_buf_cap(), 262_144);
+    assert.equal(inst.exports.aux_buf_cap(), 65_536);
+
+    // Gate 5: 100 MB streaming memory cap <= 4 MB
+    bridge.resetWasmCoreForTest();
+    const okInit = await bridge.initWasmCore();
+    assert.equal(okInit.ready, true);
+    const oneMb = new Uint8Array(1024 * 1024);
+    for (let i = 0; i < oneMb.length; i += 4096) oneMb[i] = (i >> 12) & 0xff;
+    const h100 = bridge.hashStreamingChunks(Array.from({ length: 100 }, () => oneMb));
+    assert.ok(h100 && h100.startsWith('x3b:104857600:'));
+    assert.ok(bridge.getWasmCoreStats().memoryBytes <= 4 * 1024 * 1024, `Memory exceeded 4 MB: ${bridge.getWasmCoreStats().memoryBytes}`);
+
+    // Gate 4: 4 forced fallback scenarios (missing, corrupt, ABI mismatch, disabled)
+    const wrongAbiWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x0f, 0x01, 0x0b, 0x61, 0x62, 0x69, 0x5f, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x00, 0x00,
+        0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, 0xe7, 0x07, 0x0b,
+    ]);
+    const scenarios = [
+        ['missing', { overrideSource: async () => { throw new Error('ENOENT'); } }],
+        ['corrupt', { overrideSource: new Uint8Array([0, 1, 2, 3, 4, 5]) }],
+        ['abi-mismatch', { overrideSource: wrongAbiWasm }],
+        ['disabled', { forceDisabled: true }],
+    ];
+    for (const [label, opts] of scenarios) {
+        bridge.resetWasmCoreForTest(opts);
+        const res = await bridge.initWasmCore();
+        assert.equal(res.ready, false, `${label} should fail open`);
+        assert.equal(res.backend, 'js-fallback', `${label} should use js-fallback`);
+        assert.equal(bridge.getWasmCoreStats().ready, false);
+        assert.ok(bridge.hashStrPair('hello world').includes(':'), `${label} hashStrPair fallback`);
+        assert.ok(bridge.hashStr128('hello world').startsWith('h128:'), `${label} hashStr128 fallback`);
+        const sp = splitSafeStreamBlocks('Alpha block\n\nBeta block ' + 'x'.repeat(280));
+        assert.equal(sp.committed.length, 1, `${label} stream split fallback`);
+        const coord = new SettingsSaveCoordinator();
+        const sig1 = coord._hashStr128('abc');
+        assert.equal(sig1, await coord._hashStr128Async('abc'), `${label} settings hash fallback`);
+        clearWiV8Caches();
+        const idx = getOrBuildWiIndex([{ uid: 1, key: ['dragon'], keysecondary: [] }], false, false, null);
+        const sv = idx.scanBundle({ key: 'k', text: 'a dragon appears', lower: 'a dragon appears', empty: false }, null);
+        assert.equal(sv.priHit[0], 1, `${label} WI fallback`);
+    }
+
+    // Restore live WASM
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // Gate 7: ST-SpeedBoost toggle, LagDoctor status & line budget
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('id="st_sb_wasm_core"'));
+    assert.ok(drawerSrc.includes("bind('st_sb_wasm_core', 'wasmCore'"));
+    const sbIdxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    assert.ok(sbIdxLines < 650, `ST-SpeedBoost/index.js must stay < 650 lines, got ${sbIdxLines}`);
+    const ldHtml = renderLagDoctorHtml({ severity: 'ok', score: 100, culprits: [], summaryLine: 'ok', wasmStats: bridge.getWasmCoreStats() });
+    assert.ok(ldHtml.includes('Rust WASM:'));
+    assert.ok(ldHtml.includes('Đang chạy'));
+});
+
+test('P178 [v12.2.0 Safety Gate 1]: 520 XXH3-128 fuzz vectors & 500 deep MVU/settings mutation parity tests (WASM === JS)', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { SettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+
+    let seed = 0x51a7f122;
+    const rand = () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const randInt = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // 520 XXH3-128 fuzz tests across all branches (0..300 KB)
+    const boundaryLens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 159, 160, 192, 239, 240, 241, 255, 256, 257, 512, 1024, 2048, 65536, 262144, 262145, 300000];
+    for (let i = 0; i < 520; i++) {
+        const len = i < boundaryLens.length
+            ? boundaryLens[i]
+            : (i < 420 ? randInt(0, 1024) : randInt(1025, 12000));
+        const buf = new Uint8Array(len);
+        const step = len > 4096 ? 17 : 1;
+        for (let p = 0; p < len; p += step) buf[p] = (rand() * 256) | 0;
+        if (len > 0) buf[len - 1] = (i * 31 + 7) & 0xff;
+        assert.equal(bridge.wasmXxh3_128Bytes(buf), bridge.jsRefXxh3_128(buf), `XXH3 fuzz mismatch #${i} len=${len}`);
+    }
+
+    // Async === sync hash parity in BOTH WASM and JS modes on >524KB string
+    const bigStr = 'Tiếng Việt 🔥 '.repeat(45000);
+    assert.ok(bigStr.length > 524288);
+    const coordWasm = new SettingsSaveCoordinator();
+    assert.equal(coordWasm._hashStr128(bigStr), await coordWasm._hashStr128Async(bigStr, 0));
+    bridge.setWasmCoreEnabled(false);
+    const coordJs = new SettingsSaveCoordinator();
+    assert.equal(coordJs._hashStr128(bigStr), await coordJs._hashStr128Async(bigStr, 0));
+    bridge.setWasmCoreEnabled(true);
+
+    // 500 deep MVU / settings mutations: WASM vs JS must agree 100.00% on dirty/noop decisions
+    const mkBase = () => ({
+        theme: 'dark',
+        count: 0,
+        flag: false,
+        empty: '',
+        zeroStr: '0',
+        nullVal: null,
+        ext: { a: { b: { c: { d: { e: { f: { g: { hp: 100, note: 'Khởi đầu 🔥' } } } } } } } },
+        removeMe: { keep: 1, nested: [1, 2, 3] },
+    });
+    const kernel = createComputeKernel();
+    for (let i = 0; i < 500; i++) {
+        const base = mkBase();
+        const next = mkBase();
+        const mutKind = i % 10;
+        if (mutKind === 0) {
+            // Identical (noop)
+        } else if (mutKind === 1) {
+            next.ext.a.b.c.d.e.f.g.hp = 100 + (i % 7) + 1;
+        } else if (mutKind === 2) {
+            next.ext.a.b.c.d.e.f.g.note = `Khởi đầu 🔥 ${i}`;
+        } else if (mutKind === 3) {
+            delete next.removeMe.keep;
+        } else if (mutKind === 4) {
+            next.count = i % 2 === 0 ? -0 : false;
+        } else if (mutKind === 5) {
+            next.nullVal = '';
+        } else if (mutKind === 6) {
+            next.zeroStr = 0;
+        } else if (mutKind === 7) {
+            next.ext.a.b.c.d.e.f.g[`extra_${i}`] = { x: i };
+        } else if (mutKind === 8) {
+            next.removeMe.nested.push(i);
+        } else {
+            next.flag = true;
+        }
+
+        const msgBase = { mes: 'hello', variables: [base], extra: { idx: i } };
+        const msgNext = { mes: 'hello', variables: [next], extra: { idx: i } };
+
+        bridge.setWasmCoreEnabled(true);
+        const wChanged = kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgBase], metadata: base })
+            !== kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgNext], metadata: next });
+        const cw = new SettingsSaveCoordinator();
+        const cwBase = cw._hashStr128(JSON.stringify(base));
+        const cwNext = cw._hashStr128(JSON.stringify(next));
+        const wSetChanged = cwBase !== cwNext;
+
+        bridge.setWasmCoreEnabled(false);
+        const jChanged = kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgBase], metadata: base })
+            !== kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgNext], metadata: next });
+        const cj = new SettingsSaveCoordinator();
+        const jSetChanged = cj._hashStr128(JSON.stringify(base)) !== cj._hashStr128(JSON.stringify(next));
+
+        assert.equal(wChanged, jChanged, `computeSaveHash decision mismatch #${i} kind=${mutKind}`);
+        assert.equal(wSetChanged, jSetChanged, `settings hash decision mismatch #${i} kind=${mutKind}`);
+        if (mutKind !== 0 && mutKind !== 4) {
+            assert.equal(wChanged, true, `mutation #${i} kind=${mutKind} must be detected`);
+            assert.equal(wSetChanged, true, `settings mutation #${i} kind=${mutKind} must be detected`);
+        }
+    }
+    bridge.setWasmCoreEnabled(true);
+});
+
+test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold parity tests (WASM === JS)', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { splitSafeStreamBlocks, detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    const fragments = [
+        '<content>Đoạn mở đầu tiếng Việt 🔥\n\n',
+        '<div>Trong thẻ div 日本語 👨‍👩‍👧‍👦\n\nĐoạn hai\n\n</div>\n\n',
+        '<details><summary>Mở</summary>\n\nBên trong details\n\n</details>\n\n',
+        '<status>\nHP: 100\n\nMP: 50\n</status>\n\n',
+        '```html\n<style>.a{color:red}\n\n.b{display:none}</style>\n```\n\n',
+        '~~~js\nconst x = "<script>";\n\n~~~\n\n',
+        'Mã nội tuyến `<div>a\nb</div>` giữ nguyên.\n\n',
+        '<style>.hero{font-size:14px;}\n\n',
+        '</style>\n\nSau style\n\n',
+        '<script>console.log(1);',
+        '</script>\n\n',
+        '<iframe srcdoc="ok"></iframe>\n\n',
+        '<svg><path d="M0 0"/>',
+        '</svg>\n\n',
+        '<!doctype html><html><body>OK',
+        '</body></html>\n\n',
+        '<!-- bình luận chưa đóng',
+        ' đã đóng -->\n\n',
+        '<section>Mục một\n\nMục hai</section>\r\n\r\nCuối bài\r\n\r\nHết',
+    ];
+    let seed = 0x12202026;
+    const rand = () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    for (let i = 0; i < 220; i++) {
+        let sample = '';
+        const count = 4 + (i % 6);
+        for (let k = 0; k < count; k++) sample += fragments[Math.floor(rand() * fragments.length)];
+        if (sample.length < 280) sample += '\n\n' + 'Nội dung tiếng Việt kiểm thử UTF-16 🔥 '.repeat(8);
+        if (i % 5 === 0) sample += '<style>.open{color:blue;';
+        if (i % 7 === 0) sample += '<!-- tail';
+
+        bridge.setWasmCoreEnabled(true);
+        const wSplit = splitSafeStreamBlocks(sample);
+        const wHeavy = detectUnclosedHeavyHtmlStart(sample);
+
+        bridge.setWasmCoreEnabled(false);
+        const jSplit = splitSafeStreamBlocks(sample);
+        const jHeavy = detectUnclosedHeavyHtmlStart(sample);
+
+        assert.deepEqual(wSplit, jSplit, `splitSafeStreamBlocks mismatch #${i}`);
+        assert.deepEqual(wHeavy, jHeavy, `detectUnclosedHeavyHtmlStart mismatch #${i}`);
+    }
+
+    const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase();
+    const vocab = ['Đường', 'Phố', 'Sài Gòn', 'Ấp', 'Ổ', 'Ướt', 'Ăn', 'Ở', 'Tiếng Việt', '日本語', '한국어', '🔥', '👨‍👩‍👧‍👦', 'Привет', 'Αθήνα', 'Café', 'A\u0301', 'd\u0323', 'ABC', '123', '—'];
+    bridge.setWasmCoreEnabled(true);
+    for (let i = 0; i < 220; i++) {
+        const s = Array.from({ length: 2 + (i % 8) }, () => vocab[Math.floor(rand() * vocab.length)]).join(' ');
+        const wasmOut = bridge.wasmFoldVietnamese(s);
+        const finalOut = wasmOut !== null ? wasmOut : jsFold(s);
+        assert.equal(finalOut, jsFold(s), `vn_fold mismatch #${i}: ${s}`);
+    }
+});
+
+test('P180 [v12.2.0 Safety Gate 3]: 2000-entry WI AC parity, 150-rule Regex Prefilter parity (>=70% skip) & LF/CRLF patch upgrade', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { getOrBuildWiIndex, scanTextWithCache, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { prefilterRegexBatch, getRegexPrefilterStats, resetRegexPrefilterStats } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { patchRegexEngine } = await import('../modules/patches/frontend-regex-patch.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // 1. 2,000 World Info entries: WASM AC === JS AC across 25 texts
+    const entries = [];
+    for (let i = 0; i < 2000; i++) {
+        const k1 = i % 5 === 0 ? `TừKhóa${i}` : `keyword_${i}`;
+        const k2 = i % 3 === 0 ? `phụ_${i}` : '';
+        entries.push({
+            uid: i,
+            key: i % 17 === 0 ? [`/pat_${i}\\d+/i`, k1] : (i % 23 === 0 ? [`{{user}}_${i}`, k1] : [k1]),
+            keysecondary: k2 ? [k2] : [],
+            caseSensitive: i % 7 === 0,
+            matchWholeWords: i % 4 === 0,
+        });
+    }
+    const texts = Array.from({ length: 25 }, (_, t) => {
+        const hits = [];
+        for (let k = 0; k < 12; k++) {
+            const idx = (t * 73 + k * 149) % 2000;
+            hits.push(idx % 5 === 0 ? `TừKhóa${idx}` : `keyword_${idx}`);
+            if (idx % 3 === 0) hits.push(`phụ_${idx}`);
+        }
+        return `Bối cảnh thử nghiệm ${t}: ${hits.join(' , ')} xkeyword_9999x 日本語 🔥`;
+    });
+
+    bridge.setWasmCoreEnabled(true);
+    clearWiV8Caches();
+    const idxWasm = getOrBuildWiIndex(entries, false, false, (s) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(s);
+        return m ? new RegExp(m[1], m[2]) : null;
+    });
+    const wasmVecs = texts.map((tx) => {
+        const v = scanTextWithCache(idxWasm, tx, null, false);
+        return { priHit: Array.from(v.priHit), priCount: Array.from(v.priCount), secCount: Array.from(v.secCount) };
+    });
+
+    bridge.setWasmCoreEnabled(false);
+    clearWiV8Caches();
+    const idxJs = getOrBuildWiIndex(entries, false, false, (s) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(s);
+        return m ? new RegExp(m[1], m[2]) : null;
+    });
+    for (let t = 0; t < texts.length; t++) {
+        const v = scanTextWithCache(idxJs, texts[t], null, false);
+        assert.deepEqual(wasmVecs[t].priHit, Array.from(v.priHit), `WI priHit mismatch text=${t}`);
+        assert.deepEqual(wasmVecs[t].priCount, Array.from(v.priCount), `WI priCount mismatch text=${t}`);
+        assert.deepEqual(wasmVecs[t].secCount, Array.from(v.secCount), `WI secCount mismatch text=${t}`);
+    }
+
+    // 2. 150-rule Regex Literal Prefilter: 100.00% output parity (WASM & JS) + >= 70% skipRatio
+    const parseRx = (raw) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(raw);
+        return m ? new RegExp(m[1], m[2]) : new RegExp(raw);
+    };
+    const scripts = [];
+    for (let i = 0; i < 150; i++) {
+        if (i === 0) {
+            scripts.push({ findRegex: '/TRIGGER_ALPHA/g', replaceString: 'SPAWN_TOK_07', substituteRegex: 0 });
+        } else if (i === 7) {
+            scripts.push({ findRegex: '/SPAWN_TOK_07/g', replaceString: '[CHAIN_OK]', substituteRegex: 0 });
+        } else if (i % 25 === 0) {
+            scripts.push({ findRegex: '/(?:FOO_TAG|BAR_TAG)/gi', replaceString: '<$0>', substituteRegex: 0 });
+        } else {
+            scripts.push({ findRegex: `/__RULE_${i}__(?:_ALT_${i})?/gi`, replaceString: `[R${i}]`, substituteRegex: 0 });
+        }
+    }
+    const messages = Array.from({ length: 50 }, (_, m) => {
+        const parts = [`Tin nhắn số ${m} tiếng Việt bình thường.`];
+        if (m % 5 === 0) parts.push('TRIGGER_ALPHA');
+        if (m % 10 === 0) parts.push(`__RULE_${(m * 3) % 150}__`);
+        if (m % 8 === 0) parts.push('foo_tag');
+        return parts.join(' ');
+    });
+    const runNaive = (text) => {
+        let out = text;
+        for (const sc of scripts) {
+            const rx = parseRx(sc.findRegex);
+            out = out.replace(rx, sc.replaceString);
+        }
+        return out;
+    };
+    const runWithPrefilter = (text) => {
+        let out = text;
+        const batch = prefilterRegexBatch(scripts, out, parseRx);
+        let mask = batch?.mask || null;
+        for (let i = 0; i < scripts.length; i++) {
+            if (mask && !mask[i]) continue;
+            const rx = parseRx(scripts[i].findRegex);
+            const next = out.replace(rx, scripts[i].replaceString);
+            if (next !== out) {
+                out = next;
+                mask = batch ? batch.rescan(out) : null;
+            }
+        }
+        return out;
+    };
+
+    for (const modeOn of [true, false]) {
+        bridge.setWasmCoreEnabled(modeOn);
+        resetRegexPrefilterStats();
+        for (let m = 0; m < messages.length; m++) {
+            assert.equal(runWithPrefilter(messages[m]), runNaive(messages[m]), `Regex parity fail modeOn=${modeOn} msg=${m}`);
+        }
+        const st = getRegexPrefilterStats();
+        assert.ok(st.skipRatio >= 0.70, `Expected skipRatio >= 0.70 (modeOn=${modeOn}), got ${st.skipRatio}`);
+    }
+    bridge.setWasmCoreEnabled(true);
+
+    // 3. Upgrade fixture LF & CRLF for regex/engine.js -> _stRegexBatchPrefilterV122
+    const v121Engine = [
+        "import { lodash } from '../../../lib.js';",
+        "import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+        'export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth } = {}) {',
+        '    let finalString = rawString;',
+        '    // [ST-LagFix v6.0.0 / v11.9.0] _stFastRegexV6 _stRegexQuietSkipV119: fast loop + placement check before depth/edit guards',
+        '    const allRegex = getRegexScripts({ allowedOnly: true });',
+        "    const _stHasDepth = typeof depth === 'number';",
+        '    for (let _ri = 0; _ri < allRegex.length; _ri++) {',
+        '        const script = allRegex[_ri];',
+        '        if (!script || script.disabled) continue;',
+        '        if (',
+        '            (script.markdownOnly && isMarkdown) ||',
+        '            (script.promptOnly && isPrompt) ||',
+        '            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)',
+        '        ) {',
+        '            if (!script.placement?.includes(placement)) continue;',
+        '            if (isEdit && !script.runOnEdit) {',
+        '                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);',
+        '                continue;',
+        '            }',
+        '            if (_stHasDepth) {',
+        '                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {',
+        '                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);',
+        '                    continue;',
+        '                }',
+        '                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {',
+        '                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);',
+        '                    continue;',
+        '                }',
+        '            }',
+        '            finalString = runRegexScript(script, finalString, { characterOverride });',
+        '        }',
+        '    }',
+        '    return finalString;',
+        '}',
+        'export function runRegexScript(regexScript, rawString, { characterOverride } = {}) {',
+        '    // [ST-LagFix v11.4.0] _stFastRegexV6 _stFastRegexV114: compiled replace plan + literal prefilter + O(N^2) tail-guard splitter',
+        '    return rawString;',
+        '}',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v122-rx-'));
+        try {
+            const engPath = path.join(tmp, 'public/scripts/extensions/regex/engine.js');
+            fs.mkdirSync(path.dirname(engPath), { recursive: true });
+            fs.writeFileSync(engPath, v121Engine.replace(/\n/g, eol), 'utf8');
+            const backup = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            const appliedParts = [];
+            const failedParts = [];
+            const incompatibleFiles = [];
+            await patchRegexEngine({ stPath: tmp, backup, incompatibleFiles }, appliedParts, failedParts);
+            assert.deepEqual(failedParts, []);
+            assert.deepEqual(incompatibleFiles, []);
+            const patched = fs.readFileSync(engPath, 'utf8');
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
+            assert.ok(patched.includes('_stRegexBatchPrefilterV122'));
+            assert.ok(patched.includes('prefilterRegexBatch as _stPrefilterRegexBatchV122'));
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    }
+});

@@ -4,6 +4,33 @@
 
 ---
 
+## v12.2.0 (2026-12-22) — Lõi Toán Học Rust → WASM (0 WASI), Tiền Lọc Regex Aho-Corasick & 7 Chốt Kiểm Thử
+
+> Hoàn tất Chặng 2 theo thiết kế [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #28` → `PR #29` → PR 3). Biên dịch tái lập trực tiếp từ `rust/st-lagfix-core/` trên GitHub Actions kèm Build Provenance.
+
+### PR 1 (`PR #28`) — Nhân Toán Học Rust Thuần `st-lagfix-core.wasm` & Cầu Nối Duy Nhất
+- **[rust/st-lagfix-core/](rust/st-lagfix-core/Cargo.toml) → [templates/st-lagfix-core.wasm](templates/st-lagfix-core.wasm):** Crate Rust `0` phụ thuộc ngoài, **`46.12 KB`**, **`0` import hệ thống (`0` WASI)**, `ABI_VERSION = 1`, vùng đệm tĩnh `256 KB` (`io_buf`) + `64 KB` (`aux_buf`).
+  1. **Streaming `XXH3-128`** chuẩn Yann Collet (giữ RAM WASM `< 2 MB` kể cả khi băm `100 MB`).
+  2. **Aho-Corasick UTF-16 dùng chung (4 slot)** hỗ trợ biên từ ASCII vắt ngang ranh giới chunk.
+  3. **UTF-16 HTML/Markdown Stream Scanner** khớp 100% logic tách khối & nhận diện thẻ nặng chưa đóng.
+  4. **Vietnamese Fold** theo bảng đã kiểm chứng (trả `-1` để fallback JS nếu gặp ký tự Unicode hiếm).
+- **[scripts/build-wasm.mjs](scripts/build-wasm.mjs) & CI (`.github/workflows/test.yml`, `.github/workflows/release.yml`):** Tự kiểm tra trần `<= 160 KB`, `0 imports`, `ABI=1`; Release tự biên dịch lại từ source Rust trước khi đóng gói `.zip`.
+- **[modules/patch-primitives.mjs](modules/patch-primitives.mjs), [modules/core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [modules/core-patch-specs.mjs](modules/core-patch-specs.mjs):** Hỗ trợ triển khai & kiểm tra byte-for-byte file sidecar nhị phân `.wasm`.
+
+### PR 2 (`PR #29`) — Đấu Nối Toàn Bộ Consumer, Tiền Lọc Regex & Công Tắc `ST-SpeedBoost`
+- Hợp nhất 5 consumer băm/tính toán về cầu nối duy nhất [templates/st-v12-wasm-bridge.js](templates/st-v12-wasm-bridge.js): `st-v8-settings-client.js`, `st-v8-chat-io.js`, `st-v8-media-lru.js`, `st-v12-compute-worker.js`, `st-v8-wi-engine.js` (có khóa chủ sở hữu slot `slotOwners`).
+- Đấu nối UTF-16 HTML Scanner vào [templates/st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js) (tự fallback JS khi chuỗi lớn hoặc tắt WASM).
+- Thêm **Shared Aho-Corasick Regex Literal Prefilter** vào [templates/st-v12-regex-virtualizer.js](templates/st-v12-regex-virtualizer.js) và hook vào `public/scripts/extensions/regex/engine.js` (`_stRegexBatchPrefilterV122`), bỏ qua `>= 70%` luật chắc chắn không khớp và tự `rescan` khi luật trước sửa nội dung.
+- Thêm công tắc bật/tắt **🦀 Nhân Toán Học Rust WASM** trong `ST-SpeedBoost` (`#st_sb_wasm_core`) và dòng trạng thái trong `LagDoctor`.
+
+### PR 3 — Trọn Bộ 7 Chốt Kiểm Thử (`P177–P180`) & Phát Hành `v12.2.0`
+- **`P177`:** Kiểm toán nhị phân (`0 imports`, `<= 160 KB`), trần RAM `100 MB <= 4 MB`, 4 kịch bản ép lỗi fallback (`missing`, `corrupt`, `ABI mismatch`, `disabled`) và công tắc UI.
+- **`P178`:** `520` fuzz vector `XXH3-128` (`0..300 KB`) + `500` phép biến đổi MVU/Settings sâu 8 tầng (`WASM === JS` 100%).
+- **`P179`:** `220` mẫu UTF-16 HTML stream & `220` chuỗi tiếng Việt/CJK/Emoji (`WASM === JS` 100%).
+- **`P180`:** Đối chiếu `2.000` mục World Info AC + `150` luật Regex Prefilter (`skipRatio >= 70%`, khớp 100%) + nâng cấp LF/CRLF.
+
+---
+
 ## v12.1.0 (2026-12-22) — Sửa Lỗi Edge Đứng Khi Stream HTML, Đếm Token WASM Mọi Model, Khóa Phình SQLite WAL & `LagDoctor`
 
 > Thiết kế tổng thể 2 chặng (`v12.1.0` → `v12.2.0`): [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #24` → `PR #25` → PR 3). **0 file `.wasm` tự biên dịch trong repo hay `.zip`.**
