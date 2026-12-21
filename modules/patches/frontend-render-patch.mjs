@@ -365,7 +365,13 @@ export async function applyFrontendRenderPatch(ctx) {
 
                 // [ST-LagFix v5.0.0] 6. DocumentFragment Batching in Chat History (displayChats)
                 if (!out.includes('_stChatFrag')) {
-                    const oldDisplayChatsLoop = [
+                    const oldPreviewLine = "            template.find('.select_chat_block_mes').text(chat.preview_message);";
+                    const oldPreviewLineV120 = [
+                        "            template.find('.select_chat_block_mes')",
+                        "                .text(chat.is_empty ? t`No messages, only chat details` : chat.preview_message)",
+                        "                .toggleClass('empty_chat_preview', !!chat.is_empty);",
+                    ].join('\n');
+                    const makeDisplayChatsLoop = (previewLine) => [
                         "        for (const chat of filteredData) {",
                         "            const isSelected = currentChat === chat.file_name;",
                         "            const template = $('#past_chat_template .select_chat_block_wrapper').clone();",
@@ -374,7 +380,7 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            template.find('.select_chat_block_filename').text(chat.file_name);",
                         "            template.find('.chat_file_size').text(`(${chat.file_size},`);",
                         "            template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);",
-                        "            template.find('.select_chat_block_mes').text(chat.preview_message);",
+                        previewLine,
                         "            template.find('.PastChat_cross').attr('file_name', chat.file_name);",
                         "            template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));",
                         "",
@@ -391,6 +397,9 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            }",
                         "        }",
                     ].join('\n');
+                    const oldDisplayChatsLoop = makeDisplayChatsLoop(oldPreviewLine);
+                    const oldDisplayChatsLoopV120 = makeDisplayChatsLoop(oldPreviewLineV120);
+                    const useV120DisplayChats = out.includes(oldDisplayChatsLoopV120);
                     const newDisplayChatsLoop = [
                         "        const _stChatFrag = document.createDocumentFragment();",
                         "        const _stHighlighted = [];",
@@ -403,7 +412,7 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            template.find('.select_chat_block_filename').text(chat.file_name);",
                         "            template.find('.chat_file_size').text(`(${chat.file_size},`);",
                         "            template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);",
-                        "            template.find('.select_chat_block_mes').text(chat.preview_message);",
+                        useV120DisplayChats ? oldPreviewLineV120 : oldPreviewLine,
                         "            template.find('.PastChat_cross').attr('file_name', chat.file_name);",
                         "            template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));",
                         "            if (isSelected) {",
@@ -424,7 +433,10 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            flashHighlight(_hl, debounce_timeout.extended);",
                         "        }",
                     ].join('\n');
-                    if (out.includes(oldDisplayChatsLoop)) {
+                    if (useV120DisplayChats) {
+                        out = out.replace(oldDisplayChatsLoopV120, () => newDisplayChatsLoop);
+                        didChange = true;
+                    } else if (out.includes(oldDisplayChatsLoop)) {
                         out = out.replace(oldDisplayChatsLoop, () => newDisplayChatsLoop);
                         didChange = true;
                     }

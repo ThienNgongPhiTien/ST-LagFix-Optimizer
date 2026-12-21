@@ -543,3 +543,55 @@ export async function saveChatConditional() {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('ST 1.20.1 parseConfigYaml reads whitelist/proxy/upload keys and fastBackfillWorldInfoFields runs migrateCfFn', async () => {
+    const { parseConfigYaml } = await import('../modules/st-workspace.mjs');
+    const { fastBackfillWorldInfoFields } = await import('../templates/st-v9-wi-client.js');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st1201-cfg-'));
+    try {
+        const cfgPath = path.join(dir, 'config.yaml');
+        fs.writeFileSync(cfgPath, [
+            'port: 8000',
+            'dataRoot: ./data',
+            'performance:',
+            '  memoryCacheCapacity: 2gb',
+            '  lazyLoadCharacters: true',
+            'privateAddressWhitelist:',
+            '  mode: auto',
+            '  allowedRanges:',
+            '    - 127.0.0.0/8',
+            'forwardedHeaders:',
+            '  trustedProxies:',
+            '    - 127.0.0.1',
+            '    - ::1',
+            'uploads:',
+            '  maxFileSizeMb: 512',
+        ].join('\n'), 'utf8');
+
+        const parsed = parseConfigYaml(cfgPath);
+        assert.equal(parsed.privateAddressWhitelistMode, 'auto');
+        assert.deepEqual(parsed.trustedProxies, ['127.0.0.1', '::1']);
+        assert.equal(parsed.maxUploadFileSizeMb, 512);
+        assert.equal(parsed.memoryCacheCapacity, '2gb');
+        assert.equal(parsed.lazyLoadCharacters, true);
+
+        const legacyCfg = path.join(dir, 'legacy.yaml');
+        fs.writeFileSync(legacyCfg, 'port: 8001\n', 'utf8');
+        const legacy = parseConfigYaml(legacyCfg);
+        assert.equal(legacy.privateAddressWhitelistMode, null);
+        assert.deepEqual(legacy.trustedProxies, []);
+        assert.equal(legacy.maxUploadFileSizeMb, null);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    const migrated = [];
+    const entries = [{ uid: 1, key: ['a'], characterFilter: { isExclude: true, names: ['Alice'], tags: [] } }];
+    fastBackfillWorldInfoFields(entries, { key: [], keysecondary: [], characterFilter: [] }, (entry) => {
+        migrated.push(entry.uid);
+        entry.characterFilter = [{ type: 'character', name: 'Alice', state: 'excluded' }];
+    });
+    assert.deepEqual(migrated, [1]);
+    assert.deepEqual(entries[0].characterFilter, [{ type: 'character', name: 'Alice', state: 'excluded' }]);
+});

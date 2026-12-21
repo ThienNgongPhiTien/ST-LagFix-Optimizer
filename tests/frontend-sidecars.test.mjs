@@ -1408,8 +1408,8 @@ test('P54 [v9.0.6 Regression]: #mes_stop stays visible during TavernHelper/MVU a
     assert.ok(startIdx > 0 && endIdx > startIdx, '_stMvuStopGuardV906 block must exist in ST-SpeedBoost/runtime-guards.js');
     const guardSnippet = sbSrc.slice(startIdx, endIdx) + '\n            tryAttach();\n';
 
-    // Extract unblockGeneration replacement directly from waves-v8-v9-v10 patch module
-    const patcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/waves-v8-v9-v10.mjs'), 'utf8');
+    // Extract unblockGeneration replacement directly from wave-network-plugin-patch module
+    const patcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/wave-network-plugin-patch.mjs'), 'utf8');
     const unblockStart = patcherSrc.indexOf('let _stActiveQuietGens = 0;');
     const unblockEnd = patcherSrc.indexOf('`);\n                }\n                return { status: \'applied\', content: out };', unblockStart);
     assert.ok(unblockStart > 0 && unblockEnd > unblockStart);

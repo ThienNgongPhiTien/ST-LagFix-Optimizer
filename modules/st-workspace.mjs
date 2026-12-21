@@ -15,6 +15,9 @@ export function parseConfigYaml(configPath) {
         numberOfBackups: 50,
         maxTotalBackups: -1,
         thumbnailQuality: 95,
+        privateAddressWhitelistMode: null,
+        trustedProxies: [],
+        maxUploadFileSizeMb: null,
     };
     if (!fs.existsSync(configPath)) return result;
     result.exists = true;
@@ -27,6 +30,14 @@ export function parseConfigYaml(configPath) {
         const stripped = rawLine.replace(/#.*$/, '');
         if (!stripped.trim()) continue;
         const indent = rawLine.match(/^(\s*)/)[1].length;
+        const listMatch = stripped.trim().match(/^-\s+(.+)$/);
+        if (listMatch) {
+            const item = listMatch[1].trim().replace(/^['"]|['"]$/g, '');
+            if (topSection === 'forwardedHeaders' && subSection === 'trustedProxies' && item) {
+                result.trustedProxies.push(item);
+            }
+            continue;
+        }
         const m = stripped.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
         if (!m) continue;
         const key = m[1];
@@ -48,6 +59,13 @@ export function parseConfigYaml(configPath) {
                 }
                 if (topSection === 'thumbnails' && key === 'quality') {
                     result.thumbnailQuality = Number(val) || 95;
+                }
+                if (topSection === 'privateAddressWhitelist' && key === 'mode') {
+                    result.privateAddressWhitelistMode = val;
+                }
+                if (topSection === 'uploads' && key === 'maxFileSizeMb') {
+                    const n = Number(val);
+                    if (Number.isFinite(n)) result.maxUploadFileSizeMb = n;
                 }
             }
         } else {

@@ -164,7 +164,7 @@ function cloneDefaultVal(v) {
     return Array.isArray(v) ? [] : { ...v };
 }
 
-export function fastBackfillWorldInfoFields(entries, template) {
+export function fastBackfillWorldInfoFields(entries, template, migrateCfFn = null) {
     if (!Array.isArray(entries)) return entries;
     if (template && template !== cachedTemplateRef) {
         cachedTemplateRef = template;
@@ -187,8 +187,9 @@ export function fastBackfillWorldInfoFields(entries, template) {
         }
         if (!Array.isArray(entry.key)) entry.key = [];
         if (!Array.isArray(entry.keysecondary)) entry.keysecondary = [];
-        // Preserve ST 1.20.0 Array characterFilter ([{type,name,state}]) AND ST <=1.19 Object characterFilter ({isExclude,names,tags})
-        if (entry.characterFilter === null || entry.characterFilter === undefined || typeof entry.characterFilter !== 'object') {
+        if (typeof migrateCfFn === 'function') {
+            migrateCfFn(entry);
+        } else if (entry.characterFilter === null || entry.characterFilter === undefined || typeof entry.characterFilter !== 'object') {
             const tplCf = template ? template.characterFilter : cachedTemplateRef?.characterFilter;
             entry.characterFilter = Array.isArray(tplCf)
                 ? []

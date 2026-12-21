@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveStWorkspace } from './st-workspace.mjs';
-import { classifyForeignChatVarKey } from '../templates/st-v9-var-firewall.js';
+import { classifyForeignChatVarKey } from './foreign-var-classifier.mjs';
 
 const execFileAsync = promisify(execFile);
 const MB = 1024 * 1024;

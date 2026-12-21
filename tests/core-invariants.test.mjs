@@ -28,10 +28,12 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'modules/telemetry-store.mjs',
         'modules/save-safety-auditor.mjs',
         'modules/patches/config-and-settings.mjs',
+        'modules/patches/lag-profiler-and-ultralite.mjs',
         'modules/patches/png-and-chars.mjs',
         'modules/patches/worldinfo-patches.mjs',
         'modules/patches/worldinfo-server-patch.mjs',
         'modules/patches/worldinfo-client-patch.mjs',
+        'modules/patches/worldinfo-runtime-hooks-patch.mjs',
         'modules/patches/chats-and-tokens.mjs',
         'modules/patches/chats-buffer-server-patch.mjs',
         'modules/patches/chats-buffer-client-patch.mjs',
@@ -42,6 +44,9 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'modules/patches/server-misc-patch.mjs',
         'modules/patches/sqlite-index-patch.mjs',
         'modules/patches/waves-v8-v9-v10.mjs',
+        'modules/patches/wave-http-boot-patch.mjs',
+        'modules/patches/wave-network-plugin-patch.mjs',
+        'modules/foreign-var-classifier.mjs',
         'modules/chat-cleaner.mjs',
         'modules/png-utils.mjs',
         'modules/logger.mjs',
@@ -870,4 +875,49 @@ test('P143 [v11.4.5 Pure ChecklistSynthesizer Seam]: scan-checklist has zero nod
         { category: 'core', severity: 'critical', status: 'needs_patch' },
         { category: 'core', severity: 'critical', status: 'needs_patch' },
     ], { diskAdvice: { severity: 'critical' }, hasNativeCrc32: false }), 5);
+});
+
+// ---------------------------------------------------------------------------
+// Property 154 (Task 3.3): Decoupled foreign-var-classifier matches template
+// ---------------------------------------------------------------------------
+test('P154 [Task 3.3 Foreign Var Classifier Decoupling]: chat-cleaner uses modules/foreign-var-classifier with 100% template parity', async () => {
+    const mod = await import('../modules/foreign-var-classifier.mjs');
+    const tpl = await import('../templates/st-v9-var-firewall.js');
+    const cleanerSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/chat-cleaner.mjs'), 'utf8');
+    const tplSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v9-var-firewall.js'), 'utf8');
+
+    assert.equal(cleanerSrc.includes('templates/st-v9-var-firewall'), false);
+    assert.equal(cleanerSrc.includes('./foreign-var-classifier.mjs'), true);
+    assert.equal(tplSrc.includes('../modules/'), false);
+
+    const rng = createRng(0x33F001);
+    const keys = [
+        '',
+        'current_chat',
+        'normal_var',
+        '2026-12-01 @14h 22m 33s',
+        '2026-1-5@9h0m2s',
+        'prefix_2025-06-15 @01h 02m 03s_suffix',
+        'tmn_slot',
+    ];
+    for (let i = 0; i < 60; i++) {
+        const key = pick(rng, keys);
+        const kind = randInt(rng, 0, 4);
+        let val;
+        if (kind === 0) val = { dreamtalkHistory: ['x'.repeat(randInt(rng, 0, 40))] };
+        else if (kind === 1) val = { capturedContents: { a: 'y' } };
+        else if (kind === 2) val = { dynamicProfiles: {} };
+        else if (kind === 3) val = { blob: 'z'.repeat(randInt(rng, 0, 20000)) };
+        else val = pick(rng, [null, 'str', 42, [1, 2], { safe: true }]);
+        const minTimestampBytes = pick(rng, [100, 16384]);
+        assert.deepEqual(
+            mod.classifyForeignChatVarKey(key, val, 'current_chat', { minTimestampBytes }),
+            tpl.classifyForeignChatVarKey(key, val, 'current_chat', { minTimestampBytes }),
+        );
+        assert.equal(
+            mod.isForeignChatVarKey(key, val, 'current_chat', { minTimestampBytes }),
+            tpl.isForeignChatVarKey(key, val, 'current_chat', { minTimestampBytes }),
+        );
+        assert.equal(mod.hasForeignTmnSchema(val), tpl.hasForeignTmnSchema(val));
+    }
 });

@@ -232,7 +232,7 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('async function _stStreamChatGetResponse(') || src.includes('_stIntegrityRaceFixV1131'))
             && (!src.includes("router.post('/st-save-stream',") || (!src.includes('let abortedIntegrity = false;') && src.includes('_stIntegrityRaceFixV1131')))
             && (!src.includes('const chatIntegritySlug = doIntegrityCheck') || !src.includes('await _stWriteChatAtomic(filePath, jsonlData);') || src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);'))
-            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
+            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
             && !src.includes('        await _stRenameFileWindowsSafe(pathToOriginalFile, pathToRenamedFile);')
         );
         const hasSafeIntegrityWrapperV1151 = !src.includes('function _stTryHealMissingIntegritySlug(')
@@ -241,6 +241,8 @@ export const CORE_HOOK_PREDICATES = {
                 && !src.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')
                 && !src.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')
             );
+        const hasFastSearch = src.includes('_stFastSearchV52') || src.includes('const createTextMatcher =');
+        const hasRecentParallel = src.includes('_stRecentParallelV52') || src.includes('const allChatFiles = await listAllChatFiles(');
         return src.includes('buf.indexOf(0x0A, pos)')
             && src.includes('const chatInfoRamCache = new Map()')
             && src.includes('const hotChatJsonCache = new Map()')
@@ -256,8 +258,8 @@ export const CORE_HOOK_PREDICATES = {
             && src.includes('_stCompactChatArrayInPlace')
             && src.includes('_stNdjsonStripStream')
             && src.includes('_stWriteChatAtomic')
-            && src.includes('_stFastSearchV52')
-            && src.includes('_stRecentParallelV52')
+            && hasFastSearch
+            && hasRecentParallel
             && src.includes('_stFastRenameV52')
             && src.includes('_stChatBufSendV6')
             && src.includes('getChatJsonBufCached')

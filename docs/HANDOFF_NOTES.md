@@ -1,6 +1,6 @@
-# Bàn giao nhánh `perf/project-optimization` (từ commit `5f15b96`)
+# Bàn giao nhánh `perf/project-optimization` (từ `5ddab54`, đã hoàn tất Phase 3 + vá thật ST `1.20.1`)
 
-Bản tối ưu + tương thích SillyTavern `1.20.0` (`v11.5.1`) đang được phát triển riêng trên nhánh **`perf/project-optimization`** (`main` chưa đụng tới). Chi tiết từng task và số đo đầy đủ nằm trong [`docs/OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md).
+Bản tối ưu + tương thích SillyTavern `1.20.0` / `1.20.1` (`v11.5.1`) đã hoàn tất toàn bộ task chính trên nhánh **`perf/project-optimization`** (`main` chưa đụng tới). Chi tiết từng task và số đo đầy đủ nằm trong [`docs/OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md).
 
 ---
 
@@ -14,11 +14,11 @@ npm run version:check
 npm test
 ```
 
-*(Đã verify trên Windows 10 x64 / Node `v26.15.1`: **`VERSION_OK: all 9 files match 11.5.1`**, **`159 pass / 0 fail / 4 skipped`**.)*
+*(Đã verify trên Windows 10 x64 / Node `v26.15.1`: **`VERSION_OK: all 9 files match 11.5.1`**, **`165 pass / 0 fail / 0 skipped`**.)*
 
 ---
 
-## 2. Những gì ĐÃ xong (8 commit)
+## 2. Những gì ĐÃ xong (10 commit gốc + đợt hoàn tất Phase 3 & ST `1.20.1`)
 
 - **Tương thích SillyTavern `1.20.0` (`v11.5.1`):** `ea840d1` (kèm `tests/st-120-compat.test.mjs`).
 - **Phase 1 — Hiệu năng (`9037345`):**
@@ -28,31 +28,46 @@ npm test
   - Chuyển I/O đọc nặng đồng bộ trong `scanner.mjs` sang `fs.promises` + `runPool(10)` (event-loop lag tối đa giảm `249 → 37–38 ms`, **−84.9%**).
 - **Fix bug Windows `P23` (`232a219`):** `modules/chat-cleaner.mjs` giờ đợi `'close'` cả `rsTail` & `ws` trước `renameSync` (hết lỗi `EPERM` trên Windows).
 - **Phase 2 — Pipeline (`8ad909a`, `4b1d2d7`, `dd6970f`):**
-  - Batch `patchJsFile()` theo file đích (`Plan → Backup → Commit`, `++_atomicSeq`, **1 lần đọc / 1 lần ghi / 1 lần `node --check` mỗi file** — mô phỏng 24 lượt vá lên 5 file: **`1,644 → 273 ms`**, nhanh **~6×**).
+  - Batch `patchJsFile()` theo file đích (`Plan → Backup → Commit`, `++_atomicSeq`, **1 lần đọc / 1 lần ghi / 1 lần `node --check` mỗi file**).
   - Chia sẻ `preFileCache` giữa `preInspect`, `preModifiedFiles`, `captureVanillaBaseline`, bỏ `midInspect` thừa.
-  - Thêm `applyAnchorReplacements()` dùng `structural-patcher.mjs` (fast-path exact + fallback `preTokens`) cho 4 cụm hook đa dòng trong `waves-v8-v9-v10.mjs` (kèm test `P145`).
+  - Thêm `applyAnchorReplacements()` dùng `structural-patcher.mjs` (fast-path exact + fallback `preTokens`) cho 4 cụm hook đa dòng (kèm test `P145`).
   - **Plugin v10 (`Task 2.4a–c`):** Chuyển client gọi plugin-first + giữ fallback khi `404` cho `extensions-bundle`, `ext-cache`, `wi-page`; thêm & mirror 9 route độc lập (`/presets-etags`, `/quick-replies-list`, `/worldinfo-names`, `/host-ram`, `/server-ram-clear`, `/sqlite-clear`, `/sqlite-fts`, `/sqlite-vault-list`, `/sqlite-vault-restore`) kèm test `P146–P148`.
 - **Task 3.2 — JSDoc (`5f15b96`):** Bổ sung `@typedef` / `@param` / `@returns` ở 6 file ranh giới lõi/UI (bật `// @ts-check` ở `public/js/dashboard-model.mjs`), 0 đổi logic runtime.
+- **Vá thật trên mã nguồn SillyTavern `1.20.1` (`26/26 applied, 0 failed, 0 incompatible, POST_INSPECTOR_NON_OK: []`):**
+  - `server-misc-patch.mjs`: giữ `setUserFileHeaders(filePath, res);` trong `src/users.js`; hỗ trợ `clientRelativeUrl(...)` trong `assets.js` & `sprites.js`.
+  - `st-v9-wi-client.js` & `worldinfo-client-patch.mjs`: thêm `migrateCfFn` cho `fastBackfillWorldInfoFields` và giữ `migrateWorldInfoData(name, data);` trong `loadWorldInfo`.
+  - `wave-http-boot-patch.mjs` & `wave-network-plugin-patch.mjs`: hỗ trợ `migrateCharacterFilter(entry);` (`wave3`), `chat.splice(0, chat.length, ...data);` & comment `_stSafeGetChatGuard` (`wave4`), giữ `startChatLoad()`/`isStale()`/`reloadAfterChatLoadError` (`wave91`), hỗ trợ `import { Fuse, DOMPurify, yaml } from '../lib.js';` (`wave93`).
+  - `frontend-render-patch.mjs`: hỗ trợ `chat.is_empty` trong `displayChats` (`_stChatFrag`).
+  - `chats-buffer-client-patch.mjs`: hỗ trợ `saveChatConditional({ newChat = false } = {})` (`isSameChat`, `!isChatLoading`, `chatLoadFailed`) & `doNewChat` (`if (isOpenOutdated()) return;`).
+  - `sqlite-index-patch.mjs` & `core-patch-specs.mjs`: hỗ trợ `PR #6428` `/search` (`{ filePath, pngFile, groupId }`), `_stFastSearchV52`/`_stRecentParallelV52` tương thích native ST `1.20.1`, và `_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);`.
+  - `st-workspace.mjs`: `parseConfigYaml` đọc thêm `privateAddressWhitelist.mode`, `forwardedHeaders.trustedProxies`, `uploads.maxFileSizeMb`.
+- **Task 3.1 — Tách module patch lớn theo miền chức năng (giữ nguyên 100% facade re-export):**
+  - `config-and-settings.mjs` (`1.326 → 956`) + `lag-profiler-and-ultralite.mjs` (`391`).
+  - `waves-v8-v9-v10.mjs` (`1.393 → 11` facade) + `wave-http-boot-patch.mjs` (`680`) + `wave-network-plugin-patch.mjs` (`723`).
+  - `worldinfo-client-patch.mjs` (`2.413 → 2.141`) + `worldinfo-runtime-hooks-patch.mjs` (`280`).
+  - Đã cập nhật đồng bộ `jsFiles` (`tests/core-invariants.test.mjs`) và `P54` (`tests/frontend-sidecars.test.mjs`).
+- **Task 3.3 — Tách helper dùng chung (không đụng safety locks):**
+  - Tách `modules/foreign-var-classifier.mjs` khỏi `templates/st-v9-var-firewall.js`, cập nhật `modules/chat-cleaner.mjs:L9` import nội bộ (hết phụ thuộc ngược từ `modules/` sang `templates/`), thêm test `P154` (60 mẫu ngẫu nhiên khớp 100%).
+- **Task 3.4 — Chạy Bug Hunter live (trên bản sao cách ly từ `D:\ST\SillyTavern`, ST `1.19.1` ở `v11.5.0`):**
+  - Core gate `01,05,06,07,08,09,18`: **6/7 PASS** (`#09` lệch `'11.5.0' !== '11.5.1'` đúng dự kiến vì không đụng `D:\ST\SillyTavern`).
+  - Runtime profile `12,31,32`: `#31` **PASS** (Heap `base=413.5MB, c1=405.7→final=442.0MB`, Iframes `14→14`, DOM `17,715`), `#32` **PASS** (Mobile `390×844` + LAN Zstd), `#12` (6/6 thẻ gồm `164.37 MB`, 0 lỗi JS; fail duy nhất HTTP `404 /scripts/world-info/character-filters.js` do extension ngoài `ST-Copilot`).
+- **Benchmark trực tiếp `main` (`v11.5.0`) vs `perf` (`v11.5.1`) trên ST `1.20.1` thật:**
+  - `apply1`: `20 applied / 6 failed` (`6,494.6 ms`) → **`26 applied / 0 failed`** (**`2,069.0 ms`, −68.1%, 3.14×**).
+  - `apply2_idempotent`: `11 applied / 9 skipped / 6 failed` (`3,197.8 ms`) → **`2 applied / 24 skipped / 0 failed`** (**`443.6 ms`, −86.1%, 7.21×**).
+  - `runDryRunPreflight`: `6,747.3 ms` → **`2,209.7 ms`** (**−67.3%, 3.05×**).
+  - `deploySpeedBoostFiles`: `449.6 ms` → **`167.3 ms`** (**−62.8%, 2.69×**).
+  - `deployTemplateSidecars`: `1,751.1 ms` → **`543.9 ms`** (**−68.9%, 3.22×**).
+  - `scanSillyTavern`: `41.8 ms` → **`33.5 ms`** (**−19.9%**).
 
 ---
 
-## 3. Các task CÒN LẠI để làm tiếp trên nhánh này
+## 3. Việc còn lại trước khi phát hành `v11.5.1`
 
-1. **`Task 3.1` — Tách các module patch lớn nhất theo miền chức năng:**
-   - Top file lớn nhất hiện tại (tại `v11.5.1`): `worldinfo-client-patch.mjs` (`2.380` dòng), `chats-buffer-server-patch.mjs` (`1.652`), `frontend-regex-patch.mjs` (`1.644`), `frontend-render-patch.mjs` (`1.624`), `ram-caches-and-tokens-patch.mjs` (`1.416`), `waves-v8-v9-v10.mjs` (`1.333`), `config-and-settings.mjs` (`1.325`).
-   - *(Lưu ý: `optimizer-controller.mjs` chỉ có `872` dòng — xếp thứ 13 — nên tách sau cùng.)*
-   - Khi tách, giữ facade re-export để không vỡ import cũ và **cập nhật mảng `jsFiles` trong `tests/core-invariants.test.mjs:L16-L44`**.
-2. **`Task 3.3` — Rà soát file tắt mặc định & phụ thuộc chéo:**
-   - **`templates/st-v9-var-firewall.js` KHÔNG phải code chết** — đang được `modules/chat-cleaner.mjs:L9` import trực tiếp (`classifyForeignChatVarKey`). Nếu muốn tách riêng thì tách helper đó ra module dùng chung.
-   - **`opt_prune_backups` KHÔNG xóa** — là safety lock được 4 unit test khóa cứng.
-   - `st-v8-vars-intern.js`, `st-v8-storage-engine.js`, `st-v8-chat-io.js` đang gắn với `save-safety-auditor.mjs` và bộ test save-safety.
-3. **`Task 3.4` — Đo profile ST runtime thật:**
-   - Chạy **`bug-hunter` kịch bản `12`, `31`, `32`** trên SillyTavern thật để lấy số liệu P95 Long Task / RAM / thời gian mở thẻ trước khi tối ưu thêm sidecar `templates/` hoặc `ST-SpeedBoost`.
-4. **Mục tồn đọng tùy chọn từ ST `1.20.0` (mục 5 trong `docs/OPTIMIZATION_PLAN.md`):**
-   - Tối ưu `/api/chats/search` mới (`PR #6428`).
-   - Đọc các khóa config mới trong `parseConfigYaml` (`privateAddressWhitelist.mode`, `forwardedHeaders.trustedProxies`, `uploads.maxFileSizeMb`).
-   - Badge cảnh báo chỉ-đọc `/inject` filters (`PR #6393`).
-   - Cập nhật mục `v11.5.1` vào `CHANGELOG.md` khi chốt phát hành.
+1. **Chờ tác giả duyệt merge** `perf/project-optimization` → `main` (chưa merge, chưa gắn tag).
+2. **Cập nhật `CHANGELOG.md`** mục `v11.5.1` khi chốt phát hành.
+3. **Test trình duyệt sống trên bản ST `1.20.1` thật** (đã verify patch `26/26` + `node --check` + inspector sạch; chưa mở trình duyệt live trên ST `1.20.1`).
+4. **Tùy chọn để sau:** tách worker pool cho `getRootChatFiles` (`PR #6428`), badge cảnh báo chỉ-đọc `/inject` filters (`PR #6393`).
+5. **Tạo Release `v11.5.1`** + đóng gói file `.zip` gửi Discord (cùng mã SHA-256).
 
 ---
 
@@ -63,4 +78,4 @@ npm test
 - **Giữ fallback cho plugin v10:** mọi route plugin mới đều giữ fallback `404` về route core cũ để người dùng tắt `enableServerPlugins` không bị gãy.
 - **Giữ `CORE_HOOK_PREDICATES` đồng bộ với patcher:** nếu sửa anchor trong `png-and-chars.mjs` / `worldinfo-client-patch.mjs`, nhớ chạy `bug-hunter` `01`, `05`, `06`, `07`, `08`, `09`, `18` trên ST thật (các lượt trên chưa chạy `bug-hunter` live vì máy dev chưa có thư mục ST thật).
 - **Đồng bộ version:** luôn dùng `node scripts/bump-version.mjs <X.Y.Z>` và kiểm tra `npm run version:check` — không sửa tay version lẻ tẻ.
-- **Lưu ý nhỏ về file:** `docs/PROJECT_OVERVIEW.md` đã đưa vào `.gitignore` và `scripts/bench-optimizer.mjs` đang giữ local ở máy dev (không có trên nhánh).
+- **Lưu ý nhỏ về file:** `docs/PROJECT_OVERVIEW.md` và `scripts/bench-optimizer.mjs` đã được theo dõi trên nhánh từ commit `5ddab54`.
