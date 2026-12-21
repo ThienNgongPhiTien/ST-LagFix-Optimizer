@@ -1,6 +1,9 @@
+import { hashStrPair as bridgeHashStrPair, isWasmCoreReady } from './st-v12-wasm-bridge.js';
+
 const DATA_IMG_RX = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
 function hashStrPair(s) {
+    if (isWasmCoreReady()) return bridgeHashStrPair(s);
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
     let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;

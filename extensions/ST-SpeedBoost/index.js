@@ -70,7 +70,7 @@ import { createDrawerUi } from './drawer-ui.js';
         lagProfilerEnabled: false, preSendTracer: false,
         perfHud: false,
         v9CompatMode: false,
-        consoleLogGuard: true, computeWorker: true, workerTokenizer: !isMobileUa,
+        consoleLogGuard: true, computeWorker: true, workerTokenizer: !isMobileUa, wasmCore: true,
         tabRamWarn: true,
         wiRegexCacheMax: wiCacheHw.recommended,
         ultraLiteMode: false,
@@ -98,7 +98,7 @@ import { createDrawerUi } from './drawer-ui.js';
     }
 
     const prefs = loadPrefs();
-    globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode); globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false; globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode);
+    globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode); globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false; globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode); globalThis.__ST_V12_DISABLE_WASM_CORE__ = prefs.wasmCore === false;
     try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false, preSendTracer: prefs.preSendTracer === true }); } catch {}
     installThirdPartyRuntimeGuards(prefs);
     installTabRamWarning({ targetWindow: window, targetDocument: document, prefs });

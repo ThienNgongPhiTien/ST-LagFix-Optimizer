@@ -32,6 +32,7 @@ export function analyzeLagDiagnosis(snapshot = {}) {
     const iframeStats = snap.iframeStats && typeof snap.iframeStats === 'object' ? snap.iframeStats : null;
     const sqliteStats = snap.sqliteStats && typeof snap.sqliteStats === 'object' ? snap.sqliteStats : null;
     const domStats = snap.domStats && typeof snap.domStats === 'object' ? snap.domStats : null;
+    const wasmStats = snap.wasmStats && typeof snap.wasmStats === 'object' ? snap.wasmStats : null;
 
     const culprits = [];
     const scriptTotals = new Map();
@@ -199,6 +200,7 @@ export function analyzeLagDiagnosis(snapshot = {}) {
         score,
         culprits,
         summaryLine,
+        wasmStats,
     };
 }
 
@@ -211,8 +213,17 @@ export function renderLagDoctorHtml(diagnosis) {
         : (diagnosis.severity === 'warn' ? '#fcd34d' : '#6ee7b7');
     const icon = diagnosis.severity === 'crit' ? '🔴' : (diagnosis.severity === 'warn' ? '🟡' : '🟢');
     const head = `<div style="margin-bottom:4px;"><b style="color:${toneColor};">${icon} Điểm sức khỏe: ${Number(diagnosis.score) || 0}/100</b> — ${escHtml(diagnosis.summaryLine)}</div>`;
+    let wasmLine = '';
+    if (diagnosis.wasmStats && typeof diagnosis.wasmStats === 'object') {
+        const ws = diagnosis.wasmStats;
+        const memMB = ws.memoryBytes > 0 ? (ws.memoryBytes / 1048576).toFixed(2) : '0.00';
+        const statusText = ws.disabled
+            ? 'Đang tắt'
+            : (ws.ready ? `Đang chạy (${memMB} MB)` : 'JS thuần (fallback)');
+        wasmLine = `<div style="margin-bottom:4px;font-size:11.5px;opacity:0.9;">🦀 <b>Rust WASM:</b> ${escHtml(statusText)}</div>`;
+    }
     const items = Array.isArray(diagnosis.culprits) ? diagnosis.culprits.slice(0, 6) : [];
-    if (!items.length) return head;
+    if (!items.length) return head + wasmLine;
     const rows = items.map((c) => (
         `<div style="margin-top:4px;padding:4px 6px;border-radius:4px;background:rgba(15,23,42,0.55);border-left:2px solid ${toneColor};">`
         + `<div><b>${escHtml(c.source)}</b> • <span>${Math.round(toPosNum(c.impactMs))} ms</span></div>`
@@ -220,5 +231,5 @@ export function renderLagDoctorHtml(diagnosis) {
         + `<div style="opacity:0.78;font-size:11px;">💡 ${escHtml(c.advice)}</div>`
         + '</div>'
     )).join('');
-    return head + rows;
+    return head + wasmLine + rows;
 }
