@@ -67,7 +67,9 @@ export function applyLazyChatMedia(rootEl) {
     const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
     const scope = rootEl || chatEl || (typeof document !== 'undefined' ? document : null);
     if (!scope || !scope.querySelectorAll) return;
-    const imgs = scope.querySelectorAll('img.mes_img:not([data-st-lazy-media]), img.swipe_img:not([data-st-lazy-media]), img[src*="/user/images/"]:not([data-st-lazy-media])');
+    const imgs = scope.querySelectorAll(
+        'img.mes_img:not([data-st-lazy-media]), img.swipe_img:not([data-st-lazy-media]), img[src*="/user/images/"]:not([data-st-lazy-media]), img[src*="/thumbnail?"]:not([data-st-lazy-media]), img[data-full-src]:not([data-st-lazy-media]), .st-chatu8-image-container img:not([data-st-lazy-media]), .chatu8-image-container img:not([data-st-lazy-media]), [data-chatu8-img] img:not([data-st-lazy-media])',
+    );
     if (imgs && imgs.length > 0) {
         let eager1 = null;
         let eager2 = null;

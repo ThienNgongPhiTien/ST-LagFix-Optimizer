@@ -4,6 +4,18 @@
 
 ---
 
+## v11.7.1 (2026-12-21) — Cảnh Báo Hồ Sơ Tắt Tối Ưu Cuộn, Mở Rộng `loading="lazy"` Ảnh & Ghi Nhận Khựng Nhẹ `100–349 ms`
+
+- **Cảnh báo cấu hình cuộn bị tắt riêng trên từng hồ sơ trình duyệt ([drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Nếu hồ sơ Edge/Chrome đang lưu `localStorage` tắt bất kỳ mục nào trong 3 công tắc lõi (`content-visibility: auto`, `Dựng lười <iframe>`, `Smooth GPU`), bảng **ST-SpeedBoost** hiện cảnh báo rõ lý do có thể giật hơn hồ sơ mặc định kèm nút **`⚡ Bật lại cấu hình mượt mặc định`** (1-click khôi phục).
+- **Mở rộng `applyLazyChatMedia` an toàn ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Bổ sung `img[src*="/thumbnail?"]`, `img[data-full-src]`, `.st-chatu8-image-container img`, `.chatu8-image-container img`, `[data-chatu8-img] img` để gắn `decoding="async"` và `loading="lazy"` trên tin nhắn cũ — giữ nguyên `src`/`data-full-src` (không đụng nút zoom/xóa của `st-chatu8`, `P127`) và không ép `lazy` lên 2 tin mới nhất.
+- **`LagLog` ghi nhận khựng nhẹ `100–349 ms` không làm phiền ([profiler.js](extensions/ST-SpeedBoost/profiler.js)):**
+  - Nâng `ST-LagProfiler` lên `v1.4.5`: âm thầm ghi tối đa `80` đợt `LoAF` `100–349 ms` vào mục `[3b]` trong file `.log` xuất ra (kèm script đầu bảng) mà **không** bật popup toast đỏ (popup vẫn chỉ nổ khi đứng thật `>= 500 ms`).
+- **Dọn thông tin phần cứng & tên thẻ riêng tư trong tài liệu:**
+  - Loại bỏ tên GPU, độ phân giải/tần số quét màn hình cụ thể và tên thẻ cá nhân khỏi `docs/` và `CHANGELOG.md` (thay bằng mô tả trung tính).
+- **Kiểm thử:** Thêm test hồi quy `P158` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)).
+
 ## v11.7.0 (2026-12-21) — Đại Tu Kiến Trúc Cuộn Thẻ Nặng (`C4 → C2 → C1 → C3 → C5`), Phẳng Hóa Màu Ngoài `#chat` & Kiểm Chứng Edge `159` / Chrome `140`
 
 - **Phẳng hóa màu ngoài `#chat` (không đụng 1% đến Regex / độ đẹp trong `#chat .mes *`) ([style.css](extensions/ST-SpeedBoost/style.css)):**
@@ -1113,7 +1125,7 @@ Khảo sát lại toàn diện trên Chrome `140.0` CDP không giới hạn nh�
 - **`Thẻ nặng A` (save `32.62 MB`, `43` tin, `75,258 px`, 36 `body > iframe` nguyên vẹn):** Cuộn `#chat` `18.5 / 36.2 FPS` (`med 27.6 ms`, `p95 175.8 ms`, `max 911.7 ms`, `TBT 1,746 ms`) → **`63.4 / 95.2 FPS`** (`med 10.5 ms`, **`p95 28.7 ms` (`6.1×`)**, `max 223.4 ms`, `TBT 159 ms` (**`11.0×` giảm đơ**)).
 - **`Thẻ nặng F` (`1,193 px` `#chat`):** `med = 3.1 ms` (`322.6 FPS`), `p95 = 41.4 ms`, `max = 111.9 ms` → **`med = 1.3 ms` (`769.2 FPS`)**, `p95 = 7.2 ms` (`5.75×`), `max = 18.5 ms` (`96.7%` khung `≤ 8.33 ms`).
 - **`Thẻ nặng E`:** Mở thẻ `3,972.4 ms` (`TBT 2,106 ms`) → **`1,166.2 ms`** (**`3.4×`**, `TBT 303 ms` — **`6.95×`**); Cuộn `med 50.9 ms` (`19.6 FPS`) → **`med 3.5 ms` (`285.7 FPS` — `14.5×`)**, `p95 176.2 ms → 32.4 ms`.
-- **Stress Test 3 chu kỳ liên tiếp (`zod -> Thẻ nặng F -> Thẻ nặng E` × 3):** `9/9` lượt chuyển thẻ thành công (`0` kẹt `isChatSaving`), `0` lỗi Popper/LagFix, hai file save `44` dòng (`32.62 MB`) & `20` dòng (`5.51 MB`) giữ nguyên **`100%`** sau stress test nhờ `_stChatLoadSaveGuardV7`.
+- **Stress Test 3 chu kỳ liên tiếp (`Thẻ nặng A -> Thẻ nặng F -> Thẻ nặng E` × 3):** `9/9` lượt chuyển thẻ thành công (`0` kẹt `isChatSaving`), `0` lỗi Popper/LagFix, hai file save `44` dòng (`32.62 MB`) & `20` dòng (`5.51 MB`) giữ nguyên **`100%`** sau stress test nhờ `_stChatLoadSaveGuardV7`.
 - *(Lưu ý đo đạc trung thực: `196–769 FPS` là tốc độ Main-Thread rAF không khóa vsync khi chạy headless Chrome CDP; trên màn hình thật, tốc độ hiển thị tối đa khóa theo tần số quét màn hình `60Hz / 120Hz / 144Hz`, nhưng `medFrameMs ≤ 8.33 ms` chứng minh CPU trình duyệt đủ nhanh để giữ mượt 120Hz. Ngoài ra `ST-Pipeline-Profiler` nếu người dùng tự bật vẫn chiếm ~200–350 ms nền và nên tắt khi chơi bình thường.)*
 
 ---

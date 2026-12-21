@@ -88,6 +88,11 @@ export function createDrawerUi(handle = {}) {
                   <div class="st-sb-ul-msg" id="st_sb_ul_msg" style="display:none;"></div>
                 </div>
 
+                <div class="st-sb-scroll-warn" id="st_sb_scroll_warn_box" style="display:none;">
+                  <div class="st-sb-scroll-warn-text" id="st_sb_scroll_warn_text"></div>
+                  <button type="button" class="menu_button st-sb-scroll-restore-btn" id="st_sb_restore_scroll_btn">⚡ Bật lại cấu hình mượt mặc định</button>
+                </div>
+
                 <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_save_guard" ${prefs.saveSettingsGuard ? 'checked' : ''} />
                   <span>
@@ -369,6 +374,23 @@ export function createDrawerUi(handle = {}) {
             hdrTitle.appendChild(hdrBadge);
         }
 
+        const refreshScrollWarnUi = () => {
+            const box = document.getElementById('st_sb_scroll_warn_box');
+            const textEl = document.getElementById('st_sb_scroll_warn_text');
+            if (!box || !textEl) return;
+            const disabled = [];
+            if (!prefs.contentVisibility) disabled.push('content-visibility: auto');
+            if (!prefs.lazyIframes) disabled.push('Dựng lười <iframe>');
+            if (prefs.smoothGpuBoost === false) disabled.push('Smooth GPU');
+            if (disabled.length === 0) {
+                box.style.display = 'none';
+                textEl.textContent = '';
+                return;
+            }
+            box.style.display = 'flex';
+            textEl.textContent = `⚠️ Hồ sơ trình duyệt này đang TẮT: ${disabled.join(', ')} — dễ giật hơn hồ sơ mặc định khi cuộn thẻ nặng hoặc chat dài.`;
+        };
+
         const bind = (id, key, onChange) => {
             const cb = document.getElementById(id);
             if (!cb) return;
@@ -376,6 +398,7 @@ export function createDrawerUi(handle = {}) {
                 prefs[key] = cb.checked;
                 savePrefs();
                 onChange?.();
+                refreshScrollWarnUi();
             });
         };
         bind('st_sb_save_guard', 'saveSettingsGuard');
@@ -390,6 +413,15 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_free_crop', 'freeCropAvatar', installFreeCropHook);
         bind('st_sb_mobile_wb_s2', 'mobileWorldSelect2', syncMobileWorldSelect2);
         bind('st_sb_lazy_iframe', 'lazyIframes', syncLazyIframeObservers);
+        document.getElementById('st_sb_restore_scroll_btn')?.addEventListener('click', () => {
+            prefs.contentVisibility = true;
+            prefs.lazyIframes = true;
+            prefs.smoothGpuBoost = true;
+            savePrefs();
+            applyCssModes();
+            syncLazyIframeObservers();
+            refreshFn?.();
+        });
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
         bind('st_sb_console_guard', 'consoleLogGuard');
@@ -806,6 +838,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
+            refreshScrollWarnUi();
             refreshLagLogUi();
             refreshWiCacheUi();
             refreshTabForensicsUi();
