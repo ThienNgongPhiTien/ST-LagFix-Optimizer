@@ -160,6 +160,8 @@ self.addEventListener('fetch', (event) => {
         p === META_URL ||
         p === '/script.js' ||
         /^\/scripts\/st-v[89]-/i.test(p) ||
+        /^\/scripts\/st-v1\d-/i.test(p) ||
+        p === '/scripts/st-lagfix-core.wasm' ||
         p.startsWith('/scripts/extensions/') ||
         !/\.(?:js|mjs|css|woff2?|svg)$/i.test(p)
     ) return;

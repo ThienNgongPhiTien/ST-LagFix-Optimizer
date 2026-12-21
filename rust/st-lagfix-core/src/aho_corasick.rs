@@ -389,7 +389,11 @@ impl AcSlot {
         }
         let mut written = 0usize;
         let mut idx = offset;
-        let ec = self.entry_count;
+        let ec = self
+            .entry_count
+            .min(self.pri_hit.len())
+            .min(self.pri_count.len())
+            .min(self.sec_count.len());
         while idx < ec && written < max_records {
             if self.pri_hit[idx] != 0 || self.pri_count[idx] != 0 || self.sec_count[idx] != 0 {
                 let base = written * 4;
@@ -411,6 +415,14 @@ mod tests {
 
     fn u16s(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn read_hits_before_scan_begin_returns_zero_without_panic() {
+        let mut slot = AcSlot::new();
+        slot.reset(10);
+        let mut buf = [0u32; 16];
+        assert_eq!(slot.read_hits(0, &mut buf), 0);
     }
 
     #[test]

@@ -36,23 +36,36 @@ fn fold_unit(u: u16) -> Option<Option<u16>> {
         0x1ECC..=0x1EE3 => b'o' as u16,
         0x1EE4..=0x1EF1 => b'u' as u16,
         0x1EF2..=0x1EF9 => b'y' as u16,
-        // Safe passthrough: common punctuation, arrows, CJK, Hangul, Kana, fullwidth, emoji surrogates
-        0x0080..=0x00BF | 0x00D7 | 0x00F7 => u,
-        0x2000..=0x2FFF | 0x3000..=0x9FFF | 0xD800..=0xDFFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF => {
-            // Exclude fullwidth Latin uppercase A-Z (0xFF21..=0xFF3A) to match JS toLowerCase safely.
-            if (0xFF21..=0xFF3A).contains(&u) {
-                return None;
-            }
-            u
-        }
+        // Verified zero-divergence BMP passthrough ranges against JS NFD + đ/Đ fold + toLowerCase
+        0x0080..=0x00BF | 0x00D7 | 0x00F7
+        | 0x2002..=0x206F
+        | 0x3000..=0x303F
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xFF01..=0xFF20 | 0xFF3B..=0xFF60 => u,
         _ => return None,
     };
     Some(Some(mapped))
 }
 
 pub fn fold_vietnamese(input: &[u16], out: &mut [u16]) -> Option<usize> {
+    let mut i = 0usize;
     let mut w = 0usize;
-    for &u in input {
+    while i < input.len() {
+        let u = input[i];
+        if (0xD83C..=0xD83E).contains(&u)
+            && i + 1 < input.len()
+            && (0xDC00..=0xDFFF).contains(&input[i + 1])
+        {
+            if w + 2 > out.len() {
+                return None;
+            }
+            out[w] = u;
+            out[w + 1] = input[i + 1];
+            w += 2;
+            i += 2;
+            continue;
+        }
         match fold_unit(u)? {
             Some(ch) => {
                 if w >= out.len() {
@@ -63,6 +76,7 @@ pub fn fold_vietnamese(input: &[u16], out: &mut [u16]) -> Option<usize> {
             }
             None => {}
         }
+        i += 1;
     }
     Some(w)
 }
@@ -89,13 +103,17 @@ mod tests {
 
     #[test]
     fn fold_vietnamese_preserves_cjk_emoji_and_rejects_rare_unicode() {
-        let inp = to_u16("Nhân vật 日本語 🔥");
+        let inp = to_u16("Nhân vật 漢字 🔥");
         let mut out = vec![0u16; inp.len()];
         let n = fold_vietnamese(&inp, &mut out).unwrap();
-        assert_eq!(from_u16(&out[..n]), "nhan vat 日本語 🔥");
+        assert_eq!(from_u16(&out[..n]), "nhan vat 漢字 🔥");
 
         let rare = to_u16("Привет");
         let mut out2 = vec![0u16; rare.len()];
         assert!(fold_vietnamese(&rare, &mut out2).is_none());
+
+        let kana = to_u16("ゴブリン娘");
+        let mut out3 = vec![0u16; kana.len()];
+        assert!(fold_vietnamese(&kana, &mut out3).is_none());
     }
 }

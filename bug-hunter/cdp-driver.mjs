@@ -9,7 +9,7 @@ export const BENIGN_HTTP_RE = /(?:favicon\.ico|\/api\/sd\/comfy\/|\/chatu8_confi
 const THIRD_PARTY_SRCDOC_RE = /(?:@ about:srcdoc|\(about:srcdoc:\d+:\d+\))/i;
 const THIRD_PARTY_EXT_RE = /\/scripts\/extensions\/third-party\/(?!ST-SpeedBoost\/)([^/:\s?#]+)/i;
 const THIRD_PARTY_QR_CALLER_RE = /QuickReply(?:Api|Set)|component-generator/i;
-const OWN_CODE_RE = /st-v[89]|st-speedboost|st-lagfix|st_lagfix/i;
+const OWN_CODE_RE = /st-v(?:[89]|1\d)|st-speedboost|st-lagfix|st_lagfix/i;
 
 export function filterFatalBrowserEvents(events = {}) {
     const rawJs = Array.isArray(events.jsExceptions) ? events.jsExceptions : [];

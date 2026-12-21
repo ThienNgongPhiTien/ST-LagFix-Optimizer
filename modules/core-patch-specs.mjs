@@ -4,6 +4,17 @@ import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
  * Single Source of Truth for sidecar deployments and core-hook predicates shared
  * between patch modules (`modules/patches/*.mjs`) and `modules/core-patch-inspector.mjs`.
  */
+export const WASM_CORE_SIDECARS = [
+    ['templates/st-v12-wasm-bridge.js', 'public/scripts/st-v12-wasm-bridge.js', 'V12.2 Rust-WASM Math Bridge (Safe JS Fallback)'],
+    ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
+];
+
+export const SHARED_SIDECAR_DEPS = Object.freeze({
+    patch_frontend_render_perf: WASM_CORE_SIDECARS,
+    patch_v8_wave2_storage: WASM_CORE_SIDECARS,
+    patch_v8_wave3_boot_ui: WASM_CORE_SIDECARS,
+});
+
 export const CORE_PATCH_SIDECARS = {
     patch_png_simd: [
         ['templates/st-png-encode.js', 'src/png/encode.js', 'src/png/encode.js (SIMD CRC32)'],
@@ -21,8 +32,7 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v8-token-client.js', 'public/scripts/st-v8-token-client.js', 'S2 Frontend Token Batch + Prewarm'],
         ['templates/st-v8-stream-renderer.js', 'public/scripts/st-v8-stream-renderer.js', 'A2 Incremental AI Streaming O(T)'],
         ['templates/st-v12-token-worker.js', 'public/scripts/st-v12-token-worker.js', 'V12 Browser Worker Tokenizer'],
-        ['templates/st-v12-wasm-bridge.js', 'public/scripts/st-v12-wasm-bridge.js', 'V12.2 Rust-WASM Math Bridge (Safe JS Fallback)'],
-        ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
+        ...WASM_CORE_SIDECARS,
     ],
     patch_v8_wave2_storage: [
         ['templates/st-v8-storage-engine.js', 'src/st-v8-storage-engine.js', 'S3 Backend Chat Delta-Save Engine'],
@@ -92,6 +102,16 @@ export function needsSafeExtDeletePatch(src) {
  */
 export function getPatchSidecarSpecs(patchId) {
     return CORE_PATCH_SIDECARS[patchId] || [];
+}
+
+/**
+ * Returns owned sidecars plus shared runtime sidecar dependencies deployed with `patchId`.
+ */
+export function getRuntimeSidecarSpecs(patchId) {
+    return [
+        ...(CORE_PATCH_SIDECARS[patchId] || []),
+        ...(SHARED_SIDECAR_DEPS[patchId] || []),
+    ];
 }
 
 /**
@@ -430,6 +450,7 @@ export const CORE_HOOK_PREDICATES = {
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>
         src.includes('_stFastRegexV6')
         && src.includes('_stFastRegexV114')
+        && (!src.includes('function _stExtractRequiredLiteral(') || src.includes('_stRegexEscFixV1221'))
         && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119'))
         && (!src.includes("import { lodash } from '../../../lib.js';") || (src.includes('../../st-v12-regex-virtualizer.js') && src.includes('_stRegexBatchPrefilterV122'))),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>

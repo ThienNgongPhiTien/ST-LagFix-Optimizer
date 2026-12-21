@@ -511,7 +511,9 @@ export function isAndroidSdcardPath(targetPath) {
 /**
  * Calculates hardware-aware SillyTavern performance recommendations (Windows & Android).
  */
-export function computeRecommendations(sysInfo, scanStats = {}) {
+export function computeRecommendations(sysInfo = {}, scanStats = {}) {
+    sysInfo = sysInfo && typeof sysInfo === 'object' ? sysInfo : {};
+    scanStats = scanStats && typeof scanStats === 'object' ? scanStats : {};
     const rawRamGB = sysInfo.ram?.totalGB || 8;
     const cardsUtf16MB = scanStats.totalCardUtf16MB || 0;
     const isAndroid = Boolean(sysInfo.isAndroid);

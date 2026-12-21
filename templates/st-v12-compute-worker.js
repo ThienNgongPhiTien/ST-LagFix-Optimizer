@@ -2,7 +2,9 @@
 // Uses st-v12-wasm-bridge.js (XXH3-128, shared AC slot 0, Vietnamese fold) with silent JS fallback.
 import {
     hashStreamingChunks,
+    initWasmCore,
     isWasmCoreReady,
+    setWasmCoreEnabled,
     wasmAcAddPattern,
     wasmAcBuild,
     wasmAcIsOwner,
@@ -209,6 +211,7 @@ export function createComputeKernel() {
             } catch {
                 metaStr = `${Date.now()}:${Math.random()}`;
             }
+            if (typeof metaStr !== 'string') metaStr = 'null';
             if (isWasmCoreReady()) {
                 const chunks = new Array((len * 2) + 1);
                 let ci = 0;
@@ -225,6 +228,7 @@ export function createComputeKernel() {
                     } catch {
                         serialized = `${Date.now()}:${Math.random()}`;
                     }
+                    if (typeof serialized !== 'string') serialized = `${Date.now()}:${Math.random()}`;
                     chunks[ci++] = `|${i}:${serialized.length}:`;
                     chunks[ci++] = serialized;
                 }
@@ -248,10 +252,19 @@ export function createComputeKernel() {
                 } catch {
                     serialized = `${Date.now()}:${Math.random()}`;
                 }
+                if (typeof serialized !== 'string') serialized = `${Date.now()}:${Math.random()}`;
                 hashStrUpdate(h, `|${i}:${serialized.length}:`);
                 hashStrUpdate(h, serialized);
             }
             return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${metaStr}`;
+        },
+
+        setWasmEnabled(enabled) {
+            const on = Boolean(enabled);
+            setWasmCoreEnabled(on);
+            lastWasmSlot0Key = '';
+            if (on) void initWasmCore();
+            return { enabled: on, ready: isWasmCoreReady() };
         },
 
         clear() {
@@ -276,6 +289,9 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typ
             } else if (msg.op === 'save_hash') {
                 const hash = kernel.computeSaveHash(msg.payload || {});
                 self.postMessage({ id: msg.id, ok: true, result: hash });
+            } else if (msg.op === 'set_wasm_enabled') {
+                const out = kernel.setWasmEnabled(Boolean(msg.payload?.enabled));
+                self.postMessage({ id: msg.id, ok: true, result: out });
             } else if (msg.op === 'clear') {
                 kernel.clear();
                 self.postMessage({ id: msg.id, ok: true, result: true });
