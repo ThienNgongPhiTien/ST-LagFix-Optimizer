@@ -94,6 +94,7 @@ export function synthesizeScanChecklist(facts) {
         backupsStats,
         recommendations,
         core,
+        gitConflicts = null,
         stVersion = '',
         xray = null,
         hasStartBunPrimary = false,
@@ -216,6 +217,17 @@ export function synthesizeScanChecklist(facts) {
         : [`Đã quét ${cardStats.cardCount} thẻ — không có script nhúng chạy trùng`];
 
     const checks = [
+        ...(gitConflicts && gitConflicts.count > 0 ? [{
+            id: 'git_merge_conflicts',
+            category: 'core',
+            title: `Phát hiện ${gitConflicts.count} file lõi dính xung đột Git (<<<<<<<) — ST sẽ không khởi động được`,
+            severity: 'critical',
+            status: 'needs_patch',
+            defaultSelected: false,
+            impact: 'Sửa lỗi SyntaxError ngay',
+            description: 'Dấu xung đột (<<<<<<< Updated upstream) thường xuất hiện khi chạy UpdateAndStart.bat (git pull --rebase --autostash) trên SillyTavern đã vá LagFix. Hãy bấm nút "Cứu xung đột Git & Cài lại LagFix sạch" ở banner đỏ phía trên — dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.',
+            details: (gitConflicts.files || []).map((f) => `${f.relPath}${f.markers ? ' (dính <<<)' : ''}${f.unmerged ? ' (chưa gộp)' : ''}`),
+        }] : []),
         // --- CRITICAL DATA & REDOS FIXES ---
         {
             id: 'cot_redos_fix',

@@ -257,6 +257,13 @@ function renderScanReport(scan) {
     refreshTelemetrySummary(ctx);
 
     const alerts = [];
+    if (scan.gitConflicts && scan.gitConflicts.count > 0) {
+        const listHtml = (scan.gitConflicts.files || []).slice(0, 8).map((f) => `<code>${esc(f.relPath)}</code>`).join(', ');
+        const more = scan.gitConflicts.count > 8 ? ` (+${scan.gitConflicts.count - 8} file khác)` : '';
+        alerts.push(`<div id="gitConflictBanner" class="alert alert-red" style="flex-wrap:wrap; align-items:center;"><div>🚨</div><div style="flex:1;"><strong>Phát hiện ${scan.gitConflicts.count} file lõi bị xung đột Git (<code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code>)!</strong> Nguyên nhân thường do chạy <code>UpdateAndStart.bat</code> trên ST đã vá LagFix khiến ST lỗi cú pháp không mở được. File ảnh hưởng: ${listHtml}${more}.<br><span style="font-size:12px;">Khôi phục chỉ chạm file code lõi, <strong>giữ nguyên 100% <code>data/</code>, chat, card, <code>config.yaml</code></strong>.</span></div><button id="btnRecoverGitConflicts" type="button" class="btn-success" style="padding:9px 14px; font-size:13px; white-space:nowrap;">🛠️ Cứu xung đột Git &amp; Cài lại LagFix sạch</button></div>`);
+    }
+    const safeUpdateBtn = $('btnSafeStUpdate');
+    if (safeUpdateBtn) safeUpdateBtn.classList.toggle('hidden', !scan.hasGit);
     if (scan.stRunning) {
         alerts.push(`<div class="alert alert-red"><div>🚨</div><div><strong>SillyTavern đang chạy trên cổng ${scan.config.port}!</strong> Hãy đóng cửa sổ SillyTavern trước khi bấm "Áp Dụng Tối Ưu" để tránh ST ghi đè ngược lại file <code>settings.json</code>.</div></div>`);
     }
@@ -306,6 +313,7 @@ function renderScanReport(scan) {
         }
     }
     $('alertsBox').innerHTML = alerts.join('');
+    $('btnRecoverGitConflicts')?.addEventListener('click', runRecoverGitConflicts);
 
     $('scanMeta').textContent = `SillyTavern v${scan.stVersion} • User: ${scan.userHandle} • Quét xong trong ${scan.scanMs} ms`;
     renderScore(scan.healthScore);
@@ -652,7 +660,76 @@ $('btnDeselectAll').addEventListener('click', () => {
     document.querySelectorAll('.fix-cb:not(:disabled)').forEach(cb => { cb.checked = false; });
     updateSelectedCount();
 });
+async function runRecoverGitConflicts() {
+    if (!state.scan) return;
+    if (!confirm('🛠️ Cứu xung đột Git & Cài lại LagFix sạch:\n• Tự sao lưu các file bị lỗi trước khi sửa.\n• Trả sạch các file code lõi dính dấu <<<<<<< về bản Git HEAD chuẩn rồi cài lại LagFix.\n• Tuyệt đối KHÔNG đụng data/, chat, card, config.yaml.\n\nTiếp tục?')) return;
+    const btn = $('btnRecoverGitConflicts');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Đang cứu xung đột...'; }
+    try {
+        const res = await api('/api/recover-git-conflicts', {
+            method: 'POST',
+            body: JSON.stringify({
+                stPath: state.scan.stPath,
+                userHandle: state.scan.userHandle,
+                options: {
+                    isAndroid: Boolean(state.system?.isAndroid),
+                    memoryCacheCapacity: $('optMemoryCache').value,
+                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                },
+            }),
+        });
+        if (!res.ok) {
+            alert('Lỗi cứu xung đột Git: ' + (res.error || 'Không xác định'));
+            return;
+        }
+        if (res.updatedScan) renderScanReport(res.updatedScan);
+        alert(`Đã cứu sạch ${res.recoveredFiles?.length || 0} file xung đột Git và cài lại ST-LagFix sạch!`);
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '🛠️ Cứu xung đột Git &amp; Cài lại LagFix sạch'; }
+    }
+}
+
+async function runSafeStUpdateUi() {
+    if (!state.scan) return;
+    if (state.scan.stRunning) {
+        alert('🚨 SillyTavern đang chạy! Hãy đóng hẳn cửa sổ SillyTavern trước khi cập nhật an toàn.');
+        return;
+    }
+    if (!confirm('🔄 Cập nhật SillyTavern An Toàn:\n• Đảm bảo đã tắt hẳn cửa sổ SillyTavern.\n• Tool sẽ trả sạch file lõi → chạy git pull --ff-only (không bao giờ dính autostash xung đột) → cài lại ST-LagFix sạch.\n• Dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.\n\nTiếp tục?')) return;
+    const btn = $('btnSafeStUpdate');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Đang cập nhật ST...';
+    try {
+        const res = await api('/api/safe-update-st', {
+            method: 'POST',
+            body: JSON.stringify({
+                stPath: state.scan.stPath,
+                userHandle: state.scan.userHandle,
+                options: {
+                    isAndroid: Boolean(state.system?.isAndroid),
+                    memoryCacheCapacity: $('optMemoryCache').value,
+                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                },
+            }),
+        });
+        if (!res.ok) {
+            alert('Cập nhật ST An Toàn chưa hoàn tất: ' + (res.error || 'Không xác định'));
+            return;
+        }
+        if (res.updatedScan) renderScanReport(res.updatedScan);
+        alert(`Hoàn tất cập nhật ST an toàn (${res.beforeVersion || '?'} → ${res.afterVersion || '?'}). Đã tự cài lại ST-LagFix sạch!`);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '🔄 Cập nhật ST An Toàn';
+    }
+}
+
 $('btnApply').addEventListener('click', runApply);
+$('btnSafeStUpdate')?.addEventListener('click', runSafeStUpdateUi);
 $('btnCleanReinstall')?.addEventListener('click', runCleanReinstall);
 
 $('applyBanner').addEventListener('click', (e) => {

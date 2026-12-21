@@ -22,6 +22,7 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'modules/scan-checklist.mjs',
         'modules/scanner.mjs',
         'modules/patcher.mjs',
+        'modules/safe-st-updater.mjs',
         'modules/structural-patcher.mjs',
         'modules/patch-registry.mjs',
         'modules/preflight-engine.mjs',

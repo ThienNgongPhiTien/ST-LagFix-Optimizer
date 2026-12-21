@@ -4946,3 +4946,125 @@ test('P165 [v11.9.0 ST 1.20.1 Cross-Patch Parity]: patch_sqlite_index matches _s
         });
     }
 });
+
+test('P166 [v11.9.0 SafeStUpdater & Git Conflict Seam]: detects <<< markers, blocks baseline poisoning, recovers core files without touching data/, generates Update-ST-Safe scripts, and fast-forwards cleanly', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const os = await import('node:os');
+    const {
+        hasGitConflictMarkers,
+        captureVanillaBaseline,
+        inspectGitConflicts,
+    } = await import('../modules/vanilla-baseline.mjs');
+    const { recoverGitConflictsAndReapply, runSafeStUpdate } = await import('../modules/safe-st-updater.mjs');
+    const { buildUpdateStSafeBat, buildUpdateStSafeSh } = await import('../modules/server-ram-policy.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { synthesizeScanChecklist } = await import('../modules/scan-checklist.mjs');
+
+    const conflictText = [
+        'export function helper() {',
+        '<<<<<<< Updated upstream',
+        '    return 2;',
+        '=======',
+        '    return 1; // ST-LagFix',
+        '>>>>>>> Stashed changes',
+        '}',
+    ].join('\n');
+    assert.equal(hasGitConflictMarkers(conflictText), true);
+    assert.equal(hasGitConflictMarkers('export function helper() { return 2; }'), false);
+    assert.match(buildUpdateStSafeBat(), /git pull --ff-only/);
+    assert.doesNotMatch(buildUpdateStSafeBat(), /--autostash/);
+    assert.match(buildUpdateStSafeBat(), /exclude\)public\/scripts\/extensions\/third-party/);
+    assert.match(buildUpdateStSafeSh(), /git pull --ff-only/);
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p166-git-'));
+    try {
+        const bareDir = path.join(tmpBase, 'origin.git');
+        const seedDir = path.join(tmpBase, 'seed');
+        const stDir = path.join(tmpBase, 'st');
+        const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+        fs.mkdirSync(bareDir, { recursive: true });
+        git(bareDir, ['init', '--bare', '-b', 'main']);
+        git(tmpBase, ['clone', bareDir, seedDir]);
+        git(seedDir, ['config', 'user.name', 'Test Bot']);
+        git(seedDir, ['config', 'user.email', 'test@example.invalid']);
+        fs.mkdirSync(path.join(seedDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ name: 'st-mock', version: '1.19.0' }, null, 2));
+        fs.writeFileSync(path.join(seedDir, 'server.js'), "console.log('v1');\n");
+        fs.writeFileSync(path.join(seedDir, 'src/util.js'), 'export function utilFn() { return 1; }\n');
+        git(seedDir, ['add', '.']);
+        git(seedDir, ['commit', '-m', 'v1.19.0']);
+        git(seedDir, ['push', '-u', 'origin', 'main']);
+
+        git(tmpBase, ['clone', bareDir, stDir]);
+        git(stDir, ['config', 'user.name', 'Test Bot']);
+        git(stDir, ['config', 'user.email', 'test@example.invalid']);
+        fs.mkdirSync(path.join(stDir, 'data/default-user'), { recursive: true });
+        fs.writeFileSync(path.join(stDir, 'config.yaml'), 'port: 8000\nlisten: false\n');
+        fs.writeFileSync(path.join(stDir, 'data/default-user/settings.json'), '{"secret":"keep-me-100"}');
+
+        // Anti-poisoning check: conflicted file must never enter _st_vanilla_baseline
+        assert.equal(captureVanillaBaseline(stDir, 'src/util.js', conflictText, 'disk_unpatched'), false);
+        assert.equal(fs.existsSync(path.join(stDir, '_st_vanilla_baseline/files/src/util.js')), false);
+
+        // Simulate UpdateAndStart.bat conflict markers on disk
+        fs.writeFileSync(path.join(stDir, 'src/util.js'), conflictText);
+        const conflicts = inspectGitConflicts(stDir);
+        assert.equal(conflicts.count, 1);
+        assert.equal(conflicts.files[0].relPath, 'src/util.js');
+        assert.equal(conflicts.files[0].markers, true);
+
+        // Inspector must not report already_applied on conflicted file
+        const coreRes = inspectCorePatches(stDir, false, 'win32');
+        assert.equal(coreRes.miscStatus, 'incompatible');
+        const synth = synthesizeScanChecklist({
+            sysInfo: { isAndroid: false, platform: 'win32' },
+            isAndroid: false,
+            isMac: false,
+            platform: 'win32',
+            config: { memoryCacheCapacity: '1gb', lazyLoadCharacters: true, useDiskCache: true, thumbnailQuality: 80 },
+            settingsStats: { sizeMB: 1, orphanTempFiles: [], bloatedDisabledScripts: [], bloatedDisabledMB: 0, cotRedosCount: 0, cotPatchedCount: 0, fastUiMode: true, reducedMotion: true, noShadows: true, blurStrength: 0 },
+            presetsStats: { totalFiles: 0, totalMB: 0, cotRedosPresets: [], cotPatchedPresets: 0, bloatedPresets: [] },
+            worldsStats: { totalFiles: 0, totalMB: 0, cotRedosWorlds: [], cotPatchedWorlds: 0, bloatedWorlds: [] },
+            cardStats: { cardCount: 0, totalPngMB: 0, totalJsonMB: 0, totalCardUtf16MB: 0, largeCards: [], cotRedosCards: [], duplicateCardScripts: [] },
+            duplicateExtensions: [],
+            charCacheStats: { totalMB: 0 },
+            backupsStats: { totalMB: 0 },
+            recommendations: { memoryCacheCapacity: '1gb', ultraLiteCache: '256mb', renderDepth: 3 },
+            core: coreRes,
+            gitConflicts: conflicts,
+        });
+        assert.equal(synth.checks[0].id, 'git_merge_conflicts');
+        assert.equal(synth.checks[0].severity, 'critical');
+
+        // 1-click recover restores clean src/util.js while preserving data/ byte-identically
+        const rec = await recoverGitConflictsAndReapply(stDir, 'default-user', { reapply: false });
+        assert.equal(rec.ok, true);
+        assert.equal(rec.conflictsAfter.count, 0);
+        assert.equal(fs.readFileSync(path.join(stDir, 'src/util.js'), 'utf8').includes('<<<<<<<'), false);
+        assert.equal(fs.readFileSync(path.join(stDir, 'data/default-user/settings.json'), 'utf8'), '{"secret":"keep-me-100"}');
+
+        // Push upstream v1.20.1 commit and run Safe ST Update while local file has LagFix marker
+        fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ name: 'st-mock', version: '1.20.1' }, null, 2));
+        fs.writeFileSync(path.join(seedDir, 'src/util.js'), 'export function utilFn() { return 2; }\n');
+        git(seedDir, ['add', '.']);
+        git(seedDir, ['commit', '-m', 'v1.20.1']);
+        git(seedDir, ['push', 'origin', 'main']);
+
+        fs.writeFileSync(path.join(stDir, 'src/util.js'), 'export function utilFn() { return 1; } // _stLagFixTest\n');
+        const upd = await runSafeStUpdate(stDir, 'default-user', {
+            skipPortCheck: true,
+            skipNpmInstall: true,
+            skipPermanentBackup: true,
+            reapply: false,
+        });
+        assert.equal(upd.ok, true);
+        assert.equal(upd.beforeVersion, '1.19.0');
+        assert.equal(upd.afterVersion, '1.20.1');
+        assert.equal(upd.updated, true);
+        assert.equal(fs.readFileSync(path.join(stDir, 'src/util.js'), 'utf8').trim(), 'export function utilFn() { return 2; }');
+        assert.equal(fs.readFileSync(path.join(stDir, 'data/default-user/settings.json'), 'utf8'), '{"secret":"keep-me-100"}');
+    } finally {
+        fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+});

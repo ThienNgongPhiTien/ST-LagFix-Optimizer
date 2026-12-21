@@ -17,6 +17,8 @@ import {
     buildStartFastSh,
     buildStartBunSh,
     buildStartBunBat,
+    buildUpdateStSafeBat,
+    buildUpdateStSafeSh,
 } from '../server-ram-policy.mjs';
 import {
     BackupSession,
@@ -754,6 +756,10 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     else backup.recordCreated(shPath);
                     writeFileAtomic(shPath, buildStartFastSh(ramMB, uvThreads, { isMac, isAndroid, isCommand: false }));
                     try { fs.chmodSync(shPath, 0o755); } catch {}
+                    const safeShPath = path.join(stPath, 'update-st-safe.sh');
+                    if (!fs.existsSync(safeShPath)) backup.recordCreated(safeShPath);
+                    writeFileAtomic(safeShPath, buildUpdateStSafeSh());
+                    try { fs.chmodSync(safeShPath, 0o755); } catch {}
                     if (isMac) {
                         if (existsCmd) backup.backupFile(cmdPath);
                         else backup.recordCreated(cmdPath);
@@ -780,6 +786,9 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     if (exists) backup.backupFile(batPath);
                     else backup.recordCreated(batPath);
                     writeFileAtomic(batPath, buildStartFastNodeBat(uvThreads, ramMB));
+                    const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
+                    if (!fs.existsSync(safeBatPath)) backup.recordCreated(safeBatPath);
+                    writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
                     results.push({
                         id: 'create_start_fast',
                         status: 'applied',

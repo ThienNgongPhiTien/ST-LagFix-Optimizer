@@ -19,12 +19,14 @@ import { TOOL_VERSION } from './logger.mjs';
 import {
     captureVanillaBaseline,
     hasGitRepo,
+    hasGitConflictMarkers,
     isLikelyStLagFixModified,
     isSafeCoreCodeRelPath,
     loadLagFixState,
     normalizeCoreRelPath,
     prepareCleanCoreFiles,
     readStPackageVersion,
+    recoverGitConflictedCoreFiles,
     resolveCleanCoreSource,
     saveLagFixState,
     sha256Normalized,
@@ -307,17 +309,25 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         if (useCleanBase && options.dryRunPreflight !== true) {
             const baselineSource = hasGitRepo(stPath) ? 'git_head' : 'disk_unpatched';
             const seenCap = new Set();
+            const conflictedTargets = [];
             for (const id of orderedRequested) {
                 for (const rel of collectCoreTargetsForPatch(id)) {
                     if (seenCap.has(rel)) continue;
                     seenCap.add(rel);
                     try {
                         const txt = readPreCached(rel);
-                        if (txt !== null && !isLikelyStLagFixModified(txt)) {
+                        if (txt === null) continue;
+                        if (hasGitConflictMarkers(txt)) {
+                            conflictedTargets.push(rel);
+                        } else if (!isLikelyStLagFixModified(txt)) {
                             captureVanillaBaseline(stPath, rel, txt, baselineSource);
                         }
                     } catch {}
                 }
+            }
+            if (conflictedTargets.length > 0) {
+                recoverGitConflictedCoreFiles(stPath, backup, conflictedTargets);
+                for (const rel of conflictedTargets) preFileCache.delete(rel);
             }
         }
 
