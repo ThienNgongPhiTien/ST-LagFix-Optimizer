@@ -97,6 +97,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     let rescanTimer = null;
     let chatMesVpObs = null;
     const iframeRestoreTimers = new WeakMap();
+    const pendingRestoreSet = new Set();
+    let restoreDrainTimer = null;
+    let restoreDrainIsRaf = false;
+    const pendingHibernationMap = new Map();
+    let hibDrainTimer = null;
+    let hibDrainIsRaf = false;
     let isChatActivelyScrolling = false;
     let isPanelActivelyScrolling = false;
     let chatScrollLockTimer = null;
@@ -107,10 +113,130 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     let pendingStreamRescan = false;
     let mesVirtTimer = null;
     let mesVirtIdleUsingRic = false;
+    let mesVirtDeferRetries = 0;
     let resizeVirtTimer = null;
     let resizeVirtInstalled = false;
+    let chatResizeObs = null;
+    let observedChatResizeEl = null;
+    let lastChatWidth = 0;
     let lastWindowWidth = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
     const _stScrollIdleWaiters = [];
+
+    function scheduleVirtRefreshDebounced() {
+        if (resizeVirtTimer) clearTimeout(resizeVirtTimer);
+        resizeVirtTimer = setTimeout(() => {
+            resizeVirtTimer = null;
+            clearMessageVirtualization();
+            scheduleMessageVirtualization();
+        }, 200);
+    }
+
+    function cancelRestoreDrain() {
+        if (!restoreDrainTimer) return;
+        if (restoreDrainIsRaf && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(restoreDrainTimer); } catch {}
+        } else {
+            clearTimeout(restoreDrainTimer);
+        }
+        restoreDrainTimer = null;
+        restoreDrainIsRaf = false;
+    }
+
+    function scheduleRestoreDrain(delayMs = 40) {
+        if (restoreDrainTimer || pendingRestoreSet.size === 0) return;
+        const run = () => {
+            restoreDrainTimer = null;
+            restoreDrainIsRaf = false;
+            if (!prefs.lazyIframes || isChatActivelyScrolling) return;
+            while (pendingRestoreSet.size > 0) {
+                const target = pendingRestoreSet.values().next().value;
+                pendingRestoreSet.delete(target);
+                if (!target || !target.isConnected || target.dataset.stLazyDeferred !== '1') {
+                    io?.unobserve(target);
+                    continue;
+                }
+                clearIframeRestoreTimer(target);
+                io?.unobserve(target);
+                restoreIframe(target);
+                break;
+            }
+            if (pendingRestoreSet.size > 0 && !isChatActivelyScrolling) {
+                if (typeof requestAnimationFrame === 'function') {
+                    restoreDrainIsRaf = true;
+                    restoreDrainTimer = requestAnimationFrame(run);
+                } else {
+                    restoreDrainIsRaf = false;
+                    restoreDrainTimer = setTimeout(run, 32);
+                }
+            }
+        };
+        if (delayMs <= 0 && typeof requestAnimationFrame === 'function') {
+            restoreDrainIsRaf = true;
+            restoreDrainTimer = requestAnimationFrame(run);
+        } else {
+            restoreDrainIsRaf = false;
+            restoreDrainTimer = setTimeout(run, Math.max(16, delayMs));
+        }
+    }
+
+    function cancelHibernationDrain() {
+        if (!hibDrainTimer) return;
+        if (hibDrainIsRaf && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(hibDrainTimer); } catch {}
+        } else {
+            clearTimeout(hibDrainTimer);
+        }
+        hibDrainTimer = null;
+        hibDrainIsRaf = false;
+    }
+
+    function scheduleHibernationDrain(delayMs = 0) {
+        if (hibDrainTimer || pendingHibernationMap.size === 0) return;
+        const run = () => {
+            hibDrainTimer = null;
+            hibDrainIsRaf = false;
+            if (isChatActivelyScrolling || window.__ST_STREAM_ACTIVE__ === true) return;
+            let wakes = 0;
+            for (const [mes, shouldHib] of pendingHibernationMap) {
+                if (shouldHib) continue;
+                pendingHibernationMap.delete(mes);
+                if (!mes || !mes.isConnected) continue;
+                toggleInChatIframeHibernation(mes, false);
+                wakes++;
+                if (wakes >= 2) break;
+            }
+            if (pendingHibernationMap.size > 0) {
+                let hasPendingWake = false;
+                for (const shouldHib of pendingHibernationMap.values()) {
+                    if (!shouldHib) { hasPendingWake = true; break; }
+                }
+                if (hasPendingWake) {
+                    if (typeof requestAnimationFrame === 'function') {
+                        hibDrainIsRaf = true;
+                        hibDrainTimer = requestAnimationFrame(run);
+                    } else {
+                        hibDrainIsRaf = false;
+                        hibDrainTimer = setTimeout(run, 32);
+                    }
+                    return;
+                }
+                for (const [mes, shouldHib] of pendingHibernationMap) {
+                    pendingHibernationMap.delete(mes);
+                    if (!mes || !mes.isConnected) continue;
+                    if (shouldHib && !mes.classList.contains('last_mes') && !mes.classList.contains('st-mes-recent')) {
+                        toggleInChatIframeHibernation(mes, true);
+                    }
+                }
+            }
+        };
+        if (delayMs <= 0 && typeof requestAnimationFrame === 'function') {
+            hibDrainIsRaf = true;
+            hibDrainTimer = requestAnimationFrame(run);
+        } else {
+            hibDrainIsRaf = false;
+            hibDrainTimer = setTimeout(run, Math.max(16, delayMs));
+        }
+    }
 
     function updateGlobalScrollingFlag() {
         const active = Boolean(isChatActivelyScrolling || isPanelActivelyScrolling);
@@ -118,7 +244,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!active && _stScrollIdleWaiters.length > 0) {
             const list = _stScrollIdleWaiters.splice(0, _stScrollIdleWaiters.length);
             for (let i = 0; i < list.length; i++) {
-                try { list[i](); } catch {}
+                const fn = list[i];
+                setTimeout(() => { try { fn(); } catch {} }, i * 16);
             }
         }
     }
@@ -208,6 +335,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 isChatActivelyScrolling = false;
             }
             updateGlobalScrollingFlag();
+            if (pendingHibernationMap.size > 0) scheduleHibernationDrain(0);
+            if (pendingRestoreSet.size > 0) scheduleRestoreDrain(0);
         };
 
         chatEl.addEventListener('scroll', () => {
@@ -260,6 +389,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     }
 
     function restoreAllDeferredIframes() {
+        cancelRestoreDrain();
+        pendingRestoreSet.clear();
         document.querySelectorAll('iframe[data-st-lazy-deferred="1"]').forEach((f) => {
             clearIframeRestoreTimer(f);
             restoreIframe(f);
@@ -403,7 +534,24 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         return false;
     }
 
+    function hasUnhiddenRawFrontendPre(mesEl) {
+        if (!mesEl || typeof mesEl.querySelectorAll !== 'function') return false;
+        const pres = mesEl.querySelectorAll('pre');
+        for (let i = 0; i < pres.length; i++) {
+            const pre = pres[i];
+            if (pre.classList?.contains('hidden!') || pre.classList?.contains('hidden')) continue;
+            const inThWrap = Boolean(pre.parentElement?.classList?.contains('TH-render'));
+            const code = pre.querySelector?.('code.custom-html, code.custom-language-html, code.language-html');
+            if (inThWrap || code) {
+                const len = (code?.textContent?.length ?? pre.textContent?.length ?? 0);
+                if (len > 1500) return true;
+            }
+        }
+        return false;
+    }
+
     function syncMessageLevelVirtualization() {
+        if (typeof document === 'undefined' || !document) return;
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
         if (!prefs.contentVisibility && !prefs.ultraLiteMode) {
@@ -416,11 +564,11 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             if (rows[i].classList?.contains('mes')) mesList.push(rows[i]);
         }
         const minMes = prefs.ultraLiteMode ? 6 : CV_VIRT_MIN_MES_COUNT;
-        const keepRecent = prefs.ultraLiteMode ? 2 : CV_VIRT_KEEP_RECENT;
         if (mesList.length <= minMes) {
             clearMessageVirtualization();
             return;
         }
+        const keepRecent = prefs.ultraLiteMode ? 2 : CV_VIRT_KEEP_RECENT;
         const olderEnd = Math.max(0, mesList.length - keepRecent);
         for (let i = olderEnd; i < mesList.length; i++) {
             const m = mesList[i];
@@ -432,6 +580,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         }
 
         const candidates = [];
+        let deferredRawPre = false;
         for (let i = 0; i < olderEnd; i++) {
             const m = mesList[i];
             if (m.classList.contains('last_mes') || m.classList.contains('st-mes-recent') || m.querySelector?.('.edit_textarea')) {
@@ -443,7 +592,19 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 continue;
             }
             if (m.classList.contains('st-mes-cv-virt') || hasIncompleteImage(m)) continue;
+            if (hasUnhiddenRawFrontendPre(m)) {
+                deferredRawPre = true;
+                continue;
+            }
             candidates.push(m);
+        }
+        if (deferredRawPre && mesVirtDeferRetries < 8) {
+            mesVirtDeferRetries++;
+            setTimeout(() => {
+                if (typeof document !== 'undefined' && document) scheduleMessageVirtualization();
+            }, 450);
+        } else if (!deferredRawPre) {
+            mesVirtDeferRetries = 0;
         }
         if (candidates.length === 0) return;
 
@@ -472,7 +633,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         const run = () => {
             mesVirtTimer = null;
             mesVirtIdleUsingRic = false;
-            if (isChatActivelyScrolling || window.__ST_STREAM_ACTIVE__ === true) {
+            if (typeof document === 'undefined' || !document) return;
+            if (isChatActivelyScrolling || (typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true)) {
                 setTimeout(scheduleMessageVirtualization, 180);
                 return;
             }
@@ -487,7 +649,26 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         }
     }
 
+    function bindChatResizeObserver() {
+        if (typeof ResizeObserver === 'undefined') return;
+        const chatEl = document.getElementById('chat');
+        if (!chatEl || observedChatResizeEl === chatEl) return;
+        if (chatResizeObs) {
+            try { chatResizeObs.disconnect(); } catch {}
+        }
+        observedChatResizeEl = chatEl;
+        lastChatWidth = chatEl.clientWidth || 0;
+        chatResizeObs = new ResizeObserver(() => {
+            const w = chatEl.clientWidth || 0;
+            if (!w || w === lastChatWidth) return;
+            lastChatWidth = w;
+            scheduleVirtRefreshDebounced();
+        });
+        chatResizeObs.observe(chatEl);
+    }
+
     function installResizeVirtualizationWatcher() {
+        bindChatResizeObserver();
         if (resizeVirtInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
         resizeVirtInstalled = true;
         lastWindowWidth = window.innerWidth || 0;
@@ -495,12 +676,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             const w = window.innerWidth || 0;
             if (w === lastWindowWidth) return;
             lastWindowWidth = w;
-            if (resizeVirtTimer) clearTimeout(resizeVirtTimer);
-            resizeVirtTimer = setTimeout(() => {
-                resizeVirtTimer = null;
-                clearMessageVirtualization();
-                scheduleMessageVirtualization();
-            }, 200);
+            scheduleVirtRefreshDebounced();
         }, { passive: true });
     }
 
@@ -521,9 +697,16 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     }
                     if (mes._stHasIframeWrap === false) continue;
                     const isRecent = mes.classList.contains('last_mes') || mes.classList.contains('st-mes-recent');
+                    const shouldHibernate = !e.isIntersecting && !isRecent;
+                    if (isChatActivelyScrolling) {
+                        pendingHibernationMap.set(mes, shouldHibernate);
+                        continue;
+                    }
                     if (e.isIntersecting) {
+                        pendingHibernationMap.delete(mes);
                         toggleInChatIframeHibernation(mes, false);
                     } else if (!isRecent) {
+                        pendingHibernationMap.delete(mes);
                         toggleInChatIframeHibernation(mes, true);
                     }
                 }
@@ -588,26 +771,25 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     const target = entry.target;
                     if (entry.isIntersecting) {
                         if (!target.isConnected || target.dataset.stLazyDeferred !== '1') {
+                            pendingRestoreSet.delete(target);
                             io?.unobserve(target);
                             continue;
                         }
                         const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
                         if (isInNewestMessages(target, keepCount)) {
+                            pendingRestoreSet.delete(target);
                             clearIframeRestoreTimer(target);
                             io?.unobserve(target);
                             restoreIframe(target);
                             continue;
                         }
                         clearIframeRestoreTimer(target);
-                        const delayMs = isChatActivelyScrolling ? 180 : 40;
-                        const tid = setTimeout(() => {
-                            iframeRestoreTimers.delete(target);
-                            if (!prefs.lazyIframes || !target.isConnected || target.dataset.stLazyDeferred !== '1') return;
-                            io?.unobserve(target);
-                            restoreIframe(target);
-                        }, delayMs);
-                        iframeRestoreTimers.set(target, tid);
+                        pendingRestoreSet.add(target);
+                        if (!isChatActivelyScrolling) {
+                            scheduleRestoreDrain(40);
+                        }
                     } else {
+                        pendingRestoreSet.delete(target);
                         clearIframeRestoreTimer(target);
                     }
                 }
@@ -701,12 +883,17 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function handleChatChanged() {
         if (rescanTimer) { clearTimeout(rescanTimer); rescanTimer = null; }
+        cancelRestoreDrain();
+        pendingRestoreSet.clear();
+        cancelHibernationDrain();
+        pendingHibernationMap.clear();
         cancelScheduledMessageVirtualization();
         if (_chatMediaTimer) {
             if (typeof window.cancelIdleCallback === 'function') { try { window.cancelIdleCallback(_chatMediaTimer); } catch {} }
             clearTimeout(_chatMediaTimer);
             _chatMediaTimer = null;
         }
+        bindChatResizeObserver();
         syncRecentChatMessages();
         scheduleMessageVirtualization();
         scheduleLazyChatMedia();
@@ -759,5 +946,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         clearMessageVirtualization,
         onStreamSettled,
         handleChatChanged,
+        handleLayoutThemeChanged: scheduleVirtRefreshDebounced,
     };
 }

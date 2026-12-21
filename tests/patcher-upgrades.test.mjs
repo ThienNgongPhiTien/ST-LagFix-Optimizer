@@ -1426,6 +1426,7 @@ test('P55 [v9.0.7 Regression]: #st-chatu8-settings cannot be quarantined & outda
             ['extensions/ST-SpeedBoost/index.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/index.js'],
             ['extensions/ST-SpeedBoost/style.css', 'public/scripts/extensions/third-party/ST-SpeedBoost/style.css'],
             ['extensions/ST-SpeedBoost/profiler.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/profiler.js'],
+            ['extensions/ST-SpeedBoost/diagnostics-telemetry.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/diagnostics-telemetry.js'],
             ['extensions/ST-SpeedBoost/runtime-guards.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/runtime-guards.js'],
             ['extensions/ST-SpeedBoost/chat-viewport.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/chat-viewport.js'],
             ['extensions/ST-SpeedBoost/editor-booster.js', 'public/scripts/extensions/third-party/ST-SpeedBoost/editor-booster.js'],

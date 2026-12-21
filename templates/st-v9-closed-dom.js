@@ -380,12 +380,23 @@ export class ClosedDomLifecycle {
         this._headSheetObserver = new MutationObserver((records) => {
             let needCheck = false;
             for (let i = 0; i < records.length; i++) {
-                const added = records[i].addedNodes;
+                const rec = records[i];
+                if (rec.type === 'attributes' || rec.type === 'characterData') {
+                    const t = rec.target?.nodeType === 1 ? rec.target : rec.target?.parentElement;
+                    if (t && t.id === 'custom-style') needCheck = true;
+                    continue;
+                }
+                if (rec.target?.id === 'custom-style') {
+                    needCheck = true;
+                    continue;
+                }
+                const added = rec.addedNodes;
                 for (let j = 0; j < added.length; j++) {
                     const n = added[j];
                     if (!n || n.nodeType !== 1 || n.id === STYLE_ID) continue;
                     if (n.tagName === 'STYLE') {
                         needCheck = true;
+                        if (n.id === 'custom-style') this._observeCustomStyle(n);
                     } else if (n.tagName === 'LINK' && String(n.rel || '').toLowerCase().includes('stylesheet')) {
                         needCheck = true;
                         n.addEventListener?.('load', () => this.neutralizeBodyHasRules(), { once: true });
@@ -395,6 +406,32 @@ export class ClosedDomLifecycle {
             if (needCheck) this.neutralizeBodyHasRules();
         });
         this._headSheetObserver.observe(document.head, { childList: true, subtree: false });
+        const customStyleEl = document.getElementById('custom-style');
+        if (customStyleEl) this._observeCustomStyle(customStyleEl);
+        this._attachThemeEvents();
+    }
+
+    _observeCustomStyle(el) {
+        if (!el || this._customStyleEl === el || typeof MutationObserver === 'undefined') return;
+        if (this._customStyleObserver) {
+            try { this._customStyleObserver.disconnect(); } catch {}
+        }
+        this._customStyleEl = el;
+        this._customStyleObserver = new MutationObserver(() => this.neutralizeBodyHasRules());
+        this._customStyleObserver.observe(el, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });
+    }
+
+    _attachThemeEvents() {
+        if (this._themeEventsAttached) return;
+        try {
+            const ctx = globalThis.SillyTavern?.getContext?.();
+            if (!ctx?.eventSource || !ctx?.eventTypes || typeof ctx.eventSource.on !== 'function') return;
+            const evs = [ctx.eventTypes.THEME_UPDATED, ctx.eventTypes.BACKGROUND_CHANGED].filter(Boolean);
+            if (!evs.length) return;
+            this._themeEventsAttached = true;
+            const handler = () => this.neutralizeBodyHasRules();
+            for (const ev of evs) ctx.eventSource.on(ev, handler);
+        } catch {}
     }
 
     _ensureHolderObserver() {

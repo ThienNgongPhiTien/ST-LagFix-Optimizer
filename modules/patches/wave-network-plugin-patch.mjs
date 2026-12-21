@@ -63,7 +63,7 @@ export async function applyWave9And10Patches(ctx) {
                 if (!src.includes(impAnchor) || !src.includes(setupAnchor)) return { status: 'incompatible' };
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV9CdnCacheRoutes } from './st-v9-cdn-cache.js';`);
-                out = out.replace(setupAnchor, () => `registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot: globalThis.DATA_ROOT || path.join(serverDirectory, 'data') });\n${setupAnchor}`);
+                out = out.replace(setupAnchor, () => `${setupAnchor}\nregisterV9CdnCacheRoutes(app, { serverDirectory, dataRoot: globalThis.DATA_ROOT || path.join(serverDirectory, 'data') });`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v9_wave1_foundation', 'src/server-main.js', rSrvV9, 'hook src/server-main.js (S2-v9)', appliedParts, failedParts);

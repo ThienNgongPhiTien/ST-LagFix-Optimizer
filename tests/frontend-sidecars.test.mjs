@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { ROOT_DIR, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
+import { ROOT_DIR, PKG_VERSION, resolveVanillaFixture, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
 
 // ---------------------------------------------------------------------------
 // Property 13 (v7.0.0): Regex Windowing Height & Budget Invariant + Bulk Select Set
@@ -86,7 +86,7 @@ test('P15 [v7.0.0 ST-SpeedBoost Guards]: Hidden-Popper wrapper + Safe #chat-only
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/manifest.json'), 'utf8'));
 
-    assert.equal(manifest.version, '11.5.2');
+    assert.equal(manifest.version, PKG_VERSION);
     assert.ok(idxSrc.includes("from './runtime-guards.js'") && idxSrc.includes("from './chat-viewport.js'") && idxSrc.includes("from './stream-steady-read.js'"));
     assert.ok(vpSrc.includes('__ST_IS_SCROLLING__'));
     assert.ok(vpSrc.includes('__ST_WAIT_SCROLL_IDLE__'));
@@ -820,9 +820,9 @@ test('P36 [v9.0.0 A2-v9 Switch Guard]: 50 rapid switch sequences abort stale loa
 test('P37 [v9.0.0 B1-v9 Native Perf HUD]: ST-SpeedBoost defaults perfHud=false & has zero JSON/EventEmitter hooks', async () => {
     const { ST_SPEEDBOOST_FILES } = await import('../modules/st-workspace.mjs');
     const idxSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
-    const guardsSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/runtime-guards.js'), 'utf8');
+    const diagSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/diagnostics-telemetry.js'), 'utf8');
     assert.ok(idxSrc.includes('perfHud: false'), 'perfHud must default off');
-    assert.ok(guardsSrc.includes('st-v9-perf-hud'));
+    assert.ok(diagSrc.includes('st-v9-perf-hud'));
     for (const f of ST_SPEEDBOOST_FILES.filter(n => n.endsWith('.js'))) {
         const src = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost', f), 'utf8');
         assert.equal(src.includes('JSON.stringify ='), false, `${f} must never monkey-patch JSON.stringify`);
@@ -2615,17 +2615,13 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
     }
 
     // 2. Patcher produces valid syntax, upgrades vanilla -> v11.3.2 AND executes _stEstJsonBytes & _appendJson 100% losslessly across 100 fuzz objects
-    const vanillaBase = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files\\public\\script.js';
-    const hasVanilla = fs.existsSync(vanillaBase);
-    if (!hasVanilla) {
-        t.skip('Local D:\\ST\\SillyTavern vanilla baseline not present');
-        return;
-    }
+    const fxScript = resolveVanillaFixture('public/script.js');
+    const fxChats = resolveVanillaFixture('src/endpoints/chats.js');
+    assert.ok(fxScript, 'Missing public/script.js fixture for P124');
     await withMockStSandbox({ prefix: 'st-p124-v1132-' }, async (sb) => {
-        const sPath = sb.write('public/script.js', fs.readFileSync(vanillaBase, 'utf8'));
-        const vanillaChats = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files\\src\\endpoints\\chats.js';
-        if (fs.existsSync(vanillaChats)) {
-            sb.write('src/endpoints/chats.js', fs.readFileSync(vanillaChats, 'utf8'));
+        const sPath = sb.write('public/script.js', fs.readFileSync(fxScript.path, 'utf8'));
+        if (fxChats) {
+            sb.write('src/endpoints/chats.js', fs.readFileSync(fxChats.path, 'utf8'));
         }
         const ctx = {
             stPath: sb.root,
@@ -2754,24 +2750,18 @@ test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions 
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
 
-    const vanillaBase = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files';
-    const vanillaExpr = 'D:\\ST\\SillyTavern\\public\\scripts\\extensions\\expressions\\index.js';
-    if (!fs.existsSync(path.join(vanillaBase, 'public/scripts/extensions/regex/engine.js')) || !fs.existsSync(vanillaExpr)) {
-        t.skip('Local D:\\ST\\SillyTavern vanilla baseline not present');
-        return;
-    }
-
     await withMockStSandbox({ prefix: 'st-p125-v114-' }, async (sb) => {
         for (const rel of [
             'public/scripts/extensions/regex/engine.js',
             'public/scripts/PromptManager.js',
             'public/script.js',
             'public/scripts/world-info.js',
+            'public/scripts/extensions/expressions/index.js',
         ]) {
-            const p = path.join(vanillaBase, rel);
-            if (fs.existsSync(p)) sb.write(rel, fs.readFileSync(p, 'utf8'));
+            const fx = resolveVanillaFixture(rel);
+            assert.ok(fx, `Missing fixture ${rel} for P125`);
+            sb.write(rel, fs.readFileSync(fx.path, 'utf8'));
         }
-        sb.write('public/scripts/extensions/expressions/index.js', fs.readFileSync(vanillaExpr, 'utf8'));
 
         const results = [];
         const incompatibleFiles = [];
@@ -3078,13 +3068,10 @@ test('P129 [v11.4.0 CDN Normalize & Thumbnail Cache]: strips volatile ts/cb para
     assert.equal(normalizeCdnCacheUrl(u2), 'https://raw.githubusercontent.com/user/repo/main/manifest.json?ref=dev');
     assert.equal(normalizeCacheUrl(u3), u3, 'Non-manifest URL query params must remain untouched');
 
-    const vanillaThumb = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files\\src\\endpoints\\thumbnails.js';
-    if (!fs.existsSync(vanillaThumb)) {
-        t.skip('Local D:\\ST\\SillyTavern vanilla baseline not present');
-        return;
-    }
+    const fxThumb = resolveVanillaFixture('src/endpoints/thumbnails.js');
+    assert.ok(fxThumb, 'Missing src/endpoints/thumbnails.js fixture for P129');
     await withMockStSandbox({ prefix: 'st-p129-thumb-' }, async (sb) => {
-        sb.write('src/endpoints/thumbnails.js', fs.readFileSync(vanillaThumb, 'utf8'));
+        sb.write('src/endpoints/thumbnails.js', fs.readFileSync(fxThumb.path, 'utf8'));
         const backup = new BackupSession(sb.root, 'default-user', ['patch_ram_caches']);
         const results = [];
         await applyChatsAndTokensPatches({
@@ -3109,14 +3096,11 @@ test('P130 [v11.4.0 Character Cache Seam]: _stInvalidateCharacterCaches wires wr
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
 
-    const vanillaChars = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files\\src\\endpoints\\characters.js';
-    if (!fs.existsSync(vanillaChars)) {
-        t.skip('Local D:\\ST\\SillyTavern vanilla baseline not present');
-        return;
-    }
+    const fxChars = resolveVanillaFixture('src/endpoints/characters.js');
+    assert.ok(fxChars, 'Missing src/endpoints/characters.js fixture for P130');
 
     await withMockStSandbox({ prefix: 'st-p130-chars-' }, async (sb) => {
-        sb.write('src/endpoints/characters.js', fs.readFileSync(vanillaChars, 'utf8'));
+        sb.write('src/endpoints/characters.js', fs.readFileSync(fxChars.path, 'utf8'));
         const backup = new BackupSession(sb.root, 'default-user', ['patch_characters_cache']);
         const results = [];
         await applyPngAndCharsPatches({
@@ -4933,4 +4917,157 @@ test('P155 [v11.5.2 SW Nav-Sync]: stale 1.19.1 cache bucket is evicted on naviga
     const res2 = await wi2.responsePromise;
     assert.equal(await res2.text(), 'fresh-1.20.1');
     assert.equal(fetchLog.length, fetchesBefore, 'second fetch in verified bucket must hit cache');
+});
+
+test('P156 [v11.6.0 Heavy-Card Scroll Smoothness]: short-chat layout containment, TH raw-pre guard & scroll-idle iframe gating', async () => {
+    const {
+        createChatViewportController,
+    } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    const makeClassList = (initial = []) => {
+        const s = new Set(initial);
+        return {
+            add: (...c) => c.forEach((x) => s.add(x)),
+            remove: (...c) => c.forEach((x) => s.delete(x)),
+            contains: (x) => s.has(x),
+            toggle: (x, f) => (f === undefined ? (s.has(x) ? (s.delete(x), false) : (s.add(x), true)) : (f ? (s.add(x), true) : (s.delete(x), false))),
+        };
+    };
+
+    const makeMes = (idx, h, { last = false, hasIframe = false, rawPre = null } = {}) => {
+        const iframeWrap = hasIframe ? {
+            classList: makeClassList(['TH-render']),
+            dataset: {},
+            style: {},
+            querySelector: (sel) => (sel === 'iframe' ? {} : null),
+        } : null;
+        return {
+            idx,
+            isConnected: true,
+            classList: makeClassList(last ? ['mes', 'last_mes'] : ['mes']),
+            dataset: {},
+            offsetHeight: h,
+            style: {
+                containIntrinsicBlockSize: '',
+                removeProperty(p) { if (p === 'contain-intrinsic-block-size') this.containIntrinsicBlockSize = ''; },
+            },
+            querySelector: () => null,
+            querySelectorAll: (sel) => {
+                if (sel === 'img') return [];
+                if (sel === 'pre') return rawPre ? [rawPre] : [];
+                if (sel.includes('.TH-render')) return iframeWrap ? [iframeWrap] : [];
+                return [];
+            },
+            closest: (sel) => (sel === '#chat' ? fakeChat : null),
+            nextElementSibling: null,
+            _iframeWrap: iframeWrap,
+        };
+    };
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevIO = globalThis.IntersectionObserver;
+    const prevRO = globalThis.ResizeObserver;
+    const prevRAF = globalThis.requestAnimationFrame;
+
+    let chatScrollListeners = {};
+    let ioCallbacks = [];
+    let rafQueue = [];
+
+    const fakeChat = {
+        children: [],
+        scrollHeight: 0,
+        clientWidth: 1000,
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (chatScrollListeners[ev] ||= []).push(fn); },
+    };
+
+    try {
+        globalThis.window = {
+            innerWidth: 1280,
+            innerHeight: 900,
+            __ST_IS_SCROLLING__: false,
+            addEventListener: () => {},
+        };
+        globalThis.document = {
+            getElementById: (id) => (id === 'chat' ? fakeChat : null),
+            addEventListener: () => {},
+            querySelectorAll: () => [],
+        };
+        globalThis.IntersectionObserver = class FakeIO {
+            constructor(cb) { this.cb = cb; ioCallbacks.push(cb); }
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+        };
+        globalThis.ResizeObserver = class FakeRO {
+            constructor(cb) { this.cb = cb; }
+            observe() {}
+            disconnect() {}
+        };
+        globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+
+        const ctrl = createChatViewportController({
+            prefs: { contentVisibility: true, ultraLiteMode: false, lazyIframes: true },
+            stats: { deferredIframes: 0, restoredIframes: 0 },
+        });
+
+        // 1. 6 giant turns (<= 12) stay on contain: layout style (no CV-auto cold-scroll stalls)
+        fakeChat.scrollHeight = 72000;
+        fakeChat.children = Array.from({ length: 6 }, (_, i) => makeMes(i, 12000, { last: i === 5, hasIframe: i < 4 }));
+        for (let i = 0; i < 5; i++) fakeChat.children[i].nextElementSibling = fakeChat.children[i + 1];
+        ctrl.syncMessageLevelVirtualization();
+        assert.equal(fakeChat.children.filter((m) => m.classList.contains('st-mes-cv-virt')).length, 0);
+
+        // 2. Long chat (> 12 turns): skip unhidden TH raw <pre> (prevents 250k-855k px height freeze), virtualize once hidden!
+        const rawPre = {
+            classList: makeClassList([]),
+            parentElement: { classList: makeClassList(['TH-render']) },
+            textContent: 'x'.repeat(2500),
+            querySelector: () => null,
+        };
+        const longRows = Array.from({ length: 14 }, (_, i) => makeMes(i, i === 0 ? 250000 : 1000, {
+            last: i === 13,
+            hasIframe: i < 4,
+            rawPre: i === 0 ? rawPre : null,
+        }));
+        for (let i = 0; i < 13; i++) longRows[i].nextElementSibling = longRows[i + 1];
+        fakeChat.children = longRows;
+        ctrl.syncMessageLevelVirtualization();
+        assert.equal(longRows[0].classList.contains('st-mes-cv-virt'), false, 'must skip unhidden raw TH <pre>');
+        assert.equal(longRows[1].classList.contains('st-mes-cv-virt'), true, 'must virtualize settled older turns');
+        rawPre.classList.add('hidden!');
+        longRows[0].offsetHeight = 350;
+        ctrl.syncMessageLevelVirtualization();
+        assert.equal(longRows[0].classList.contains('st-mes-cv-virt'), true, 'must virtualize after pre gets hidden!');
+        assert.equal(longRows[0].dataset.stMeasH, '350');
+
+        // 3. Scroll-idle gating: hibernation/wake queued while scrolling, flushed after idle
+        ctrl.installChatScrollHoverLock();
+        ctrl.syncChatMesViewportObserver();
+        const vpCb = ioCallbacks.find((fn) => typeof fn === 'function');
+        assert.ok(vpCb);
+
+        // Trigger active scroll
+        for (const fn of chatScrollListeners.scroll || []) fn();
+        assert.equal(globalThis.window.__ST_IS_SCROLLING__, true);
+        vpCb([{ target: longRows[1], isIntersecting: false }]);
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must NOT hibernate mid-scroll');
+
+        // Wait for scroll idle (140ms) + drain rAF
+        await new Promise((r) => setTimeout(r, 180));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'must hibernate after scroll idle');
+
+        const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+        assert.equal(sbCss.includes('#chat .TH-render > pre.hidden\\!'), true, 'must hide TH pre.hidden! before Tailwind loads');
+        assert.equal(sbCss.includes('#chat .mes_button'), true);
+        assert.equal(sbCss.includes('will-change: scroll-position'), false, 'must preserve LCD ClearType (P52)');
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+        globalThis.IntersectionObserver = prevIO;
+        globalThis.ResizeObserver = prevRO;
+        globalThis.requestAnimationFrame = prevRAF;
+    }
 });

@@ -409,6 +409,11 @@ class StSqliteStore {
 
     close() {
         this.flush();
+        if (this._bgChatFtsTimer) {
+            clearTimeout(this._bgChatFtsTimer);
+            this._bgChatFtsTimer = null;
+        }
+        this._bgChatFtsQueue = [];
         try { this.db?.close(); } catch {}
         this.db = null;
         this.available = false;
@@ -438,7 +443,15 @@ class StSqliteStore {
         let db = null;
         try {
             fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-            db = new this.driverClass(this.dbPath);
+            if (this.engine === 'node:sqlite') {
+                try {
+                    db = new this.driverClass(this.dbPath, { defensive: true });
+                } catch {
+                    db = new this.driverClass(this.dbPath);
+                }
+            } else {
+                db = new this.driverClass(this.dbPath);
+            }
             db.exec('PRAGMA busy_timeout = 3000;');
             let activeJournal = 'delete';
             try {
@@ -1339,11 +1352,66 @@ class StSqliteStore {
         }
     }
 
+    _scheduleBgChatFtsIndex(items) {
+        if (!Array.isArray(items) || items.length === 0 || !this.available || !this.fts5Enabled) return;
+        if (!Array.isArray(this._bgChatFtsQueue)) this._bgChatFtsQueue = [];
+        const queuedPaths = new Set(this._bgChatFtsQueue.map((x) => x.fp));
+        for (const it of items) {
+            if (it?.fp && !queuedPaths.has(it.fp)) {
+                this._bgChatFtsQueue.push(it);
+                queuedPaths.add(it.fp);
+            }
+        }
+        if (this._bgChatFtsTimer) return;
+        const tick = () => {
+            this._bgChatFtsTimer = null;
+            if (!this.available || !this.fts5Enabled || !this.db || !this._bgChatFtsQueue?.length) return;
+            const batch = this._bgChatFtsQueue.splice(0, 15);
+            const now = Date.now();
+            try {
+                this.db.exec('BEGIN IMMEDIATE');
+                try {
+                    for (const item of batch) {
+                        const text = extractChatTextForFts(item.fp);
+                        if (item.oldId !== null) {
+                            this.stmts.delChatFts.run(item.oldId);
+                            this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
+                            if (text) this.stmts.insChatFts.run(item.oldId, text);
+                        } else {
+                            const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
+                            const newId = Number(res.lastInsertRowid);
+                            if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                        }
+                    }
+                    this.db.exec('COMMIT');
+                } catch (e) {
+                    try { this.db.exec('ROLLBACK'); } catch {}
+                    throw e;
+                }
+                if (this._bgChatFtsQueue.length === 0) {
+                    try { this.db.exec("INSERT INTO chat_fts(chat_fts) VALUES('optimize');"); } catch {}
+                    if (this.journalMode === 'wal') {
+                        try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+                    }
+                }
+            } catch (err) {
+                this._handleRuntimeError(err);
+                return;
+            }
+            if (this._bgChatFtsQueue.length > 0 && this.available && this.fts5Enabled) {
+                this._bgChatFtsTimer = setTimeout(tick, 25);
+                this._bgChatFtsTimer.unref?.();
+            }
+        };
+        this._bgChatFtsTimer = setTimeout(tick, 25);
+        this._bgChatFtsTimer.unref?.();
+    }
+
     /**
-     * Lazily indexes any unindexed/modified chat files in `chatFiles` and executes an FTS5 MATCH query.
-     * Returns a Set<string> of matching filePaths, or `null` if FTS5 is off or query requires fallback.
+     * Lazily indexes any unindexed/modified chat files in `chatFiles` (bounded per call) and executes an FTS5 MATCH query.
+     * Returns a Set<string> of matching filePaths, or `null` if FTS5 is off, cold budget was exceeded, or query requires fallback.
      */
-    syncAndSearchChats(chatFiles, fragments) {
+    syncAndSearchChats(chatFiles, fragments, { maxIndexFiles = 40, maxIndexMs = 250 } = {}) {
         if (!this.available || !this.fts5Enabled || !Array.isArray(chatFiles) || chatFiles.length === 0) {
             return null;
         }
@@ -1363,10 +1431,17 @@ class StSqliteStore {
             }
 
             if (toIndex.length > 0) {
+                const fileCap = Math.max(1, Number(maxIndexFiles) || 40);
+                const msCap = Math.max(10, Number(maxIndexMs) || 250);
+                const tStart = performance.now();
                 const now = Date.now();
+                let indexedCount = 0;
                 this.db.exec('BEGIN IMMEDIATE');
                 try {
                     for (const item of toIndex) {
+                        if (indexedCount >= fileCap || (indexedCount > 0 && (performance.now() - tStart) >= msCap)) {
+                            break;
+                        }
                         const text = extractChatTextForFts(item.fp);
                         if (item.oldId !== null) {
                             this.stmts.delChatFts.run(item.oldId);
@@ -1377,9 +1452,10 @@ class StSqliteStore {
                             const newId = Number(res.lastInsertRowid);
                             if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
                         }
+                        indexedCount++;
                     }
                     this.db.exec('COMMIT');
-                    if (toIndex.length >= 10) {
+                    if (indexedCount >= 10 && indexedCount === toIndex.length) {
                         try { this.db.exec("INSERT INTO chat_fts(chat_fts) VALUES('optimize');"); } catch {}
                         if (this.journalMode === 'wal') {
                             try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
@@ -1388,6 +1464,10 @@ class StSqliteStore {
                 } catch (e) {
                     try { this.db.exec('ROLLBACK'); } catch {}
                     throw e;
+                }
+                if (indexedCount < toIndex.length) {
+                    this._scheduleBgChatFtsIndex(toIndex.slice(indexedCount));
+                    return null;
                 }
             }
 

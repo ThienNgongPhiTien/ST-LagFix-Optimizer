@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.5.2' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.6.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -535,18 +535,12 @@ import { createDrawerUi } from './drawer-ui.js';
     }
 
     drawerUi = createDrawerUi({
-        prefs,
-        stats,
-        env: {
-            isMobileUa,
-            hostRamCacheKey: HOST_RAM_CACHE_KEY,
-        },
+        prefs, stats,
+        env: { isMobileUa, hostRamCacheKey: HOST_RAM_CACHE_KEY },
         hostRam: {
             detectWiCacheHardware,
-            getHostRamGB: () => detectedHostRamGB,
-            setHostRamGB: (v) => { detectedHostRamGB = v; },
-            getServerRam: () => detectedServerRam,
-            setServerRam: (v) => { detectedServerRam = v; },
+            getHostRamGB: () => detectedHostRamGB, setHostRamGB: (v) => { detectedHostRamGB = v; },
+            getServerRam: () => detectedServerRam, setServerRam: (v) => { detectedServerRam = v; },
         },
         forensics: {
             getReport: () => tabForensics?.getReport?.() || null,
@@ -554,33 +548,75 @@ import { createDrawerUi } from './drawer-ui.js';
             formatLine: () => tabForensics?.formatDiagnosticLine?.() || '',
         },
         actions: {
-            savePrefs,
-            applyCssModes,
-            syncPerfHud,
-            syncV9CompatMode,
+            savePrefs, applyCssModes, syncPerfHud, syncV9CompatMode,
             syncRegexEditorObserver: editorBooster.syncRegexEditorObserver,
             syncLazyIframeObservers: viewport.syncLazyIframeObservers,
             syncStreamSteadyRead: streamSteadyRead.sync,
             installFreeCropHook: () => installFreeCropHook(prefs),
-            syncMobileWorldSelect2,
-            setUltraLiteMode,
-            updateStatsUi,
+            syncMobileWorldSelect2, setUltraLiteMode, updateStatsUi,
         },
     });
 
-    installHiddenPopperGuard();
-    applyCssModes();
-    installFreeCropHook(prefs);
-    installInstantWorldEntryToggleHook();
-    installLargeChatImportButton();
-    viewport.installChatScrollHoverLock();
-    viewport.installPanelScrollHoverLocks();
-    viewport.applySmoothTextareaSpellcheck();
-    editorBooster.syncRegexEditorObserver();
-
-    let tries = 0;
-    const bootTimer = setInterval(() => {
-        tries++;
+    let bootDone = false, bootAppEventBound = false, bootFallbackTimer = null, bootAttempt = 0;
+    const bootBackoffDelays = [300, 1000, 2500];
+    const getCtx = () => { try { return window.SillyTavern?.getContext?.() || null; } catch { return null; } };
+    const attachBootEvents = () => {
+        if (bootAppEventBound) return;
+        const ctx = getCtx();
+        if (!ctx?.eventSource?.on || !ctx?.eventTypes) return;
+        const evs = [ctx.eventTypes.APP_READY, ctx.eventTypes.APP_INITIALIZED].filter(Boolean);
+        if (!evs.length) return;
+        bootAppEventBound = true;
+        evs.forEach((ev) => ctx.eventSource.on(ev, () => runBootMount('event')));
+    };
+    const attachLayoutEvents = () => {
+        const ctx = getCtx();
+        if (!ctx?.eventSource?.on || !ctx?.eventTypes) return;
+        if (!window.__ST_SB_CHAT_CLEANUP_HOOK__ && ctx.eventTypes.CHAT_CHANGED) {
+            window.__ST_SB_CHAT_CLEANUP_HOOK__ = true;
+            ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => viewport.handleChatChanged());
+        }
+        if (!window.__ST_SB_THEME_HOOK__) {
+            const evs = [ctx.eventTypes.THEME_UPDATED, ctx.eventTypes.BACKGROUND_CHANGED].filter(Boolean);
+            if (evs.length) {
+                window.__ST_SB_THEME_HOOK__ = true;
+                evs.forEach((ev) => ctx.eventSource.on(ev, () => viewport.handleLayoutThemeChanged?.()));
+            }
+        }
+    };
+    const runPostBootPass = (late) => {
+        if (!late) { installHiddenPopperGuard(); syncToastrPerfMode(); }
+        applyCharListLazyImages();
+        viewport.applyLazyChatMedia(document);
+        syncUltraLiteFromStSettings();
+        if (!late) window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended));
+        syncMobileWorldSelect2();
+        viewport.syncChatMesViewportObserver();
+        attachLayoutEvents();
+        if (late) {
+            try { window.__ST_MVU_STOP_GUARD_V906__?.tryAttach?.(); } catch {}
+            if (!prefs.v9CompatMode) telemetryReporter.schedule();
+        }
+    };
+    function finishBootReady() {
+        if (bootDone) return;
+        bootDone = true;
+        if (bootFallbackTimer) { clearTimeout(bootFallbackTimer); bootFallbackTimer = null; }
+        applyCharListLazyImages();
+        viewport.installChatMediaLazyObserver();
+        viewport.installChatScrollHoverLock();
+        viewport.installPanelScrollHoverLocks();
+        viewport.applySmoothTextareaSpellcheck();
+        viewport.syncLazyIframeObservers();
+        viewport.syncChatMesViewportObserver();
+        viewport.syncMessageLevelVirtualization();
+        streamSteadyRead.sync();
+        attachLayoutEvents();
+        setTimeout(() => runPostBootPass(false), 900);
+        setTimeout(() => runPostBootPass(true), 2500);
+    }
+    function runBootMount(source = 'fallback') {
+        if (bootDone) return;
         installHiddenPopperGuard();
         syncToastrPerfMode();
         installFreeCropHook(prefs);
@@ -590,53 +626,22 @@ import { createDrawerUi } from './drawer-ui.js';
         viewport.installPanelScrollHoverLocks();
         viewport.applySmoothTextareaSpellcheck();
         editorBooster.syncRegexEditorObserver();
-        const mounted = drawerUi.mountNativeDrawer();
+        attachBootEvents();
         syncPerfHud();
-        if (mounted && document.getElementById('chat')) {
-            applyCharListLazyImages();
-            viewport.installChatMediaLazyObserver();
-            viewport.installChatScrollHoverLock();
-            viewport.installPanelScrollHoverLocks();
-            viewport.applySmoothTextareaSpellcheck();
-            viewport.syncLazyIframeObservers();
-            viewport.syncChatMesViewportObserver();
-            viewport.syncMessageLevelVirtualization();
-            streamSteadyRead.sync();
-            setTimeout(() => {
-                installHiddenPopperGuard();
-                syncToastrPerfMode();
-                applyCharListLazyImages();
-                viewport.applyLazyChatMedia(document);
-                syncUltraLiteFromStSettings();
-                window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended));
-                syncMobileWorldSelect2();
-                viewport.syncChatMesViewportObserver();
-            }, 900);
-            setTimeout(() => {
-                applyCharListLazyImages();
-                viewport.applyLazyChatMedia(document);
-                syncUltraLiteFromStSettings();
-                syncMobileWorldSelect2();
-                viewport.syncChatMesViewportObserver();
-                try {
-                    window.__ST_MVU_STOP_GUARD_V906__?.tryAttach?.();
-                    const ctx = window.SillyTavern?.getContext?.();
-                    if (ctx?.eventSource && ctx?.eventTypes?.CHAT_CHANGED && !window.__ST_SB_CHAT_CLEANUP_HOOK__) {
-                        window.__ST_SB_CHAT_CLEANUP_HOOK__ = true;
-                        ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => viewport.handleChatChanged());
-                    }
-                } catch {}
-                if (!prefs.v9CompatMode) {
-                    telemetryReporter.schedule();
-                }
-            }, 2500);
-            clearInterval(bootTimer);
-        } else if (tries > 60) {
-            clearInterval(bootTimer);
+        if (drawerUi.mountNativeDrawer() && document.getElementById('chat')) { finishBootReady(); return; }
+        if (source === 'event') {
+            setTimeout(() => { if (!bootDone && drawerUi.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 150);
+            return;
+        }
+        if (bootAttempt < bootBackoffDelays.length) {
+            bootFallbackTimer = setTimeout(() => { bootFallbackTimer = null; runBootMount('fallback'); }, bootBackoffDelays[bootAttempt++]);
+        } else {
             applyCharListLazyImages();
             viewport.installChatMediaLazyObserver();
             viewport.syncLazyIframeObservers();
             setTimeout(syncMobileWorldSelect2, 500);
         }
-    }, 250);
+    }
+    attachBootEvents();
+    runBootMount('fallback');
 })();

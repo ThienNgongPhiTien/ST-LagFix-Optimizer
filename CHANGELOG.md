@@ -4,6 +4,31 @@
 
 ---
 
+## v11.6.0 (2026-12-21) — Cuộn Mượt Thẻ Nặng, Tối Ưu ST `1.20.1+` & Node `26`, Event Gốc & Nền Cộng Tác `0 skipped`
+
+- **Cuộn mượt trên thẻ nặng ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Chặn khôi phục `lazyIframes` và ngủ đông/đánh thức iframe (`toggleInChatIframeHibernation`) giữa lúc đang lăn chuột (`isChatActivelyScrolling`): xếp hàng chờ đến lúc dừng cuộn rồi xả mượt **1 iframe/frame** (`rAF`), đồng thời dãn nhịp đánh thức `_stScrollIdleWaiters` bằng `setTimeout` (`16 ms`/job) thay vì gọi đồng bộ trong `unlock()`.
+  - Vá lỗi TavernHelper đóng băng chiều cao giả `247k–855k px` khi đo `<pre>` chưa ẩn (`#chat .TH-render > pre.hidden\! { display: none !important }` + `hasUnhiddenRawFrontendPre`), và giữ `contain: layout style` (không ép `content-visibility: auto` trên chat `<= 12` tin theo kết quả A/B 4 chế độ — mượt hơn cả lượt cuộn lạnh lẫn nóng).
+  - Gỡ `filter: drop-shadow(...)` / `brightness(...)` / `grayscale(...)` thừa trên nút tin nhắn, ô chọn và thanh sửa tin trong `#chat` (giữ nguyên độ nét Windows LCD ClearType — không dùng `will-change: scroll-position` trên `#chat`).
+  - Gắn `ResizeObserver` (debounce `200 ms`) lên `#chat` để tự đo lại chiều cao ảo hóa khi kéo `Chat Width` hoặc bật/tắt Custom CSS.
+  - Sửa 2 lỗi thật ở bộ quét: `core-patch-inspector.mjs` giờ đọc thêm `diagnostics-telemetry.js` (hết báo sai `needs_patch` cho `patch_v9_wave1_foundation`), và `scan-checklist.mjs` đọc đúng `worldsStats.totalFiles` thay vì `worldsStats.count`.
+- **Nền cộng tác, AI & CI (`0 skipped` trên mọi máy):**
+  - Thêm [AGENTS.md](AGENTS.md) bản đồ ngắn gọn cho AI ở thư mục gốc và cập nhật [GLOSSARY.md](GLOSSARY.md) (mục 16–19).
+  - Bỏ 4 chỗ gõ cứng phiên bản trong test (`PKG_VERSION`) và 6 chỗ gõ cứng `D:\ST\SillyTavern` (`resolveRealStDir()` / `resolveVanillaFixture()` + bộ fixture nhỏ gọn tại `tests/fixtures/st-vanilla/`).
+  - Dọn worktree cũ `ST-LagFix-Optimizer-perf` và nhánh `perf/project-optimization`.
+- **Phase 1 — ST `1.20.1+` Polish & Node `26` Hardening:**
+  - Scanner ([st-workspace.mjs](modules/st-workspace.mjs), [scan-checklist.mjs](modules/scan-checklist.mjs)): đọc thêm `listen` / `enableUserAccounts` và hiển thị 3 thẻ gợi ý `info` (không trừ điểm sức khỏe) cho `privateAddressWhitelist`, trần upload `500 MB`, và sao lưu Lorebook `characterFilter` 1 chiều.
+  - Bảo vệ delta save World Info ([worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs)): trả `409 { ok: false, fallbackFullSave: true }` nếu sắp ghi đè mảng `characterFilter` lên sách cũ dạng object trên đĩa, để client tự lưu toàn bộ 1 lần sạch sẽ.
+  - Cải tiến `comfyBreaker` ([st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js)): giảm cooldown từ `5 phút` xuống `45s`, không khóa với `403` (kèm nhắc `privateAddressWhitelist`), hỗ trợ `?force=1` / header `x-st-comfy-retry: 1`, và đặt route sau `setupPrivateEndpoints(app)` ([wave-network-plugin-patch.mjs](modules/patches/wave-network-plugin-patch.mjs)).
+  - Chặn nghẽn tìm kiếm all-chats ([st-sqlite-store.js](templates/st-sqlite-store.js), [sqlite-index-patch.mjs](modules/patches/sqlite-index-patch.mjs), [chats-buffer-server-patch.mjs](modules/patches/chats-buffer-server-patch.mjs)): giới hạn index lạnh mỗi lượt (`≤ 40` file / `250 ms`), phần dư chạy nền theo lô `15` file; bổ sung pool quét song song theo lô `8` cho ST `1.20.1`.
+  - Node `26` built-in hardening: nén Zstd/Gzip bất đồng bộ có gộp job (`getCompressedBufferAsync` trong [st-v8-http-engine.js](templates/st-v8-http-engine.js)), chuyển 4 chỗ `crypto.createHash` sang `crypto.hash()` có fallback Node `22`, và bật `{ defensive: true }` có feature-detect cho `node:sqlite`.
+- **Phase 2 — Event gốc ST `1.20.0+` & Tách `runtime-guards.js`:**
+  - Ưu tiên `ctx?.isGenerating?.()` ([stream-steady-read.js](extensions/ST-SpeedBoost/stream-steady-read.js)), `POPUP_OPENED`/`POPUP_CLOSED` ([editor-booster.js](extensions/ST-SpeedBoost/editor-booster.js)), `OAI_PRESET_SAVED`/`OAI_PRESET_CHANGED_AFTER` ([st-v9-preset-mirror.js](templates/st-v9-preset-mirror.js)), và theo dõi `#custom-style` + `THEME_UPDATED`/`BACKGROUND_CHANGED` ([st-v9-closed-dom.js](templates/st-v9-closed-dom.js), [index.js](extensions/ST-SpeedBoost/index.js)) kèm fallback ST `<= 1.19`.
+  - Tách nhóm theo dõi & chẩn đoán (`installTabRamWarning`, `createPerfHudController`, `createTelemetryReporter`, `classifyTabResetEvent`, `installTabResetForensics`) sang [diagnostics-telemetry.js](extensions/ST-SpeedBoost/diagnostics-telemetry.js) (re-export từ [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js) để giữ tương thích 100%).
+  - Thay vòng lặp `setInterval(250ms)` khởi động trong [index.js](extensions/ST-SpeedBoost/index.js) bằng event `APP_READY`/`APP_INITIALIZED` + timer lùi bậc đơn (`300 / 1000 / 2500 ms`).
+
+---
+
 ## v11.5.2 (2026-12-21) — Vá Triệt Để Màn Hình Đen Khi Nâng Cấp ST (`st-v8-sw.js`) & Đồng Bộ `saveChat()` / `clearChat()` Cho ST `1.20.1`
 
 - **Vá lỗi màn hình đen trống khi nâng cấp SillyTavern (vd `1.19.1 → 1.20.1`) ([st-v8-sw.js](templates/st-v8-sw.js)):**
