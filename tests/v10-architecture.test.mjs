@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { ROOT_DIR, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
+import { ROOT_DIR, PKG_VERSION, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
 
 // ---------------------------------------------------------------------------
 // Property 77 (v10.0.0 Pillar #3): Structural JS Lexer & Anchor Matching
@@ -204,7 +204,7 @@ test('P80 [v10.0.0 Server Plugin & Telemetry]: serves health/manifests/telemetry
         const health = await invokeRoute('get', '/health');
         assert.equal(health.code, 200);
         assert.equal(health.jsonBody.ok, true);
-        assert.equal(health.jsonBody.version, '11.5.2');
+        assert.equal(health.jsonBody.version, PKG_VERSION);
 
         const bundle = await invokeRoute('get', '/extensions-bundle');
         assert.equal(bundle.jsonBody.ok, true);
@@ -445,7 +445,7 @@ test('P84 [v10.1.0 Bug Hunter Web Server & Report]: serves dark Web UI, runs inj
 
         const info = await (await fetch(`http://127.0.0.1:${port}/api/info`)).json();
         assert.equal(info.ok, true);
-        assert.equal(info.version, '11.5.2');
+        assert.equal(info.version, PKG_VERSION);
         assert.equal(info.scenarios.length, 1);
 
         const runRes = await (await fetch(`http://127.0.0.1:${port}/api/run`, {

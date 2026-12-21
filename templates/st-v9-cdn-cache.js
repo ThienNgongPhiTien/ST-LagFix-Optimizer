@@ -183,7 +183,9 @@ export function createCdnCacheStore({
         if (!safeUrl) return { ok: false, status: 400, error: 'Host not allowlisted' };
 
         const canonicalUrl = normalizeCdnCacheUrl(safeUrl);
-        const key = crypto.createHash('sha1').update(canonicalUrl, 'utf8').digest('hex');
+        const key = typeof crypto.hash === 'function'
+            ? crypto.hash('sha1', canonicalUrl, 'hex')
+            : crypto.createHash('sha1').update(canonicalUrl, 'utf8').digest('hex');
         const now = Date.now();
 
         const ramHit = ram.get(key);
@@ -225,9 +227,10 @@ export function createCdnCacheStore({
     };
 }
 
-export function createComfyCircuitBreaker({ cooldownMs = 300000 } = {}) {
+export function createComfyCircuitBreaker({ cooldownMs = 45000 } = {}) {
     let trippedUrl = null;
     let trippedAt = 0;
+    let hinted403 = false;
 
     return {
         reset() {
@@ -240,13 +243,27 @@ export function createComfyCircuitBreaker({ cooldownMs = 300000 } = {}) {
         middleware(req, res, next) {
             if (process.env.ST_V9_DISABLE_COMFY_BREAKER === '1') return next();
             const comfyUrl = String(req.body?.comfy_url || '');
+            const forceRetry = req.headers?.['x-st-comfy-retry'] === '1' || String(req.query?.force || '') === '1';
+            if (forceRetry) {
+                trippedUrl = null;
+                trippedAt = 0;
+            }
             const now = Date.now();
-            if (trippedUrl !== null && comfyUrl === trippedUrl && (now - trippedAt) < cooldownMs) {
+            if (!forceRetry && trippedUrl !== null && comfyUrl === trippedUrl && (now - trippedAt) < cooldownMs) {
                 return res.status(500).json({ error: 'ComfyUI ping circuit-breaker active (cached cooldown)' });
             }
             const origEnd = res.end.bind(res);
             res.end = function wrappedComfyEnd(...args) {
-                if (res.statusCode >= 500) {
+                if (res.statusCode === 403) {
+                    if (trippedUrl === comfyUrl) {
+                        trippedUrl = null;
+                        trippedAt = 0;
+                    }
+                    if (!hinted403) {
+                        hinted403 = true;
+                        console.warn('[ST-LagFix] ComfyUI ping returned HTTP 403 — check privateAddressWhitelist.allowedRanges in config.yaml (ST 1.20+).');
+                    }
+                } else if (res.statusCode >= 500) {
                     trippedUrl = comfyUrl;
                     trippedAt = Date.now();
                 } else if (res.statusCode >= 200 && res.statusCode < 400) {
@@ -288,9 +305,15 @@ export function registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot } = {}
     const baseData = dataRoot || path.join(serverDirectory || process.cwd(), 'data');
     const cacheDir = path.join(baseData, '_cache', 'v9_cdn');
     const store = createCdnCacheStore({ cacheDir });
-    const comfyBreaker = createComfyCircuitBreaker({ cooldownMs: 300000 });
+    const comfyBreaker = createComfyCircuitBreaker({ cooldownMs: 45000 });
 
-    app.get('/api/st-v9/ext-cache', createCdnCacheRequestHandler(store, { cacheHeader: 'X-ST-V9-Cache' }));
+    const extCacheHandler = createCdnCacheRequestHandler(store, { cacheHeader: 'X-ST-V9-Cache' });
+    app.get('/api/st-v9/ext-cache', (req, res, next) => {
+        if (globalThis.__ST_ACCOUNTS_ENABLED__ === true && !req.user?.profile?.handle) {
+            return res.status(401).json({ ok: false, error: 'Authentication required' });
+        }
+        return extCacheHandler(req, res, next);
+    });
 
     if (typeof app.use === 'function') {
         app.use('/api/sd/comfy/ping', (req, res, next) => comfyBreaker.middleware(req, res, next));

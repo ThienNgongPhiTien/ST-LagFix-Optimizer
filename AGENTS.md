@@ -1,0 +1,68 @@
+# ST-LagFix-Optimizer — AI Agent Guide (`AGENTS.md`)
+
+> Concise orientation map for AI assistants working in this repository (Antigravity, Claude, Codex, etc.).
+
+## 1. Repository Map
+
+- `modules/` — Optimizer backend, scanner, patch registry, safety auditors, and HTTP controller:
+  - `st-workspace.mjs` — `parseConfigYaml`, `resolveStWorkspace`, `ST_SPEEDBOOST_FILES`.
+  - `scanner.mjs` — disk/workspace fact collector (`collectWorkspaceFacts`).
+  - `scan-checklist.mjs` — pure in-memory diagnostic checklist & health score synthesizer (`0` fs I/O).
+  - `patch-registry.mjs` & `core-patch-specs.mjs` — patch ordering (`dependsOn`), sidecar ownership, and `CORE_HOOK_PREDICATES`.
+  - `core-patch-inspector.mjs` — inspects applied/needs_patch/incompatible state against SillyTavern files.
+  - `structural-patcher.mjs` — JS lexer & semantic anchor helpers.
+  - `patch-primitives.mjs` — `BackupSession`, atomic writes, rollback, sidecar deployment.
+  - `server-ram-policy.mjs` — canonical 5-cache RAM policy table.
+  - `save-safety-auditor.mjs` — verifies lossless chat-save shields.
+- `modules/patches/` — SillyTavern core patchers grouped by domain (`chats-buffer-*`, `worldinfo-*`, `frontend-*`, `wave-*`, `sqlite-index-patch.mjs`, `ram-caches-and-tokens-patch.mjs`, `server-misc-patch.mjs`, `png-and-chars.mjs`, `config-and-settings.mjs`).
+- `templates/` — standalone runtime sidecars deployed into SillyTavern (`st-v8-*`, `st-v9-*`, `st-v10-server-plugin.mjs`, `st-sqlite-store.js`, `st-card-worker.js`, `st-png-encode.js`).
+- `extensions/ST-SpeedBoost/` — browser extension deployed into SillyTavern (`index.js`, `chat-viewport.js`, `stream-steady-read.js`, `editor-booster.js`, `runtime-guards.js`, `diagnostics-telemetry.js`, `drawer-ui.js`, `server-ram-panel.js`, `large-import.js`, `profiler.js`, `style.css`).
+- `public/` — Optimizer local Web UI (`http://127.0.0.1:8787`).
+- `bug-hunter/` — real-server + real-browser regression suite running inside isolated `--dataRoot` sandboxes.
+- `tests/` — `node:test` unit & property tests (`tests/helpers/mock-st-sandbox.mjs`, `tests/fixtures/st-vanilla/`).
+- `scripts/` — release/maintenance helpers (`bump-version.mjs`, version check).
+
+## 2. Six Immutable Invariants
+
+1. **`0 npm install` (`package.json`)**: Node.js built-in modules only (`>= 22.13.0`, Node `26+` recommended). Never add `dependencies` or `devDependencies`.
+2. **ESM Syntax Checking**: Always use `node --check` for ESM files (`src/`, `public/`, `templates/*.mjs`, `modules/*.mjs`). Never validate ESM with `new vm.Script()`.
+3. **Lossless Save & Backup Safety (`SAVE-SAFETY-INVARIANTS.md`)**:
+   - Never truncate, compress, or skip chat saves.
+   - Never auto-enable `internChatVariables`, `sanitizeChatHeaderVariables`, or `tryDeltaSaveChat`.
+   - Preserve `_stGuardDestructiveChatSave`, `_stEnqueueChatFileOp`, HTTP `503` on read I/O failure, and `await clearChat({ clearData: true })` before `setCharacterId(undefined)`.
+   - Zero auto-deletion of user backups (`_safety_protected/`, permanent backups).
+4. **Real-ST + Real-Browser Verification Gate**: Any change to patchers, inspectors, service worker (`st-v8-sw.js`), DOM/CSS, or scroll/event handlers must be verified against real SillyTavern code (and live Chromium via Bug Hunter / CDP for UI/CSS/SW changes), never unit mocks alone.
+5. **Backward Compatibility & Plugin Fallback**: Every ST `1.20.0+` API/event (`isGenerating()`, `POPUP_OPENED`, `OAI_PRESET_SAVED`, `THEME_UPDATED`, array `characterFilter`) and every v10 plugin route must keep a clean fallback for ST `<= 1.19` and `enableServerPlugins: false`.
+6. **Repo & Tooling Hygiene**:
+   - Keep `graphify-out/` in `.gitignore` (never commit it).
+   - Never edit version numbers manually — always run `node scripts/bump-version.mjs <ver>`.
+   - No narration/edit-history/debugging-diary code comments (`no-ai-comments`).
+   - On Windows PowerShell 5.1, chain commands with `;` and check `$LASTEXITCODE` (never `&&` / `||`).
+   - Never mutate real user `D:\ST\SillyTavern\data\` during tests or benchmarks — always use isolated `--dataRoot` sandboxes.
+
+## 3. Common Commands
+
+```powershell
+# Version consistency check across manifests, package.json, and runtime constants
+npm run version:check
+
+# Run full unit test suite (uses ST_TEST_DIR if set, or D:\ST\SillyTavern if present, else compact fixtures)
+npm test
+
+# Simulate GitHub Actions CI (no local SillyTavern install; must still pass 0 fail, 0 skip)
+$env:ST_TEST_DIR='C:\nonexistent-st'; npm test; $c=$LASTEXITCODE; Remove-Item Env:ST_TEST_DIR; exit $c
+
+# Bump version everywhere safely
+node scripts/bump-version.mjs 11.6.0
+
+# Run Bug Hunter scenarios against an isolated clone
+node bug-hunter/run.mjs --stPath "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
+```
+
+## 4. Key References
+
+- [`GLOSSARY.md`](GLOSSARY.md) — Canonical module/seam names and runtime invariants.
+- [`SAVE-SAFETY-INVARIANTS.md`](SAVE-SAFETY-INVARIANTS.md) — Mandatory chat-save safety contract.
+- [`docs/V11.6_PLAN.md`](docs/V11.6_PLAN.md) — Active roadmap (`v11.6.0` → `v11.7.0`) and Before/After benchmarks.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution & PR workflow.
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history.
