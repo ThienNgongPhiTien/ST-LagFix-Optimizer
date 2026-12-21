@@ -4,6 +4,16 @@
 
 ---
 
+## v12.2.2 (2026-12-22) — Tách Quét HTML Stream Về JS Thuần & Cache `getMemViews()` Trong Cầu Nối WASM
+
+> Tinh gọn đường nóng dựa trên số đo benchmark thực tế giữa `v11` và `v12.2.1` (0 thay đổi mã Rust / file `.wasm`, giữ nguyên `48.126 B`, `0 imports`, `ABI=1`).
+
+- **[templates/st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js):** Gỡ bước chép chuỗi qua biên WASM cho `splitSafeStreamBlocks` và `detectUnclosedHeavyHtmlStart` (chuyển hẳn về JS thuần chạy thẳng trên V8 JIT, giữ nguyên 100% `StreamHtmlGuard` chống đứng Edge) và bổ sung lối tắt `indexOf('<') === -1` bỏ qua siêu nhanh khung stream thuần chữ.
+- **[templates/st-v12-wasm-bridge.js](templates/st-v12-wasm-bridge.js):** Cache 4 TypedArray view (`u8`, `u16`, `u32`, `dv`) trong `getMemViews()` theo `wasmState.memory.buffer` (tự làm mới khi bộ nhớ thay đổi hoặc gọi `resetWasmCoreForTest()`), loại bỏ cấp phát thừa ở mọi lượt gọi `XXH3-128`, `Aho-Corasick` và `vn_fold`. Giữ nguyên export tương thích ngược trên cầu nối.
+- **Kiểm thử hồi quy:** Cập nhật `P179` (đối chiếu trực tiếp hàm WASM với hàm JS thuần) và bổ sung `P186`.
+
+---
+
 ## v12.2.1 (2026-12-22) — Vá Bảo Đảm Nhân Rust/WASM, Tiền Lọc Regex, Phụ Thuộc Sidecar & Chuẩn Unicode
 
 > Bản vá độ ổn định sau đợt tổng rà soát chuyên sâu `v12.2.0` (4 lỗi Nghiêm trọng, 6 lỗi Trung bình, 4 mục Nhẹ), kèm 5 cổng kiểm thử hồi quy tự động `P181–P185`.
