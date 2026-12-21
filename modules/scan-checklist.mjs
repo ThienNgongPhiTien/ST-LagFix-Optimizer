@@ -94,6 +94,8 @@ export function synthesizeScanChecklist(facts) {
         backupsStats,
         recommendations,
         core,
+        stVersion = '',
+        xray = null,
         hasStartBunPrimary = false,
         toolVersion = TOOL_VERSION,
     } = facts;
@@ -667,6 +669,56 @@ export function synthesizeScanChecklist(facts) {
             description: 'Tool tuyệt đối không xóa file trong thư mục backups/ và không hạ giới hạn backup trong config.yaml để tránh mất bản sao lưu của bạn.',
             details: [`${backupsStats.count} file backup, tổng dung lượng ${backupsStats.totalMB} MB (an toàn nguyên vẹn)`],
         },
+        ...(() => {
+            const extraHints = [];
+            const vMatch = /^(\d+)\.(\d+)/.exec(String(stVersion || '').trim());
+            const isSt120Plus = vMatch ? (Number(vMatch[1]) > 1 || (Number(vMatch[1]) === 1 && Number(vMatch[2]) >= 20)) : false;
+            const wlMode = String(config?.privateAddressWhitelistMode || '').toLowerCase();
+            if ((wlMode === 'auto' || wlMode === 'strict') && (config?.listen || config?.enableUserAccounts)) {
+                extraHints.push({
+                    id: 'info_st120_lan_whitelist',
+                    category: 'optional',
+                    title: 'Lưu ý ST 1.20+: Kiểm tra privateAddressWhitelist khi bật LAN / Tài khoản',
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Tránh lỗi chặn Ollama / LMStudio / ComfyUI qua LAN',
+                    description: 'ST 1.20+ tự động chặn truy cập dải IP nội bộ khi bật listen hoặc enableUserAccounts. Nếu bạn chạy AI/ComfyUI trên máy khác trong LAN, hãy thêm dải IP (ví dụ 192.168.1.0/24) vào privateAddressWhitelist.allowedRanges trong config.yaml.',
+                    details: [`privateAddressWhitelist.mode = ${config.privateAddressWhitelistMode}`, `listen = ${Boolean(config.listen)}, enableUserAccounts = ${Boolean(config.enableUserAccounts)}`],
+                });
+            }
+            const maxUploadMB = Number(config?.maxUploadFileSizeMb) || 0;
+            const largestChatMB = Array.isArray(xray?.bloatedChats)
+                ? xray.bloatedChats.reduce((mx, c) => Math.max(mx, Number(c?.sizeMB) || 0), 0)
+                : 0;
+            if (maxUploadMB > 0 && largestChatMB >= maxUploadMB * 0.8) {
+                extraHints.push({
+                    id: 'info_st120_large_upload_limit',
+                    category: 'optional',
+                    title: 'Lưu ý ST 1.20+: File chat gần/vượt trần upload mặc định',
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Dùng nút Import >500MB của ST-SpeedBoost khi nhập lại chat lớn',
+                    description: `File chat lớn nhất hiện khoảng ${largestChatMB.toFixed(1)} MB so với giới hạn uploads.maxFileSizeMb = ${maxUploadMB} MB. Khi cần import chat nặng, hãy dùng nút "⚡ Import >500MB" trong ST-SpeedBoost.`,
+                    details: [`Chat lớn nhất: ${largestChatMB.toFixed(1)} MB / Giới hạn upload: ${maxUploadMB} MB`],
+                });
+            }
+            if (isSt120Plus && (Number(worldsStats?.totalFiles) || 0) > 0) {
+                extraHints.push({
+                    id: 'info_st120_worldinfo_migration',
+                    category: 'optional',
+                    title: 'Lưu ý ST 1.20+: Định dạng characterFilter World Info nâng cấp 1 chiều',
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Giữ backup Lorebook trước khi hạ phiên bản ST',
+                    description: 'ST 1.20.0+ đổi characterFilter trong World Info từ object sang array (PR #5666). Hãy giữ bản sao lưu tại _st_permanent_backups/ nếu có ý định hạ ngược về ST <= 1.19.',
+                    details: [`SillyTavern v${stVersion} • ${worldsStats.totalFiles} file World Info`],
+                });
+            }
+            return extraHints;
+        })(),
     ];
 
     const healthScore = computeHealthScore(checks, {

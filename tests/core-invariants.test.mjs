@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { ROOT_DIR, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
+import { ROOT_DIR, PKG_VERSION, resolveRealStDir, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
 
 // ---------------------------------------------------------------------------
 // Property 1 (v5.3.0 regression): ES module export preservation & syntax check
@@ -60,6 +60,7 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'public/js/main.mjs',
         'extensions/ST-SpeedBoost/index.js',
         'extensions/ST-SpeedBoost/profiler.js',
+        'extensions/ST-SpeedBoost/diagnostics-telemetry.js',
         'extensions/ST-SpeedBoost/runtime-guards.js',
         'extensions/ST-SpeedBoost/chat-viewport.js',
         'extensions/ST-SpeedBoost/editor-booster.js',
@@ -277,9 +278,23 @@ test('P14 [v7.0.0 Zero-Spawn .git Reader]: Resolves loose, packed, detached & mi
 // Property 17 (v7.0.0): Target SillyTavern Patched File Syntax & Export Verification (when present)
 // ---------------------------------------------------------------------------
 test('P17 [v7.0.0 Target Integration Integrity]: Patched SillyTavern files pass syntax & preserve critical exports', async () => {
-    const stDir = 'D:\\ST\\SillyTavern';
-    if (!fs.existsSync(path.join(stDir, 'package.json'))) return;
     const { execFileSync } = await import('node:child_process');
+    const stDir = resolveRealStDir();
+    if (!stDir) {
+        const repoFiles = [
+            ...fs.readdirSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost'))
+                .filter((f) => f.endsWith('.js'))
+                .map((f) => path.join(ROOT_DIR, 'extensions/ST-SpeedBoost', f)),
+            ...fs.readdirSync(path.join(ROOT_DIR, 'templates'))
+                .filter((f) => f.endsWith('.js') || f.endsWith('.mjs'))
+                .map((f) => path.join(ROOT_DIR, 'templates', f)),
+        ];
+        assert.ok(repoFiles.length > 20, 'Expected ST-SpeedBoost and template JS/MJS files');
+        for (const abs of repoFiles) {
+            execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
+        }
+        return;
+    }
     const filesToCheck = [
         'src/util.js',
         'public/script.js',
@@ -289,6 +304,7 @@ test('P17 [v7.0.0 Target Integration Integrity]: Patched SillyTavern files pass 
         'public/scripts/extensions/stable-diffusion/index.js',
         'public/scripts/extensions/regex/index.js',
         'public/scripts/extensions/third-party/ST-SpeedBoost/index.js',
+        'public/scripts/extensions/third-party/ST-SpeedBoost/diagnostics-telemetry.js',
         'public/scripts/extensions/third-party/ST-SpeedBoost/runtime-guards.js',
         'public/scripts/extensions/third-party/ST-SpeedBoost/chat-viewport.js',
         'public/scripts/extensions/third-party/ST-SpeedBoost/editor-booster.js',
@@ -551,7 +567,7 @@ test('P71 [Wave 6 Patch Primitives, Core Patch Inspector & v9.1.0]: BackupSessio
     const { listBackups: patcherListBackups, restoreBackup: patcherRestoreBackup } = await import('../modules/patcher.mjs');
     const { TOOL_VERSION } = await import('../modules/logger.mjs');
 
-    assert.equal(TOOL_VERSION, '11.5.2');
+    assert.equal(TOOL_VERSION, PKG_VERSION);
     assert.equal(scannerSidecarUpToDate, sidecarUpToDate);
     assert.equal(patcherListBackups, listBackups);
     assert.equal(patcherRestoreBackup, restoreBackup);

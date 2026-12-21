@@ -29,7 +29,10 @@ export function isSafeCoreCodeRelPath(relPath) {
 }
 
 export function sha256Normalized(text) {
-    return crypto.createHash('sha256').update(String(text || '').replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+    const norm = String(text || '').replace(/\r\n/g, '\n');
+    return typeof crypto.hash === 'function'
+        ? crypto.hash('sha256', norm, 'hex')
+        : crypto.createHash('sha256').update(norm, 'utf8').digest('hex');
 }
 
 export function isLikelyStLagFixModified(text) {

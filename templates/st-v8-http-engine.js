@@ -114,7 +114,9 @@ export function createStaticRamCache({
             etag: buildWeakEtag(st.size, st.mtimeMs),
             checkedAt: now,
             zstdBuf: null,
+            zstdPromise: null,
             gzipBuf: null,
+            gzipPromise: null,
             memBytes: rawBuf.length,
         };
         if (hit) deleteEntry(rel);
@@ -162,9 +164,72 @@ export function createStaticRamCache({
         return null;
     }
 
+    function getCompressedBufferAsync(entry, acceptEncoding) {
+        if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return Promise.resolve(null);
+        const ae = String(acceptEncoding || '');
+        if (HAS_ZSTD && typeof zlib.zstdCompress === 'function' && /\bzstd\b/i.test(ae)) {
+            if (entry.zstdBuf) return Promise.resolve({ encoding: 'zstd', buf: entry.zstdBuf });
+            if (entry.zstdBuf === false) return Promise.resolve(null);
+            if (!entry.zstdPromise) {
+                entry.zstdPromise = new Promise((resolve) => {
+                    try {
+                        const cb = (err, out) => {
+                            entry.zstdPromise = null;
+                            if (err || !out || out.length >= entry.rawBuf.length) {
+                                entry.zstdBuf = false;
+                                return resolve(null);
+                            }
+                            entry.zstdBuf = out;
+                            totalBytes += out.length;
+                            entry.memBytes += out.length;
+                            evictToBudget();
+                            return resolve({ encoding: 'zstd', buf: out });
+                        };
+                        if (ZSTD_OPTS) zlib.zstdCompress(entry.rawBuf, ZSTD_OPTS, cb);
+                        else zlib.zstdCompress(entry.rawBuf, cb);
+                    } catch {
+                        entry.zstdPromise = null;
+                        entry.zstdBuf = false;
+                        resolve(null);
+                    }
+                });
+            }
+            return entry.zstdPromise;
+        }
+        if (typeof zlib.gzip === 'function' && /\bgzip\b/i.test(ae)) {
+            if (entry.gzipBuf) return Promise.resolve({ encoding: 'gzip', buf: entry.gzipBuf });
+            if (entry.gzipBuf === false) return Promise.resolve(null);
+            if (!entry.gzipPromise) {
+                entry.gzipPromise = new Promise((resolve) => {
+                    try {
+                        zlib.gzip(entry.rawBuf, { level: 1 }, (err, out) => {
+                            entry.gzipPromise = null;
+                            if (err || !out || out.length >= entry.rawBuf.length) {
+                                entry.gzipBuf = false;
+                                return resolve(null);
+                            }
+                            entry.gzipBuf = out;
+                            totalBytes += out.length;
+                            entry.memBytes += out.length;
+                            evictToBudget();
+                            return resolve({ encoding: 'gzip', buf: out });
+                        });
+                    } catch {
+                        entry.gzipPromise = null;
+                        entry.gzipBuf = false;
+                        resolve(null);
+                    }
+                });
+            }
+            return entry.gzipPromise;
+        }
+        return Promise.resolve(null);
+    }
+
     return {
         resolveAsset,
         getCompressedBuffer,
+        getCompressedBufferAsync,
         clear: () => { cache.clear(); totalBytes = 0; },
         stats: () => ({ entries: cache.size, totalBytes }),
     };
@@ -219,12 +284,14 @@ export function buildAssetManifest(publicRoot, { statTtlMs = 1500 } = {}) {
         } catch {}
     }
 
-    const hash = crypto.createHash('sha1');
     const sortedKeys = Object.keys(files).sort();
+    let payload = '';
     for (let i = 0; i < sortedKeys.length; i++) {
-        hash.update(`${sortedKeys[i]}=${files[sortedKeys[i]]}\n`);
+        payload += `${sortedKeys[i]}=${files[sortedKeys[i]]}\n`;
     }
-    const versionHash = hash.digest('hex').slice(0, 16);
+    const versionHash = (typeof crypto.hash === 'function'
+        ? crypto.hash('sha1', payload, 'hex')
+        : crypto.createHash('sha1').update(payload, 'utf8').digest('hex')).slice(0, 16);
     const data = { versionHash, count: sortedKeys.length, files };
     cachedManifest = { publicRoot, data };
     cachedManifestAt = now;
@@ -280,7 +347,7 @@ export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
         return next();
     });
 
-    app.use((req, res, next) => {
+    app.use(async (req, res, next) => {
         if (process.env.ST_V8_DISABLE_HTTP_OPT === '1') return next();
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
         const entry = ramCache.resolveAsset(req.originalUrl || req.url);
@@ -301,12 +368,14 @@ export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
         let body = entry.rawBuf;
 
         if (!loopback) {
-            const comp = ramCache.getCompressedBuffer(entry, req.headers['accept-encoding']);
-            if (comp) {
-                res.setHeader('Content-Encoding', comp.encoding);
-                res.vary('Accept-Encoding');
-                body = comp.buf;
-            }
+            try {
+                const comp = await ramCache.getCompressedBufferAsync(entry, req.headers['accept-encoding']);
+                if (comp) {
+                    res.setHeader('Content-Encoding', comp.encoding);
+                    res.vary('Accept-Encoding');
+                    body = comp.buf;
+                }
+            } catch {}
         }
 
         res.setHeader('Content-Length', body.length);

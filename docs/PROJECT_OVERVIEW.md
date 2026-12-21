@@ -1,5 +1,8 @@
 # Tài liệu Kỹ thuật Tổng quan — ST-LagFix Optimizer (`v11.5.1`)
 
+> [!NOTE]
+> **Bản chụp tham khảo mốc `v11.5.1` (trước khi tách file ở `v11.5.1`–`v11.5.2`).** Giữ nguyên để tra cứu lịch sử; khi làm việc hoặc sửa code, AI và cộng tác viên **ưu tiên `AGENTS.md`, `GLOSSARY.md`, `docs/V11.6_PLAN.md` và mã nguồn thật**.
+
 > **Nguồn sự thật:** Tài liệu này bám sát 100% mã nguồn hiện có của repository `ST-LagFix-Optimizer` (phiên bản `11.5.1`, `package.json`, `engines.node >= 22.13.0`, giấy phép `CC-BY-NC-4.0`, đã hỗ trợ tương thích SillyTavern `<= 1.19.x` và `1.20.0+`). Không suy diễn tính năng ngoài mã nguồn.
 
 ---

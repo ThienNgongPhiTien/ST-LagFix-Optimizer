@@ -45,7 +45,9 @@ function writeQuarantineCopyOnce(quarantineDir, currentChatStem, key, serialized
     try {
         if (!fs.existsSync(quarantineDir)) fs.mkdirSync(quarantineDir, { recursive: true });
         const safePrefix = `${String(currentChatStem || 'chat').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${String(key).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}`;
-        const digest = crypto.createHash('sha1').update(serializedJson, 'utf8').digest('hex').slice(0, 10);
+        const digest = (typeof crypto.hash === 'function'
+            ? crypto.hash('sha1', serializedJson, 'hex')
+            : crypto.createHash('sha1').update(serializedJson, 'utf8').digest('hex')).slice(0, 10);
         const dest = path.join(quarantineDir, `${safePrefix}_${digest}.json`);
         if (fs.existsSync(dest)) return;
         const tmp = `${dest}.tmp.${process.pid}`;

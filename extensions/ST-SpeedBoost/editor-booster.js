@@ -627,6 +627,33 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         };
     }
 
+    let popupEventsBound = false;
+
+    function attachPopupEvents() {
+        if (popupEventsBound) return false;
+        try {
+            const ctx = window.SillyTavern?.getContext?.();
+            if (!ctx?.eventSource || !ctx?.eventTypes?.POPUP_OPENED || typeof ctx.eventSource.on !== 'function') {
+                return false;
+            }
+            popupEventsBound = true;
+            const onOpened = () => {
+                if (!prefs.regexEditorBoost) return;
+                const dialogs = document.querySelectorAll('dialog.popup[open], .popup:not([style*="display: none"])');
+                for (let i = 0; i < dialogs.length; i++) {
+                    enhancePopupElement(dialogs[i]);
+                }
+            };
+            ctx.eventSource.on(ctx.eventTypes.POPUP_OPENED, onOpened);
+            if (ctx.eventTypes.POPUP_CLOSED) {
+                ctx.eventSource.on(ctx.eventTypes.POPUP_CLOSED, () => {});
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     function syncRegexEditorObserver() {
         if (!prefs.regexEditorBoost) {
             if (bodyEditorMo) {
@@ -636,13 +663,15 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
             return;
         }
         hookDialogShowModal();
+        const hasNativePopupEvents = attachPopupEvents();
         if (bodyEditorMo || typeof MutationObserver === 'undefined' || !document.body) return;
 
         bodyEditorMo = new MutationObserver((records) => {
             for (const rec of records) {
                 for (const node of rec.addedNodes) {
                     if (node.nodeType !== 1) continue;
-                    if (node.tagName === 'DIALOG' || node.classList?.contains('popup') || node.classList?.contains('TH-popup')) {
+                    const isThPopup = node.classList?.contains('TH-popup');
+                    if (isThPopup || (!hasNativePopupEvents && (node.tagName === 'DIALOG' || node.classList?.contains('popup')))) {
                         enhancePopupElement(node);
                     }
                 }

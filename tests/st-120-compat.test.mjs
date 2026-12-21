@@ -595,3 +595,182 @@ test('ST 1.20.1 parseConfigYaml reads whitelist/proxy/upload keys and fastBackfi
     assert.deepEqual(migrated, [1]);
     assert.deepEqual(entries[0].characterFilter, [{ type: 'character', name: 'Alice', state: 'excluded' }]);
 });
+
+test('v11.6.0 Task 1.1: scan-checklist emits non-penalizing ST 1.20.1 info hints', async () => {
+    const { parseConfigYaml } = await import('../modules/st-workspace.mjs');
+    const { synthesizeScanChecklist } = await import('../modules/scan-checklist.mjs');
+    const dir = makeTmpDir('st-120-hints-');
+    try {
+        const cfgPath = path.join(dir, 'config.yaml');
+        fs.writeFileSync(cfgPath, [
+            'port: 8000',
+            'listen: true',
+            'enableUserAccounts: true',
+            'privateAddressWhitelist:',
+            '  mode: auto',
+            'uploads:',
+            '  maxFileSizeMb: 500',
+        ].join('\n'), 'utf8');
+        const cfg = parseConfigYaml(cfgPath);
+        assert.equal(cfg.listen, true);
+        assert.equal(cfg.enableUserAccounts, true);
+
+        const baseFacts = {
+            sysInfo: { platform: 'win32', isAndroid: false, ram: { totalGB: 16 }, node: { hasNativeCrc32: true } },
+            isAndroid: false,
+            isMac: false,
+            platform: 'win32',
+            config: { ...cfg, memoryCacheCapacity: '1gb', lazyLoadCharacters: true, useDiskCache: true },
+            settingsStats: { ultraLiteEnabled: false, renderDepth: 3, bloatedDisabledScripts: [], orphanTempFiles: [], ejsPresent: false, fastUiMode: true, blurStrength: 0, reducedMotion: true, noShadows: true, cotRedosCount: 0, cotPatchedCount: 0 },
+            presetsStats: { totalFiles: 0, totalMB: 0, cotRedosPresets: [], cotPatchedPresets: 0, bloatedPresets: [], bloatedTotalMB: 0 },
+            worldsStats: { totalFiles: 5, totalMB: 1, scriptBoundWorlds: 0, cotRedosWorlds: [], cotPatchedWorlds: 0, bloatedWorlds: [], bloatedTotalMB: 0 },
+            cardStats: { cardCount: 1, totalMB: 1, totalCardUtf16MB: 1, cotRedosCards: [], duplicateCardScripts: [] },
+            duplicateExtensions: [],
+            xray: { bloatedChats: [{ sizeMB: 450 }] },
+            charCacheStats: { count: 0, totalMB: 0 },
+            backupsStats: { count: 0, totalMB: 0 },
+            recommendations: { memoryCacheCapacity: '1gb', ultraLiteCache: '512mb', serverRamMB: 2048 },
+            core: { status: 'ok', ramCacheDetails: [], lazyOaiDetails: [], macros2Details: [], frontendRenderDetails: [], extHookDetails: [] },
+            stVersion: '1.20.1',
+        };
+        const out120 = synthesizeScanChecklist(baseFacts);
+        const ids120 = new Set(out120.checks.map((c) => c.id));
+        assert.equal(ids120.has('info_st120_lan_whitelist'), true);
+        assert.equal(ids120.has('info_st120_large_upload_limit'), true);
+        assert.equal(ids120.has('info_st120_worldinfo_migration'), true);
+        for (const id of ['info_st120_lan_whitelist', 'info_st120_large_upload_limit', 'info_st120_worldinfo_migration']) {
+            const item = out120.checks.find((c) => c.id === id);
+            assert.equal(item.status, 'info');
+            assert.equal(item.category, 'optional');
+        }
+
+        const out119 = synthesizeScanChecklist({
+            ...baseFacts,
+            config: { ...baseFacts.config, listen: false, enableUserAccounts: false },
+            xray: { bloatedChats: [] },
+            stVersion: '1.19.1',
+        });
+        assert.equal(out119.checks.some((c) => c.id.startsWith('info_st120_')), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('v11.6.0 Task 1.2 & 1.3: WI delta-save migration guard & comfyBreaker 403/cooldown/force', async () => {
+    const wiPatchSrc = fs.readFileSync(path.resolve('modules/patches/worldinfo-server-patch.mjs'), 'utf8');
+    assert.ok(wiPatchSrc.includes("fallbackFullSave: true, reason: 'characterFilter_schema_migration'"));
+
+    const { createComfyCircuitBreaker } = await import('../templates/st-v9-cdn-cache.js');
+    const breaker = createComfyCircuitBreaker();
+    const call = (status, { comfyUrl = 'http://127.0.0.1:8188', headers = {}, query = {} } = {}) => {
+        let endedStatus = null;
+        let endedJson = null;
+        let nextCalled = false;
+        const req = { body: { comfy_url: comfyUrl }, headers, query };
+        const res = {
+            statusCode: 200,
+            status(c) { this.statusCode = c; return this; },
+            json(obj) { endedStatus = this.statusCode; endedJson = obj; return this.end(JSON.stringify(obj)); },
+            end() { endedStatus = this.statusCode; return this; },
+        };
+        breaker.middleware(req, res, () => {
+            nextCalled = true;
+            res.statusCode = status;
+            res.end();
+        });
+        return { nextCalled, endedStatus, endedJson };
+    };
+
+    // 403 never trips breaker
+    const r403 = call(403);
+    assert.equal(r403.nextCalled, true);
+    assert.equal(breaker.getState().trippedUrl, null);
+
+    // 500 trips breaker, next call short-circuits
+    call(500);
+    assert.equal(breaker.getState().trippedUrl, 'http://127.0.0.1:8188');
+    const rBlocked = call(200);
+    assert.equal(rBlocked.nextCalled, false);
+    assert.equal(rBlocked.endedStatus, 500);
+
+    // force=1 bypasses and resets
+    const rForced = call(200, { query: { force: '1' } });
+    assert.equal(rForced.nextCalled, true);
+    assert.equal(breaker.getState().trippedUrl, null);
+});
+
+test('v11.6.0 Task 1.4 & 1.5: cold FTS5 budget cap + async Zstd dedup + sqlite defensive fallback', async () => {
+    const { createSqliteStore } = await import('../templates/st-sqlite-store.js');
+    const { createStaticRamCache } = await import('../templates/st-v8-http-engine.js');
+    const dir = makeTmpDir('st-120-budget-');
+    try {
+        const chatsDir = path.join(dir, 'chats');
+        fs.mkdirSync(chatsDir, { recursive: true });
+        const files = [];
+        for (let i = 0; i < 65; i++) {
+            const fp = path.join(chatsDir, `c-${i}.jsonl`);
+            const line = i === 60
+                ? '{"name":"Hero","mes":"RareDragonToken7766 in chat sixty"}'
+                : '{"name":"Hero","mes":"Common story line repeated many times"}';
+            fs.writeFileSync(fp, '{"user_name":"U"}\n' + line + '\n', 'utf8');
+            files.push(fp);
+        }
+        const store = createSqliteStore({ dbPath: path.join(dir, 'b.sqlite') });
+        store.setFts5Mode?.('on');
+        const first = store.syncAndSearchChats(files, ['raredragontoken7766'], { maxIndexFiles: 20, maxIndexMs: 250 });
+        assert.equal(first, null, 'partial cold index exceeding maxIndexFiles must return null for safe fallback');
+        await new Promise((r) => setTimeout(r, 250));
+        const warm = store.syncAndSearchChats(files, ['raredragontoken7766'], { maxIndexFiles: 20, maxIndexMs: 250 });
+        assert.equal(warm?.size, 1);
+        store.close?.();
+
+        const pub = path.join(dir, 'public');
+        fs.mkdirSync(pub, { recursive: true });
+        const big = 'function demo(a,b){return a+b;}\n'.repeat(2500);
+        fs.writeFileSync(path.join(pub, 'app.js'), big, 'utf8');
+        const ram = createStaticRamCache({ publicRoot: pub });
+        const entry = ram.resolveAsset('/app.js');
+        const [c1, c2] = await Promise.all([
+            ram.getCompressedBufferAsync(entry, 'zstd, gzip'),
+            ram.getCompressedBufferAsync(entry, 'zstd, gzip'),
+        ]);
+        assert.ok(c1 && c2);
+        assert.equal(c1.buf, c2.buf, 'concurrent async compression requests must share one in-flight job');
+        assert.equal(c1.encoding === 'zstd' || c1.encoding === 'gzip', true);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('v11.6.0 Task 2.1: st-context.js patch preserves ST 1.20.1 API surface', async () => {
+    const dir = makeTmpDir('st-120-ctx-');
+    try {
+        const ctxPath = path.join(dir, 'public/scripts/st-context.js');
+        fs.mkdirSync(path.dirname(ctxPath), { recursive: true });
+        fs.writeFileSync(ctxPath, `export function getContext() {
+    return {
+        accountStorage,
+        chat,
+        characters,
+        isGenerating,
+        chatInput: { send: sendChatInput },
+        characterCards: { import: (files) => processDroppedFiles(files) },
+        actions: { register: registerAction, list: listActions },
+        swipe: { state: () => swipeState },
+        constants: { unset: UNSET_VALUE },
+    };
+}
+
+export default getContext;
+`, 'utf8');
+        const ctx = makeCtx(dir);
+        await applyFrontendRenderPatch(ctx);
+        const patched = fs.readFileSync(ctxPath, 'utf8');
+        assert.ok(patched.includes('_stFastContextV62'));
+        for (const sym of ['isGenerating', 'chatInput:', 'characterCards:', 'actions:', 'swipe:']) {
+            assert.ok(patched.includes(sym), `getContext() must preserve ${sym}`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

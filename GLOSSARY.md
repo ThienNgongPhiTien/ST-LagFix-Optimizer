@@ -96,9 +96,27 @@ Canonical terms for the core modules, seams, and invariants of `ST-LagFix-Optimi
   - Ultra-Lite (`setUltraLiteMode`) round-trips `render.depth`, `EjsTemplate.compile_workers`, and `EjsTemplate.cache_enabled` cleanly on toggle-off.
 
 ## 15. ConsoleLogShield & TabRamWarning (`v11.5.0`)
-- **Files**: `extensions/ST-SpeedBoost/runtime-guards.js`, `extensions/ST-SpeedBoost/index.js`, `extensions/ST-SpeedBoost/drawer-ui.js`, `modules/heavy-radar.mjs`, `bug-hunter/scenarios/42-st-live-console-oom-guard.scenario.mjs`
+- **Files**: `extensions/ST-SpeedBoost/runtime-guards.js`, `extensions/ST-SpeedBoost/diagnostics-telemetry.js`, `extensions/ST-SpeedBoost/index.js`, `extensions/ST-SpeedBoost/drawer-ui.js`, `modules/heavy-radar.mjs`, `bug-hunter/scenarios/42-st-live-console-oom-guard.scenario.mjs`
 - **Role**: Keeps `ST-SpeedBoost`'s `console.log` sanitization outermost via an `Object.defineProperty` getter/setter (`window.__ST_CONSOLE_LOG_GUARD__`) so late-loading log interceptors cannot retain multi-MB WorldBook or generic string dumps in tab RAM, warns non-blockingly via `window.__ST_TAB_RAM_GUARD__` before Chromium's ~4 GB per-tab V8 limit (`Out of Memory`), and surfaces read-only Heavy Radar warnings for `st-chatu8-BREAK`, console-leaking scripts, duplicate extension/folder pairs, and bloated disabled TavernHelper scripts.
 - **Invariants**:
   - Late assignments to `console.log` are automatically wrapped with `inShield` re-entrancy protection; normal short logs pass through unchanged; `prefs.consoleLogGuard = false` bypasses sanitization cleanly.
   - `TabRamWarning` never force-reloads the tab, skips hidden/streaming ticks, cools down for `180s`, and re-arms only after heap drops below `85%` of threshold.
   - `heavy-radar.mjs` stays strictly read-only (never modifies third-party extensions or disables user scripts).
+
+## 16. `st-v8-sw.js` `nav-sync` (`v11.5.2`)
+- **Files**: `templates/st-v8-sw.js`
+- **Role**: Prevents blank/dark-screen deadlock when SillyTavern upgrades across versions (e.g., `1.19.1` → `1.20.1`) with an active Service Worker cache.
+- **Invariants**: On `navigate` and `activate`, syncs `/api/plugins/st-lagfix-server/asset-manifest` (fallback `/api/st-v8/asset-manifest`), purges stale cache buckets before serving `/scripts/*.js` or `/style.css`, and falls through to network when the manifest cannot be verified.
+
+## 17. Foreign Variable Classifier (`v11.5.1`)
+- **Files**: `modules/foreign-var-classifier.mjs`, `templates/st-v9-var-firewall.js`, `modules/heavy-radar.mjs`
+- **Role**: Shared read-only/quarantine classifier identifying foreign-chat TMN variable dumps (`dreamtalkHistory`, `capturedContents`, `dynamicProfiles`) and oversized timestamped foreign-chat keys (`>= 16 KB`) without altering valid current-chat variables.
+
+## 18. ST `1.20.0+` `characterFilter` Array Format (`PR #5666`)
+- **Files**: `templates/st-v9-wi-client.js`, `modules/patches/worldinfo-server-patch.mjs`, `modules/scan-checklist.mjs`
+- **Role**: ST `1.20.0+` migrated World Info `entry.characterFilter` from legacy object `{ isExclude, names, tags }` to array `[{ type, name, state }]` (one-way migration).
+- **Invariants**: Backfill code must preserve array `characterFilter` values untouched, and `/api/worldinfo/edit-entry` rejects partial delta writes that would mix array patches into a legacy object book on disk (returning `fallbackFullSave: true` so the client saves the clean full book via `/api/worldinfo/edit`).
+
+## 19. `diagnostics-telemetry.js` (`v11.6.0`)
+- **Files**: `extensions/ST-SpeedBoost/diagnostics-telemetry.js`, `extensions/ST-SpeedBoost/runtime-guards.js`
+- **Role**: Separates observability/diagnostics (`installTabRamWarning`, `createPerfHudController`, `createTelemetryReporter`, `classifyTabResetEvent`, `installTabResetForensics`) from runtime browser/save/MVU guards in `runtime-guards.js`, which re-exports `diagnostics-telemetry.js` for backward compatibility.
