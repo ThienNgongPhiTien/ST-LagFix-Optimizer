@@ -1,0 +1,352 @@
+# Kế hoạch Tối ưu — ST-LagFix Optimizer (`docs/OPTIMIZATION_PLAN.md`)
+
+> **Trạng thái tài liệu:** Lập trên branch `perf/project-optimization` (baseline ban đầu `v11.5.0`; hiện tại **`v11.5.1`** — đã hoàn tất Task 1.1–1.3 local và bản vá tương thích SillyTavern `1.20.0`, Node.js `>= 22.13.0`).  
+> **Nguồn sự thật:** Bám trực tiếp mã nguồn thực tế trong repo và `docs/PROJECT_OVERVIEW.md`. Mọi vấn đề đều dẫn chứng `đường-dẫn:dòng` đã kiểm chứng.
+
+---
+
+## 1. Tổng quan mục tiêu & Ràng buộc bất biến
+
+### Mục tiêu
+Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo trì** của dự án, **tách biệt rõ 2 phạm vi**:
+- **Phạm vi A — Chính công cụ ST-LagFix Optimizer** (`modules/`, `public/`, `scripts/`): giảm thời gian `scanSillyTavern`, `runDryRunPreflight`, `applyOptimizations`; giảm đọc/ghi/kiểm tra cú pháp lặp; nâng khả năng chịu drift khi SillyTavern ra bản mới.
+- **Phạm vi B — Runtime bên trong SillyTavern sau khi vá** (`templates/`, `extensions/ST-SpeedBoost/`): chỉ tối ưu dựa trên số đo thực tế từ `profiler.js`, `telemetry-store.mjs` và `bug-hunter/` (`12`, `31`, `32`).
+
+### Ràng buộc bất biến (bắt buộc tuân thủ ở MỌI phiên làm việc)
+1. **`0 npm install` (`package.json`):** Chỉ dùng Node.js built-in modules. Không thêm `dependencies`/`devDependencies`.
+2. **Tương thích ESM:** Không thay `node --check` bằng `new vm.Script()` vì các file `src/`, `public/`, `templates/*.mjs` là ES Modules (`import`/`export`).
+3. **An toàn dữ liệu tuyệt đối (`SAVE-SAFETY-INVARIANTS.md`):**
+   - Lossless Save Policy (không cắt/nén biến, không bật mặc định `internChatVariables`, `sanitizeChatHeaderVariables`, `tryDeltaSaveChat`, không defer/bỏ qua lệnh lưu).
+   - Giữ `_stGuardDestructiveChatSave`, `_stEnqueueChatFileOp`, HTTP `503` khi lỗi I/O đọc chat, thứ tự `await clearChat({ clearData: true })` trước `setCharacterId(undefined)`.
+   - Zero-Backup-Deletion Policy (không hạ giới hạn backup trong `config.yaml`, giữ khóa `opt_prune_backups`, giữ `_safety_protected/`).
+4. **Đa nền tảng:** Không làm gãy tương thích Windows / macOS / Android Termux.
+5. **Quản lý phiên bản & CI (`CONTRIBUTING.md`):** Không sửa tay số version hay `CHANGELOG.md`. Mọi PR phải xanh `npm test` và `npm run version:check` (CI chạy Node `26`).
+6. **Bảo toàn contract của test hiện có:**
+   - `tests/core-invariants.test.mjs:L16-L44` liệt kê trực tiếp danh sách module lõi & hook parity.
+   - `tests/patcher-upgrades.test.mjs:L2033-L2047` và `tests/v10-architecture.test.mjs:L3116-L3122` kiểm chứng `deploySpeedBoostFiles` / `deployTemplateSidecars` **phải rollback khi gặp lỗi cú pháp JS**.
+   - `tests/optimizer-ui-and-controller.test.mjs` kiểm thử trực tiếp export và HTTP routes của `modules/optimizer-controller.mjs`.
+
+### Số liệu khảo sát thực tế (cập nhật tại `v11.5.1`)
+| Chỉ số | Giá trị thực tế |
+| :--- | :--- |
+| Số file trong `modules/` / `templates/` / `extensions/` / `bug-hunter/` / `tests/` | `39` / `36` / `11` / `55` / **`11` (10 test + 1 helper)** *(thêm `tests/st-120-compat.test.mjs`)* |
+| Tổng điểm gọi `patchJsFile()` trong `modules/patches/` | **86** (`waves-v8-v9-v10.mjs`: 29, `frontend-render-patch.mjs`: 15, `server-misc-patch.mjs`: 13, `ram-caches-and-tokens-patch.mjs`: 12, `png-and-chars.mjs`: 6, `sqlite-index-patch.mjs`: 5, `frontend-regex-patch.mjs`: 2, còn lại: 4) |
+| Số điểm gọi `deployTemplateSidecars()` / `deploySpeedBoostFiles()` | `10` / `3` (tổng 36 template + 11 file ST-SpeedBoost) |
+| 8 file lớn nhất trong `modules/` (đếm theo dòng tại `v11.5.1`) | `worldinfo-client-patch.mjs` (**2.380**), `chats-buffer-server-patch.mjs` (**1.652**), `frontend-regex-patch.mjs` (**1.644**), `frontend-render-patch.mjs` (**1.624**), `ram-caches-and-tokens-patch.mjs` (**1.416**), `waves-v8-v9-v10.mjs` (**1.333**), `config-and-settings.mjs` (**1.325**), `chat-cleaner.mjs` (**1.172**) |
+| Vị trí thực tế của `optimizer-controller.mjs` | **872 dòng** (xếp thứ **13** trong `modules/`, `53` lời gọi `get`/`post`/`postJson`) |
+| Mức độ dùng `structural-patcher.mjs` | Chỉ **3** lần gọi (`waves-v8-v9-v10.mjs`: 2, `frontend-regex-patch.mjs`: 1) |
+
+---
+
+## 2. Bảng tóm tắt lộ trình 3 giai đoạn (12 task)
+
+| Giai đoạn | Task | Phân loại | Phạm vi | Rủi ro | Cần hỏi tác giả trước? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Phase 1 — Benchmark & Quick Wins** | Task 1.1 — Script benchmark baseline | `Perf` | Optimizer | Thấp | Không |
+| **Phase 1 — Benchmark & Quick Wins** | Task 1.2 — Memoize `read()` trong `inspectCorePatches()` | `Perf` | Optimizer | Thấp | Không |
+| **Phase 1 — Benchmark & Quick Wins** | Task 1.3 — Pool `node --check` & dedupe copy trong `preflight-engine.mjs` | `Perf` | Optimizer | Thấp | Không |
+| **Phase 1 — Benchmark & Quick Wins** | Task 1.4 — Chuyển I/O đọc nặng đồng bộ trong `scanner.mjs` sang async | `Perf` | Optimizer | Thấp | Không |
+| **Phase 2 — Processing Pipeline** | Task 2.1 — Batch `patchJsFile` theo file (Plan → Backup → Commit + 1 check/file) | `Pipeline` | Optimizer | Trung bình | Nên trao đổi |
+| **Phase 2 — Processing Pipeline** | Task 2.2 — Tái sử dụng cache đọc file giữa các pha trong `patcher.mjs` | `Pipeline` | Optimizer | Trung bình | Không |
+| **Phase 2 — Processing Pipeline** | Task 2.3 — Chuẩn hóa dần các anchor cứng sang `structural-patcher.mjs` | `Pipeline` | Optimizer | Trung bình | Nên trao đổi |
+| **Phase 2 — Processing Pipeline** | Task 2.4 — Đánh giá chuyển route server độc lập sang plugin v10 | `Pipeline` | Optimizer/ST | Trung bình | Có |
+| **Phase 3 — Kiến trúc & Hygiene** | Task 3.1 — Tách các module patch lớn nhất theo miền chức năng | `Refactor` | Optimizer | Cao | Có (bắt buộc) |
+| **Phase 3 — Kiến trúc & Hygiene** | Task 3.2 — Bổ sung JSDoc định kiểu cho các ranh giới module | `Logic` | Optimizer | Thấp | Nên trao đổi |
+| **Phase 3 — Kiến trúc & Hygiene** | Task 3.3 — Rà soát ranh giới các file tắt mặc định & safety lock | `Logic` | Optimizer/ST | Cao | Có (bắt buộc) |
+| **Phase 3 — Kiến trúc & Hygiene** | Task 3.4 — Đo profile & tối ưu runtime bên trong SillyTavern | `Perf` | ST Runtime | Trung bình | Có |
+
+---
+
+## 3. Chi tiết từng Task
+
+### Phase 1 — Benchmark & Quick Wins (Hiệu năng đo được ngay, rủi ro thấp)
+
+- [x] **Task 1.1 — Viết script benchmark baseline cho `scanSillyTavern`, `runDryRunPreflight`, `applyOptimizations`**
+  - **Phân loại:** `Perf`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:**
+    - Script scratch ngoài repo: `C:\Users\Admin\.gemini\antigravity\brain\9cff5b76-7f5b-4568-b6a1-ba039965302e\scratch\bench-optimizer.mjs` (không làm bẩn `scripts/` hay file zip release)
+    - `modules/scanner.mjs` (`scanSillyTavern`)
+    - `modules/preflight-engine.mjs` (`runDryRunPreflight`)
+    - `modules/patcher.mjs` (`applyOptimizations`)
+    - `modules/patch-primitives.mjs` (`syntaxCheckJs`)
+  - **Vấn đề hiện tại (Before):** Chưa có số liệu chuẩn tách riêng thời gian cho từng pha (đọc đĩa / copy sandbox / biến đổi chuỗi / `node --check`). Mọi ước đoán trước đó đều dựa trên đọc code tĩnh, dễ tối ưu nhầm chỗ ít tác động.
+  - **Phương án xử lý (After):** Tạo script benchmark chạy trên sandbox tạm (cô lập bằng `os.tmpdir()`), đo và in bảng:
+    1. Tổng `ms` của `scanSillyTavern`, `runDryRunPreflight`, `applyOptimizations` (lần đầu và lần chạy lại idempotent).
+    2. Số lần gọi và tổng `ms` của `syntaxCheckJs()` / `execFile(node, ['--check', ...])`, gom nhóm theo từng file đích (vd: `public/script.js`, `src/endpoints/chats.js`, sidecar `templates/`).
+    3. Số lần copy file và dung lượng copy trong `preflight-engine.mjs`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `node <bench-script>` lưu lại log baseline làm mốc so sánh cho Task 1.2–2.2.
+    - Chạy `npm test` và `npm run version:check` đảm bảo không ảnh hưởng repo.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):* Không sửa code repo (script đặt trong thư mục scratch).
+    - *Số liệu Before (Node `v26.15.1`, Windows 10 x64):*
+      - `inspectCorePatches()`: `18.07 ms`, `148` reads (10 file bị đọc lặp 2–3 lần; riêng `public/script.js` đọc 3 lần).
+      - `scanSillyTavern()`: `22.75 ms`, `103` reads.
+      - `deploySpeedBoostFiles()` (11 file, 9 JS): `458.21 ms` (`451.56 ms` = 98.5% là `node --check` tuần tự).
+      - `deployTemplateSidecars()` (36 sidecar): `2,186.41 ms` (`2,152.80 ms` = 98.5% là `node --check` tuần tự).
+      - `runDryRunPreflight()`: `150.74 ms`, `99` copies (**6 bản copy trùng**), `470` reads.
+      - `applyOptimizations()`: `50.78 ms`, `367` reads.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.0`.
+
+- [x] **Task 1.2 — Memoize `read()` trong một phiên `inspectCorePatches()`**
+  - **Phân loại:** `Perf`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:** `modules/core-patch-inspector.mjs` (`inspectCorePatches`, `readTextSafe`)
+  - **Vấn đề hiện tại (Before):** Closure `read = (rel) => readTextSafe(path.join(stPath, rel))` tại `modules/core-patch-inspector.mjs:L44` không cache trong phạm vi một lần gọi. Các file lớn bị đọc lặp từ đĩa nhiều lần mỗi lượt quét/apply/preflight:
+    - `public/script.js`: **3 lần** (`L131`, `L193`, `L220`)
+    - `public/scripts/extensions.js`: **2 lần** (`L293`, `L778`)
+    - `src/endpoints/extensions.js`: **2 lần** (`L542`, `L776`)
+    - `src/server-main.js`: **2 lần** (`L478`, `L777`)
+  - **Phương án xử lý (After):** Thêm `const _fileCache = new Map()` cục bộ ngay bên trong `inspectCorePatches()` (không giữ cache toàn cục qua nhiều phiên để không bao giờ trả dữ liệu cũ sau khi vá file). Lần gọi đầu đọc qua `readTextSafe`, các lần sau trong cùng phiên trả ngay từ `Map`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Đo lại bằng script benchmark Task 1.1 (giảm đúng 5 lần `fs.readFileSync` trên các file lõi mỗi lượt `inspectCorePatches`).
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):* `modules/core-patch-inspector.mjs` (`+8/-1` dòng — thêm `_fileCache = new Map()` cục bộ trong `inspectCorePatches()` chuẩn hóa khóa `/`).
+    - *Số liệu Before → After:*
+      - `inspectCorePatches()`: reads `148 → 138` (−10 lần đọc lặp), thời gian `18.07 ms → 16.07 ms` (−11.1%). *(Còn 1 lần đọc lặp `ST-SpeedBoost/manifest.json` do gọi thẳng `fs.readFileSync` ở `L686` ngoài `read()`.)*
+      - `scanSillyTavern()`: reads `103 → 93` (−10), thời gian `22.75 ms → 20.63 ms` (−9.3%).
+      - `applyOptimizations()`: reads `367 → 347` (−20), thời gian `50.78 ms → 32.85 ms` (−35.3%).
+    - *Kết quả test:* Xanh toàn bộ test liên quan (`146/151` pass sau khi thêm Git vào PATH; 4 skipped; duy nhất `P23` fail do bug sẵn có trên Windows tại `modules/chat-cleaner.mjs:L866` — xem ghi chú cuối file).
+
+- [x] **Task 1.3 — Song song hóa `syntaxCheckJs()` có giới hạn & khử copy trùng trong `preflight-engine.mjs`**
+  - **Phân loại:** `Perf`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:**
+    - `modules/patch-primitives.mjs` (`syntaxCheckJs`, `deploySpeedBoostFiles` `L290-L342`, `deployTemplateSidecars` `L349-L422`)
+    - `modules/preflight-engine.mjs` (`copyExistingTarget` `L12-L29`, `runDryRunPreflight` `L58-L89`)
+  - **Vấn đề hiện tại (Before):**
+    - `deploySpeedBoostFiles` (`L331-L338`) và `deployTemplateSidecars` (`L391-L403`) chạy `await syntaxCheckJs(...)` **tuần tự từng file một**. Khi cài sạch hoặc cập nhật nhiều sidecar, chi phí spawn `node --check` cộng dồn tuyến tính (đặc biệt chậm trên Windows và Android Termux).
+    - `preflight-engine.mjs` copy tuần tự đồng bộ danh sách `targets` (`L58-L76`) rồi copy tiếp toàn bộ `collectAllShippedSidecarTargets()` (`L87-L89`) mà không loại bỏ các đường dẫn trùng nhau.
+    - *Lưu ý contract:* `tests/patcher-upgrades.test.mjs:L2033-L2047` và `tests/v10-architecture.test.mjs:L3116-L3122` yêu cầu **rollback toàn bộ** khi có file lỗi cú pháp JS.
+  - **Phương án xử lý (After):**
+    - Giữ nguyên `node --check` (hỗ trợ ESM đầy đủ; **không** dùng `vm.Script`).
+    - Trong `deploySpeedBoostFiles` và `deployTemplateSidecars`: ghi các file cần cập nhật trước (vẫn ghi nhận đầy đủ `touched` để rollback ngược), sau đó chạy `syntaxCheckJs()` qua helper pool nhỏ concurrency `3–4` (an toàn trên Termux). Nếu bất kỳ file nào lỗi, gọi `rollbackAll()` / `rollbackTouched()` và trả lỗi đầu tiên.
+    - Trong `preflight-engine.mjs`: dùng `Set` `copied` để tránh copy trùng giữa `targets` và `collectAllShippedSidecarTargets()`, chuyển `copyExistingTarget` sang `fs.promises.copyFile` với pool concurrency `8–12`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy benchmark Task 1.1 so sánh thời gian `deployTemplateSidecars`, `deploySpeedBoostFiles` và pha dựng sandbox trong `runDryRunPreflight`.
+    - Bắt buộc xanh: `npm test` (đặc biệt `tests/patcher-upgrades.test.mjs`, `tests/v10-architecture.test.mjs`), `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,07`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `modules/patch-primitives.mjs`: `+41/-16` dòng — thêm `runBoundedSyntaxChecks` (`SYNTAX_CHECK_CONCURRENCY = 4`), dùng cho `deploySpeedBoostFiles` & `deployTemplateSidecars`, giữ nguyên lỗi đầu tiên deterministic và rollback ngược toàn bộ.
+      - `modules/preflight-engine.mjs`: `+37/-28` dòng — thêm `queuedDsts` Set khử copy trùng và `runCopyPool` (`PREFLIGHT_COPY_CONCURRENCY = 12`) dùng `fs.promises.copyFile`.
+    - *Số liệu Before → After (Node `v26.15.1`, Windows 10 x64):*
+      - `deploySpeedBoostFiles()` (11 file, 9 JS): **`458.21 ms → 236.55 ms`** (**−48.4%, nhanh ~1.94×**)
+      - `deployTemplateSidecars()` (36 sidecar): **`2,186.41 ms → 885.98 ms`** (**−59.5%, nhanh ~2.47×**)
+      - `runDryRunPreflight()`: **`150.74 ms → 94.01 ms`** (**−37.6%, nhanh ~1.60×**); copies `99 (6 trùng) → 93 (0 trùng)`; reads `470 → 440`.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.0`; toàn bộ test trong `tests/patcher-upgrades.test.mjs` và `tests/v10-architecture.test.mjs` (gồm rollback syntax error, `P98`, `P114` khi có Git trong PATH) **PASS 100%**. *(Tổng toàn bộ suite: `146/151` pass, `4` skipped, duy nhất `P23` fail do bug sẵn có trên Windows.)*
+
+- [x] **Task 1.4 — Chuyển các thao tác đọc nặng đồng bộ trong `scanner.mjs` sang async có giới hạn**
+  - **Phân loại:** `Perf`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:** `modules/scanner.mjs` (`getDirSizeStats` `L281-L296`, `scanXrayAsync` `L869-L945`, `runPool` `L63-L75`)
+  - **Vấn đề hiện tại (Before):** Dù `scanner.mjs` đã có `runPool` (`L63`) và `19` chỗ dùng `fs.promises`, vẫn còn `32` lời gọi `fs.*Sync`. Đáng chú ý nhất:
+    - Trong `scanXrayAsync()` (`L902-L922`), dù đặt trong `runPool(top8, 4, ...)`, phần đọc header file chat lớn vẫn dùng `fs.openSync` / `fs.readSync` / `fs.closeSync` (chặn event loop nên `runPool` không thực sự song song).
+    - `getDirSizeStats()` (`L284-L292`), `walkImg()` (`L871-L878`) và vòng quét `chatsRoot` (`L884-L894`) gọi `fs.statSync` tuần tự từng file.
+  - **Phương án xử lý (After):**
+    - Thay `fs.openSync`/`fs.readSync`/`fs.closeSync` trong `scanXrayAsync()` bằng `fs.promises.open` + `fh.read` kèm `try/finally { await fh.close(); }`.
+    - Chuyển `getDirSizeStats()` và vòng thu thập size trong `chatsRoot` sang `fs.promises.readdir` / `fs.promises.stat` với `runPool` (concurrency `8–12` để không vượt giới hạn file descriptor trên Android Termux).
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Đo thời gian `scanSillyTavern` trên thư mục ST mẫu có nhiều file chat/backup/ảnh (Task 1.1).
+    - Chạy `npm test`, `npm run version:check`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):* `modules/scanner.mjs` (`+64/-38` dòng) — thêm `SCAN_STAT_CONCURRENCY = 10`, chuyển `getDirSizeStats`, `walkImgAsync`, quét `chatsRoot` và đọc header `top8` sang `fs.promises` + `runPool`, đồng thời chạy `getDirSizeStats` cho `charCacheDir`/`backupsDir` song song trong `Promise.all` chính.
+    - *Số liệu Before → After (scratch `bench-scanner.mjs`, 250 backup + 250 cache + 300 ảnh + 8 chat lớn ~11 MB + 40 chat nhỏ, Node `v26.15.1` Windows 10 x64):*
+      - Wall time: `288.05 ms` → **`221.56 ms` / `227.40 ms`** (run2/run3 ổn định, **−22.1%**; *run1 lạnh đầu tiên: `356.94 ms`*).
+      - Max event-loop lag: **`249.10 ms → 36.94–38.28 ms`** (**−84.9%, ~6.6× mượt hơn**).
+      - Sync calls: `openSync` `8 → 0`, `readSync` `200 → 0`, `statSync` `599 → 1`, `readdirSync` `7 → 2`.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; `154/159` pass, `4` skipped, duy nhất `P23` fail do bug sẵn có trên Windows (`modules/chat-cleaner.mjs:L863-L866`).
+
+---
+
+### Phase 2 — Cải tiến Processing Pipeline (Độ bền & loại bỏ vá/check lặp)
+
+- [ ] **Task 2.1 — Batch `patchJsFile()` theo file đích (Plan → Backup → Commit + 1 lượt `node --check` mỗi file)**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:**
+    - `modules/patch-primitives.mjs` (`writeFileAtomic` `L32-L36`, `BackupSession` `L59-L162`, `patchJsFile` `L167-L198`)
+    - `modules/patcher.mjs` (`applyOptimizations` `L65-L348`)
+    - Toàn bộ callers trong `modules/patches/*.mjs` (86 điểm gọi `patchJsFile`)
+  - **Vấn đề hiện tại (Before):**
+    - Nhiều bản vá trong cùng 1 lượt chạy tác động lên cùng 1 file lõi (vd: `public/script.js` xuất hiện làm target **35 lần**, `src/endpoints/chats.js` **19 lần**, `public/scripts/world-info.js` **15 lần**, `src/endpoints/settings.js` **14 lần**; riêng `modules/patches/waves-v8-v9-v10.mjs` có **29** lệnh gọi `patchJsFile`). Hiện mỗi lần đổi nội dung đều đọc đĩa → ghi atomic → spawn `node --check` lại cùng file đó.
+    - `writeFileAtomic()` (`L33`) chỉ dùng `Date.now()` mà chưa có sequence counter như `templates/st-v10-server-plugin.mjs:L14` (`++_atomicSeq`).
+  - **Phương án xử lý (After):**
+    - Bổ sung sequence counter `++_atomicSeq` vào tên file tạm của `writeFileAtomic()`.
+    - Thiết kế chế độ transaction tùy chọn trên `BackupSession` (hoặc `PatchBatch` truyền qua `ctx` mà không phá signature cũ của `patchJsFile` khi gọi lẻ trong unit test):
+      1. **Plan:** Giữ `normalized` trong `Map` theo `absPath`, áp tuần tự mọi `transformFn` trong bộ nhớ.
+      2. **Backup:** Chỉ backup file gốc 1 lượt trước khi ghi.
+      3. **Commit & Verify:** Ghi nguyên tử từng file thay đổi 1 lần, rồi chạy `node --check` **đúng 1 lần cho mỗi file duy nhất bị sửa** (pool `3–4`). Nếu file nào fail, chỉ khôi phục file đó từ backup và đánh dấu các patch chạm file đó là `failed`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy benchmark Task 1.1: xác minh số lần spawn `node --check` cho `public/script.js` / `chats.js` giảm từ nhiều lần xuống **1 lần/file**, giảm số lượt ghi flash (tốt cho Android Termux).
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,07,08,18`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 2.2 — Tái sử dụng dữ liệu đọc giữa `preInspect`, `preModifiedFiles`, `captureVanillaBaseline` trong `patcher.mjs`**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:** `modules/patcher.mjs` (`L97-L110`, `L177-L195`, `L216`), `modules/core-patch-inspector.mjs` (`inspectCorePatches`)
+  - **Vấn đề hiện tại (Before):** Trong 1 lần `applyOptimizations`, `patcher.mjs` đọc lại các file lõi ở nhiều bước liền nhau: `preInspect` (`L97`), vòng kiểm tra `preModifiedFiles` (`L103-L109`), và `captureVanillaBaseline` (`L177-L194`), cộng thêm `midInspect` (`L216`) sau khi vá.
+  - **Phương án xử lý (After):** Cho phép `inspectCorePatches()` nhận tùy chọn `fileCache` (mặc định `new Map()`) để `patcher.mjs` chia sẻ nội dung đã đọc cho `preModifiedFiles` và `captureVanillaBaseline` (chỉ đọc 1 lần trước khi ghi), và chỉ làm mới/bỏ cache sau khi ghi file ở pha Commit.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Benchmark Task 1.1 xác nhận giảm số lần đọc đĩa ở đầu `applyOptimizations`.
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,18`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 2.3 — Chuyển dần các anchor chuỗi cứng dễ vỡ sang `modules/structural-patcher.mjs`**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:**
+    - `modules/structural-patcher.mjs` (`tokenizeJs`, `findFunctionBlock`, `findStatementAnchor`, `injectAtFunctionStart`, `injectBeforeFunctionEnd`, `replaceTokenSequence`)
+    - Các file patch ưu tiên: `modules/patches/waves-v8-v9-v10.mjs`, `modules/patches/frontend-render-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`
+  - **Vấn đề hiện tại (Before):** `structural-patcher.mjs` đã sẵn sàng (469 dòng, hỗ trợ truyền `preTokens` để tránh tokenize lặp) nhưng toàn bộ `modules/patches/` hiện mới dùng đúng **3 lần** (`waves-v8-v9-v10.mjs`: 2, `frontend-regex-patch.mjs`: 1), trong khi các matcher chuỗi cứng `.includes()`/`.replace()` xuất hiện hàng trăm lần (dễ báo `incompatible` khi SillyTavern đổi format/whitespace).
+  - **Phương án xử lý (After):** Chuyển theo từng đợt nhỏ (không đổi hành vi runtime của bản vá): ưu tiên các hook thường vỡ khi ST cập nhật trên `public/script.js` và `public/scripts/world-info.js`. Truyền `preTokens = tokenizeJs(src)` dùng chung trong từng callback biến đổi để không tăng chi phí CPU.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,05,07,08` (kiểm tra structural patcher drift).
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 2.4 — Đánh giá & chuyển dần route server độc lập vào `templates/st-v10-server-plugin.mjs`**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:**
+    - `templates/st-v10-server-plugin.mjs` (`init`, `info`, `sanitizeTelemetrySnapshot`)
+    - `modules/patches/waves-v8-v9-v10.mjs` (`L1301-L1332`)
+    - `modules/patches/server-misc-patch.mjs`
+  - **Vấn đề hiện tại (Before):** Kiến trúc plugin server v10 (`plugins/st-lagfix-server/index.mjs`) đã được dựng sẵn để giảm sửa đổi lõi ST, nhưng một số route phụ trợ không cần closure nội bộ của ST endpoint vẫn đang móc trực tiếp vào `src/server-main.js` / `src/endpoints/`.
+  - **Phương án xử lý (After):** Rà soát và liệt kê riêng các route chỉ-đọc/cache độc lập có thể chuyển sang `st-v10-server-plugin.mjs`. **Tuyệt đối không** di chuyển các guard bảo vệ lưu/tải chat trong `src/endpoints/chats.js` (`SAVE-SAFETY-INVARIANTS.md`). Thống nhất danh sách với tác giả trước khi triển khai.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `npm test` (đặc biệt `tests/v10-architecture.test.mjs`), `npm run version:check`, và `node bug-hunter/run.mjs --cases=06,09`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+---
+
+### Phase 3 — Tinh gọn kiến trúc & Hygiene (Cần thống nhất trước với tác giả)
+
+- [ ] **Task 3.1 — Tách các module patch lớn nhất theo miền chức năng**
+  - **Phân loại:** `Refactor`
+  - **Mức độ rủi ro:** `Cao`
+  - **File & Hàm liên quan:**
+    - `modules/patches/worldinfo-client-patch.mjs` (**2.380 dòng**)
+    - `modules/patches/chats-buffer-server-patch.mjs` (**1.652 dòng**)
+    - `modules/patches/frontend-regex-patch.mjs` (**1.644 dòng**)
+    - `modules/patches/frontend-render-patch.mjs` (**1.624 dòng**)
+    - `modules/patches/ram-caches-and-tokens-patch.mjs` (**1.416 dòng**)
+    - `modules/patches/waves-v8-v9-v10.mjs` (**1.333 dòng**)
+    - `modules/patches/config-and-settings.mjs` (**1.325 dòng** — gánh cả `config.yaml`, launcher, `ST-SpeedBoost`, `settings.json`, `installLagProfiler`, `toggleUltraLiteMode`)
+    - *(Lưu ý: `modules/optimizer-controller.mjs` chỉ có **872 dòng** — xếp thứ 13 — nên **chỉ tách sau** nếu thực sự cần thiết.)*
+  - **Vấn đề hiện tại (Before):** Các file patch lớn tập trung quá nhiều trách nhiệm (hoặc gom theo lịch sử phiên bản như `waves-v8-v9-v10.mjs`), làm tăng rủi ro conflict khi cộng tác và khó review PR.
+  - **Phương án xử lý (After):** **Sau khi thống nhất với tác giả**, tách dần theo miền chức năng, giữ nguyên facade re-export để không phá import cũ:
+    - `waves-v8-v9-v10.mjs` → tách nhóm boot/http, cdn/network, v10 plugin.
+    - `config-and-settings.mjs` → tách `installLagProfiler`/`removeLagProfiler` và `toggleUltraLiteMode`.
+    - Các file >1.500 dòng (`worldinfo-client-patch.mjs`, `chats-buffer-server-patch.mjs`,...) tách theo sub-feature (search / virtual list / save guard).
+    - Cập nhật đồng bộ danh sách `jsFiles` trong `tests/core-invariants.test.mjs:L16-L44`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Kiểm tra không đổi output vá (`runDryRunPreflight` trước/sau giống hệt).
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01-08,18`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 3.2 — Bổ sung JSDoc định kiểu (`@typedef` / `@param` / `@returns`) cho các ranh giới module**
+  - **Phân loại:** `Logic`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:** `modules/patcher.mjs`, `modules/patch-registry.mjs`, `modules/scan-checklist.mjs`, `modules/scanner.mjs`, `public/js/api-client.mjs`, `public/js/dashboard-model.mjs`
+  - **Vấn đề hiện tại (Before):** Để giữ `0 npm install`, repo không dùng TypeScript; các object truyền qua nhiều tầng như `ctx`, `facts`, `PatchDescriptor`, `HookOutcome` và response JSON chưa có schema JSDoc thống nhất, dễ lệch tên trường giữa `modules/` và `public/js/`.
+  - **Phương án xử lý (After):** Thêm các khối JSDoc `@typedef` / `@param` / `@returns` (không sửa logic runtime, không thêm package). Cân nhắc bật `// @ts-check` cục bộ ở các file thuần (`scan-checklist.mjs`, `dashboard-model.mjs`, `structural-patcher.mjs`).
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Không phát sinh cảnh báo/lỗi kiểu trên các file đã đánh dấu `@ts-check` (khi mở bằng IDE hỗ trợ TS language server).
+    - Chạy `npm test` và `npm run version:check`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 3.3 — Rà soát ranh giới các file tắt mặc định & safety lock (KHÔNG gỡ bỏ mù)**
+  - **Phân loại:** `Logic`
+  - **Mức độ rủi ro:** `Cao`
+  - **File & Hàm liên quan:**
+    - `templates/st-v9-var-firewall.js` (đang được import trực tiếp bởi `modules/chat-cleaner.mjs:L9` — `5` ref trong `modules/`, `6` ref trong `tests/`)
+    - `opt_prune_backups` (`safetyTier: 'locked_safe'`, khóa cứng bởi `tests/chat-and-save-safety.test.mjs:L684-L692`, `tests/core-invariants.test.mjs:L855`, `tests/ram-policy-and-sqlite.test.mjs:L195-L244`, `tests/v10-architecture.test.mjs:L93`)
+    - `templates/st-v8-vars-intern.js` (`2` ref trong `modules/`, `6` ref trong `tests/`)
+    - `templates/st-v8-storage-engine.js` (`4` ref trong `modules/`, `11` ref trong `tests/`)
+    - `templates/st-v8-chat-io.js` (`9` ref trong `modules/`, `8` ref trong `tests/`, kiểm tra trực tiếp bởi `modules/save-safety-auditor.mjs:L131-L143`)
+  - **Vấn đề hiện tại (Before):** Các file này dễ bị hiểu nhầm là "mã chết có thể xóa", trong khi thực tế chúng đang gắn trực tiếp với `chat-cleaner.mjs`, `save-safety-auditor.mjs` và hàng loạt test bảo vệ bất biến `SAVE-SAFETY-INVARIANTS.md`.
+  - **Phương án xử lý (After):** **Chỉ thực hiện sau khi thống nhất bằng văn bản với tác giả:**
+    - **Giữ nguyên** `opt_prune_backups` và kiểm tra của `save-safety-auditor.mjs` chừng nào `SAVE-SAFETY-INVARIANTS.md` còn hiệu lực.
+    - Nếu muốn giảm phụ thuộc chéo, cân nhắc tách riêng helper `classifyForeignChatVarKey` ra khỏi template wave v9 để `chat-cleaner.mjs` không phải import từ `templates/`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=08`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+- [ ] **Task 3.4 — [Phạm vi ST Runtime] Đo profile trước khi tối ưu sidecar `templates/` & `ST-SpeedBoost`**
+  - **Phân loại:** `Perf`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:** `extensions/ST-SpeedBoost/profiler.js`, `modules/telemetry-store.mjs`, `bug-hunter/scenarios/12-*.scenario.mjs`, `31-*.scenario.mjs`, `32-*.scenario.mjs`
+  - **Vấn đề hiện tại (Before):** Chưa có mốc đo P95 Long Task / RAM / thời gian mở thẻ nặng trên branch này để biết nút thắt runtime thực sự bên trong SillyTavern đang nằm ở đâu.
+  - **Phương án xử lý (After):** Chạy các kịch bản `bug-hunter` `12`, `31`, `32` để lấy mốc baseline, sau đó chỉ mở task tối ưu tiếp cho những hàm/sidecar thật sự chiếm tỷ trọng lớn trên flamegraph/LagLog.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Ghi lại JSON/bảng số liệu từ `telemetry-store.mjs` và báo cáo HTML/Log của `bug-hunter` (`12`, `31`, `32`).
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Chưa làm
+    - *Thay đổi thực tế (`git diff`):* —
+    - *Số liệu Before → After:* —
+    - *Kết quả test:* —
+
+---
+
+## 4. Ghi chú Git & Bug sẵn có phát hiện được
+- `docs/PROJECT_OVERVIEW.md` hiện đã được thêm vào `.gitignore` (chỉ giữ local).
+- `docs/OPTIMIZATION_PLAN.md` hiện **chưa** có trong `.gitignore` — cần quyết định rõ muốn **commit lên branch `perf/project-optimization`** hay **đưa vào `.gitignore`** trước khi commit tiếp theo.
+- **Bug Windows `P23` (đã sửa local):** Test `P23` (`tests/chat-and-save-safety.test.mjs:L228`) từng fail `EPERM: operation not permitted, rename` do `modules/chat-cleaner.mjs` đợi `rsTail.on('end', resolve)` và `once(ws, 'finish')` thay vì `'close'`. Đã sửa để đợi `'close'` cả `rsTail` và `ws` (kèm cleanup listener + `rsTail.destroy()` khi lỗi), `tests/chat-and-save-safety.test.mjs` pass `11/11`.
+
+---
+
+## 5. Cập nhật Tương thích SillyTavern `1.20.0` (`v11.5.1`)
+
+### Đã hoàn thành & kiểm chứng (`VERSION_OK: all 9 files match 11.5.1`, `154/155` pass — duy nhất `P23` flake Windows như mục 4)
+- **Bước 1 — World Info `characterFilter` (`PR #5666`):**
+  - `templates/st-v9-wi-client.js` & `templates/st-v9-wi-pager.js`: giữ nguyên cả `Array` (ST `1.20.0`) và `Object` (ST `<= 1.19`).
+  - `modules/patches/worldinfo-client-patch.mjs`: bổ sung lazy-populate cho `fillCharacterFilterOptionsHelper` (3 `<optgroup>` + `appendMissingItems`).
+- **Bước 2 — `chats.js`, `st-v8-storage-engine.js`, `sqlite-index-patch.mjs`, `script.js` (`PR #5980`, `#5983`, `#6330`, `#6389`, `#6484`):**
+  - Thêm `_stCheckChatIntegritySafe()` & check `deps.checkChatIntegrity.length >= 3` (truyền `BigIntStats before/after`), bảo toàn `isNewChat`, snapshot `chat_pre_overwrite_`, `is_empty`, `SAVE_CHAT_HARD_TIMEOUT = 60000`, `reloadAfterChatLoadError`, và `isOpenOutdated()` sau `clearChat`.
+- **Bước 3 — `messageFormatting` `depth` cho tin nhắn ẩn (`PR #6455`):**
+  - `modules/patches/frontend-render-patch.mjs`: thêm anchor ST `1.20.0` và bỏ điều kiện `&& !chat[_stMid].is_system` (kèm nâng cấp in-place bản v4.4.0 cũ).
+- **Bước 4 & `PR #6369` — Upstream parity & bảo mật symlink:**
+  - `modules/patches/png-and-chars.mjs`, `modules/patches/server-misc-patch.mjs`, `modules/core-patch-specs.mjs`, `modules/core-patch-inspector.mjs`: chấp nhận `cache.deleteFile` (`#6342`), giữ nguyên `removeOldBackups` (`#6343`) và `async readFirstLine` (`#6472`) gốc ST `1.20.0`.
+  - `templates/st-v8-boot-engine.js`: thêm `resolveManifestInExtensionDir()` (`fs.realpathSync` + containment check).
+- **Test mới:** `tests/st-120-compat.test.mjs` (**8/8 pass**).
+
+### Việc tồn đọng tùy chọn liên quan ST `1.20.0` (nên gom vào Task 2.3 / 3.x hoặc PR riêng)
+- **Tối ưu `/api/chats/search` mới (`PR #6428`):** Hiện chỉ giữ tương thích an toàn; nếu muốn tăng tốc tìm kiếm toàn bộ chat trên ST `1.20.0`, cần viết thêm matcher worker pool/FTS5 riêng cho `getRootChatFiles`.
+- **`parseConfigYaml` (`modules/st-workspace.mjs`):** Chưa đọc các khóa mới của ST `1.20.0` (`privateAddressWhitelist.mode`, `forwardedHeaders.trustedProxies`, `uploads.maxFileSizeMb`).
+- **Cảnh báo chỉ-đọc `/inject` filters (`PR #6393`):** Không tự xóa trong `importChatLocal` (giữ triết lý Lossless; ST `1.20.0` đã có popup xác nhận khi chạy); có thể thêm badge cảnh báo nếu cần.
+- **`CHANGELOG.md`:** Chưa ghi mục `v11.5.1` (giữ nguyên quy tắc không sửa tự động khi chưa được yêu cầu).
+- ~~**Bug `P23` (`modules/chat-cleaner.mjs:L863-L866`):**~~ Đã sửa local — đợi `'close'` cho cả `rsTail` và `ws` trước khi `renameSync`.
