@@ -34,6 +34,8 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v9-wi-shared.js', 'public/scripts/st-v9-wi-shared.js', 'A4+S4 World Info Shared Engine'],
         ['templates/st-v9-wi-client.js', 'public/scripts/st-v9-wi-client.js', 'A4+S4 World Info Client Engine'],
         ['templates/st-v8-media-lru.js', 'public/scripts/st-v8-media-lru.js', 'A6 Chat Media Blob LRU'],
+        ['templates/st-v12-compute-worker.js', 'public/scripts/st-v12-compute-worker.js', 'V12 Lightweight Compute Worker'],
+        ['templates/st-v12-worker-client.js', 'public/scripts/st-v12-worker-client.js', 'V12 Compute Worker Client'],
     ],
     patch_v8_wave4_final: [
         ['templates/st-v8-ext-loader.js', 'public/scripts/st-v8-ext-loader.js', 'A1 DAG Parallel Extension Loader'],
