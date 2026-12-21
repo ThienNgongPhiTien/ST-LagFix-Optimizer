@@ -374,7 +374,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_openai_presets_lazy::public/scripts/openai.js': (src) =>
         src.includes('data.openai_settings_lazy === true')
         && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119'))
-        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes('_stPreWarmAllPromptsV1191')),
+        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes('_stPreWarmAllPromptsV121'))
+        && (!src.includes('for (let index = 0; index < chatPool.length; index++) {') || src.includes('_stPreBatchTokV121')),
     'patch_macros2_perf::public/scripts/macros/engine/MacroEngine.js': (src) =>
         src.includes("if (!preProcessed.includes('{{'))")
         && (src.includes('_stTrimFastRe') || !src.includes("source: 'core:legacy-trim'")),
@@ -420,7 +421,8 @@ export const CORE_HOOK_PREDICATES = {
             && (src.includes('_stRegexLayoutLockV1148') || !hasRenderFn);
     },
     'patch_frontend_render_perf::public/scripts/extensions.js': (src) =>
-        src.includes('_stExtPopperNoScroll'),
+        src.includes('_stExtPopperNoScroll')
+        && (!src.includes('export function saveMetadataDebounced()') || src.includes('_stMetaDebCoalesceV121')),
     'patch_frontend_render_perf::public/scripts/keyboard.js': (src) =>
         src.includes('_stFastKeyboardObserverV113'),
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>

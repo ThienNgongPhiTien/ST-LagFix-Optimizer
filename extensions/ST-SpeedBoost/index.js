@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.0.1' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.1.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,

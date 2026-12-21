@@ -338,6 +338,7 @@ export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
         let scoreExtraPri = null;
         let firstAcPri = null;
         let acPriCount = 0;
+        let acPriKeys = null;
 
         if (Array.isArray(e.key)) {
             const pSlotBase = i << 2;
@@ -378,12 +379,20 @@ export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
                     const pat = cs ? trimmed : trimmed.toLowerCase();
                     const needWord = ww && !/\s/.test(pat);
                     ac.addPattern(pat, pSlotBase | 2, needWord);
+                    if (!cs && !needWord) {
+                        if (!acPriKeys) acPriKeys = [];
+                        acPriKeys.push(pat);
+                    }
                     if (firstAcPri === null) firstAcPri = trimmed;
                     continue;
                 }
                 const pat = cs ? trimmed : trimmed.toLowerCase();
                 const needWord = ww && !/\s/.test(pat);
                 ac.addPattern(pat, pSlotBase, needWord);
+                if (!cs && !needWord) {
+                    if (!acPriKeys) acPriKeys = [];
+                    acPriKeys.push(pat);
+                }
                 acPriCount++;
                 if (firstAcPri === null) firstAcPri = trimmed;
             }
@@ -394,6 +403,7 @@ export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
         let hasUntrimmedSec = false;
         let acSecCount = 0;
         let acSecScoreCount = 0;
+        let acSecKeys = null;
         if (Array.isArray(e.keysecondary)) {
             const sSlotBase = (i << 2) | 1;
             for (let j = 0; j < e.keysecondary.length; j++) {
@@ -434,17 +444,25 @@ export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
                     const pat = cs ? trimmed : trimmed.toLowerCase();
                     const needWord = ww && !/\s/.test(pat);
                     ac.addPattern(pat, sSlotBase, needWord);
+                    if (!cs && !needWord) {
+                        if (!acSecKeys) acSecKeys = [];
+                        acSecKeys.push(pat);
+                    }
                     acSecCount++;
                     continue;
                 }
                 const pat = cs ? trimmed : trimmed.toLowerCase();
                 const needWord = ww && !/\s/.test(pat);
                 ac.addPattern(pat, sSlotBase, needWord);
+                if (!cs && !needWord) {
+                    if (!acSecKeys) acSecKeys = [];
+                    acSecKeys.push(pat);
+                }
                 acSecCount++;
                 acSecScoreCount++;
             }
         }
-        entryMeta[i] = { dynPri, dynSec, scoreExtraPri, scoreExtraSec, hasUntrimmedSec, firstAcPri, acPriCount, acSecCount, acSecScoreCount };
+        entryMeta[i] = { dynPri, dynSec, scoreExtraPri, scoreExtraSec, hasUntrimmedSec, firstAcPri, acPriCount, acSecCount, acSecScoreCount, acPriKeys, acSecKeys };
     }
 
     acLower.build();
@@ -572,7 +590,7 @@ export async function prewarmBundlesInWorker(index, bundles, workerClient) {
             for (const kw of em.acSecKeys || []) keywords.push({ key: kw, eIdx: i, isSec: true });
         }
     }
-    return await workerClient.prewarmWorldInfoBundles(index.key || 'default', index.n || 0, keywords, bundles);
+    return await workerClient.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
 }
 
 export function clearWiV8Caches() {

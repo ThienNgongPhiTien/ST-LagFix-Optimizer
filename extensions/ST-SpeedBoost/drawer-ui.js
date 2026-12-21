@@ -1,4 +1,5 @@
 import { createServerRamPanelController } from './server-ram-panel.js';
+import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 
 export function createDrawerUi(handle = {}) {
     const { prefs, stats, env, hostRam, forensics, actions } = handle;
@@ -352,6 +353,10 @@ export function createDrawerUi(handle = {}) {
                     </span>
                   </label>
                   <div id="st_sb_presend_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                    <button type="button" class="menu_button" id="st_sb_lag_doctor_btn" style="padding:3px 9px;font-size:12px;">🩺 Khám Nhanh Thủ Phạm Lag</button>
+                  </div>
+                  <div id="st_sb_lag_doctor_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
                 </div>
               </div>
             </div>
@@ -614,6 +619,27 @@ export function createDrawerUi(handle = {}) {
             window.__ST_LAG_PROFILER__?.reset?.();
             refreshLagLogUi();
         });
+        const runLagDoctorUi = () => {
+            const box = document.getElementById('st_sb_lag_doctor_box');
+            if (!box) return;
+            const snap = window.__ST_LAG_PROFILER__?.getDiagnosisSnapshot?.() || {
+                preSendTraces: window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [],
+                tokenWorkerStats: typeof globalThis.__ST_V12_TOKEN_WORKER_STATS__ === 'function' ? globalThis.__ST_V12_TOKEN_WORKER_STATS__() : null,
+                iframeStats: globalThis.__ST_V9_IFRAME_SCHED_STATS__ || null,
+                domStats: {
+                    heapMB: performance?.memory?.usedJSHeapSize ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : 0,
+                    domCount: document.getElementsByTagName('*').length,
+                    iframeCount: document.getElementsByTagName('iframe').length,
+                },
+            };
+            const diag = analyzeLagDiagnosis({
+                ...snap,
+                sqliteStats: window.__ST_SQLITE_STATS__ || snap.sqliteStats || null,
+            });
+            box.style.display = 'block';
+            box.innerHTML = renderLagDoctorHtml(diag);
+        };
+        document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', runLagDoctorUi);
 
         let activeWiWarnMsg = '';
         let lastWiClampAt = 0;
