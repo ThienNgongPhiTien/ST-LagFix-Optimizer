@@ -163,8 +163,8 @@ export function createDrawerUi(handle = {}) {
                 <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_worker_tokenizer" ${(prefs.workerTokenizer !== false && !prefs.ultraLiteMode) ? 'checked' : ''} />
                   <span>
-                    <b>⚡ Đếm Token tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
-                    <span class="st-speedboost-hint">Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite, 0 MB WASM nạp). Tái dùng đúng <code>tiktoken_bg.wasm</code> sẵn trong ST, sai số 0 token.</span>
+                    <b>⚡ Đếm Token mọi model tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
+                    <span class="st-speedboost-hint">Hỗ trợ GPT/o1/o3, Gemini/Gemma, Claude, DeepSeek, Llama3, Qwen2, Mistral (tải lười LRU tối đa 1 model đang dùng, tự giải phóng khi đổi model). Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite).</span>
                   </span>
                 </label>
 

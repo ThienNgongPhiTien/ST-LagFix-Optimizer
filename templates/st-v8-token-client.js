@@ -12,7 +12,7 @@ let prewarmerInstalled = false;
 let prewarmTimer = null;
 
 const TOKEN_WORKER_URL = '/scripts/st-v12-token-worker.js';
-const TOKEN_WORKER_FIRST_TIMEOUT_MS = 4500;
+const TOKEN_WORKER_FIRST_TIMEOUT_MS = 6500;
 const TOKEN_WORKER_TIMEOUT_MS = 2500;
 const MOBILE_UA_RE = /Android|webOS|iPhone|iPad|iPod|Mobile/i;
 
@@ -25,6 +25,8 @@ const _tokWorkerStats = {
     workerHits: 0,
     serverFallbacks: 0,
     workerErrors: 0,
+    lastBackend: '',
+    lastModel: '',
 };
 
 export function shouldEnableTokenWorker(env = null) {
@@ -60,7 +62,13 @@ export function getTokenWorkerStats() {
         serverFallbacks: _tokWorkerStats.serverFallbacks,
         workerErrors: _tokWorkerStats.workerErrors,
         workerReady: _tokWorkerReady,
+        lastBackend: _tokWorkerStats.lastBackend,
+        lastModel: _tokWorkerStats.lastModel,
     };
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ST_V12_TOKEN_WORKER_STATS__ = getTokenWorkerStats;
 }
 
 function getTokenWorker() {
@@ -76,7 +84,11 @@ function getTokenWorker() {
             if (!slot) return;
             _tokWorkerPending.delete(msg.id);
             clearTimeout(slot.timer);
-            if (msg.ok) _tokWorkerReady = true;
+            if (msg.ok) {
+                _tokWorkerReady = true;
+                if (msg.backend) _tokWorkerStats.lastBackend = String(msg.backend);
+                if (msg.modelKey) _tokWorkerStats.lastModel = String(msg.modelKey);
+            }
             slot.resolve(msg);
         };
         w.onerror = () => {

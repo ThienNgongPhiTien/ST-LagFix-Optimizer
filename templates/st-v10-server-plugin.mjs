@@ -26,7 +26,38 @@ const TOKENIZER_ASSET_MAP = new Map([
     ['web-tokenizers.js', { rel: ['node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js'], contentType: 'application/javascript; charset=utf-8' }],
     ['claude.json', { rel: ['src', 'tokenizers', 'claude.json'], contentType: 'application/json; charset=utf-8' }],
     ['llama3.json', { rel: ['src', 'tokenizers', 'llama3.json'], contentType: 'application/json; charset=utf-8' }],
+    ['gemma.model', { rel: ['src', 'tokenizers', 'gemma.model'], contentType: 'application/octet-stream' }],
+    ['llama.model', { rel: ['src', 'tokenizers', 'llama.model'], contentType: 'application/octet-stream' }],
+    ['mistral.model', { rel: ['src', 'tokenizers', 'mistral.model'], contentType: 'application/octet-stream' }],
+    ['yi.model', { rel: ['src', 'tokenizers', 'yi.model'], contentType: 'application/octet-stream' }],
+    ['jamba.model', { rel: ['src', 'tokenizers', 'jamba.model'], contentType: 'application/octet-stream' }],
+    ['nerdstash.model', { rel: ['src', 'tokenizers', 'nerdstash.model'], contentType: 'application/octet-stream' }],
+    ['nerdstash_v2.model', { rel: ['src', 'tokenizers', 'nerdstash_v2.model'], contentType: 'application/octet-stream' }],
+    ['deepseek.json', { cacheFile: 'deepseek.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
+    ['qwen2.json', { cacheFile: 'qwen2.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
+    ['command-r.json', { cacheFile: 'command-r.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
+    ['command-a.json', { cacheFile: 'command-a.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
+    ['nemo.json', { cacheFile: 'nemo.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
 ]);
+
+function resolveStDataCacheDir(serverDirectory, explicitDataRoot = null) {
+    if (explicitDataRoot) {
+        return path.resolve(explicitDataRoot, '_cache');
+    }
+    if (typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.trim()) {
+        return path.resolve(serverDirectory, globalThis.DATA_ROOT.trim(), '_cache');
+    }
+    let dataRoot = './data';
+    try {
+        const cfgPath = path.join(serverDirectory, 'config.yaml');
+        if (fs.existsSync(cfgPath)) {
+            const raw = fs.readFileSync(cfgPath, 'utf8');
+            const m = raw.match(/^dataRoot:\s*['"]?([^'"#\r\n]+)['"]?/m);
+            if (m && m[1]?.trim()) dataRoot = m[1].trim();
+        }
+    } catch {}
+    return path.resolve(serverDirectory, dataRoot, '_cache');
+}
 
 const NUMERIC_FIELDS = [
     'bootMs',
@@ -291,14 +322,27 @@ export async function init(router, deps = {}) {
         if (!spec) {
             return res.status(404).json({ ok: false, error: 'Tokenizer asset not found' });
         }
-        const absPath = path.resolve(serverDirectory, ...spec.rel);
+        let absPath;
+        let cacheControl;
+        if (spec.fromDataCache) {
+            const cacheDir = resolveStDataCacheDir(serverDirectory, deps.dataRoot || null);
+            absPath = path.resolve(cacheDir, spec.cacheFile);
+            const prefix = cacheDir.endsWith(path.sep) ? cacheDir : `${cacheDir}${path.sep}`;
+            if (!absPath.startsWith(prefix)) {
+                return res.status(404).json({ ok: false, error: 'Tokenizer asset not found' });
+            }
+            cacheControl = 'public, max-age=86400';
+        } else {
+            absPath = path.resolve(serverDirectory, ...spec.rel);
+            cacheControl = 'public, max-age=31536000, immutable';
+        }
         if (!fs.existsSync(absPath)) {
             return res.status(404).json({ ok: false, error: 'Tokenizer asset unavailable on server' });
         }
         try {
             const buf = fs.readFileSync(absPath);
             res.setHeader?.('Content-Type', spec.contentType);
-            res.setHeader?.('Cache-Control', 'public, max-age=31536000, immutable');
+            res.setHeader?.('Cache-Control', cacheControl);
             res.setHeader?.('X-Content-Type-Options', 'nosniff');
             return res.status(200).end(buf);
         } catch (err) {

@@ -5929,3 +5929,231 @@ test('P172 [v12.0.1 Dual Send/Stop Icon Fix & PreSendTracer Split]: CSS mutual e
     const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
     assert.ok(drawerSrc.includes('Token chạy nền sau khi gửi (không chặn gửi)'));
 });
+
+// ---------------------------------------------------------------------------
+// Property 174 (v12.1.0 PR 2): AllModelTokenWorker (Static Allowlist + 1-Slot LRU + 0-Delta Parity)
+// ---------------------------------------------------------------------------
+test('P174 [v12.1.0 AllModelTokenWorker]: no dynamic eval, expanded static allowlist + data/_cache guard, 1-slot LRU dispose & 0-delta parity vs real ST', async () => {
+    const { pathToFileURL } = await import('node:url');
+    const { createRng, pick, resolveRealStDir } = await import('./helpers/mock-st-sandbox.mjs');
+    const { init: initPlugin } = await import('../templates/st-v10-server-plugin.mjs');
+    const {
+        resolveWorkerTokenizerSpec,
+        createActiveWebTokenizerSlot,
+        countWebTextChunkedWorker,
+        countSpTextChunkedWorker,
+        countWebOrSpMessageWorker,
+        createFieldTokenCache,
+    } = await import('../templates/st-v12-token-worker.js');
+
+    // 1. Worker must contain zero dynamic eval / new Function
+    const workerSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-token-worker.js'), 'utf8');
+    assert.equal(/\bnew\s+Function\s*\(/.test(workerSrc), false, 'Worker must not use new Function');
+    assert.equal(/\beval\s*\(/.test(workerSrc), false, 'Worker must not use eval');
+    assert.ok(workerSrc.includes("import(`${TOKEN_ASSET_BASE}/web-tokenizers.js`)"));
+
+    // 2. Full model resolution matrix
+    assert.deepEqual(resolveWorkerTokenizerSpec('gpt-4o'), { backend: 'tiktoken', modelKey: 'o200k_base', encoding: 'o200k_base', assetId: 'o200k_base.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('gemini-2.5-pro'), { backend: 'sp_model', modelKey: 'gemma', assetId: 'gemma.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('gemma-3-27b'), { backend: 'sp_model', modelKey: 'gemma', assetId: 'gemma.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('claude-3-7-sonnet'), { backend: 'hf_json', modelKey: 'claude', assetId: 'claude.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('llama-3.1-70b'), { backend: 'hf_json', modelKey: 'llama3', assetId: 'llama3.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('deepseek-chat'), { backend: 'hf_json', modelKey: 'deepseek', assetId: 'deepseek.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('qwen2.5-72b'), { backend: 'hf_json', modelKey: 'qwen2', assetId: 'qwen2.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('command-r-plus'), { backend: 'hf_json', modelKey: 'command-r', assetId: 'command-r.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('command-a'), { backend: 'hf_json', modelKey: 'command-a', assetId: 'command-a.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('mistral-nemo'), { backend: 'sp_model', modelKey: 'mistral', assetId: 'mistral.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nemo'), { backend: 'hf_json', modelKey: 'nemo', assetId: 'nemo.json' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('yi-large'), { backend: 'sp_model', modelKey: 'yi', assetId: 'yi.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('jamba-1.5'), { backend: 'sp_model', modelKey: 'jamba', assetId: 'jamba.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nerdstash', 'text'), { backend: 'sp_model', modelKey: 'nerdstash', assetId: 'nerdstash.model' });
+    assert.deepEqual(resolveWorkerTokenizerSpec('nerdstash_v2', 'text'), { backend: 'sp_model', modelKey: 'nerdstash_v2', assetId: 'nerdstash_v2.model' });
+    assert.equal(resolveWorkerTokenizerSpec('unknown_custom_slug', 'text'), null);
+    assert.deepEqual(countWebOrSpMessageWorker({ role: 'user', content: [{ type: 'image_url' }] }, { encode: () => [] }), { unsupported: true });
+
+    // 3. 1-slot LRU evicts and calls dispose() immediately on model switch & clear()
+    const disposed = [];
+    const slot = createActiveWebTokenizerSlot();
+    const makeFakeTok = (name) => ({
+        encode: (s) => (s === '\n\n' ? [1, 2] : [1]),
+        dispose: () => disposed.push(name),
+    });
+    const a1 = await slot.acquire({ backend: 'sp_model', modelKey: 'gemma' }, async () => makeFakeTok('gemma'));
+    assert.equal(a1.modelKey, 'gemma');
+    assert.equal(a1.sepLen, 1);
+    const a2 = await slot.acquire({ backend: 'hf_json', modelKey: 'claude' }, async () => makeFakeTok('claude'));
+    assert.equal(a2.modelKey, 'claude');
+    assert.equal(a2.sepLen, 2);
+    assert.deepEqual(disposed, ['gemma']);
+    slot.clear();
+    assert.deepEqual(disposed, ['gemma', 'claude']);
+    assert.equal(slot.getCurrentKey(), '');
+
+    // 4. Expanded allowlist & data/_cache safety on st-v10-server-plugin.mjs
+    await withTempDir('v121-tok-allow-', async (tmpRoot) => {
+        fs.mkdirSync(path.join(tmpRoot, 'src', 'tokenizers'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', '@agnai', 'web-tokenizers', 'lib'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'data', '_cache'), { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'gemma.model'), Buffer.from([1, 2, 3, 4]));
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'claude.json'), '{}');
+        fs.writeFileSync(path.join(tmpRoot, 'src', 'tokenizers', 'llama3.json'), '{}');
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js'), '// wt');
+        fs.writeFileSync(path.join(tmpRoot, 'data', '_cache', 'deepseek.json'), '{"ok":true}');
+
+        const gets = new Map();
+        const mockRouter = { get: (p, fn) => gets.set(p, fn), post: () => {} };
+        const okInit = await initPlugin(mockRouter, { serverDirectory: tmpRoot, telemetryPath: path.join(tmpRoot, 'tel.json') });
+        assert.equal(okInit, true);
+
+        const callGet = (assetId) => {
+            const headers = {};
+            let statusCode = 200;
+            let payload = null;
+            const res = {
+                setHeader: (k, v) => { headers[k.toLowerCase()] = v; },
+                status: (c) => { statusCode = c; return res; },
+                json: (obj) => { payload = obj; return res; },
+                end: (buf) => { payload = buf; return res; },
+            };
+            gets.get('/tokenizer-asset/:assetId')({ params: { assetId } }, res);
+            return { statusCode, headers, payload };
+        };
+
+        for (const id of ['gemma.model', 'claude.json', 'llama3.json', 'web-tokenizers.js']) {
+            const r = callGet(id);
+            assert.equal(r.statusCode, 200, `Expected 200 for ${id}`);
+            assert.ok(String(r.headers['cache-control']).includes('immutable'));
+        }
+        const ds = callGet('deepseek.json');
+        assert.equal(ds.statusCode, 200);
+        assert.equal(ds.headers['cache-control'], 'public, max-age=86400');
+        assert.equal(callGet('qwen2.json').statusCode, 404, 'Missing data/_cache asset must return 404');
+        assert.equal(callGet('../secrets.json').statusCode, 404);
+    });
+
+    // 5. Real ST 0-delta parity across SentencePiece & HF WebTokenizers (skipped when ST_TEST_DIR absent)
+    const realStDir = resolveRealStDir();
+    const wtPath = realStDir ? path.join(realStDir, 'node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js') : '';
+    const spPath = realStDir ? path.join(realStDir, 'node_modules', '@agnai', 'sentencepiece-js', 'dist', 'index.js') : '';
+    if (wtPath && fs.existsSync(wtPath) && fs.existsSync(spPath)) {
+        const { Tokenizer } = await import(pathToFileURL(wtPath).href);
+        const { SentencePieceProcessor } = await import(pathToFileURL(spPath).href);
+        const samples = [
+            'Xin chào SillyTavern! Tiếng Việt đầy đủ dấu: ă â đ ê ô ơ ư Ắ Ằ Ẳ Ẵ Ặ.',
+            '日本語のテスト文章：魔法と剣の世界で冒険が始まる。',
+            '中文测试：系统提示「检测到隐藏任务」— 奖励：金币 × 500。',
+            'Emoji: 😀🚀🔥🐉⚔️🛡️✨🇻🇳👩‍💻',
+            '{"role":"assistant","stats":{"str":-12,"int":26},"ok":true}',
+            '```js\nfunction test(x) { return x * 2; }\n```',
+            'Plain ASCII 1234567890 !@#$%^&*()_+-=[]{}|;:\'",.<>?/',
+            '   leading and trailing \n\n  whitespace \r\n lines  ',
+        ];
+        const longPara = samples.slice(0, 6).join('\n\n').repeat(38);
+        const rng = createRng(121002);
+        const fieldCache = createFieldTokenCache();
+
+        const referenceChunkedSp = (sp, str) => {
+            if (!str.length) return 0;
+            if (str.length > 8192 && str.includes('\n\n')) {
+                const rawParts = str.split('\n\n');
+                if (rawParts.length > 2) {
+                    const chunks = [];
+                    let cur = '';
+                    for (const seg of rawParts) {
+                        if (!cur.length) cur = seg;
+                        else if (cur.length + 2 + seg.length <= 3500) cur += '\n\n' + seg;
+                        else { chunks.push(cur); cur = seg; }
+                    }
+                    if (cur.length || chunks.length === 0) chunks.push(cur);
+                    if (chunks.length > 1) {
+                        let total = 0;
+                        for (let i = 0; i < chunks.length; i++) {
+                            if (i > 0) total += 1;
+                            if (chunks[i].length) total += sp.encodeIds(chunks[i]).length;
+                        }
+                        return total;
+                    }
+                }
+            }
+            return sp.encodeIds(str).length;
+        };
+
+        const referenceChunkedWeb = (tok, str, sepLen) => {
+            if (!str.length) return 0;
+            if (str.length > 8192 && str.includes('\n\n')) {
+                const rawParts = str.split('\n\n');
+                if (rawParts.length > 2) {
+                    const chunks = [];
+                    let cur = '';
+                    for (const seg of rawParts) {
+                        if (!cur.length) cur = seg;
+                        else if (cur.length + 2 + seg.length <= 3500) cur += '\n\n' + seg;
+                        else { chunks.push(cur); cur = seg; }
+                    }
+                    if (cur.length || chunks.length === 0) chunks.push(cur);
+                    if (chunks.length > 1) {
+                        let total = 0;
+                        for (let i = 0; i < chunks.length; i++) {
+                            if (i > 0) total += sepLen;
+                            if (chunks[i].length) total += tok.encode(chunks[i]).length;
+                        }
+                        return total;
+                    }
+                }
+            }
+            return tok.encode(str).length;
+        };
+
+        let totalChecks = 0;
+        for (const spFile of ['gemma.model', 'llama.model']) {
+            const fp = path.join(realStDir, 'src', 'tokenizers', spFile);
+            if (!fs.existsSync(fp)) continue;
+            const stSp = new SentencePieceProcessor();
+            await stSp.load(fp);
+            const wtSp = await Tokenizer.fromSentencePiece(fs.readFileSync(fp));
+            try {
+                for (let i = 0; i < 25; i++) {
+                    const text = i === 24 ? longPara : `${pick(rng, samples)}\n\n${pick(rng, samples)}`;
+                    const gotText = countSpTextChunkedWorker(wtSp, text, fieldCache, `sp:${spFile}`);
+                    assert.equal(gotText.count, referenceChunkedSp(stSp, text), `SP text delta on ${spFile} #${i}`);
+                    const msg = { role: i % 2 === 0 ? 'user' : 'assistant', content: text };
+                    const gotMsg = countWebOrSpMessageWorker(msg, wtSp, { isSentencePiece: true, fieldCache, cachePrefix: `sp:${spFile}` });
+                    const expMsg = referenceChunkedSp(stSp, msg.role) + 1 + referenceChunkedSp(stSp, msg.content);
+                    assert.equal(gotMsg.count, expMsg, `SP msg delta on ${spFile} #${i}`);
+                    totalChecks += 2;
+                }
+            } finally {
+                wtSp.dispose();
+            }
+        }
+
+        const hfFiles = [
+            path.join(realStDir, 'src', 'tokenizers', 'claude.json'),
+            path.join(realStDir, 'src', 'tokenizers', 'llama3.json'),
+            path.join(realStDir, 'data', '_cache', 'deepseek.json'),
+        ];
+        for (const fp of hfFiles) {
+            if (!fs.existsSync(fp)) continue;
+            const raw = fs.readFileSync(fp);
+            const stTok = await Tokenizer.fromJSON(raw);
+            const wtTok = await Tokenizer.fromJSON(raw);
+            const sepLen = stTok.encode('\n\n').length;
+            try {
+                for (let i = 0; i < 20; i++) {
+                    const text = i === 19 ? longPara : `${pick(rng, samples)}\n\n${pick(rng, samples)}`;
+                    const gotText = countWebTextChunkedWorker(wtTok, text, fieldCache, `hf:${path.basename(fp)}`, sepLen);
+                    assert.equal(gotText.count, referenceChunkedWeb(stTok, text, sepLen), `HF text delta on ${path.basename(fp)} #${i}`);
+                    const msg = { role: i % 2 === 0 ? 'system' : 'assistant', content: text };
+                    const gotMsg = countWebOrSpMessageWorker(msg, wtTok, { isSentencePiece: false, sepLen, fieldCache, cachePrefix: `hf:${path.basename(fp)}` });
+                    const expMsg = referenceChunkedWeb(stTok, msg.role, sepLen) + sepLen + referenceChunkedWeb(stTok, msg.content, sepLen);
+                    assert.equal(gotMsg.count, expMsg, `HF msg delta on ${path.basename(fp)} #${i}`);
+                    totalChecks += 2;
+                }
+            } finally {
+                stTok.dispose();
+                wtTok.dispose();
+            }
+        }
+        assert.ok(totalChecks >= 100, `Expected >=100 parity checks, ran ${totalChecks}`);
+    }
+});
