@@ -116,6 +116,42 @@ export function createScrollActivityScheduler({
     const waiters = [];
     const waiterFlushTimers = [];
     const listeners = new Set();
+    let pausedAnims = [];
+
+    const pauseRunningAnimations = () => {
+        if (typeof targetDocument?.getAnimations !== 'function') return;
+        const clsList = targetDocument?.documentElement?.classList;
+        if (clsList && typeof clsList.contains === 'function' && !clsList.contains('st-smooth-gpu')) return;
+        let list;
+        try {
+            list = targetDocument.getAnimations({ subtree: true });
+        } catch {
+            try { list = targetDocument.getAnimations(); } catch { return; }
+        }
+        if (!Array.isArray(list)) return;
+        for (let i = 0; i < list.length; i++) {
+            const anim = list[i];
+            if (!anim || anim.playState !== 'running') continue;
+            let timing = null;
+            try { timing = anim.effect?.getComputedTiming?.() || null; } catch {}
+            if (timing && timing.iterations !== Infinity) continue;
+            try {
+                anim.pause();
+                pausedAnims.push(anim);
+            } catch {}
+        }
+    };
+
+    const resumePausedAnimations = () => {
+        if (pausedAnims.length === 0) return;
+        const toResume = pausedAnims;
+        pausedAnims = [];
+        for (let i = 0; i < toResume.length; i++) {
+            const anim = toResume[i];
+            if (!anim || anim.playState !== 'paused') continue;
+            try { anim.play(); } catch {}
+        }
+    };
 
     const syncGlobals = () => {
         const anyScrolling = Boolean(uiChatScrolling || uiPanelScrolling || heavyScrolling);
@@ -124,8 +160,11 @@ export function createScrollActivityScheduler({
             targetWindow.__ST_HEAVY_SCROLL_BUSY__ = heavyScrolling;
         }
         const clsList = targetDocument?.documentElement?.classList;
-        if (clsList) {
-            if (uiChatScrolling || heavyScrolling) clsList.add('st-active-scroll');
+        if (typeof targetDocument?.getAnimations === 'function') {
+            if (uiChatScrolling) pauseRunningAnimations();
+            else resumePausedAnimations();
+        } else if (clsList) {
+            if (uiChatScrolling) clsList.add('st-active-scroll');
             else clsList.remove('st-active-scroll');
         }
     };
@@ -322,6 +361,7 @@ export function createScrollActivityScheduler({
         if (heavyTimer) { clearTimeout(heavyTimer); heavyTimer = null; }
         uiChatScrolling = false;
         heavyScrolling = false;
+        resumePausedAnimations();
         syncGlobals();
         emitState();
     };

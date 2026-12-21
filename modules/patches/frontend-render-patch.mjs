@@ -1622,6 +1622,104 @@ async function moduleWorker({ newChat = false } = {}) {
             if (rExpr.status === 'failed') failedParts.push(rExpr.reason);
         }
 
+        const domHandlersPath = path.join(stPath, 'public/scripts/dom-handlers.js');
+        if (fs.existsSync(domHandlersPath)) {
+            const rDom = await patchJsFile(backup, domHandlersPath, (src) => {
+                if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/dom-handlers.js', src)) {
+                    return { status: 'already_applied' };
+                }
+                const wheelAnchor = `    document.addEventListener('wheel', (e) => {
+        // Try to carefully narrow down if we even need to fire this handler
+        const input = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+        if (input && input.type === 'number' && input.hasAttribute('step')) {
+            const parent = input.closest('.range-block-range-and-counter') ?? input.closest('div') ?? input.parentElement;
+            const slider = /** @type {HTMLInputElement} */ (parent?.querySelector('input[type="range"]'));
+
+            // Stop propagation for either target
+            if (e.target === input || (slider && e.target === slider)) {
+                e.stopPropagation();
+                e.preventDefault();
+
+                updateValueThrottled(input, slider, e.deltaY);
+            }
+        }
+    }, { passive: false });`;
+                if (!src.includes(wheelAnchor)) {
+                    return { status: 'incompatible' };
+                }
+                const wheelRepl = `    // _stLazyInputWheelV1172: keep non-passive wheel listener detached unless a number[step] input is focused
+    let _stWheelAttached = false;
+    const _stOnInputWheel = (e) => {
+        const input = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+        if (input && input.type === 'number' && input.hasAttribute('step')) {
+            const parent = input.closest('.range-block-range-and-counter') ?? input.closest('div') ?? input.parentElement;
+            const slider = /** @type {HTMLInputElement} */ (parent?.querySelector('input[type="range"]'));
+
+            if (e.target === input || (slider && e.target === slider)) {
+                e.stopPropagation();
+                e.preventDefault();
+
+                updateValueThrottled(input, slider, e.deltaY);
+            }
+        }
+    };
+    const _stSyncWheelTrap = () => {
+        const el = document.activeElement;
+        const need = el instanceof HTMLInputElement && el.type === 'number' && el.hasAttribute('step');
+        if (need && !_stWheelAttached) {
+            document.addEventListener('wheel', _stOnInputWheel, { passive: false });
+            _stWheelAttached = true;
+        } else if (!need && _stWheelAttached) {
+            document.removeEventListener('wheel', _stOnInputWheel, { passive: false });
+            _stWheelAttached = false;
+        }
+    };
+    document.addEventListener('focusin', _stSyncWheelTrap, { passive: true });
+    document.addEventListener('focusout', () => setTimeout(_stSyncWheelTrap, 0), { passive: true });
+    window.addEventListener('blur', () => {
+        if (_stWheelAttached) {
+            document.removeEventListener('wheel', _stOnInputWheel, { passive: false });
+            _stWheelAttached = false;
+        }
+    }, { passive: true });
+    _stSyncWheelTrap();`;
+                return { status: 'applied', content: src.replace(wheelAnchor, () => wheelRepl) };
+            });
+            if (rDom.changed) appliedParts.push('Gỡ wheel listener { passive: false } toàn cục khi không focus ô số (dom-handlers.js)');
+            if (rDom.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/dom-handlers.js', needle: "document.addEventListener('wheel'" });
+            if (rDom.status === 'failed') failedParts.push(rDom.reason);
+        }
+
+        const utilsPath = path.join(stPath, 'public/scripts/utils.js');
+        if (fs.existsSync(utilsPath)) {
+            const rUtils = await patchJsFile(backup, utilsPath, (src) => {
+                if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/utils.js', src)) {
+                    return { status: 'already_applied' };
+                }
+                const lpStart = src.indexOf('export function addLongPressEvent');
+                if (lpStart === -1) return { status: 'already_applied' };
+                const lpEnd = src.indexOf('\n}', lpStart);
+                const sliceEnd = lpEnd === -1 ? src.length : lpEnd + 2;
+                const block = src.slice(lpStart, sliceEnd);
+                const nextBlock = block
+                    .replace(
+                        `        }, delay);\n    }, { passive: false });`,
+                        `        }, delay);\n    }, { passive: true }); // _stPassiveLongPressV1172`,
+                    )
+                    .replace(
+                        `    document.addEventListener('touchmove', cancelTimer);`,
+                        `    document.addEventListener('touchmove', cancelTimer, { passive: true });`,
+                    );
+                if (nextBlock === block || !nextBlock.includes('_stPassiveLongPressV1172')) {
+                    return { status: 'incompatible' };
+                }
+                return { status: 'applied', content: src.slice(0, lpStart) + nextBlock + src.slice(sliceEnd) };
+            });
+            if (rUtils.changed) appliedParts.push('Chuyển addLongPressEvent sang passive touch listener (utils.js)');
+            if (rUtils.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/utils.js', needle: 'addLongPressEvent' });
+            if (rUtils.status === 'failed') failedParts.push(rUtils.reason);
+        }
+
         const incompFe = incompatibleFiles.filter((f) => f.checkId === 'patch_frontend_render_perf');
         if (failedParts.length > 0) {
             results.push({ id: 'patch_frontend_render_perf', status: 'failed', message: failedParts.join('; ') });

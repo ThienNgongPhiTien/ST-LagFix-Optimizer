@@ -305,6 +305,8 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
     const sdPopSrc = read('public/scripts/extensions/stable-diffusion/index.js');
     const chatsPopSrc = read('public/scripts/chats.js');
     const regexUiSrc = read('public/scripts/extensions/regex/index.js');
+    const domHandlersSrc = read('public/scripts/dom-handlers.js');
+    const utilsSrc = read('public/scripts/utils.js');
     let feRenderNeed = 0;
     let feRenderApplied = 0;
     const feRenderDetails = [];
@@ -477,6 +479,31 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
         } else if (stCtxSrc.includes('export function getContext()')) {
             feRenderNeed++;
             feRenderDetails.push('st-context.js: Đang cấp phát lại toàn bộ 150+ thuộc tính object & .bind() mỗi lần gọi getContext()');
+        }
+    }
+    if (domHandlersSrc) {
+        if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/dom-handlers.js', domHandlersSrc)) {
+            feRenderApplied++;
+            feRenderDetails.push('dom-handlers.js: Đã chuyển wheel listener sang gắn lười theo focus ô số (v11.7.2)');
+        } else if (domHandlersSrc.includes("document.addEventListener('wheel'") && domHandlersSrc.includes('{ passive: false }')) {
+            feRenderNeed++;
+            feRenderDetails.push('dom-handlers.js: Listener wheel { passive: false } toàn cục đang chặn GPU compositor scroll');
+        }
+    }
+    if (utilsSrc) {
+        if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/utils.js', utilsSrc)) {
+            feRenderApplied++;
+            feRenderDetails.push('utils.js: Đã chuyển addLongPressEvent sang passive touch listener (v11.7.2)');
+        } else {
+            const lpIdx = utilsSrc.indexOf('export function addLongPressEvent');
+            if (lpIdx !== -1) {
+                const lpEnd = utilsSrc.indexOf('\n}', lpIdx);
+                const lpBlock = utilsSrc.slice(lpIdx, lpEnd === -1 ? utilsSrc.length : lpEnd + 2);
+                if (lpBlock.includes('{ passive: false }') || lpBlock.includes("addEventListener('touchmove', cancelTimer);")) {
+                    feRenderNeed++;
+                    feRenderDetails.push('utils.js: addLongPressEvent đang gắn touchstart { passive: false } toàn cục chặn cuộn mượt');
+                }
+            }
         }
     }
     const frontendRenderStatus = feRenderNeed > 0 ? 'needs_patch' : (feRenderApplied > 0 ? 'already_applied' : 'incompatible');

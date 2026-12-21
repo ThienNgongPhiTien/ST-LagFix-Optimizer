@@ -5098,7 +5098,10 @@ test('P157 [v11.7.0 Scroll Overhaul]: ScrollActivityScheduler, iframe cancel/imm
     sched.scheduleWhenIdle('heavy-job', () => { ranCount++; }, { settleMs: 0, cancelOnScroll: true });
     await new Promise((r) => setTimeout(r, 45));
     assert.equal(ranCount, 0, 'job must NOT run during active heavy scroll');
+    assert.equal(fakeWin.__ST_HEAVY_SCROLL_BUSY__, true);
+    assert.equal(fakeCls.has('st-active-scroll'), false, 'st-active-scroll clears after uiLockMs even while heavy scroll stays busy');
     sched.markChatScroll();
+    assert.equal(fakeCls.has('st-active-scroll'), true);
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(ranCount, 0, 'resuming scroll must reset generation & keep job waiting');
     await new Promise((r) => setTimeout(r, 60));
@@ -5140,7 +5143,7 @@ test('P157 [v11.7.0 Scroll Overhaul]: ScrollActivityScheduler, iframe cancel/imm
     assert.equal(/will-change\s*:\s*scroll-position/i.test(sbCss), false);
     assert.equal(/disabledWIEntry[\s\S]{0,180}opacity\s*:\s*0\.45/i.test(sbCss), false, 'disabledWIEntry must use flat color instead of opacity: 0.45');
     assert.equal(sbCss.includes('html.st-smooth-gpu.st-active-scroll'), true);
-    assert.equal(/html\.st-smooth-gpu\.st-active-scroll\s+#chat\s+\.mes/i.test(sbCss), false, 'must never pause/alter animations inside #chat .mes');
+    assert.equal(/html\.st-smooth-gpu\.st-active-scroll\s+#chat\s+\.mes/i.test(sbCss), false, 'must not use universal #chat .mes * CSS selector on st-active-scroll');
     const sbIdx = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
     assert.equal(sbIdx.includes("viewport.applyLazyChatMedia(document.getElementById('chat'))"), true);
     assert.equal(sbIdx.includes('subscribeChatMutations: viewport.onChatMutations'), true);
@@ -5168,4 +5171,227 @@ test('P158 [v11.7.1 Scroll Diagnostics & Media]: applyLazyChatMedia covers chatu
     assert.equal(profSrc.includes('state.microStalls'), true);
     assert.equal(profSrc.includes('KHÔNG BẬT TOAST'), true);
     assert.equal(profSrc.includes('FREEZE_ALERT_MIN_MS = 500'), true);
+});
+
+test('P159 [v11.7.2 Compositor Scroll Unlock & Active-Scroll Pause]: lazy dom-handlers wheel, passive utils long-press (LF/CRLF, parity, idempotent, runtime focus/blur), css rules', async () => {
+    const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+
+    const domHandlersStock = [
+        "import { throttle } from './utils.js';",
+        'export function initDomHandlers() { handleInputWheel(); }',
+        'function handleInputWheel() {',
+        '    const minInterval = 25;',
+        '    function updateValue(input, slider, deltaY) { void input; void slider; void deltaY; }',
+        '    const updateValueThrottled = throttle(updateValue, minInterval);',
+        '',
+        "    document.addEventListener('wheel', (e) => {",
+        '        // Try to carefully narrow down if we even need to fire this handler',
+        '        const input = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;',
+        "        if (input && input.type === 'number' && input.hasAttribute('step')) {",
+        "            const parent = input.closest('.range-block-range-and-counter') ?? input.closest('div') ?? input.parentElement;",
+        '            const slider = /** @type {HTMLInputElement} */ (parent?.querySelector(\'input[type="range"]\'));',
+        '',
+        '            // Stop propagation for either target',
+        '            if (e.target === input || (slider && e.target === slider)) {',
+        '                e.stopPropagation();',
+        '                e.preventDefault();',
+        '',
+        '                updateValueThrottled(input, slider, e.deltaY);',
+        '            }',
+        '        }',
+        '    }, { passive: false });',
+        '}',
+    ].join('\n');
+
+    const utilsStock = [
+        'export function addLongPressEvent(selector, callback, delay = 500) {',
+        '    let timer = null;',
+        '    let fired = false;',
+        '    let target = null;',
+        '',
+        "    document.addEventListener('touchstart', function (event) {",
+        '        if (!(event.target instanceof Element)) return;',
+        '        const el = event.target.closest(selector);',
+        '        if (!el) return;',
+        '        target = el;',
+        '        fired = false;',
+        '        timer = setTimeout(() => {',
+        '            fired = true;',
+        '            event.preventDefault();',
+        '            callback.call(el, event);',
+        '        }, delay);',
+        '    }, { passive: false });',
+        '',
+        "    document.addEventListener('touchend', cancelTimer);",
+        "    document.addEventListener('touchmove', cancelTimer);",
+        "    document.addEventListener('touchcancel', cancelTimer);",
+        '',
+        '    function cancelTimer() {',
+        '        clearTimeout(timer);',
+        '        timer = null;',
+        '    }',
+        '}',
+    ].join('\n');
+
+    for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+        await withMockStSandbox({ prefix: `st-p159-${label}-` }, async (sb) => {
+            const dhRel = 'public/scripts/dom-handlers.js';
+            const utRel = 'public/scripts/utils.js';
+            const dhAbs = path.join(sb.root, dhRel);
+            const utAbs = path.join(sb.root, utRel);
+            fs.mkdirSync(path.dirname(dhAbs), { recursive: true });
+            fs.writeFileSync(dhAbs, domHandlersStock.replace(/\n/g, eol), 'utf8');
+            fs.writeFileSync(utAbs, utilsStock.replace(/\n/g, eol), 'utf8');
+
+            const pre = inspectCorePatches(sb.root, 'default-user', {});
+            assert.equal(pre.frontendRenderStatus, 'needs_patch', `${label}: inspector must detect unpatched wheel/touch listeners`);
+
+            const runOnce = async () => {
+                const results = [];
+                const incompatibleFiles = [];
+                await applyFrontendRenderPatch({
+                    stPath: sb.root,
+                    selected: new Set(['patch_frontend_render_perf']),
+                    backup: new BackupSession(sb.root, 'default-user', ['patch_frontend_render_perf']),
+                    results,
+                    incompatibleFiles,
+                });
+                return { results, incompatibleFiles };
+            };
+
+            const r1 = await runOnce();
+            assert.equal(r1.incompatibleFiles.length, 0, `${label}: no incompatible files`);
+            assert.equal(r1.results[0]?.status, 'applied', `${label}: first patch must apply`);
+
+            const dhOut = fs.readFileSync(dhAbs, 'utf8');
+            const utOut = fs.readFileSync(utAbs, 'utf8');
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', dhRel, dhOut), true, `${label}: dom-handlers hook applied`);
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', utRel, utOut), true, `${label}: utils hook applied`);
+            assert.equal(utOut.includes("touchmove', cancelTimer, { passive: true })"), true, `${label}: touchmove must be passive`);
+            assert.equal(utOut.includes('}, { passive: true }); // _stPassiveLongPressV1172'), true, `${label}: touchstart must be passive`);
+
+            const post = inspectCorePatches(sb.root, 'default-user', {});
+            assert.equal(post.frontendRenderStatus, 'already_applied', `${label}: inspector parity after patch`);
+
+            const r2 = await runOnce();
+            assert.equal(r2.results[0]?.status, 'skipped', `${label}: second pass must be idempotent skipped`);
+
+            if (label === 'LF') {
+                class MockInput {
+                    constructor(type, hasStep) {
+                        this.type = type;
+                        this._hasStep = hasStep;
+                    }
+                    hasAttribute(name) { return name === 'step' && this._hasStep; }
+                    closest() { return null; }
+                }
+                const docListeners = new Map();
+                const winListeners = new Map();
+                const activeWheelCount = () => (docListeners.get('wheel') || []).length;
+                const emit = (map, type) => {
+                    for (const fn of [...(map.get(type) || [])]) fn({ target: mockDoc.activeElement, deltaY: 1, stopPropagation() {}, preventDefault() {} });
+                };
+                const mockDoc = {
+                    activeElement: null,
+                    addEventListener: (t, fn) => {
+                        if (!docListeners.has(t)) docListeners.set(t, []);
+                        docListeners.get(t).push(fn);
+                    },
+                    removeEventListener: (t, fn) => {
+                        const arr = docListeners.get(t);
+                        if (!arr) return;
+                        const i = arr.indexOf(fn);
+                        if (i !== -1) arr.splice(i, 1);
+                    },
+                };
+                const mockWin = {
+                    addEventListener: (t, fn) => {
+                        if (!winListeners.has(t)) winListeners.set(t, []);
+                        winListeners.get(t).push(fn);
+                    },
+                };
+                const runnable = dhOut
+                    .replace("import { throttle } from './utils.js';", 'const throttle = (fn) => fn;')
+                    .replace('export function initDomHandlers()', 'function initDomHandlers()');
+                const ctx = vm.createContext({
+                    document: mockDoc,
+                    window: mockWin,
+                    HTMLInputElement: MockInput,
+                    setTimeout: (fn) => { fn(); return 1; },
+                    Event: class Event { constructor(t) { this.type = t; } },
+                });
+                vm.runInContext(`${runnable}\ninitDomHandlers();`, ctx);
+                assert.equal(activeWheelCount(), 0, 'wheel listener must NOT be attached at boot');
+
+                mockDoc.activeElement = new MockInput('text', false);
+                emit(docListeners, 'focusin');
+                assert.equal(activeWheelCount(), 0, 'text input must NOT attach wheel listener');
+
+                mockDoc.activeElement = new MockInput('number', true);
+                emit(docListeners, 'focusin');
+                assert.equal(activeWheelCount(), 1, 'number[step] focusin must attach wheel listener');
+
+                mockDoc.activeElement = null;
+                emit(docListeners, 'focusout');
+                assert.equal(activeWheelCount(), 0, 'focusout must detach wheel listener');
+
+                mockDoc.activeElement = new MockInput('number', true);
+                emit(docListeners, 'focusin');
+                assert.equal(activeWheelCount(), 1);
+                emit(winListeners, 'blur');
+                assert.equal(activeWheelCount(), 0, 'window blur must detach wheel listener');
+            }
+        });
+    }
+
+    const { createScrollActivityScheduler } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const makeAnim = (playState, iterations) => {
+        const a = {
+            playState,
+            pauses: 0,
+            plays: 0,
+            effect: { getComputedTiming: () => ({ iterations }) },
+            pause() { this.playState = 'paused'; this.pauses++; },
+            play() { this.playState = 'running'; this.plays++; },
+        };
+        return a;
+    };
+    const infRun1 = makeAnim('running', Infinity);
+    const infRun2 = makeAnim('running', Infinity);
+    const finiteRun = makeAnim('running', 1);
+    const infPrePaused = makeAnim('paused', Infinity);
+    const waapiCls = new Set(['st-smooth-gpu']);
+    const waapiDoc = {
+        documentElement: { classList: { add: (c) => waapiCls.add(c), remove: (c) => waapiCls.delete(c), contains: (c) => waapiCls.has(c) } },
+        getAnimations: () => [infRun1, infRun2, finiteRun, infPrePaused],
+    };
+    const waapiSched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: waapiDoc });
+    waapiSched.markChatScroll();
+    assert.equal(waapiCls.has('st-active-scroll'), false, 'WAAPI path must not toggle st-active-scroll on <html>');
+    assert.equal(infRun1.playState, 'paused');
+    assert.equal(infRun2.playState, 'paused');
+    assert.equal(finiteRun.playState, 'running', 'finite one-shot animations must keep running');
+    assert.equal(infPrePaused.plays, 0);
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(infRun1.playState, 'running', 'infinite animations paused by scheduler must resume after uiLockMs');
+    assert.equal(infRun2.playState, 'running');
+    assert.equal(infPrePaused.playState, 'paused', 'pre-paused animation must remain paused');
+    assert.equal(infPrePaused.plays, 0);
+
+    const noGpuAnim = makeAnim('running', Infinity);
+    const noGpuCls = new Set();
+    const noGpuDoc = {
+        documentElement: { classList: { add: (c) => noGpuCls.add(c), remove: (c) => noGpuCls.delete(c), contains: (c) => noGpuCls.has(c) } },
+        getAnimations: () => [noGpuAnim],
+    };
+    const noGpuSched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: noGpuDoc });
+    noGpuSched.markChatScroll();
+    assert.equal(noGpuAnim.playState, 'running', 'must not pause animations when st-smooth-gpu is off');
+    assert.equal(noGpuAnim.pauses, 0);
+
+    const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.equal(/details\.custom-thinking-description\s*\{[^}]*will-change:\s*auto\s*!important/.test(sbCss), true, 'must clear invalid will-change: height on details.custom-thinking-description');
 });
