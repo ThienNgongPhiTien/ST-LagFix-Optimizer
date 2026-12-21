@@ -6,6 +6,19 @@ function sidecarsFor(id, explicit = []) {
     return explicit;
 }
 
+/**
+ * @typedef {object} PatchDescriptor
+ * @property {string} id
+ * @property {'settings'|'config'|'png_chars'|'worldinfo'|'chats_tokens'|'frontend_server'|'waves'|'maintenance'} group
+ * @property {'core'|'optional'} category
+ * @property {string} title
+ * @property {string[]} targets
+ * @property {string[]} dependsOn
+ * @property {string[]} sidecars
+ * @property {'safe'|'optional'|'core'|'critical_safety'|'locked_safe'} safetyTier
+ */
+
+/** @type {PatchDescriptor[]} */
 export const PATCH_REGISTRY = [
     {
         id: 'cot_redos_fix',
@@ -467,6 +480,11 @@ export function getPatchDescriptor(id) {
 /**
  * Topologically orders requested patch IDs according to `dependsOn` while preserving relative order.
  */
+/**
+ * Topologically orders selected patch IDs respecting `dependsOn` links.
+ * @param {string[]} [selectedIds]
+ * @returns {string[]}
+ */
 export function resolvePatchOrder(selectedIds = []) {
     const inputList = Array.isArray(selectedIds) ? [...selectedIds] : [];
     const selectedSet = new Set(inputList);
@@ -499,6 +517,9 @@ export function resolvePatchOrder(selectedIds = []) {
 
 /**
  * Collects unique concrete relative file paths touched by the selected patch IDs.
+ * @param {string[]} [selectedIds]
+ * @param {string} [userHandle]
+ * @returns {string[]}
  */
 export function collectTargetFiles(selectedIds = [], userHandle = 'default-user') {
     const files = new Set([

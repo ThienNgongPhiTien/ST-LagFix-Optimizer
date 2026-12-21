@@ -32,7 +32,7 @@ export async function applyFrontendRenderPatch(ctx) {
             if (rTpl.changed) appliedParts.push('Tiền tải song song Template khởi động (templates.js)');
             if (rTpl.status === 'failed') failedParts.push(rTpl.reason);
             if (rTpl.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/templates.js', needle: 'fetchTemplateAsync' });
-            templatesReady = fs.readFileSync(tplPath, 'utf8').includes('export function prefetchTemplates');
+            templatesReady = (typeof backup.readCurrentText === 'function' ? backup.readCurrentText(tplPath) : fs.readFileSync(tplPath, 'utf8')).includes('export function prefetchTemplates');
         }
 
         // B. public/script.js — O(depth) chat formatting depth (zero-alloc) & strip startup HTTP/1.1 prefetch contention
@@ -42,11 +42,22 @@ export async function applyFrontendRenderPatch(ctx) {
                 let out = src;
                 let didChange = false;
 
-                if (!out.includes('const _stMid = Number(messageId);')) {
+                const newDepthV1151 = `        // [ST-LagFix v11.5.1] O(depth) zero-alloc depth count — matches ST 1.20.0 PR #6455 (hidden messages also have depth)\n        let depth;\n        const _stMid = Number(messageId);\n        if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length) {\n            depth = 0;\n            for (let _stI = _stMid + 1; _stI < chat.length; _stI++) {\n                if ((_stI in chat) && chat[_stI] && !chat[_stI].is_system) depth++;\n            }\n        }`;
+                const oldDepthV440Line = 'if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length && (_stMid in chat) && chat[_stMid] && !chat[_stMid].is_system) {';
+                if (out.includes(oldDepthV440Line)) {
+                    out = out.replace(
+                        oldDepthV440Line,
+                        'if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length) {',
+                    );
+                    didChange = true;
+                } else if (!out.includes('const _stMid = Number(messageId);')) {
                     const oldDepth = `        const usableMessages = chat.map((x, index) => ({ message: x, index: index })).filter(x => !x.message.is_system);\n        const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));\n        const depth = messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;`;
-                    if (out.includes(oldDepth)) {
-                        const newDepth = `        // [ST-LagFix v4.4.0] O(depth) zero-alloc depth count (replaces O(N^2) chat.map().filter().findIndex())\n        let depth;\n        const _stMid = Number(messageId);\n        if (messageId >= 0 && Number.isInteger(_stMid) && _stMid >= 0 && _stMid < chat.length && (_stMid in chat) && chat[_stMid] && !chat[_stMid].is_system) {\n            depth = 0;\n            for (let _stI = _stMid + 1; _stI < chat.length; _stI++) {\n                if ((_stI in chat) && chat[_stI] && !chat[_stI].is_system) depth++;\n            }\n        }`;
-                        out = out.replace(oldDepth, newDepth);
+                    const oldDepthV120 = `        const isChatMessage = messageId >= 0 && messageId < chat.length;\n        const depth = isChatMessage ? chat.slice(Number(messageId) + 1).filter(x => !x.is_system).length : undefined;`;
+                    if (out.includes(oldDepthV120)) {
+                        out = out.replace(oldDepthV120, newDepthV1151);
+                        didChange = true;
+                    } else if (out.includes(oldDepth)) {
+                        out = out.replace(oldDepth, newDepthV1151);
                         didChange = true;
                     }
                 }
@@ -354,7 +365,13 @@ export async function applyFrontendRenderPatch(ctx) {
 
                 // [ST-LagFix v5.0.0] 6. DocumentFragment Batching in Chat History (displayChats)
                 if (!out.includes('_stChatFrag')) {
-                    const oldDisplayChatsLoop = [
+                    const oldPreviewLine = "            template.find('.select_chat_block_mes').text(chat.preview_message);";
+                    const oldPreviewLineV120 = [
+                        "            template.find('.select_chat_block_mes')",
+                        "                .text(chat.is_empty ? t`No messages, only chat details` : chat.preview_message)",
+                        "                .toggleClass('empty_chat_preview', !!chat.is_empty);",
+                    ].join('\n');
+                    const makeDisplayChatsLoop = (previewLine) => [
                         "        for (const chat of filteredData) {",
                         "            const isSelected = currentChat === chat.file_name;",
                         "            const template = $('#past_chat_template .select_chat_block_wrapper').clone();",
@@ -363,7 +380,7 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            template.find('.select_chat_block_filename').text(chat.file_name);",
                         "            template.find('.chat_file_size').text(`(${chat.file_size},`);",
                         "            template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);",
-                        "            template.find('.select_chat_block_mes').text(chat.preview_message);",
+                        previewLine,
                         "            template.find('.PastChat_cross').attr('file_name', chat.file_name);",
                         "            template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));",
                         "",
@@ -380,6 +397,9 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            }",
                         "        }",
                     ].join('\n');
+                    const oldDisplayChatsLoop = makeDisplayChatsLoop(oldPreviewLine);
+                    const oldDisplayChatsLoopV120 = makeDisplayChatsLoop(oldPreviewLineV120);
+                    const useV120DisplayChats = out.includes(oldDisplayChatsLoopV120);
                     const newDisplayChatsLoop = [
                         "        const _stChatFrag = document.createDocumentFragment();",
                         "        const _stHighlighted = [];",
@@ -392,7 +412,7 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            template.find('.select_chat_block_filename').text(chat.file_name);",
                         "            template.find('.chat_file_size').text(`(${chat.file_size},`);",
                         "            template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);",
-                        "            template.find('.select_chat_block_mes').text(chat.preview_message);",
+                        useV120DisplayChats ? oldPreviewLineV120 : oldPreviewLine,
                         "            template.find('.PastChat_cross').attr('file_name', chat.file_name);",
                         "            template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));",
                         "            if (isSelected) {",
@@ -413,7 +433,10 @@ export async function applyFrontendRenderPatch(ctx) {
                         "            flashHighlight(_hl, debounce_timeout.extended);",
                         "        }",
                     ].join('\n');
-                    if (out.includes(oldDisplayChatsLoop)) {
+                    if (useV120DisplayChats) {
+                        out = out.replace(oldDisplayChatsLoopV120, () => newDisplayChatsLoop);
+                        didChange = true;
+                    } else if (out.includes(oldDisplayChatsLoop)) {
                         out = out.replace(oldDisplayChatsLoop, () => newDisplayChatsLoop);
                         didChange = true;
                     }

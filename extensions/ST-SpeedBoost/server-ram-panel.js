@@ -1,3 +1,17 @@
+async function fetchPluginWithFallback(pluginPath, fallbackPath, init) {
+    let lastResp = null;
+    for (const url of [pluginPath, fallbackPath]) {
+        try {
+            const resp = await fetch(url, init);
+            lastResp = resp;
+            if (resp && resp.status !== 404) return resp;
+        } catch (err) {
+            if (url === fallbackPath) throw err;
+        }
+    }
+    return lastResp;
+}
+
 const FALLBACK_SERVER_CACHE_POLICY = Object.freeze({
     android: Object.freeze({
         isAndroid: true,
@@ -608,7 +622,7 @@ export function createServerRamPanelController({
     async function clearServerRamCaches() {
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/server-ram-clear', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/server-ram-clear', '/api/worldinfo/server-ram-clear', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -630,7 +644,7 @@ export function createServerRamPanelController({
     async function setSqliteFtsMode(mode) {
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/sqlite-fts', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/sqlite-fts', '/api/worldinfo/sqlite-fts', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -654,7 +668,7 @@ export function createServerRamPanelController({
         if (btn) btn.disabled = true;
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/sqlite-vault-restore', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/sqlite-vault-restore', '/api/worldinfo/sqlite-vault-restore', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -684,7 +698,7 @@ export function createServerRamPanelController({
         box.innerHTML = `<span style="opacity:0.8;">⏳ Đang tải danh sách mốc Backup nén trong SQLite Vault...</span>`;
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/sqlite-vault-list', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/sqlite-vault-list', '/api/worldinfo/sqlite-vault-list', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -786,7 +800,7 @@ export function createServerRamPanelController({
     async function clearSqliteIndex() {
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/sqlite-clear', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/sqlite-clear', '/api/worldinfo/sqlite-clear', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -811,7 +825,7 @@ export function createServerRamPanelController({
                 window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(cachedGb);
                 onServerRamSynced?.();
             }
-            const resp = await fetch('/api/worldinfo/host-ram', { method: 'GET', credentials: 'same-origin' });
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/host-ram', '/api/worldinfo/host-ram', { method: 'GET', credentials: 'same-origin' });
             if (resp.ok) {
                 const data = await resp.json().catch(() => null);
                 const gb = Number(data?.host_ram_gb);

@@ -86,7 +86,7 @@ test('P15 [v7.0.0 ST-SpeedBoost Guards]: Hidden-Popper wrapper + Safe #chat-only
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/manifest.json'), 'utf8'));
 
-    assert.equal(manifest.version, '11.5.0');
+    assert.equal(manifest.version, '11.5.1');
     assert.ok(idxSrc.includes("from './runtime-guards.js'") && idxSrc.includes("from './chat-viewport.js'") && idxSrc.includes("from './stream-steady-read.js'"));
     assert.ok(vpSrc.includes('__ST_IS_SCROLLING__'));
     assert.ok(vpSrc.includes('__ST_WAIT_SCROLL_IDLE__'));
@@ -745,6 +745,20 @@ test('P35 [v9.0.0 S2-v9 CDN & Comfy Breaker]: enforces whitelist, dedups 6 concu
         assert.equal(diskHit.source, 'disk');
         assert.equal(diskHit.buf.toString('utf8'), '{"ok":true,"n":1}');
         assert.equal(upstreamCalls, 1);
+
+        // Timeout guard: hung upstream must receive an AbortSignal and release inFlight cleanly
+        const timeoutStore = createCdnCacheStore({ cacheDir: tmpDir, fetchTimeoutMs: 50 });
+        let sawSignal = false;
+        const hungFetch = (_url, opts) => new Promise((_resolve, reject) => {
+            sawSignal = Boolean(opts?.signal);
+            if (!opts?.signal) return;
+            if (opts.signal.aborted) return reject(opts.signal.reason || new Error('aborted'));
+            opts.signal.addEventListener('abort', () => reject(opts.signal.reason || new Error('aborted')), { once: true });
+        });
+        const hungUrl = 'https://huggingface.co/Xenova/t5-small/resolve/main/hung-timeout-test.json';
+        await assert.rejects(() => timeoutStore.getOrFetch(hungUrl, hungFetch));
+        assert.equal(sawSignal, true, 'fetchFn must receive AbortSignal.timeout');
+        assert.equal(timeoutStore.stats().inFlight, 0, 'inFlight must clear after timeout abort');
 
         // ComfyUI circuit breaker test
         const breaker = createComfyCircuitBreaker({ cooldownMs: 60000 });
@@ -1408,8 +1422,8 @@ test('P54 [v9.0.6 Regression]: #mes_stop stays visible during TavernHelper/MVU a
     assert.ok(startIdx > 0 && endIdx > startIdx, '_stMvuStopGuardV906 block must exist in ST-SpeedBoost/runtime-guards.js');
     const guardSnippet = sbSrc.slice(startIdx, endIdx) + '\n            tryAttach();\n';
 
-    // Extract unblockGeneration replacement directly from waves-v8-v9-v10 patch module
-    const patcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/waves-v8-v9-v10.mjs'), 'utf8');
+    // Extract unblockGeneration replacement directly from wave-network-plugin-patch module
+    const patcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/wave-network-plugin-patch.mjs'), 'utf8');
     const unblockStart = patcherSrc.indexOf('let _stActiveQuietGens = 0;');
     const unblockEnd = patcherSrc.indexOf('`);\n                }\n                return { status: \'applied\', content: out };', unblockStart);
     assert.ok(unblockStart > 0 && unblockEnd > unblockStart);

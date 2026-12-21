@@ -57,6 +57,7 @@ export function createCdnCacheStore({
     maxDiskBytes = 128 * 1024 * 1024,
     maxFileBytes = 16 * 1024 * 1024,
     ttlMs = 24 * 3600 * 1000,
+    fetchTimeoutMs = 15000,
 } = {}) {
     const ram = new Map();
     const inFlight = new Map();
@@ -158,7 +159,10 @@ export function createCdnCacheStore({
     }
 
     async function fetchAndStore(safeUrl, key, fetchFn) {
-        const res = await fetchFn(safeUrl);
+        const useTimeout = Number.isFinite(fetchTimeoutMs) && fetchTimeoutMs > 0 && typeof AbortSignal?.timeout === 'function';
+        const res = useTimeout
+            ? await fetchFn(safeUrl, { signal: AbortSignal.timeout(fetchTimeoutMs) })
+            : await fetchFn(safeUrl);
         if (!res || !res.ok) {
             throw new Error(`Upstream HTTP ${res?.status || 'ERR'}`);
         }

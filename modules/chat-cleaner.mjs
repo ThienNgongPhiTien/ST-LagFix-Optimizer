@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveStWorkspace } from './st-workspace.mjs';
-import { classifyForeignChatVarKey } from '../templates/st-v9-var-firewall.js';
+import { classifyForeignChatVarKey } from './foreign-var-classifier.mjs';
 
 const execFileAsync = promisify(execFile);
 const MB = 1024 * 1024;
@@ -861,14 +861,30 @@ export async function cleanForeignChatMetadata(rawFilePath, keysToRemove, opts =
         if (newlineOffset >= 0 && expectedTailBytes > 0) {
             await new Promise((resolve, reject) => {
                 const rsTail = fs.createReadStream(filePath, { start: newlineOffset + 1, highWaterMark: CLEAN_STREAM_HWM });
-                rsTail.on('error', reject);
-                ws.on('error', reject);
-                rsTail.on('end', resolve);
+                let settled = false;
+                const cleanup = () => {
+                    ws.off('error', fail);
+                };
+                const fail = (err) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    try { rsTail.destroy(); } catch {}
+                    reject(err);
+                };
+                rsTail.on('error', fail);
+                ws.on('error', fail);
+                rsTail.on('close', () => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    resolve();
+                });
                 rsTail.pipe(ws, { end: false });
             });
         }
         ws.end();
-        await once(ws, 'finish');
+        if (!ws.closed) await once(ws, 'close');
 
         const stTmp = fs.statSync(tmpOut);
         const newLine0Bytes = Buffer.byteLength(updatedLine0Str, 'utf8');

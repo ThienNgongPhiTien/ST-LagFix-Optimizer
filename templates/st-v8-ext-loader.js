@@ -129,11 +129,11 @@ export async function activateExtensionsParallel(candidates, activateOneFn, { co
 }
 
 /**
- * Fetches bundled extension manifests from core route with v10 server plugin fallback on 404.
+ * Fetches bundled extension manifests from v10 server plugin first with core route fallback.
  */
 export async function fetchExtensionsBundleWithFallback(fetchFn = globalThis.fetch, headers = {}) {
     if (typeof fetchFn !== 'function') return null;
-    for (const endpoint of ['/api/extensions/st-v8-manifests', '/api/plugins/st-lagfix-server/extensions-bundle']) {
+    for (const endpoint of ['/api/plugins/st-lagfix-server/extensions-bundle', '/api/extensions/st-v8-manifests']) {
         try {
             const res = await fetchFn(endpoint, { method: 'GET', headers, cache: 'no-cache' });
             if (res && res.ok) {

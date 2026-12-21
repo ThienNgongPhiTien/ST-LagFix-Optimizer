@@ -65,7 +65,54 @@ function collectCoreTargetsForPatch(id) {
 }
 
 /**
+ * @typedef {object} PatchOutcome
+ * @property {string} id
+ * @property {'applied'|'skipped'|'already_applied'|'incompatible'|'failed'} status
+ * @property {string} message
+ */
+
+/**
+ * @typedef {object} IncompatibleHookInfo
+ * @property {string} checkId
+ * @property {string} rel
+ * @property {string} needle
+ */
+
+/**
+ * @typedef {object} ApplyOptimizationsOptions
+ * @property {boolean} [forceCleanReinstall]
+ * @property {boolean} [cleanBaseUpgrade]
+ * @property {string} [sourceStPath]
+ * @property {boolean} [isAndroid]
+ * @property {string} [platform]
+ * @property {boolean} [dryRunPreflight]
+ * @property {boolean} [skipPermanentBackup]
+ * @property {number} [permanentBackupMaxMB]
+ * @property {number} [permanentBackupMaxCount]
+ * @property {number} [ramMB]
+ */
+
+/**
+ * @typedef {object} ApplyOptimizationsResult
+ * @property {boolean} ok
+ * @property {string} [error]
+ * @property {string|null} [backupId]
+ * @property {string|null} [backupDir]
+ * @property {Array<{action: string, relPath: string}>} [backedUpFiles]
+ * @property {IncompatibleHookInfo[]} [incompatibleFiles]
+ * @property {object} [cleanBaseReport]
+ * @property {{applied: number, skipped: number, incompatible: number, failed: number}} [summary]
+ * @property {PatchOutcome[]} [results]
+ * @property {object} [permanentBackup]
+ */
+
+/**
  * Applies selected optimization fixes safely with automatic backup, Clean-Base Re-Apply, and syntax verification.
+ * @param {string} rawStPath
+ * @param {string} userHandle
+ * @param {string[]} [selectedIds]
+ * @param {ApplyOptimizationsOptions} [options]
+ * @returns {Promise<ApplyOptimizationsResult>}
  */
 export async function applyOptimizations(rawStPath, userHandle, selectedIds = [], options = {}) {
     let ws;
@@ -95,19 +142,44 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
     const isAndroid = Boolean(options.isAndroid);
     const platform = options.platform || process.platform;
 
-    const preInspect = inspectCorePatches(stPath, isAndroid, platform);
+    const preFileCache = new Map();
+    const readPreCached = (rel) => {
+        const key = String(rel).replace(/\\/g, '/');
+        if (preFileCache.has(key)) return preFileCache.get(key);
+        const absF = path.join(stPath, rel);
+        const txt = fs.existsSync(absF) ? fs.readFileSync(absF, 'utf8') : null;
+        preFileCache.set(key, txt);
+        return txt;
+    };
+    const preInspect = inspectCorePatches(stPath, isAndroid, platform, { fileCache: preFileCache });
     const preModifiedFiles = new Set();
     for (const id of orderedRequested) {
         for (const rel of collectCoreTargetsForPatch(id)) {
             if (preModifiedFiles.has(rel)) continue;
             try {
-                const absF = path.join(stPath, rel);
-                if (fs.existsSync(absF) && isLikelyStLagFixModified(fs.readFileSync(absF, 'utf8'))) {
+                const txt = readPreCached(rel);
+                if (txt !== null && isLikelyStLagFixModified(txt)) {
                     preModifiedFiles.add(rel);
                 }
             } catch {}
         }
     }
+    const markBatchSyntaxFailures = (failedFiles, targetResults) => {
+        if (!failedFiles || failedFiles.length === 0) return;
+        const failByRel = new Map(failedFiles.map((f) => [normalizeCoreRelPath(f.relPath), f.error]));
+        for (let i = 0; i < targetResults.length; i++) {
+            const r = targetResults[i];
+            if (!r || r.status !== 'applied') continue;
+            const hitRel = collectCoreTargetsForPatch(r.id).find((rel) => failByRel.has(normalizeCoreRelPath(rel)));
+            if (hitRel) {
+                targetResults[i] = {
+                    ...r,
+                    status: 'failed',
+                    message: `Lỗi kiểm tra cú pháp ${hitRel} (đã tự hoàn tác): ${failByRel.get(normalizeCoreRelPath(hitRel))}`,
+                };
+            }
+        }
+    };
     const runGroups = async (runCtx) => {
         const cfgRes = await applyConfigAndSettingsPatches(runCtx);
         if (cfgRes?.aborted) return cfgRes.aborted;
@@ -170,25 +242,27 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
             }
             if (resObj.status === 'failed') failedParts.push(resObj.reason);
         };
+        backup.beginJsBatch();
         const aborted = await runGroups({
             stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
             selected: new Set(orderedEffective), backup, results, incompatibleFiles, options, recordHookOutcome,
         });
+        const cleanCommit = await backup.commitJsBatch();
+        markBatchSyntaxFailures(cleanCommit.failedFiles, results);
         if (aborted) return aborted;
     } else {
         // Pre-capture untouched vanilla baselines before first-time patching so non-git .zip installs build their vault cleanly
         if (useCleanBase && options.dryRunPreflight !== true) {
+            const baselineSource = hasGitRepo(stPath) ? 'git_head' : 'disk_unpatched';
             const seenCap = new Set();
             for (const id of orderedRequested) {
                 for (const rel of collectCoreTargetsForPatch(id)) {
                     if (seenCap.has(rel)) continue;
                     seenCap.add(rel);
                     try {
-                        const absF = path.join(stPath, rel);
-                        if (!fs.existsSync(absF)) continue;
-                        const txt = fs.readFileSync(absF, 'utf8');
-                        if (!isLikelyStLagFixModified(txt)) {
-                            captureVanillaBaseline(stPath, rel, txt, hasGitRepo(stPath) ? 'git_head' : 'disk_unpatched');
+                        const txt = readPreCached(rel);
+                        if (txt !== null && !isLikelyStLagFixModified(txt)) {
+                            captureVanillaBaseline(stPath, rel, txt, baselineSource);
                         }
                     } catch {}
                 }
@@ -203,10 +277,13 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
             }
             if (resObj.status === 'failed') failedParts.push(resObj.reason);
         };
+        backup.beginJsBatch(preFileCache);
         const aborted = await runGroups({
             stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
             selected: new Set(orderedRequested), backup, results, incompatibleFiles, options, recordHookOutcome,
         });
+        const firstCommit = await backup.commitJsBatch();
+        markBatchSyntaxFailures(firstCommit.failedFiles, results);
         if (aborted) return aborted;
 
         // Clean-Base Recovery: only when an incremental pass hit incompatible OR silent skipped-loop on a previously LagFix-patched file
@@ -218,15 +295,16 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                     candidateFiles.add(norm);
                 }
             }
-            const midInspect = inspectCorePatches(stPath, isAndroid, platform);
             const resultStatusById = new Map(results.map((r) => [r.id, r.status]));
-            for (const id of orderedRequested) {
-                const statusKey = PATCH_INSPECTOR_STATUS_KEY[id];
-                if (!statusKey) continue;
-                const resSt = resultStatusById.get(id);
-                if (resSt === 'skipped' && (midInspect[statusKey] === 'needs_patch' || midInspect[statusKey] === 'incompatible')) {
-                    for (const rel of collectCoreTargetsForPatch(id)) {
-                        if (preModifiedFiles.has(rel)) candidateFiles.add(rel);
+            const skippedWithStatus = orderedRequested.filter((id) => PATCH_INSPECTOR_STATUS_KEY[id] && resultStatusById.get(id) === 'skipped');
+            if (skippedWithStatus.length > 0) {
+                const midInspect = inspectCorePatches(stPath, isAndroid, platform);
+                for (const id of skippedWithStatus) {
+                    const statusKey = PATCH_INSPECTOR_STATUS_KEY[id];
+                    if (midInspect[statusKey] === 'needs_patch' || midInspect[statusKey] === 'incompatible') {
+                        for (const rel of collectCoreTargetsForPatch(id)) {
+                            if (preModifiedFiles.has(rel)) candidateFiles.add(rel);
+                        }
                     }
                 }
             }
@@ -267,10 +345,13 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                     }
                     if (resObj.status === 'failed') failedParts.push(resObj.reason);
                 };
+                backup.beginJsBatch();
                 const recAborted = await runGroups({
                     stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
                     selected: new Set(orderedEffective), backup, results: recResults, incompatibleFiles: recIncomp, options, recordHookOutcome: recHookOutcome,
                 });
+                const recCommit = await backup.commitJsBatch();
+                markBatchSyntaxFailures(recCommit.failedFiles, recResults);
                 if (recAborted) return recAborted;
 
                 const recById = new Map(recResults.map((r) => [r.id, r]));
@@ -351,6 +432,10 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
 /**
  * Resets SillyTavern core code files back to pristine vanilla source (without touching `data/`)
  * and re-applies the latest optimization suite cleanly in one pass.
+ * @param {string} rawStPath
+ * @param {string} [userHandle]
+ * @param {ApplyOptimizationsOptions & { selectedIds?: string[] }} [options]
+ * @returns {Promise<ApplyOptimizationsResult>}
  */
 export async function cleanReinstallOptimizations(rawStPath, userHandle = 'default-user', options = {}) {
     const requested = Array.isArray(options.selectedIds) && options.selectedIds.length > 0

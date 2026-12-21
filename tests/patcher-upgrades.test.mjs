@@ -1609,8 +1609,8 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
         assert.equal(postChats.includes('_stSaveSafetyShieldV909'), true);
         assert.equal(postChats.includes('Non-empty chat produced empty buffer'), true);
         assert.ok(
-            /await _stEnqueueChatFileOp\(chatFilePath, async \(\) => \{\s*if \(checkIntegrity && !force && !\(await checkChatIntegrity\(chatFilePath, savedHeaderSlug\)\)\)/.test(postChats),
-            'st-save-stream must re-check checkChatIntegrity inside file op queue',
+            /await _stEnqueueChatFileOp\(chatFilePath, async \(\) => \{\s*if \(checkIntegrity && !force && !\(await _stCheckChatIntegritySafe\(chatFilePath, savedHeaderSlug\)\)\)/.test(postChats),
+            'st-save-stream must re-check _stCheckChatIntegritySafe inside file op queue',
         );
         assert.equal(postChats.includes('return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);'), true, 'Wave 9.3 call preserved');
 

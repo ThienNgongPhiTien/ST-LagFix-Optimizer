@@ -29,8 +29,10 @@ export function makeTimestampId() {
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${ms}`;
 }
 
+let _atomicSeq = 0;
+
 export function writeFileAtomic(targetPath, data) {
-    const tmpPath = `${targetPath}.stopt.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${targetPath}.stopt.${process.pid}.${Date.now()}.${++_atomicSeq}.tmp`;
     fs.writeFileSync(tmpPath, data);
     fs.renameSync(tmpPath, targetPath);
 }
@@ -42,6 +44,8 @@ export function assertInsideRoot(rootAbs, targetAbs) {
     }
 }
 
+const SYNTAX_CHECK_CONCURRENCY = 4;
+
 /**
  * Verifies JavaScript syntax using `node --check`.
  */
@@ -52,6 +56,28 @@ export async function syntaxCheckJs(filePath) {
     } catch (err) {
         return { ok: false, error: (err.stderr || err.message || 'Syntax error').trim() };
     }
+}
+
+async function runBoundedSyntaxChecks(items, getPath, concurrency = SYNTAX_CHECK_CONCURRENCY) {
+    if (!items.length) return null;
+    const checks = new Array(items.length);
+    let nextIdx = 0;
+    let hasFailure = false;
+    const workers = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+        while (!hasFailure && nextIdx < items.length) {
+            const i = nextIdx++;
+            const chk = await syntaxCheckJs(getPath(items[i]));
+            checks[i] = chk;
+            if (!chk.ok) hasFailure = true;
+        }
+    }));
+    for (let i = 0; i < checks.length; i++) {
+        if (checks[i] && !checks[i].ok) {
+            return { item: items[i], error: checks[i].error };
+        }
+    }
+    return null;
 }
 
 /**
@@ -75,6 +101,82 @@ export class BackupSession {
         this.entries = [];
         this.backedUpRelPaths = new Set();
         this.initialized = false;
+        this._jsBatch = null;
+        this._jsSeedCache = null;
+    }
+
+    /**
+     * Enables deferred Plan -> Backup -> Commit batching for `patchJsFile()` calls in this session.
+     * Multiple transforms on the same file run in memory and are written + syntax-checked once on commit.
+     */
+    beginJsBatch(seedFileCache = null) {
+        this._jsBatch = new Map();
+        this._jsSeedCache = seedFileCache instanceof Map ? seedFileCache : null;
+    }
+
+    _readSeededText(absPath) {
+        if (!this._jsSeedCache) return null;
+        const relKey = path.relative(this.stPath, absPath).replace(/\\/g, '/');
+        if (this._jsSeedCache.has(relKey)) return this._jsSeedCache.get(relKey);
+        return null;
+    }
+
+    /**
+     * Reads current text of a file, returning the in-memory staged content when JS batching is active.
+     */
+    readCurrentText(absPath) {
+        const resolved = path.resolve(absPath);
+        if (this._jsBatch && this._jsBatch.has(resolved)) {
+            const entry = this._jsBatch.get(resolved);
+            return entry.usesCrlf ? entry.current.replace(/\n/g, '\r\n') : entry.current;
+        }
+        return fs.readFileSync(resolved, 'utf8');
+    }
+
+    invalidateStagedJs(absPath) {
+        if (this._jsBatch) this._jsBatch.delete(path.resolve(absPath));
+    }
+
+    /**
+     * Backs up, atomically writes, and syntax-checks each uniquely modified JS file once (bounded pool).
+     * Files failing `node --check` are individually restored from backup while valid files stay applied.
+     */
+    async commitJsBatch() {
+        const batch = this._jsBatch;
+        this._jsBatch = null;
+        this._jsSeedCache = null;
+        if (!batch || batch.size === 0) {
+            return { writtenCount: 0, checkedCount: 0, failedFiles: [] };
+        }
+        const dirtyEntries = [];
+        for (const [absPath, entry] of batch.entries()) {
+            if (!entry.dirty || entry.current === entry.original) continue;
+            this.backupFile(absPath);
+            const out = entry.usesCrlf ? entry.current.replace(/\n/g, '\r\n') : entry.current;
+            writeFileAtomic(absPath, out);
+            dirtyEntries.push({ absPath, relPath: path.relative(this.stPath, absPath).replace(/\\/g, '/') });
+        }
+        if (dirtyEntries.length === 0) {
+            return { writtenCount: 0, checkedCount: 0, failedFiles: [] };
+        }
+        const failedFiles = [];
+        let nextIdx = 0;
+        const workers = Math.min(SYNTAX_CHECK_CONCURRENCY, dirtyEntries.length);
+        await Promise.all(Array.from({ length: workers }, async () => {
+            while (nextIdx < dirtyEntries.length) {
+                const item = dirtyEntries[nextIdx++];
+                const chk = await syntaxCheckJs(item.absPath);
+                if (!chk.ok) {
+                    this.restoreSingleFile(item.absPath);
+                    failedFiles.push({ absPath: item.absPath, relPath: item.relPath, error: chk.error });
+                }
+            }
+        }));
+        return {
+            writtenCount: dirtyEntries.length,
+            checkedCount: dirtyEntries.length,
+            failedFiles,
+        };
     }
 
     ensureInit() {
@@ -167,10 +269,43 @@ export class BackupSession {
  * Reads text, preserves EOL, transforms, writes atomically, and syntax-checks JS files.
  */
 export async function patchJsFile(backup, absPath, transformFn) {
-    if (!fs.existsSync(absPath)) {
-        return { changed: false, status: 'skipped', reason: `Không tìm thấy file ${path.basename(absPath)}` };
+    const resolved = path.resolve(absPath);
+    if (backup && backup._jsBatch) {
+        let entry = backup._jsBatch.get(resolved);
+        if (!entry) {
+            let raw = backup._readSeededText(resolved);
+            if (raw === null || raw === undefined) {
+                if (!fs.existsSync(resolved)) {
+                    return { changed: false, status: 'skipped', reason: `Không tìm thấy file ${path.basename(resolved)}` };
+                }
+                raw = fs.readFileSync(resolved, 'utf8');
+            }
+            const usesCrlf = raw.includes('\r\n');
+            const normalized = raw.replace(/\r\n/g, '\n');
+            entry = { usesCrlf, original: normalized, current: normalized, dirty: false };
+            backup._jsBatch.set(resolved, entry);
+        }
+
+        const res = transformFn(entry.current);
+        if (!res || res.status === 'already_applied') {
+            return { changed: false, status: 'already_applied' };
+        }
+        if (res.status === 'incompatible') {
+            return { changed: false, status: 'incompatible', reason: res.reason || 'Cấu trúc code khác phiên bản chuẩn' };
+        }
+        if (res.content === entry.current) {
+            return { changed: false, status: 'already_applied' };
+        }
+
+        entry.current = res.content;
+        entry.dirty = true;
+        return { changed: true, status: 'applied' };
     }
-    const raw = fs.readFileSync(absPath, 'utf8');
+
+    if (!fs.existsSync(resolved)) {
+        return { changed: false, status: 'skipped', reason: `Không tìm thấy file ${path.basename(resolved)}` };
+    }
+    const raw = fs.readFileSync(resolved, 'utf8');
     const usesCrlf = raw.includes('\r\n');
     const normalized = raw.replace(/\r\n/g, '\n');
 
@@ -185,13 +320,13 @@ export async function patchJsFile(backup, absPath, transformFn) {
         return { changed: false, status: 'already_applied' };
     }
 
-    backup.backupFile(absPath);
+    backup.backupFile(resolved);
     const out = usesCrlf ? res.content.replace(/\n/g, '\r\n') : res.content;
-    writeFileAtomic(absPath, out);
+    writeFileAtomic(resolved, out);
 
-    const check = await syntaxCheckJs(absPath);
+    const check = await syntaxCheckJs(resolved);
     if (!check.ok) {
-        backup.restoreSingleFile(absPath);
+        backup.restoreSingleFile(resolved);
         return { changed: false, status: 'failed', reason: `Lỗi kiểm tra cú pháp (đã tự hoàn tác): ${check.error}` };
     }
     return { changed: true, status: 'applied' };
@@ -328,12 +463,10 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             copied++;
             if (f.endsWith('.js')) copiedJs.push([f, dst]);
         }
-        for (const [f, dst] of copiedJs) {
-            const chk = await syntaxCheckJs(dst);
-            if (!chk.ok) {
-                rollbackAll();
-                return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${f}): ${chk.error}`, copied: 0 };
-            }
+        const failedChk = await runBoundedSyntaxChecks(copiedJs, ([, dst]) => dst);
+        if (failedChk) {
+            rollbackAll();
+            return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${failedChk.item[0]}): ${failedChk.error}`, copied: 0 };
         }
         return { ok: true, copied };
     } catch (err) {
@@ -365,6 +498,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
         }
     };
 
+    const pendingChecks = [];
     for (const [templateRel, targetRel, label] of (sidecarSpecs || [])) {
         const displayLabel = label || targetRel;
         const srcAbs = path.join(optRootDir, templateRel);
@@ -386,19 +520,13 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 }
                 fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
                 writeFileAtomic(dstAbs, desired);
+                if (backup && typeof backup.invalidateStagedJs === 'function') {
+                    backup.invalidateStagedJs(dstAbs);
+                }
                 touched.push({ dstAbs, exists, prevBuf, label: displayLabel });
 
                 if (dstAbs.endsWith('.js') || dstAbs.endsWith('.mjs')) {
-                    const chk = await syntaxCheckJs(dstAbs);
-                    if (!chk.ok) {
-                        rollbackTouched();
-                        return {
-                            ok: false,
-                            appliedLabels: [],
-                            failedReasons: [`${displayLabel} lỗi cú pháp: ${chk.error}`],
-                            changedCount: 0,
-                        };
-                    }
+                    pendingChecks.push([dstAbs, displayLabel]);
                 }
                 appliedLabels.push(displayLabel);
             }
@@ -411,6 +539,17 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 changedCount: 0,
             };
         }
+    }
+
+    const failedChk = await runBoundedSyntaxChecks(pendingChecks, ([dstAbs]) => dstAbs);
+    if (failedChk) {
+        rollbackTouched();
+        return {
+            ok: false,
+            appliedLabels: [],
+            failedReasons: [`${failedChk.item[1]} lỗi cú pháp: ${failedChk.error}`],
+            changedCount: 0,
+        };
     }
 
     return {

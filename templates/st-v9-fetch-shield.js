@@ -68,14 +68,17 @@ export function installV9FetchShield() {
         }
 
         const job = (async () => {
-            try {
-                const proxiedUrl = `/api/st-v9/ext-cache?url=${encodeURIComponent(canonicalUrl)}`;
-                const res = await origFetch(proxiedUrl, { method: 'GET' });
-                if (res && res.ok) {
-                    telemetry.cdnHits++;
-                    return res;
-                }
-            } catch {}
+            const encodedUrl = encodeURIComponent(canonicalUrl);
+            for (const proxyBase of ['/api/plugins/st-lagfix-server/ext-cache', '/api/st-v9/ext-cache']) {
+                try {
+                    const res = await origFetch(`${proxyBase}?url=${encodedUrl}`, { method: 'GET' });
+                    if (res && res.ok) {
+                        telemetry.cdnHits++;
+                        return res;
+                    }
+                    if (res && res.status !== 404) break;
+                } catch {}
+            }
             telemetry.cdnFallbacks++;
             return origFetch(input, init);
         })().finally(() => {

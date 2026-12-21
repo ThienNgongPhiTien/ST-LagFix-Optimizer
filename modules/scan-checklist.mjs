@@ -3,7 +3,41 @@ import { TOOL_VERSION } from './logger.mjs';
 const MB = 1024 * 1024;
 
 /**
+ * @typedef {object} ScanCheckItem
+ * @property {string} id
+ * @property {'data'|'config'|'core'|'optional'} category
+ * @property {'critical'|'high'|'medium'|'low'|'info'} severity
+ * @property {'needs_patch'|'already_applied'|'not_applicable'|'incompatible'|'info'} status
+ * @property {boolean} [defaultSelected]
+ * @property {string} title
+ * @property {string} [description]
+ * @property {string[]} [details]
+ */
+
+/**
+ * @typedef {object} WorkspaceFacts
+ * @property {object} sysInfo
+ * @property {boolean} isAndroid
+ * @property {boolean} isMac
+ * @property {string} platform
+ * @property {object} config
+ * @property {object} settingsStats
+ * @property {object} presetsStats
+ * @property {object} worldsStats
+ * @property {object} cardStats
+ * @property {Array<object>} duplicateExtensions
+ * @property {object} charCacheStats
+ * @property {object} backupsStats
+ * @property {object} recommendations
+ * @property {object} core
+ * @property {boolean} [hasStartBunPrimary]
+ * @property {string} [toolVersion]
+ */
+
+/**
  * Parses a memory capacity string like "100mb", "2gb", "512mb" into megabytes.
+ * @param {string|number|null|undefined} str
+ * @returns {number}
  */
 export function parseCapacityToMB(str) {
     if (!str) return 0;
@@ -21,6 +55,9 @@ export function parseCapacityToMB(str) {
 
 /**
  * Computes the overall 5..100 installation health score from synthesized checklist items.
+ * @param {ScanCheckItem[]} checks
+ * @param {{ diskAdvice?: { severity?: string } | null, hasNativeCrc32?: boolean }} [options]
+ * @returns {number}
  */
 export function computeHealthScore(checks, { diskAdvice = null, hasNativeCrc32 = true } = {}) {
     let score = 100;
@@ -38,6 +75,8 @@ export function computeHealthScore(checks, { diskAdvice = null, hasNativeCrc32 =
 
 /**
  * Pure diagnostic checklist & health score synthesizer operating strictly on in-memory workspace facts.
+ * @param {WorkspaceFacts} facts
+ * @returns {{ checks: ScanCheckItem[], healthScore: number }}
  */
 export function synthesizeScanChecklist(facts) {
     const {

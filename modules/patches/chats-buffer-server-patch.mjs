@@ -65,7 +65,7 @@ export async function patchChatsBufferServer(ctx) {
                     out = out.replace(oldBlockV14, newBlockV14);
                     didChange = true;
                 } else if (out.includes('const hasMatcher = (typeof matcher === \'function\');') && out.includes(v19Anchor)) {
-                    const v19Fast = `    if (stats.size === 0) {\n        return chatData;\n    }\n\n    if (!hasMatcher) {\n        let buf;\n        try {\n            buf = await fs.promises.readFile(pathToFile);\n        } catch (error) {\n            if (error.code === 'ENOENT') {\n                return chatVanished();\n            }\n            throw error;\n        }\n        let end = buf.length;\n        while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n            end--;\n        }\n        if (end === 0) {\n            return chatVanished();\n        }\n        let itemCounter = 1;\n        let firstNl = -1;\n        let lastNl = -1;\n        let pos = 0;\n        while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n            if (firstNl === -1) firstNl = pos;\n            lastNl = pos;\n            itemCounter++;\n            pos++;\n        }\n        if (withMetadata) {\n            let firstEnd = firstNl === -1 ? end : firstNl;\n            if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n            const firstLine = buf.toString('utf8', 0, firstEnd);\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }\n        const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n        const lastLine = buf.toString('utf8', lastStart, end);\n        if (lastLine) {\n            const jsonData = tryParse(lastLine);\n            if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                chatData.chat_items = (itemCounter - 1);\n                chatData.mes = jsonData.mes || '[The message is empty]';\n                chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();\n                chatData.match = true;\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);\n                chatData.chat_items = Math.max(itemCounter - 2, 0);\n                chatData.mes = '[The message is empty]';\n                chatData.match = true;\n                return chatData;\n            }\n        }\n        return chatVanished();\n    }\n\n    return new Promise((res, rej) => {`;
+                    const v19Fast = `    if (stats.size === 0) {\n        return chatData;\n    }\n\n    if (!hasMatcher) {\n        let buf;\n        try {\n            buf = await fs.promises.readFile(pathToFile);\n        } catch (error) {\n            if (error.code === 'ENOENT') {\n                return chatVanished();\n            }\n            throw error;\n        }\n        let end = buf.length;\n        while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n            end--;\n        }\n        if (end === 0) {\n            return chatVanished();\n        }\n        let itemCounter = 1;\n        let firstNl = -1;\n        let lastNl = -1;\n        let pos = 0;\n        while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n            if (firstNl === -1) firstNl = pos;\n            lastNl = pos;\n            itemCounter++;\n            pos++;\n        }\n        if (withMetadata) {\n            let firstEnd = firstNl === -1 ? end : firstNl;\n            if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n            const firstLine = buf.toString('utf8', 0, firstEnd);\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }\n        const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n        const lastLine = buf.toString('utf8', lastStart, end);\n        if (lastLine) {\n            const jsonData = tryParse(lastLine);\n            if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                chatData.chat_items = (itemCounter - 1);\n                // [ST-LagFix v11.5.1] Preserve ST 1.20.0 PR #6484 is_empty semantics\n                chatData.is_empty = itemCounter === 1 && jsonData.mes === undefined;\n                chatData.mes = chatData.is_empty ? chatData.mes : (jsonData.mes || '[The message is empty]');\n                chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();\n                chatData.match = true;\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);\n                chatData.chat_items = Math.max(itemCounter - 2, 0);\n                chatData.is_empty = false;\n                chatData.mes = '[The message is empty]';\n                chatData.match = true;\n                return chatData;\n            }\n        }\n        return chatVanished();\n    }\n\n    return new Promise((res, rej) => {`;
                     out = out.replace(v19Anchor, v19Fast);
                     didChange = true;
                 } else if (out.includes('const hasMatcher = (typeof matcher === \'function\');') && matchedV16Anchor) {
@@ -309,6 +309,22 @@ export async function patchChatsBufferServer(ctx) {
                 '        console.warn(\'[ST-LagFix Integrity] Auto-preserved missing integrity slug on non-destructive save:\', path.basename(filePath));',
                 '        return disk.integrity;',
                 '    } catch { return null; }',
+                '}',
+                '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151: supports ST <=1.19 (2-arg) AND ST 1.20.0+ PR #6389 (3-arg BigIntStats race check)',
+                'async function _stCheckChatIntegritySafe(filePath, integritySlug) {',
+                '    if (typeof checkChatIntegrity !== \'function\') return true;',
+                '    if (checkChatIntegrity.length >= 3) {',
+                '        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                '        const valid = await checkChatIntegrity(filePath, integritySlug, before);',
+                '        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                '        return Boolean(',
+                '            valid &&',
+                '            before?.ino === after?.ino &&',
+                '            before?.ctimeNs === after?.ctimeNs &&',
+                '            before?.size === after?.size,',
+                '        );',
+                '    }',
+                '    return Boolean(await checkChatIntegrity(filePath, integritySlug));',
                 '}',
                 'function _stWriteSafetyBackupCopy(filePath, backupDirectory, cardName) {',
                 '    try {',
@@ -754,7 +770,7 @@ export async function patchChatsBufferServer(ctx) {
                 const fastStart = `    if (!hasMatcher) {\n        let buf;`;
                 const fastStartCached = `    if (!hasMatcher) {\n        const _ciKey = pathToFile + '|' + (withMetadata ? 1 : 0);\n        const _ciHit = chatInfoRamCache.get(_ciKey);\n        if (_ciHit && _ciHit.mtimeMs === stats.mtimeMs && _ciHit.size === stats.size) {\n            chatInfoRamCache.delete(_ciKey);\n            chatInfoRamCache.set(_ciKey, _ciHit);\n            return { ..._ciHit.base, ...additionalData };\n        }\n        let buf;`;
                 const fastReturnOk = `                chatData.match = true;\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);`;
-                const fastReturnOkCached = `                chatData.match = true;\n                if (chatInfoRamCache.size >= CHAT_INFO_CACHE_MAX) chatInfoRamCache.delete(chatInfoRamCache.keys().next().value);\n                const _ciBase = { match: true, file_id: chatData.file_id, file_name: chatData.file_name, file_size: chatData.file_size, chat_items: chatData.chat_items, mes: chatData.mes, last_mes: chatData.last_mes, ...(chatData.chat_metadata ? { chat_metadata: chatData.chat_metadata } : {}) };\n                chatInfoRamCache.set(_ciKey, { mtimeMs: stats.mtimeMs, size: stats.size, base: _ciBase });\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);`;
+                const fastReturnOkCached = `                chatData.match = true;\n                if (chatInfoRamCache.size >= CHAT_INFO_CACHE_MAX) chatInfoRamCache.delete(chatInfoRamCache.keys().next().value);\n                const _ciBase = { match: true, file_id: chatData.file_id, file_name: chatData.file_name, file_size: chatData.file_size, chat_items: chatData.chat_items, ...(chatData.is_empty !== undefined ? { is_empty: chatData.is_empty } : {}), mes: chatData.mes, last_mes: chatData.last_mes, ...(chatData.chat_metadata ? { chat_metadata: chatData.chat_metadata } : {}) };\n                chatInfoRamCache.set(_ciKey, { mtimeMs: stats.mtimeMs, size: stats.size, base: _ciBase });\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);`;
                 const fastStartV16 = `        if (!hasMatcher) {\n            let buf;`;
                 const fastStartV16Cached = `        if (!hasMatcher) {\n            const _ciKey = pathToFile + '|' + (withMetadata ? 1 : 0);\n            const _ciHit = chatInfoRamCache.get(_ciKey);\n            if (_ciHit && _ciHit.mtimeMs === stats.mtimeMs && _ciHit.size === stats.size) {\n                chatInfoRamCache.delete(_ciKey);\n                chatInfoRamCache.set(_ciKey, _ciHit);\n                res({ ..._ciHit.base, ...additionalData });\n                return;\n            }\n            let buf;`;
                 const fastReturnOkV16 = `                    chatData.match = true;\n                    res(chatData);\n                    return;\n                } else {\n                    console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);`;
@@ -875,19 +891,20 @@ export async function patchChatsBufferServer(ctx) {
                 didChange = true;
             }
 
-            // Fix missing-integrity bypass, destructive overwrite block, & concurrent save integrity race in trySaveChat (v11.3.1)
+            // Fix missing-integrity bypass, destructive overwrite block, & concurrent save integrity race in trySaveChat (v11.3.1 / v11.5.1 ST 1.20.0 compat)
             const integrityOldBypass = '    if (chatIntegritySlug && !await checkChatIntegrity(filePath, chatIntegritySlug)) {';
-            const integrityFixedCheck = '    if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {';
+            const integrityFixedCheck = '    if (doIntegrityCheck && !await _stCheckChatIntegritySafe(filePath, chatIntegritySlug)) {';
             if (out.includes(integrityOldBypass)) {
                 out = out.replace(integrityOldBypass, integrityFixedCheck);
                 didChange = true;
             }
             if (!out.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);')) {
-                const trySaveCriticalRe = /    (?:const|let) chatIntegritySlug = doIntegrityCheck \? chatData\?\.\[0\]\?\.chat_metadata\?\.integrity : undefined;[\s\S]{0,1400}?    await _stWriteChatAtomic\(filePath, jsonlData\);/;
+                const trySaveCriticalRe = /    (?:const|let) chatIntegritySlug = doIntegrityCheck \? chatData\?\.\[0\]\?\.chat_metadata\?\.integrity : undefined;[\s\S]{0,2800}?    await _stWriteChatAtomic\(filePath, jsonlData\);/;
+                const hasNewChatParam = /export async function trySaveChat\([^)]*isNewChat/.test(out);
                 const trySaveSerializedV1131 = [
                     '    let chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;',
                     '    let _stFinalJsonl = typeof jsonlData === \'string\' ? jsonlData : \'\';',
-                    '    // [ST-LagFix v11.3.1] _stIntegrityRaceFixV1131: serialize checkChatIntegrity + destructiveGuard + atomic write per filePath',
+                    '    // [ST-LagFix v11.3.1 / v11.5.1] _stIntegrityRaceFixV1131: serialize _stCheckChatIntegritySafe + isNewChat + pre-overwrite snapshot + destructiveGuard + atomic write per filePath',
                     '    await _stEnqueueChatFileOp(filePath, async () => {',
                     '        if (doIntegrityCheck && !chatIntegritySlug && Array.isArray(chatData) && chatData.length >= 2) {',
                     '            const _healed = _stTryHealMissingIntegritySlug(filePath, chatData[0], chatData.length, chatData[1]);',
@@ -896,9 +913,29 @@ export async function patchChatsBufferServer(ctx) {
                     '                _stFinalJsonl = chatData.map(m => JSON.stringify(m)).join(\'\\n\');',
                     '            }',
                     '        }',
-                    '        if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {',
+                    '        if (doIntegrityCheck && !await _stCheckChatIntegritySafe(filePath, chatIntegritySlug)) {',
                     '            _stLogIntegrityReject(\'trySaveChat\', filePath, chatIntegritySlug, chatData?.[0], Array.isArray(chatData) ? chatData.length : 0, Buffer.byteLength(_stFinalJsonl, \'utf8\'));',
                     '            throw new IntegrityMismatchError(`Chat integrity check failed for "${filePath}". The expected integrity slug was "${chatIntegritySlug}".`);',
+                    '        }',
+                    ...(hasNewChatParam ? [
+                        '        // [ST-LagFix v11.5.1] Preserve ST 1.20.0 PR #6330 new_chat guard without reading huge files into RAM',
+                        '        if (doIntegrityCheck && isNewChat && _stInspectDiskChatHead(filePath).lineCount > 1) {',
+                        '            throw new IntegrityMismatchError(`Chat integrity check failed for "${filePath}". A new chat would replace an existing chat.`);',
+                        '        }',
+                    ] : []),
+                    '        // [ST-LagFix v11.5.1] Preserve ST 1.20.0 PR #5980 synchronous pre-overwrite snapshot (copyFileSync avoids OOM on >48MB chats)',
+                    '        if (skipIntegrityCheck && fs.existsSync(filePath)) {',
+                    '            try {',
+                    '                const _preStat = fs.statSync(filePath);',
+                    '                if (_preStat.size > 48 * 1024 * 1024) {',
+                    '                    const _safePre = typeof getBackupKey === \'function\' ? getBackupKey(cardName) : cardName;',
+                    '                    fs.mkdirSync(backupDirectory, { recursive: true });',
+                    '                    fs.copyFileSync(filePath, path.join(backupDirectory, \'chat_pre_overwrite_\' + _safePre + \'_\' + generateTimestamp() + \'.jsonl\'));',
+                    '                } else if (_preStat.size > 0 && typeof backupChat === \'function\') {',
+                    '                    const _prevContent = tryReadFileSync(filePath);',
+                    '                    if (_prevContent) backupChat(backupDirectory, cardName, _prevContent, \'chat_pre_overwrite_\');',
+                    '                }',
+                    '            } catch {}',
                     '        }',
                     '    _stGuardDestructiveChatSave({ filePath, newLines: Array.isArray(chatData) ? chatData.length : 0, newFirstMsg: Array.isArray(chatData) ? chatData[1] : null, newBytes: Buffer.byteLength(_stFinalJsonl, \'utf8\'), force: Boolean(skipIntegrityCheck), backupDirectory, cardName, chatData, jsonlData: _stFinalJsonl, headerObj: chatData?.[0] });',
                     '        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);',
@@ -1447,7 +1484,7 @@ export async function patchChatsBufferServer(ctx) {
                 "            return response.status(400).json({ error: 'Empty chat stream.' });",
                 "        }",
                 "        await _stEnqueueChatFileOp(chatFilePath, async () => {",
-                "            if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {",
+                "            if (checkIntegrity && !force && !(await _stCheckChatIntegritySafe(chatFilePath, savedHeaderSlug))) {",
                 "                const _healed = (!savedHeaderSlug && lineIdx >= 2 && savedHeaderObj)",
                 "                    ? _stTryHealMissingIntegritySlug(chatFilePath, savedHeaderObj, lineIdx, firstMsgObj)",
                 "                    : null;",
@@ -1561,6 +1598,50 @@ export async function patchChatsBufferServer(ctx) {
                         );
                     }
                     out = out.replace(streamRouteStartRe, () => nextStreamCode);
+                    didChange = true;
+                }
+            }
+
+            // v11.5.1 In-place upgrade: inject & wrap existing 2-arg checkChatIntegrity() calls with _stCheckChatIntegritySafe() for ST 1.20.0 PR #6389
+            if (!out.includes('async function _stCheckChatIntegritySafe(') && out.includes('function _stTryHealMissingIntegritySlug(')) {
+                const healEndAnchor = '        return disk.integrity;\n    } catch { return null; }\n}';
+                if (out.includes(healEndAnchor)) {
+                    const safeCheckHelper = [
+                        '',
+                        '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151: supports ST <=1.19 (2-arg) AND ST 1.20.0+ PR #6389 (3-arg BigIntStats race check)',
+                        'async function _stCheckChatIntegritySafe(filePath, integritySlug) {',
+                        '    if (typeof checkChatIntegrity !== \'function\') return true;',
+                        '    if (checkChatIntegrity.length >= 3) {',
+                        '        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                        '        const valid = await checkChatIntegrity(filePath, integritySlug, before);',
+                        '        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                        '        return Boolean(',
+                        '            valid &&',
+                        '            before?.ino === after?.ino &&',
+                        '            before?.ctimeNs === after?.ctimeNs &&',
+                        '            before?.size === after?.size,',
+                        '        );',
+                        '    }',
+                        '    return Boolean(await checkChatIntegrity(filePath, integritySlug));',
+                        '}',
+                    ].join('\n');
+                    out = out.replace(healEndAnchor, () => healEndAnchor + safeCheckHelper);
+                    didChange = true;
+                }
+            }
+            if (out.includes('async function _stCheckChatIntegritySafe(')) {
+                if (out.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')) {
+                    out = out.replace(
+                        'if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {',
+                        'if (doIntegrityCheck && !await _stCheckChatIntegritySafe(filePath, chatIntegritySlug)) {',
+                    );
+                    didChange = true;
+                }
+                if (out.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')) {
+                    out = out.replace(
+                        'if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {',
+                        'if (checkIntegrity && !force && !(await _stCheckChatIntegritySafe(chatFilePath, savedHeaderSlug))) {',
+                    );
                     didChange = true;
                 }
             }

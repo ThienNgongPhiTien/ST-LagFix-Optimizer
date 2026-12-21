@@ -40,8 +40,15 @@ export function readTextSafe(filePath) {
 /**
  * Detects the status of each core SillyTavern code patch.
  */
-export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform) {
-    const read = (rel) => readTextSafe(path.join(stPath, rel));
+export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform, { fileCache = null } = {}) {
+    const _fileCache = fileCache instanceof Map ? fileCache : new Map();
+    const read = (rel) => {
+        const key = String(rel).replace(/\\/g, '/');
+        if (_fileCache.has(key)) return _fileCache.get(key);
+        const content = readTextSafe(path.join(stPath, rel));
+        _fileCache.set(key, content);
+        return content;
+    };
 
     // 1. PNG SIMD patch (src/png/encode.js + src/character-card-parser.js)
     const encodeSrc = read('src/png/encode.js');
@@ -523,10 +530,10 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
     if (utilSrv) {
         if (isCoreHookApplied('patch_server_misc', 'src/util.js', utilSrv)) {
             miscAppliedCount++;
-            miscDetails.push('src/util.js: Đã bật MemoryLimitedMap O(1) + dọn backup Schwartzian + đọc .git trực tiếp 0-spawn + readFirstLine đóng handle tức thì & retry EPERM (v11.3.1)');
+            miscDetails.push('src/util.js: Đã bật MemoryLimitedMap O(1) + dọn backup nhanh (ST 1.20 / Schwartzian) + đọc .git trực tiếp 0-spawn + readFirstLine đóng handle an toàn');
         } else if (utilSrv.includes('export class MemoryLimitedMap') && utilSrv.includes('export function removeOldBackups')) {
             miscNeedCount++;
-            miscDetails.push('src/util.js: Cần nâng cấp đọc .git thuần FS (/version) & readFirstLine đóng handle đồng bộ + retry EPERM/EBUSY (v11.3.1)');
+            miscDetails.push('src/util.js: Cần nâng cấp đọc .git thuần FS (/version), dọn backup nhanh & readFirstLine đóng handle an toàn');
         }
     }
     const statsSrv = read('src/endpoints/stats.js');

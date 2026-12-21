@@ -134,7 +134,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWriteCharAllInvV113')
         && src.includes('_stInvalidateCharCachesV114')
         && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src)
-        && src.includes('fs.promises.unlink(path.join(this.cachePath, key))'),
+        && (src.includes('fs.promises.unlink(path.join(this.cachePath, key))')
+            || src.includes('cache.deleteFile(path.join(this.cachePath, key))')),
     'patch_png_workers::src/endpoints/characters.js': (src) =>
         src.includes('prewarmCharactersMultiCore'),
 
@@ -231,9 +232,17 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('async function _stStreamChatGetResponse(') || src.includes('_stIntegrityRaceFixV1131'))
             && (!src.includes("router.post('/st-save-stream',") || (!src.includes('let abortedIntegrity = false;') && src.includes('_stIntegrityRaceFixV1131')))
             && (!src.includes('const chatIntegritySlug = doIntegrityCheck') || !src.includes('await _stWriteChatAtomic(filePath, jsonlData);') || src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);'))
-            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
+            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
             && !src.includes('        await _stRenameFileWindowsSafe(pathToOriginalFile, pathToRenamedFile);')
         );
+        const hasSafeIntegrityWrapperV1151 = !src.includes('function _stTryHealMissingIntegritySlug(')
+            || (
+                src.includes('_stCheckChatIntegritySafeV1151')
+                && !src.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')
+                && !src.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')
+            );
+        const hasFastSearch = src.includes('_stFastSearchV52') || src.includes('const createTextMatcher =');
+        const hasRecentParallel = src.includes('_stRecentParallelV52') || src.includes('const allChatFiles = await listAllChatFiles(');
         return src.includes('buf.indexOf(0x0A, pos)')
             && src.includes('const chatInfoRamCache = new Map()')
             && src.includes('const hotChatJsonCache = new Map()')
@@ -249,8 +258,8 @@ export const CORE_HOOK_PREDICATES = {
             && src.includes('_stCompactChatArrayInPlace')
             && src.includes('_stNdjsonStripStream')
             && src.includes('_stWriteChatAtomic')
-            && src.includes('_stFastSearchV52')
-            && src.includes('_stRecentParallelV52')
+            && hasFastSearch
+            && hasRecentParallel
             && src.includes('_stFastRenameV52')
             && src.includes('_stChatBufSendV6')
             && src.includes('getChatJsonBufCached')
@@ -264,7 +273,8 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('let _stProcessExiting = false;') || src.includes("process.prependListener('SIGINT', _stFlushAllChatBackupsSync)"))
             && hasStreamCompleteFixV112
             && hasWinSafeRenameV112
-            && hasIntegrityRaceFixV1131;
+            && hasIntegrityRaceFixV1131
+            && hasSafeIntegrityWrapperV1151;
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -355,6 +365,7 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('const _macroCstCache = new Map()'),
     'patch_frontend_render_perf::public/script.js': (src) =>
         src.includes('const _stMid = Number(messageId);')
+        && !src.includes('&& !chat[_stMid].is_system)')
         && !src.includes('prefetchTemplates([')
         && src.includes('_stChatScrollRafHandler')
         && src.includes('_stBaseStreamInterval')
@@ -426,10 +437,16 @@ export const CORE_HOOK_PREDICATES = {
     'patch_server_misc::src/users.js': (src) =>
         src.includes("maxAge: '7d'") && src.includes('_stFastStaticSendV52'),
     'patch_server_misc::src/util.js': (src) => {
+        const hasFastBackupPrune = src.includes('_stFastBackupPruneV52')
+            || (src.includes('function getBackupTimestamp(') && src.includes('backupPattern'));
+        const hasUpstreamReadFirstLine = src.includes('export async function readFirstLine(filePath)')
+            && src.includes('stream.destroy();')
+            && src.includes('await closed;');
         const hasSyncFirstLineV112 = (!src.includes('export function readFirstLine(filePath)') && !src.includes('export async function readFirstLine(filePath)'))
+            || hasUpstreamReadFirstLine
             || (src.includes('_stSyncFirstLineV112') && src.includes('_stSyncFirstLineV1131'));
         return src.includes('_stO1LruMapV52')
-            && src.includes('_stFastBackupPruneV52')
+            && hasFastBackupPrune
             && src.includes('_stFastGitVersionV7')
             && hasSyncFirstLineV112;
     },

@@ -704,6 +704,28 @@ test('P75 [v9.1.1 WI Client & SQLite FTS]: detects mutated keys, deletes UIDs in
             fs.unlinkSync(gonePath);
             const afterDelete = store.syncAndSearchWorldbooks(worldsDir, 'puretoken', 20);
             assert.equal(afterDelete.results.some(r => r.book_name === 'gone'), false);
+
+            // Chat FTS5 search regression (syncAndSearchChats must not throw ReferenceError)
+            const chatsDir = path.join(tmpDir, 'chats');
+            fs.mkdirSync(chatsDir, { recursive: true });
+            const chatMatch = path.join(chatsDir, 'match.jsonl');
+            const chatOther = path.join(chatsDir, 'other.jsonl');
+            fs.writeFileSync(chatMatch, '{"user_name":"U","character_name":"C"}\n{"mes":"Found secretneedle inside chat turn"}\n');
+            fs.writeFileSync(chatOther, '{"user_name":"U","character_name":"C"}\n{"mes":"Unrelated conversation text"}\n');
+            const hitsBefore = store.hits.chatFts;
+            const chatRes = store.syncAndSearchChats([chatMatch, chatOther], ['secretneedle']);
+            assert.ok(chatRes instanceof Set, 'syncAndSearchChats must return a Set, not null');
+            assert.equal(chatRes.has(chatMatch), true);
+            assert.equal(chatRes.has(chatOther), false);
+            assert.equal(store.hits.chatFts, hitsBefore + 1);
+
+            const nowSec = (Date.now() + 2000) / 1000;
+            fs.writeFileSync(chatOther, '{"user_name":"U","character_name":"C"}\n{"mes":"Updated with secretneedle now"}\n');
+            fs.utimesSync(chatOther, nowSec, nowSec);
+            const chatRes2 = store.syncAndSearchChats([chatMatch, chatOther], ['secretneedle']);
+            assert.ok(chatRes2 instanceof Set);
+            assert.equal(chatRes2.has(chatMatch), true);
+            assert.equal(chatRes2.has(chatOther), true);
         } finally {
             store.close();
         }

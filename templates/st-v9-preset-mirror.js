@@ -180,12 +180,20 @@ export function installV9PresetMirror() {
             if (globalThis.__ST_V9_DISABLE_PRESET_MIRROR__ === true) return 0;
             try {
                 const headers = typeof getHeadersFn === 'function' ? getHeadersFn() : {};
-                const res = await fetch('/api/presets/st-v9-etags', {
+                const reqInit = {
                     method: 'POST',
                     headers: { ...headers, 'Content-Type': 'application/json' },
                     body: '{}',
-                });
-                if (!res.ok) return 0;
+                };
+                let res = null;
+                for (const endpoint of ['/api/plugins/st-lagfix-server/presets-etags', '/api/presets/st-v9-etags']) {
+                    try {
+                        const candidate = await fetch(endpoint, reqInit);
+                        res = candidate;
+                        if (candidate && candidate.status !== 404) break;
+                    } catch {}
+                }
+                if (!res || !res.ok) return 0;
                 const payload = await res.json();
                 if (!payload?.ok || !payload.etags) return 0;
                 return await store.syncWithEtags(payload.etags);

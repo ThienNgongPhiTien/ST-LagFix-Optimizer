@@ -4,7 +4,26 @@ import path from 'node:path';
 const MAX_MANIFEST_CACHE = 512;
 const manifestFileCache = new Map();
 
-function readManifestCached(manifestPath) {
+function isPathInsideDir(parentDir, childPath) {
+    const rel = path.relative(parentDir, childPath);
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+// [ST-LagFix v11.5.1] Mirrors ST 1.20.0 PR #6369 resolveFileInDirectory(): allows symlinked extension folders
+// while blocking manifest.json symlinks that escape the extension's real directory.
+function resolveManifestInExtensionDir(extDir) {
+    try {
+        const realRoot = fs.realpathSync(extDir);
+        const realManifest = fs.realpathSync(path.join(extDir, 'manifest.json'));
+        return isPathInsideDir(realRoot, realManifest) ? realManifest : null;
+    } catch {
+        return null;
+    }
+}
+
+function readManifestCached(extDir) {
+    const manifestPath = resolveManifestInExtensionDir(extDir);
+    if (!manifestPath) return null;
     let st;
     try {
         st = fs.statSync(manifestPath);
@@ -54,7 +73,7 @@ export function collectExtensionManifests({ builtInDir, userExtDir, globalExtDir
     if (builtInDir && fs.existsSync(builtInDir)) {
         for (const ent of fs.readdirSync(builtInDir, { withFileTypes: true })) {
             if (ent.name === 'third-party' || !isDirEntry(builtInDir, ent)) continue;
-            const json = readManifestCached(path.join(builtInDir, ent.name, 'manifest.json'));
+            const json = readManifestCached(path.join(builtInDir, ent.name));
             if (!json) continue;
             extensions.push({ type: 'system', name: ent.name });
             manifests[ent.name] = json;
@@ -65,7 +84,7 @@ export function collectExtensionManifests({ builtInDir, userExtDir, globalExtDir
     if (userExtDir && fs.existsSync(userExtDir)) {
         for (const ent of fs.readdirSync(userExtDir, { withFileTypes: true })) {
             if (!isDirEntry(userExtDir, ent)) continue;
-            const json = readManifestCached(path.join(userExtDir, ent.name, 'manifest.json'));
+            const json = readManifestCached(path.join(userExtDir, ent.name));
             if (!json) continue;
             const fullName = `third-party/${ent.name}`;
             seenThirdParty.add(fullName);
@@ -79,7 +98,7 @@ export function collectExtensionManifests({ builtInDir, userExtDir, globalExtDir
             if (!isDirEntry(globalExtDir, ent)) continue;
             const fullName = `third-party/${ent.name}`;
             if (seenThirdParty.has(fullName)) continue;
-            const json = readManifestCached(path.join(globalExtDir, ent.name, 'manifest.json'));
+            const json = readManifestCached(path.join(globalExtDir, ent.name));
             if (!json) continue;
             extensions.push({ type: 'global', name: fullName });
             manifests[fullName] = json;
