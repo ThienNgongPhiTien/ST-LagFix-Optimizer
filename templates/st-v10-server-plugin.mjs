@@ -1,7 +1,5 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import v8 from 'node:v8';
 import { fileURLToPath } from 'node:url';
 
 export const info = {
@@ -196,107 +194,15 @@ export async function init(router, deps = {}) {
     const wiPagerMod = deps.wiPagerMod || await importOptionalSidecar('../../src/st-v9-wi-pager.js');
     const sqliteMod = deps.sqliteMod || await importOptionalSidecar('../../src/st-sqlite-store.js');
     const sqliteStore = deps.sqliteStore || sqliteMod?.stSqliteStore || null;
-
-    const getServerRamBounds = () => {
-        const isAndroid = process.platform === 'android';
-        const totalRamGB = Math.max(1, Math.round(os.totalmem() / 1073741824));
-        const freeRamGB = +(os.freemem() / 1073741824).toFixed(1);
-        const minMB = isAndroid ? 512 : 1024;
-        let recMB = 4096;
-        let maxSafeMB = 8192;
-        if (isAndroid) {
-            maxSafeMB = Math.max(512, Math.min(2048, Math.floor((totalRamGB * 1024 * 0.35) / 128) * 128));
-            recMB = totalRamGB < 6 ? 512 : (totalRamGB < 8 ? 768 : (totalRamGB < 11 ? 1024 : 1536));
-        } else if (totalRamGB < 8) {
-            recMB = 1536; maxSafeMB = 2048;
-        } else if (totalRamGB < 12) {
-            recMB = 2048; maxSafeMB = 3584;
-        } else if (totalRamGB < 24) {
-            recMB = 4096; maxSafeMB = 8192;
-        } else if (totalRamGB < 48) {
-            recMB = 6144; maxSafeMB = 16384;
-        } else {
-            recMB = 8192; maxSafeMB = 24576;
-        }
-        recMB = Math.min(maxSafeMB, Math.max(minMB, recMB));
-        return { isAndroid, totalRamGB, freeRamGB, minMB, recMB, maxSafeMB };
-    };
-
-    const getServerCachePolicy = (isAndroid = false) => (isAndroid ? {
-        isAndroid: true,
-        ratios: { chats: 0.12, worldinfo: 0.06, thumbnails: 0.03, presets: 0.04, tokenizers: 4 },
-        minCaps: { chatsMB: 16, worldinfoBooks: 30, thumbnailsMB: 12, presetsMB: 16, tokenizersMax: 3000 },
-        maxCaps: { chatsMB: 256, worldinfoBooks: 300, thumbnailsMB: 96, presetsMB: 128, tokenizersMax: 20000 },
-        autoMaxCaps: { chatsMB: 256, worldinfoBooks: 200, thumbnailsMB: 64, presetsMB: 96, tokenizersMax: 16000 },
-        steps: { chatsMB: 16, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 1000 },
-        chatsBudgetRatio: 0.35,
-        chatsBudgetMinMB: 32,
-        customHeadroomDivisor: 0.55,
-    } : {
-        isAndroid: false,
-        ratios: { chats: 0.25, worldinfo: 0.08, thumbnails: 0.04, presets: 0.06, tokenizers: 6 },
-        minCaps: { chatsMB: 64, worldinfoBooks: 60, thumbnailsMB: 16, presetsMB: 32, tokenizersMax: 4000 },
-        maxCaps: { chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 },
-        autoMaxCaps: { chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 },
-        steps: { chatsMB: 64, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 2000 },
-        chatsBudgetRatio: 0.65,
-        chatsBudgetMinMB: 128,
-        customHeadroomDivisor: 0.72,
-    });
-
-    const loadSavedRamCfg = () => {
-        if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
-        try {
-            const p = path.join(serverDirectory, 'st-server-ram.json');
-            globalThis.__ST_SERVER_RAM_CFG__ = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
-        } catch {
-            globalThis.__ST_SERVER_RAM_CFG__ = null;
-        }
-        return globalThis.__ST_SERVER_RAM_CFG__;
-    };
+    const ramCoreMod = deps.ramCoreMod
+        || await importOptionalSidecar('../../src/st-server-ram-core.js')
+        || await importOptionalSidecar('./st-server-ram-core.js');
 
     const buildServerRamPayload = () => {
-        const mem = process.memoryUsage();
-        const isBun = typeof process.versions?.bun === 'string';
-        const serverRuntime = isBun ? `Bun v${process.versions.bun}` : `Node ${process.version}`;
-        const bounds = getServerRamBounds();
-        const envBudget = Number(process.env.ST_SERVER_RAM_BUDGET_MB);
-        let heapLimitMB = bounds.recMB;
-        if (!isBun) {
-            try {
-                const hs = v8.getHeapStatistics();
-                if (hs?.heap_size_limit > 0) heapLimitMB = Math.round(hs.heap_size_limit / 1048576);
-            } catch {}
+        if (ramCoreMod && typeof ramCoreMod.buildServerRamPayload === 'function') {
+            return ramCoreMod.buildServerRamPayload({ stRoot: serverDirectory, sqliteStore });
         }
-        const startupCeilingMB = (Number.isFinite(envBudget) && envBudget > 0) ? Math.round(envBudget) : heapLimitMB;
-        const saved = loadSavedRamCfg();
-        const bus = (globalThis.__ST_SERVER_RAM_BUS__ ||= { caches: {} });
-        const budgetMB = (Number.isFinite(bus.budgetMB) && bus.budgetMB > 0) ? bus.budgetMB : startupCeilingMB;
-        const cacheMode = bus.mode || (saved?.mode === 'custom' ? 'custom' : 'auto');
-        const caches = {};
-        if (bus && bus.caches) {
-            for (const [k, ctrl] of Object.entries(bus.caches)) {
-                try { if (typeof ctrl?.getStats === 'function') caches[k] = ctrl.getStats(); } catch {}
-            }
-        }
-        return {
-            host_ram_gb: bounds.totalRamGB,
-            host_free_gb: bounds.freeRamGB,
-            server_is_android: bounds.isAndroid,
-            server_runtime: serverRuntime,
-            server_rss_mb: Math.round(mem.rss / 1048576),
-            server_heap_mb: Math.round(mem.heapUsed / 1048576),
-            server_heap_limit_mb: isBun ? startupCeilingMB : heapLimitMB,
-            server_startup_ceiling_mb: startupCeilingMB,
-            server_budget_mb: budgetMB,
-            server_min_mb: bounds.minMB,
-            server_rec_mb: bounds.recMB,
-            server_max_safe_mb: bounds.maxSafeMB,
-            cache_mode: cacheMode,
-            cache_policy: getServerCachePolicy(bounds.isAndroid),
-            caches,
-            sqlite: bus.sqlite?.getStats?.() || sqliteStore?.getStats?.() || null,
-        };
+        return { ok: false, error: 'Server RAM core module unavailable' };
     };
 
     let cdnStore = null;
@@ -543,6 +449,9 @@ export async function init(router, deps = {}) {
     });
 
     router.post('/server-ram-clear', (_req, res) => {
+        if (ramCoreMod && typeof ramCoreMod.clearServerRamCaches === 'function') {
+            return res.json(ramCoreMod.clearServerRamCaches({ stRoot: serverDirectory, sqliteStore }));
+        }
         const bus = globalThis.__ST_SERVER_RAM_BUS__;
         if (bus && bus.caches) {
             for (const ctrl of Object.values(bus.caches)) {

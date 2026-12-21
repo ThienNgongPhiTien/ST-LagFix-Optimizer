@@ -157,7 +157,7 @@ export const PATCH_REGISTRY = [
         title: 'Tối ưu World Info toàn diện (Aho-Corasick + Virtual List + Delta Save)',
         targets: ['public/scripts/world-info.js', 'src/endpoints/worldinfo.js'],
         dependsOn: [],
-        sidecars: [],
+        sidecars: sidecarsFor('patch_worldinfo_perf'),
         safetyTier: 'core',
     },
     {

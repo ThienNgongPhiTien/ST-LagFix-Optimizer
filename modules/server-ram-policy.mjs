@@ -1,5 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+    clampCustomSubCacheCaps,
+    computeServerRamBounds,
+    computeSubCacheCaps,
+    getServerCachePolicy,
+    getSubCacheMaxLimits,
+    SERVER_CACHE_POLICY_TABLE,
+} from '../templates/st-server-ram-core.js';
+
+export {
+    clampCustomSubCacheCaps,
+    computeServerRamBounds,
+    computeSubCacheCaps,
+    getServerCachePolicy,
+    getSubCacheMaxLimits,
+    SERVER_CACHE_POLICY_TABLE,
+};
 
 export const COMPILE_CACHE_DIR_NAME = 'v8_compile_cache';
 
@@ -8,53 +25,6 @@ export const COMPILE_CACHE_DIR_NAME = 'v8_compile_cache';
  */
 export function getCompileCacheDir(rootDir) {
     return path.join(path.resolve(String(rootDir || process.cwd())), 'data', '_cache', COMPILE_CACHE_DIR_NAME);
-}
-
-/**
- * Computes safe hardware-aware Server heap bounds & recommended ceiling using rounded GB tiers
- * so 7.8 GB laptops classify identically across Desktop scanner, live server, and launchers.
- */
-export function computeServerRamBounds({ totalRamGB = 8, isAndroid = false } = {}) {
-    const rawRamGB = Number(totalRamGB);
-    const tierRamGB = Math.max(1, Math.round(Number.isFinite(rawRamGB) && rawRamGB > 0 ? rawRamGB : 8));
-    const androidFlag = Boolean(isAndroid);
-    const minMB = androidFlag ? 512 : 1024;
-    const stepMB = androidFlag ? 128 : 512;
-
-    let recMB = 4096;
-    let maxSafeMB = 8192;
-
-    if (androidFlag) {
-        maxSafeMB = Math.max(512, Math.min(2048, Math.floor((tierRamGB * 1024 * 0.35) / 128) * 128));
-        recMB = tierRamGB < 6 ? 512 : (tierRamGB < 8 ? 768 : (tierRamGB < 11 ? 1024 : 1536));
-    } else if (tierRamGB < 8) {
-        recMB = 1536;
-        maxSafeMB = 2048;
-    } else if (tierRamGB < 12) {
-        recMB = 2048;
-        maxSafeMB = 3584;
-    } else if (tierRamGB < 24) {
-        recMB = 4096;
-        maxSafeMB = 8192;
-    } else if (tierRamGB < 48) {
-        recMB = 6144;
-        maxSafeMB = 16384;
-    } else {
-        recMB = 8192;
-        maxSafeMB = 24576;
-    }
-
-    recMB = Math.min(maxSafeMB, Math.max(minMB, recMB));
-
-    return {
-        isAndroid: androidFlag,
-        totalRamGB: Number.isFinite(rawRamGB) && rawRamGB > 0 ? rawRamGB : tierRamGB,
-        tierRamGB,
-        minMB,
-        recMB,
-        maxSafeMB,
-        stepMB,
-    };
 }
 
 /**
@@ -71,87 +41,6 @@ export function clampServerRamMB(requestedMB, rec = {}, fallbackMB = 4096) {
         wasClamped: reqRam > maxSafeMB,
         maxSafeMB,
         minSafeMB,
-    };
-}
-
-const SERVER_CACHE_POLICY_TABLE = Object.freeze({
-    android: Object.freeze({
-        isAndroid: true,
-        ratios: Object.freeze({ chats: 0.12, worldinfo: 0.06, thumbnails: 0.03, presets: 0.04, tokenizers: 4 }),
-        minCaps: Object.freeze({ chatsMB: 16, worldinfoBooks: 30, thumbnailsMB: 12, presetsMB: 16, tokenizersMax: 3000 }),
-        maxCaps: Object.freeze({ chatsMB: 256, worldinfoBooks: 300, thumbnailsMB: 96, presetsMB: 128, tokenizersMax: 20000 }),
-        autoMaxCaps: Object.freeze({ chatsMB: 256, worldinfoBooks: 200, thumbnailsMB: 64, presetsMB: 96, tokenizersMax: 16000 }),
-        steps: Object.freeze({ chatsMB: 16, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 1000 }),
-        chatsBudgetRatio: 0.35,
-        chatsBudgetMinMB: 32,
-        customHeadroomDivisor: 0.55,
-    }),
-    desktop: Object.freeze({
-        isAndroid: false,
-        ratios: Object.freeze({ chats: 0.25, worldinfo: 0.08, thumbnails: 0.04, presets: 0.06, tokenizers: 6 }),
-        minCaps: Object.freeze({ chatsMB: 64, worldinfoBooks: 60, thumbnailsMB: 16, presetsMB: 32, tokenizersMax: 4000 }),
-        maxCaps: Object.freeze({ chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 }),
-        autoMaxCaps: Object.freeze({ chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 }),
-        steps: Object.freeze({ chatsMB: 64, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 2000 }),
-        chatsBudgetRatio: 0.65,
-        chatsBudgetMinMB: 128,
-        customHeadroomDivisor: 0.72,
-    }),
-});
-
-/**
- * Returns the canonical 5-cache policy table for Android or Desktop ST servers.
- */
-export function getServerCachePolicy(isAndroid = false) {
-    return isAndroid ? SERVER_CACHE_POLICY_TABLE.android : SERVER_CACHE_POLICY_TABLE.desktop;
-}
-
-/**
- * Computes auto-proportioned per-subsystem RAM cache budgets for a given total server RAM ceiling.
- */
-export function computeSubCacheCaps(budgetMB, isAndroid = false) {
-    const b = Math.max(isAndroid ? 512 : 1024, Number(budgetMB) || (isAndroid ? 1024 : 4096));
-    const pol = getServerCachePolicy(isAndroid);
-    return {
-        chatsMB: Math.max(pol.minCaps.chatsMB, Math.min(pol.autoMaxCaps.chatsMB, Math.round(b * pol.ratios.chats))),
-        worldinfoBooks: Math.max(pol.minCaps.worldinfoBooks, Math.min(pol.autoMaxCaps.worldinfoBooks, Math.round(b * pol.ratios.worldinfo))),
-        thumbnailsMB: Math.max(pol.minCaps.thumbnailsMB, Math.min(pol.autoMaxCaps.thumbnailsMB, Math.round(b * pol.ratios.thumbnails))),
-        presetsMB: Math.max(pol.minCaps.presetsMB, Math.min(pol.autoMaxCaps.presetsMB, Math.round(b * pol.ratios.presets))),
-        tokenizersMax: Math.max(pol.minCaps.tokenizersMax, Math.min(pol.autoMaxCaps.tokenizersMax, Math.round(b * pol.ratios.tokenizers))),
-    };
-}
-
-/**
- * Returns maximum safe manual override bounds per subsystem cache for Android vs Desktop.
- */
-export function getSubCacheMaxLimits(budgetMB, isAndroid = false) {
-    const b = Math.max(512, Number(budgetMB) || (isAndroid ? 1024 : 4096));
-    const pol = getServerCachePolicy(isAndroid);
-    return {
-        chatsMB: Math.min(pol.maxCaps.chatsMB, Math.max(pol.chatsBudgetMinMB, Math.floor(b * pol.chatsBudgetRatio))),
-        worldinfoBooks: pol.maxCaps.worldinfoBooks,
-        thumbnailsMB: pol.maxCaps.thumbnailsMB,
-        presetsMB: pol.maxCaps.presetsMB,
-        tokenizersMax: pol.maxCaps.tokenizersMax,
-    };
-}
-
-/**
- * Clamps user-supplied custom sub-cache overrides strictly to platform safe limits.
- */
-export function clampCustomSubCacheCaps(rawCaps = {}, budgetMB = 4096, isAndroid = false) {
-    const limits = getSubCacheMaxLimits(budgetMB, isAndroid);
-    const defaults = computeSubCacheCaps(budgetMB, isAndroid);
-    const clampInt = (val, maxCap, fallback) => {
-        const n = Math.round(Number(val));
-        return Number.isFinite(n) ? Math.max(0, Math.min(maxCap, n)) : Math.min(maxCap, fallback);
-    };
-    return {
-        chatsMB: clampInt(rawCaps?.chatsMB, limits.chatsMB, defaults.chatsMB),
-        worldinfoBooks: clampInt(rawCaps?.worldinfoBooks, limits.worldinfoBooks, defaults.worldinfoBooks),
-        thumbnailsMB: clampInt(rawCaps?.thumbnailsMB, limits.thumbnailsMB, defaults.thumbnailsMB),
-        presetsMB: clampInt(rawCaps?.presetsMB, limits.presetsMB, defaults.presetsMB),
-        tokenizersMax: clampInt(rawCaps?.tokenizersMax, limits.tokenizersMax, defaults.tokenizersMax),
     };
 }
 

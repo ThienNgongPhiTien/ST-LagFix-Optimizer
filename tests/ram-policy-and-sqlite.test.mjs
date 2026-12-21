@@ -349,18 +349,119 @@ test('P140 [v11.4.4 Unified Server RAM Policy & Safe In-Place Upgrade]: server/c
         ].join('\n');
         write('src/endpoints/worldinfo.js', legacyHostRamSlice);
 
-        const backup = { backupFile() {}, restoreSingleFile() {} };
+        const backup = { backupFile() {}, recordCreated() {}, restoreSingleFile() {} };
         const res = await patchWorldInfoServer({ stPath, backup });
         assert.equal(res.status, 'applied', `Expected in-place worldinfo server upgrade to apply cleanly, got ${res.status}`);
 
         const after = read('src/endpoints/worldinfo.js');
         assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', after), true);
         assert.equal(isCoreHookApplied('patch_sqlite_index', 'src/endpoints/worldinfo.js', after), true);
-        assert.equal(after.includes('cache_policy: _stGetServerCachePolicy('), true);
-        assert.equal(after.includes('sqlite: bus.sqlite?.getStats?.() || null,'), true);
+        assert.equal(after.includes('../st-server-ram-core.js'), true);
+        assert.equal(after.includes('applyServerRamUpdate('), true);
+        assert.equal(after.includes('clearServerRamCaches('), true);
+        assert.equal(read('src/st-server-ram-core.js').includes('SERVER_CACHE_POLICY_TABLE'), true);
         for (const ep of ["'/sqlite-clear'", "'/sqlite-fts'", "'/st-search'", "'/sqlite-vault-list'", "'/sqlite-vault-restore'"]) {
             assert.equal(after.includes(ep), true, `In-place upgrade must preserve SQLite route ${ep}`);
         }
         assert.equal(typeof applySqliteIndexPatch, 'function');
     });
+});
+
+test('P162 [v11.8.0 A2 Single-Source Server RAM Core]: policy math parity, update/clamp/scan/clear, legacy worldinfo.js upgrade (LF & CRLF), and plugin v10 delegation', async () => {
+    const core = await import('../templates/st-server-ram-core.js');
+    const policy = await import('../modules/server-ram-policy.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    assert.equal(policy.SERVER_CACHE_POLICY_TABLE, core.SERVER_CACHE_POLICY_TABLE);
+    for (const isAndroid of [false, true]) {
+        assert.deepEqual(policy.getServerCachePolicy(isAndroid), core.getServerCachePolicy(isAndroid));
+        for (const totalRamGB of [4, 8, 16, 32, 64]) {
+            assert.deepEqual(policy.computeServerRamBounds({ totalRamGB, isAndroid }), core.computeServerRamBounds({ totalRamGB, isAndroid }));
+        }
+        for (const budgetMB of [512, 1024, 4096, 8192]) {
+            assert.deepEqual(policy.computeSubCacheCaps(budgetMB, isAndroid), core.computeSubCacheCaps(budgetMB, isAndroid));
+            assert.deepEqual(policy.getSubCacheMaxLimits(budgetMB, isAndroid), core.getSubCacheMaxLimits(budgetMB, isAndroid));
+        }
+    }
+
+    const prevBus = globalThis.__ST_SERVER_RAM_BUS__;
+    const prevCfg = globalThis.__ST_SERVER_RAM_CFG__;
+    try {
+        await withMockStSandbox(async ({ root: stPath, write }) => {
+            write('server.js', '// mock');
+            globalThis.__ST_SERVER_RAM_CFG__ = undefined;
+            const calls = { chats: [], cleared: 0 };
+            globalThis.__ST_SERVER_RAM_BUS__ = {
+                caches: {
+                    chats: {
+                        getStats: () => ({ entries: 1 }),
+                        setBudgetMB: (mb) => calls.chats.push(['auto', mb]),
+                        setDirectCap: (mb) => calls.chats.push(['custom', mb]),
+                        clear: () => { calls.cleared++; },
+                    },
+                },
+            };
+            const bad = core.applyServerRamUpdate({ budget_mb: -5 }, { stRoot: stPath });
+            assert.equal(bad.status, 400);
+            assert.equal(bad.body.ok, false);
+
+            const customRes = core.applyServerRamUpdate(
+                { budget_mb: 999999, mode: 'custom', caches: { chatsMB: 99999, worldinfoBooks: 50, thumbnailsMB: 20, presetsMB: 30, tokenizersMax: 8000 } },
+                { stRoot: stPath },
+            );
+            assert.equal(customRes.status, 200);
+            assert.equal(customRes.body.was_clamped, true);
+            assert.equal(customRes.body.cache_mode, 'custom');
+            assert.equal(customRes.body.saved_custom_file, true);
+            assert.equal(fs.existsSync(path.join(stPath, 'st-server-ram.json')), true);
+            assert.equal(calls.chats[0][0], 'custom');
+
+            const autoRes = core.applyServerRamUpdate({ budget_mb: 2048, mode: 'auto' }, { stRoot: stPath });
+            assert.equal(autoRes.status, 200);
+            assert.equal(autoRes.body.cache_mode, 'auto');
+            assert.equal(fs.existsSync(path.join(stPath, 'st-server-ram.json')), false);
+
+            const clr = core.clearServerRamCaches({ stRoot: stPath });
+            assert.equal(clr.ok, true);
+            assert.equal(calls.cleared, 1);
+
+            write('data/default-user/worlds/sample.json', '{"entries":{}}');
+            const scan = await core.scanServerRamDirs({ worlds: path.join(stPath, 'data/default-user/worlds') });
+            assert.equal(scan.ok, true);
+            assert.equal(scan.worlds.count, 1);
+        });
+    } finally {
+        globalThis.__ST_SERVER_RAM_BUS__ = prevBus;
+        globalThis.__ST_SERVER_RAM_CFG__ = prevCfg;
+    }
+
+    for (const crlf of [false, true]) {
+        await withMockStSandbox(async ({ root: stPath, write, read }) => {
+            const legacy = [
+                "import fs from 'node:fs';",
+                'export const router = express.Router();',
+                'function _stGetServerRamBounds() { return { isAndroid: false }; }',
+                "router.post('/server-ram-clear', (_request, response) => {",
+                '    return response.send({ ok: true, ..._stBuildServerRamPayload() });',
+                '});',
+                "router.post('/names', () => {});",
+                "router.post('/edit-entry', () => {});",
+                'const _stWiParsedCache = new Map();',
+                'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
+            ].join(crlf ? '\r\n' : '\n');
+            write('src/endpoints/worldinfo.js', legacy);
+            const backup = { backupFile() {}, recordCreated() {}, restoreSingleFile() {} };
+            const res = await patchWorldInfoServer({ stPath, backup });
+            assert.equal(res.status, 'applied');
+            const after = read('src/endpoints/worldinfo.js');
+            assert.equal(after.includes('../st-server-ram-core.js'), true);
+            assert.equal(after.includes('function _stGetServerRamBounds()'), false);
+            assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', after), true);
+        });
+    }
+
+    const pluginSrc = fs.readFileSync(path.join(path.resolve('.'), 'templates/st-v10-server-plugin.mjs'), 'utf8');
+    assert.equal(pluginSrc.includes('chatsBudgetRatio'), false, 'plugin v10 must not duplicate RAM policy constants');
+    assert.equal(pluginSrc.includes('st-server-ram-core.js'), true, 'plugin v10 must delegate to st-server-ram-core.js');
 });

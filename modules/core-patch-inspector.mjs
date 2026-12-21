@@ -73,7 +73,8 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
         const hasMap = wiClient.includes('worldEntryKeyOptionsMap') && wiClient.includes('worldEntryKeyCollator');
         const hasOldClientList = wiClient.includes('/api/worldinfo/list');
         const hasServerEndpoint = isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', wiServer);
-        if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', wiClient) && hasServerEndpoint) {
+        const wiSidecarsReady = arePatchSidecarsUpToDate('patch_worldinfo_perf', read, sidecarUpToDate);
+        if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', wiClient) && hasServerEndpoint && wiSidecarsReady) {
             wiStatus = 'already_applied';
         } else if (
             (wiClient.includes('const worldEntryKeyOptionsCache = []') || hasMap) &&
