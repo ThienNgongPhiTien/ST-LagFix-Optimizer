@@ -107,6 +107,190 @@ export function resolveStTokenizerModel(requestModel) {
     return 'gpt-3.5-turbo';
 }
 
+const HF_JSON_ASSET_MAP = new Map([
+    ['claude', 'claude.json'],
+    ['llama3', 'llama3.json'],
+    ['llama-3', 'llama3.json'],
+    ['deepseek', 'deepseek.json'],
+    ['qwen2', 'qwen2.json'],
+    ['command-r', 'command-r.json'],
+    ['command-a', 'command-a.json'],
+    ['nemo', 'nemo.json'],
+]);
+
+const SP_MODEL_ASSET_MAP = new Map([
+    ['gemma', 'gemma.model'],
+    ['gemini', 'gemma.model'],
+    ['llama', 'llama.model'],
+    ['mistral', 'mistral.model'],
+    ['yi', 'yi.model'],
+    ['jamba', 'jamba.model'],
+    ['nerdstash', 'nerdstash.model'],
+    ['nerdstash_v2', 'nerdstash_v2.model'],
+]);
+
+const WEB_TOK_CHUNK_THRESHOLD = 8192;
+const WEB_TOK_CHUNK_TARGET = 3500;
+
+export function resolveWorkerTokenizerSpec(modelOrTok, mode = 'openai_messages') {
+    const raw = String(modelOrTok || '');
+    const tikEnc = resolveTiktokenEncoding(raw, mode);
+    if (tikEnc) {
+        return { backend: 'tiktoken', modelKey: tikEnc, encoding: tikEnc, assetId: `${tikEnc}.json` };
+    }
+    const resolved = mode === 'text' ? raw : resolveStTokenizerModel(raw);
+    if (HF_JSON_ASSET_MAP.has(resolved)) {
+        const modelKey = resolved === 'llama-3' ? 'llama3' : resolved;
+        return { backend: 'hf_json', modelKey, assetId: HF_JSON_ASSET_MAP.get(resolved) };
+    }
+    if (SP_MODEL_ASSET_MAP.has(resolved)) {
+        const modelKey = resolved === 'gemini' ? 'gemma' : resolved;
+        return { backend: 'sp_model', modelKey, assetId: SP_MODEL_ASSET_MAP.get(resolved) };
+    }
+    return null;
+}
+
+export function createActiveWebTokenizerSlot() {
+    let active = null;
+    let loadPromise = null;
+    let loadingKey = '';
+
+    const disposeInstance = (inst) => {
+        if (!inst) return;
+        try {
+            if (typeof inst.dispose === 'function') inst.dispose();
+            else if (typeof inst.free === 'function') inst.free();
+        } catch {}
+    };
+
+    return {
+        getCurrentKey: () => active?.modelKey || '',
+        getActive: () => active,
+        async acquire(spec, loaderFn) {
+            if (!spec || !spec.modelKey) return null;
+            if (active && active.modelKey === spec.modelKey) return active;
+            if (loadPromise && loadingKey === spec.modelKey) return loadPromise;
+
+            const prev = active;
+            active = null;
+            disposeInstance(prev?.instance);
+
+            loadingKey = spec.modelKey;
+            const p = (async () => {
+                const instance = await loaderFn(spec);
+                if (!instance) return null;
+                let sepLen = 1;
+                if (spec.backend === 'hf_json') {
+                    try { sepLen = instance.encode('\n\n').length; } catch { sepLen = 1; }
+                }
+                const entry = { modelKey: spec.modelKey, backend: spec.backend, instance, sepLen };
+                if (active && active.modelKey !== spec.modelKey) {
+                    disposeInstance(active.instance);
+                }
+                active = entry;
+                return entry;
+            })().finally(() => {
+                if (loadPromise === p) {
+                    loadPromise = null;
+                    loadingKey = '';
+                }
+            });
+            loadPromise = p;
+            return p;
+        },
+        clear() {
+            const prev = active;
+            active = null;
+            disposeInstance(prev?.instance);
+        },
+    };
+}
+
+function splitChunkedParagraphs(str) {
+    if (str.length <= WEB_TOK_CHUNK_THRESHOLD || !str.includes('\n\n')) return null;
+    const rawParts = str.split('\n\n');
+    if (rawParts.length <= 2) return null;
+    const chunks = [];
+    let cur = '';
+    for (let i = 0; i < rawParts.length; i++) {
+        const seg = rawParts[i];
+        if (!cur.length) {
+            cur = seg;
+        } else if (cur.length + 2 + seg.length <= WEB_TOK_CHUNK_TARGET) {
+            cur += '\n\n' + seg;
+        } else {
+            chunks.push(cur);
+            cur = seg;
+        }
+    }
+    if (cur.length || chunks.length === 0) chunks.push(cur);
+    return chunks.length > 1 ? chunks : null;
+}
+
+export function countWebTextChunkedWorker(tokenizer, str, fieldCache = null, cachePrefix = '', sepLen = 1) {
+    if (typeof str !== 'string') return { unsupported: true };
+    if (str.length === 0) return { count: 0 };
+    const canCacheWhole = fieldCache && str.length <= FIELD_CACHE_MAX_LEN;
+    if (canCacheWhole) {
+        const hit = fieldCache.get(`${cachePrefix}:${str}`);
+        if (hit !== undefined) return { count: hit };
+    }
+    try {
+        const chunks = splitChunkedParagraphs(str);
+        if (chunks) {
+            let total = 0;
+            for (let i = 0; i < chunks.length; i++) {
+                if (i > 0) total += sepLen;
+                const c = chunks[i];
+                if (!c.length) continue;
+                const ck = fieldCache && c.length <= FIELD_CACHE_MAX_LEN ? `${cachePrefix}:${c}` : '';
+                let ch = ck ? fieldCache.get(ck) : undefined;
+                if (ch === undefined) {
+                    ch = tokenizer.encode(c).length;
+                    if (ck) fieldCache.set(ck, ch);
+                }
+                total += ch;
+            }
+            return { count: total };
+        }
+        const cnt = tokenizer.encode(str).length;
+        if (canCacheWhole) fieldCache.set(`${cachePrefix}:${str}`, cnt);
+        return { count: cnt };
+    } catch {
+        return { unsupported: true };
+    }
+}
+
+export function countSpTextChunkedWorker(tokenizer, str, fieldCache = null, cachePrefix = '') {
+    return countWebTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix, 1);
+}
+
+export function countWebOrSpMessageWorker(msg, tokenizer, { isSentencePiece = false, sepLen = 1, fieldCache = null, cachePrefix = '' } = {}) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        return { unsupported: true };
+    }
+    const vals = Object.values(msg);
+    const joinSep = isSentencePiece ? 1 : sepLen;
+    let total = 0;
+    let first = true;
+    for (let i = 0; i < vals.length; i++) {
+        const v = vals[i];
+        if (v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
+            return { unsupported: true };
+        }
+        const str = String(v ?? '');
+        if (!first) total += joinSep;
+        first = false;
+        if (!str.length) continue;
+        const r = isSentencePiece
+            ? countSpTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix)
+            : countWebTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix, sepLen);
+        if (r.unsupported) return { unsupported: true };
+        total += r.count;
+    }
+    return { count: total };
+}
+
 export function resolveTiktokenEncoding(modelOrTok, mode = 'openai_messages') {
     const raw = String(modelOrTok || '');
     if (mode === 'text') {
@@ -218,8 +402,43 @@ async function fetchCachedAsset(assetId) {
 }
 
 let bgPromise = null;
+let webTokLibPromise = null;
 const encoderPromises = new Map();
 const workerFieldCache = createFieldTokenCache();
+const activeWebTokSlot = createActiveWebTokenizerSlot();
+
+async function ensureWebTokenizersLib() {
+    if (webTokLibPromise) return webTokLibPromise;
+    webTokLibPromise = (async () => {
+        const mod = await import(`${TOKEN_ASSET_BASE}/web-tokenizers.js`);
+        const TokenizerCtor = mod?.Tokenizer
+            || mod?.default?.Tokenizer
+            || globalThis.tokenizers?.Tokenizer
+            || (typeof self !== 'undefined' ? self.tokenizers?.Tokenizer : null);
+        if (!TokenizerCtor) {
+            throw new Error('web-tokenizers module missing Tokenizer export');
+        }
+        return TokenizerCtor;
+    })().catch((err) => {
+        webTokLibPromise = null;
+        throw err;
+    });
+    return webTokLibPromise;
+}
+
+async function ensureActiveWebTokenizer(spec) {
+    return await activeWebTokSlot.acquire(spec, async (s) => {
+        const [TokenizerCtor, assetRes] = await Promise.all([
+            ensureWebTokenizersLib(),
+            fetchCachedAsset(s.assetId),
+        ]);
+        const bytes = await assetRes.arrayBuffer();
+        if (s.backend === 'sp_model') {
+            return await TokenizerCtor.fromSentencePiece(bytes);
+        }
+        return await TokenizerCtor.fromJSON(bytes);
+    });
+}
 
 async function ensureTiktokenBg() {
     if (bgPromise) return bgPromise;
@@ -267,6 +486,7 @@ if (isDedicatedWorker) {
 
         if (op === 'clear') {
             workerFieldCache.clear();
+            activeWebTokSlot.clear();
             self.postMessage({ id, ok: true });
             return;
         }
@@ -275,8 +495,8 @@ if (isDedicatedWorker) {
             return;
         }
 
-        const encodingName = resolveTiktokenEncoding(modelOrTok, mode);
-        if (!encodingName) {
+        const spec = resolveWorkerTokenizerSpec(modelOrTok, mode);
+        if (!spec) {
             self.postMessage({
                 id,
                 ok: true,
@@ -287,30 +507,78 @@ if (isDedicatedWorker) {
         }
 
         try {
-            const encoder = await ensureEncoder(encodingName);
-            const is0301 = String(modelOrTok || '').includes('gpt-3.5-turbo-0301');
             const counts = {};
             const unsupportedIds = [];
 
+            if (spec.backend === 'tiktoken') {
+                const encodingName = spec.encoding;
+                const encoder = await ensureEncoder(encodingName);
+                const is0301 = String(modelOrTok || '').includes('gpt-3.5-turbo-0301');
+
+                for (let i = 0; i < items.length; i++) {
+                    const it = items[i];
+                    if (!it || (typeof it.id !== 'string' && typeof it.id !== 'number')) continue;
+                    const itemId = String(it.id);
+                    const res = mode === 'text'
+                        ? countTextWithEncoder(it.text, encoder)
+                        : countOpenAIMessageWithEncoder(it.message, encoder, {
+                            is0301,
+                            fieldCache: workerFieldCache,
+                            cachePrefix: encodingName,
+                        });
+                    if (res.unsupported) unsupportedIds.push(itemId);
+                    else counts[itemId] = res.count;
+                }
+
+                self.postMessage({ id, ok: true, counts, unsupportedIds, encoding: encodingName, backend: 'tiktoken', modelKey: spec.modelKey });
+                return;
+            }
+
+            let entry;
+            try {
+                entry = await ensureActiveWebTokenizer(spec);
+            } catch {
+                // Missing optional data/_cache model file (HTTP 404) or transient decode failure falls back cleanly to ST server.
+                self.postMessage({
+                    id,
+                    ok: true,
+                    counts: {},
+                    unsupportedIds: items.map((it) => String(it?.id ?? '')),
+                    backend: spec.backend,
+                    modelKey: spec.modelKey,
+                });
+                return;
+            }
+            if (!entry?.instance) {
+                self.postMessage({
+                    id,
+                    ok: true,
+                    counts: {},
+                    unsupportedIds: items.map((it) => String(it?.id ?? '')),
+                });
+                return;
+            }
+            const isSp = spec.backend === 'sp_model';
+            const prefix = `${spec.backend}:${spec.modelKey}`;
             for (let i = 0; i < items.length; i++) {
                 const it = items[i];
                 if (!it || (typeof it.id !== 'string' && typeof it.id !== 'number')) continue;
                 const itemId = String(it.id);
                 const res = mode === 'text'
-                    ? countTextWithEncoder(it.text, encoder)
-                    : countOpenAIMessageWithEncoder(it.message, encoder, {
-                        is0301,
+                    ? (isSp
+                        ? countSpTextChunkedWorker(entry.instance, it.text, workerFieldCache, prefix)
+                        : countWebTextChunkedWorker(entry.instance, it.text, workerFieldCache, prefix, entry.sepLen))
+                    : countWebOrSpMessageWorker(it.message, entry.instance, {
+                        isSentencePiece: isSp,
+                        sepLen: entry.sepLen,
                         fieldCache: workerFieldCache,
-                        cachePrefix: encodingName,
+                        cachePrefix: prefix,
                     });
-                if (res.unsupported) {
-                    unsupportedIds.push(itemId);
-                } else {
-                    counts[itemId] = res.count;
-                }
+                if (res.unsupported) unsupportedIds.push(itemId);
+                else counts[itemId] = res.count;
             }
 
-            self.postMessage({ id, ok: true, counts, unsupportedIds, encoding: encodingName });
+            self.postMessage({ id, ok: true, counts, unsupportedIds, backend: spec.backend, modelKey: spec.modelKey });
         } catch (err) {
             self.postMessage({
                 id,
