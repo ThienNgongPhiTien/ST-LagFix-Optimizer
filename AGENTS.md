@@ -63,7 +63,7 @@ node bug-hunter/run.mjs --stPath "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,1
 
 - [`GLOSSARY.md`](GLOSSARY.md) — Canonical module/seam names and runtime invariants.
 - [`SAVE-SAFETY-INVARIANTS.md`](SAVE-SAFETY-INVARIANTS.md) — Mandatory chat-save safety contract.
-- [`docs/V11.7_SCROLL_PLAN.md`](docs/V11.7_SCROLL_PLAN.md) — Active `v11.7.0` comprehensive heavy-card scroll plan (`C4 → C2 → C1 → C3 → C5`).
-- [`docs/V11.6_PLAN.md`](docs/V11.6_PLAN.md) — Shipped `v11.6.0` Before/After benchmarks + `v11.8.0` Phase 3 (`A1–A3`) backlog (shifted from old `v11.7.0`).
+- [`docs/UPDATE_OPTIMIZATION_1.20.1.md`](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Active prioritized 4-axis optimization plan targeting SillyTavern `1.20.1+` (`release`).
+- [`docs/st-reference.md`](docs/st-reference.md) — Verified SillyTavern `1.20.1` (`release`) schemas, routes, and runtime contracts.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution & PR workflow.
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history.
