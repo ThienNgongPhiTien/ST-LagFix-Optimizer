@@ -63,6 +63,10 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_worldinfo_perf: [
         ['templates/st-server-ram-core.js', 'src/st-server-ram-core.js', 'Server RAM Core Policy Engine'],
+        ['templates/st-v12-wi-virtualizer.js', 'public/scripts/st-v12-wi-virtualizer.js', 'V12 World Info Virtualizer Sidecar'],
+    ],
+    patch_frontend_render_perf: [
+        ['templates/st-v12-regex-virtualizer.js', 'public/scripts/st-v12-regex-virtualizer.js', 'V12 Regex Virtualizer & Plan Sidecar'],
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
@@ -225,7 +229,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWiQuietLogV63')
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
         && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114'))
-        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV1191')),
+        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV1191'))
+        && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js')),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes('_stStreamCompleteFixV112'))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
@@ -416,7 +421,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>
         src.includes('_stFastRegexV6')
         && src.includes('_stFastRegexV114')
-        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119')),
+        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119'))
+        && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js')),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>
         src.includes('_stExprNoThrashV114'),
     'patch_frontend_render_perf::public/scripts/util/showdown-patch.js': (src) =>
