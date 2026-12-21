@@ -67,7 +67,7 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
   - **Phân loại:** `Perf`
   - **Mức độ rủi ro:** `Thấp`
   - **File & Hàm liên quan:**
-    - Script scratch ngoài repo: `C:\Users\Admin\.gemini\antigravity\brain\9cff5b76-7f5b-4568-b6a1-ba039965302e\scratch\bench-optimizer.mjs` (không làm bẩn `scripts/` hay file zip release)
+    - Script scratch ngoài repo: `<thư mục scratch cục bộ>/bench-optimizer.mjs` (không làm bẩn `scripts/` hay file zip release)
     - `modules/scanner.mjs` (`scanSillyTavern`)
     - `modules/preflight-engine.mjs` (`runDryRunPreflight`)
     - `modules/patcher.mjs` (`applyOptimizations`)

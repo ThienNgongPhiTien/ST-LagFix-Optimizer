@@ -1,7 +1,7 @@
 // ST-LagFix v12.0.0 Sidecar (Trụ A): Browser Worker Tokenizer
 // Reuses SillyTavern's own pre-installed tiktoken lite WASM + encoders served
 // via the static allowlist route /api/plugins/st-lagfix-server/tokenizer-asset/:assetId.
-// Zero .wasm binaries are shipped in this repository or release archive.
+// Reuses ST's pre-installed tiktoken assets; the pure-math Rust/WASM kernel lives separately in st-lagfix-core.wasm.
 
 const TOKEN_ASSET_BASE = '/api/plugins/st-lagfix-server/tokenizer-asset';
 const CACHE_NAME = 'st-lagfix-tok-v12';

@@ -136,11 +136,12 @@ async function countBatchInWorker(mode, modelOrTok, items) {
 }
 
 function hashStrPair(s) {
-    const len = s.length;
+    const str = typeof s === 'string' ? s : String(s ?? '');
+    const len = str.length;
     let h1 = (2166136261 ^ len) | 0;
     let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
     for (let i = 0; i < len; i++) {
-        const c = s.charCodeAt(i);
+        const c = str.charCodeAt(i);
         h1 = Math.imul(h1 ^ c, 16777619);
         h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
     }
@@ -166,7 +167,13 @@ export function setGlobalTokenLru(key, val) {
 }
 
 export function getCachedOpenAIMsg(model, serializedOrObj) {
-    const str = typeof serializedOrObj === 'string' ? serializedOrObj : JSON.stringify(serializedOrObj);
+    let str;
+    try {
+        str = typeof serializedOrObj === 'string' ? serializedOrObj : JSON.stringify(serializedOrObj);
+    } catch {
+        return undefined;
+    }
+    if (typeof str !== 'string') str = '';
     return getGlobalTokenLru(`oai:${model}:${hashStrPair(str)}`);
 }
 
@@ -341,11 +348,18 @@ export async function batchCountOpenAIMessages({
     getHeadersFn,
     fallbackSingleFn,
 }) {
-    const arr = Array.isArray(messages) ? messages : [messages];
+    const arr = Array.isArray(messages) ? messages : (messages === null || messages === undefined ? [] : [messages]);
+    if (arr.length === 0) return 0;
     if (model === 'claude') full = true;
 
     const jobs = arr.map((msg) => {
-        const serialized = JSON.stringify(msg);
+        let serialized;
+        try {
+            serialized = JSON.stringify(msg);
+        } catch {
+            serialized = '';
+        }
+        if (typeof serialized !== 'string') serialized = String(msg ?? '');
         const stHash = typeof getStringHashFn === 'function' ? getStringHashFn(serialized) : hashStrPair(serialized);
         const stCacheKey = `${model}-${stHash}`;
         const localHit = cacheObject && typeof cacheObject[stCacheKey] === 'number' ? cacheObject[stCacheKey] : undefined;
@@ -382,7 +396,7 @@ export async function batchCountOpenAIMessages({
     for (let i = 0; i < resolved.length; i++) {
         tokenCount += Number(resolved[i]) || 0;
     }
-    if (!full) tokenCount -= 2;
+    if (!full) tokenCount = Math.max(0, tokenCount - 2);
     return tokenCount;
 }
 
@@ -399,7 +413,8 @@ export async function coalescedCountText({
         return cacheObject[stCacheKey];
     }
 
-    const globalSig = `txt:${tokenizerKey}:${hashStrPair(text)}`;
+    const safeText = typeof text === 'string' ? text : String(text ?? '');
+    const globalSig = `txt:${tokenizerKey}:${hashStrPair(safeText)}`;
     const globalHit = getGlobalTokenLru(globalSig);
     if (globalHit !== undefined) {
         const total = globalHit + padding;
@@ -412,9 +427,9 @@ export async function coalescedCountText({
         'text',
         tokenizerKey,
         globalSig,
-        text,
+        safeText,
         getHeadersFn,
-        () => fallbackSingleFn(text),
+        () => fallbackSingleFn(safeText),
     );
     const total = (Number(baseCount) || 0) + padding;
     if (!Number.isFinite(total)) {

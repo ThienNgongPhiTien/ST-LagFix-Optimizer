@@ -4,6 +4,7 @@
 // ABI-mismatched, or disabled.
 
 export const EXPECTED_ABI_VERSION = 1;
+const WASM_ASSET_VERSION = '12.2.1';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
@@ -56,9 +57,24 @@ let wasmState = {
     slotOwners: ['', '', '', ''],
 };
 
+let asyncHashQueue = Promise.resolve();
+
 function isWasmDisabled() {
     if (wasmState.forceDisabled) return true;
     if (globalThis.__ST_V12_DISABLE_WASM_CORE__ === true) return true;
+    if (globalThis.__ST_V12_DISABLE_WASM_CORE__ === false) return false;
+    if (typeof self !== 'undefined' && typeof self.location?.search === 'string' && /(?:^|[?&])wasm=0(?:&|$)/.test(self.location.search)) {
+        return true;
+    }
+    if (typeof localStorage !== 'undefined') {
+        try {
+            const raw = localStorage.getItem('st_speedboost_prefs_v2');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.wasmCore === false) return true;
+            }
+        } catch {}
+    }
     return false;
 }
 
@@ -85,9 +101,9 @@ async function defaultLoadWasmBytes(wasmUrl) {
         }
         return wasmState.overrideSource;
     }
-    const url = wasmUrl || '/scripts/st-lagfix-core.wasm';
+    const url = wasmUrl || `/scripts/st-lagfix-core.wasm?v=${WASM_ASSET_VERSION}`;
     if (typeof fetch === 'function' && (typeof window !== 'undefined' || typeof self !== 'undefined')) {
-        const res = await fetch(url, { cache: 'force-cache' });
+        const res = await fetch(url, { cache: 'default' });
         if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
         return new Uint8Array(await res.arrayBuffer());
     }
@@ -163,7 +179,9 @@ export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
 }
 
 export function setWasmCoreEnabled(enabled) {
-    wasmState.forceDisabled = !enabled;
+    const on = Boolean(enabled);
+    wasmState.forceDisabled = !on;
+    globalThis.__ST_V12_DISABLE_WASM_CORE__ = !on;
 }
 
 export function isWasmCoreReady() {
@@ -472,53 +490,26 @@ export function hashStr128(s) {
     return jsHashStr128(str);
 }
 
-export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null) {
-    const str = String(s ?? '');
-    if (!isWasmCoreReady()) {
-        if (str.length <= 524288) return jsHashStr128(str);
-        const len = str.length;
-        let h1 = (2166136261 ^ len) | 0;
-        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-        let h3 = (0x9e3779b9 ^ len) | 0;
-        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
-        const chunkLen = 262144;
-        let t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        for (let start = 0; start < len; start += chunkLen) {
-            const end = Math.min(len, start + chunkLen);
-            for (let i = start; i < end; i++) {
-                const c = str.charCodeAt(i);
-                h1 = Math.imul(h1 ^ c, 16777619);
-                h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
-                h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
-                h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
-            }
-            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-            if (end < len && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
-                if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
-                    await waitScrollIdleFn(120);
-                } else {
-                    await new Promise((r) => setTimeout(r, 0));
-                }
-                t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-            }
-        }
-        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
-    }
-    if (str.length <= MAX_U16_PER_IO) {
-        return hashStr128(str);
-    }
-    const exp = wasmState.exports;
-    wasmState.ops++;
-    exp.xxh3_reset(0, 0);
-    let pos = 0;
+async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn) {
+    if (str.length <= 524288) return jsHashStr128(str);
+    const len = str.length;
+    let h1 = (2166136261 ^ len) | 0;
+    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+    let h3 = (0x9e3779b9 ^ len) | 0;
+    let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
+    const chunkLen = 262144;
     let t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    while (pos < str.length) {
-        const take = Math.min(MAX_U16_PER_IO, str.length - pos);
-        writeStringU16Chunk(str, pos, take);
-        exp.xxh3_update(take * 2);
-        pos += take;
+    for (let start = 0; start < len; start += chunkLen) {
+        const end = Math.min(len, start + chunkLen);
+        for (let i = start; i < end; i++) {
+            const c = str.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 16777619);
+            h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+            h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
+            h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
+        }
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (pos < str.length && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
+        if (end < len && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
             if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
                 await waitScrollIdleFn(120);
             } else {
@@ -527,9 +518,55 @@ export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, wai
             t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
         }
     }
-    exp.xxh3_digest_to_aux();
-    const { u8 } = getMemViews();
-    return `x3:${str.length}:${formatHex16(u8, wasmState.auxPtr)}`;
+    return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+}
+
+export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null) {
+    const str = String(s ?? '');
+    if (!isWasmCoreReady()) {
+        return jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn);
+    }
+    if (str.length <= MAX_U16_PER_IO) {
+        return hashStr128(str);
+    }
+    const run = async () => {
+        if (!isWasmCoreReady() || typeof wasmState.exports?.xxh3_async_reset !== 'function') {
+            return jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn);
+        }
+        wasmState.ops++;
+        wasmState.exports.xxh3_async_reset(0, 0);
+        let pos = 0;
+        let t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        while (pos < str.length) {
+            if (!isWasmCoreReady() || !wasmState.exports || !wasmState.memory) {
+                wasmState.fallbacks++;
+                return jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn);
+            }
+            const take = Math.min(MAX_U16_PER_IO, str.length - pos);
+            writeStringU16Chunk(str, pos, take);
+            wasmState.exports.xxh3_async_update(take * 2);
+            pos += take;
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (pos < str.length && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
+                if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
+                    await waitScrollIdleFn(120);
+                } else {
+                    await new Promise((r) => setTimeout(r, 0));
+                }
+                t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            }
+        }
+        if (!isWasmCoreReady() || !wasmState.exports || !wasmState.memory) {
+            wasmState.fallbacks++;
+            return jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn);
+        }
+        wasmState.exports.xxh3_async_digest_to_aux();
+        const { u8 } = getMemViews();
+        return `x3:${str.length}:${formatHex16(u8, wasmState.auxPtr)}`;
+    };
+    const resultPromise = asyncHashQueue.then(run, run);
+    asyncHashQueue = resultPromise.catch(() => {});
+    return resultPromise;
 }
 
 export function hashStreamingChunks(chunks) {

@@ -453,6 +453,15 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             const dst = path.join(destDir, f);
             if (!fs.existsSync(src)) continue;
             const existed = fs.existsSync(dst);
+            const srcBuf = fs.readFileSync(src);
+            if (existed) {
+                const dstBuf = fs.readFileSync(dst);
+                const isText = /\.(?:js|mjs|css|json|md|html|txt)$/i.test(f);
+                const same = isText
+                    ? dstBuf.toString('utf8').replace(/\r\n/g, '\n') === srcBuf.toString('utf8').replace(/\r\n/g, '\n')
+                    : dstBuf.equals(srcBuf);
+                if (same) continue;
+            }
             const prevBuf = (existed && !backup) ? fs.readFileSync(dst) : null;
             if (backup) {
                 if (existed) backup.backupFile(dst);

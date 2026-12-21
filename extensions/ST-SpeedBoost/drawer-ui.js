@@ -443,6 +443,7 @@ export function createDrawerUi(handle = {}) {
             const on = prefs.wasmCore !== false;
             globalThis.__ST_V12_DISABLE_WASM_CORE__ = !on;
             window.__ST_V12_WASM_BRIDGE__?.setEnabled?.(on);
+            window.__ST_V12_COMPUTE_WORKER__?.setWasmEnabled?.(on);
             if (on) void window.__ST_V12_WASM_BRIDGE__?.init?.();
         });
         bind('st_sb_console_guard', 'consoleLogGuard');

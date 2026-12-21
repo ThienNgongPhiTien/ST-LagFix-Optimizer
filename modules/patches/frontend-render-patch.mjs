@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
-import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
+import { getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements } from '../structural-patcher.mjs';
 import { patchRegexEngine, patchRegexUi } from './frontend-regex-patch.mjs';
 
@@ -11,7 +11,7 @@ export async function applyFrontendRenderPatch(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_frontend_render_perf);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_frontend_render_perf'));
         if (sidecarRes.appliedLabels?.length) appliedParts.push(...sidecarRes.appliedLabels);
         if (!sidecarRes.ok && sidecarRes.failedReasons?.length) failedParts.push(...sidecarRes.failedReasons);
 

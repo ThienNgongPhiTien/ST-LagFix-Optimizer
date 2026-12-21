@@ -4,9 +4,32 @@
 
 ---
 
+## v12.2.1 (2026-12-22) — Vá Bảo Đảm Nhân Rust/WASM, Tiền Lọc Regex, Phụ Thuộc Sidecar & Chuẩn Unicode
+
+> Bản vá độ ổn định sau đợt tổng rà soát chuyên sâu `v12.2.0` (4 lỗi Nghiêm trọng, 6 lỗi Trung bình, 4 mục Nhẹ), kèm 5 cổng kiểm thử hồi quy tự động `P181–P185`.
+
+### Sửa lỗi Nghiêm trọng (`N1–N4`)
+- **`[N1]` Tách trạng thái băm bất đồng bộ `HASH_STATE_ASYNC` & hàng đợi tuần tự (`rust/st-lagfix-core/src/lib.rs`, `templates/st-v12-wasm-bridge.js`):** Khắc phục race condition khi `hashStr128Async` tạm dừng (`await`) bị lệnh băm đồng bộ khác ghi đè `HASH_STATE`; bổ sung fallback JS an toàn nếu WASM bị tắt giữa chừng.
+- **`[N2]` Sửa phân tích escape / Unicode / cờ `/v` trong tiền lọc Regex (`templates/st-v12-regex-virtualizer.js`, `modules/patches/frontend-regex-patch.mjs`, `modules/core-patch-specs.mjs`):** Xử lý đúng `\uXXXX`, `\u{...}`, `\xXX`, `\p{...}`, `\P{...}`, `\k<name>`, `\cX`, cặp surrogate emoji ở chế độ `/u`, cờ `/v` và cặp `/iu` với `k`/`s`; tự nâng cấp tại chỗ (`_stRegexEscFixV1221`) cho `engine.js` đã vá bản cũ.
+- **`[N3]` Chia sẻ `WASM_CORE_SIDECARS` & kiểm tra import tĩnh trong Preflight (`modules/core-patch-specs.mjs`, `modules/preflight-engine.mjs`):** Mọi gói vá import `./st-v12-wasm-bridge.js` đều tự triển khai kèm bridge + `.wasm` khi cài chọn lọc; `runDryRunPreflight` kiểm tra mọi `import`/`export` tương đối và báo `red` nếu thiếu file đích.
+- **`[N4]` Thu hẹp bảng passthrough `vn_fold.rs` đạt `0/65.536` lệch BMP (`rust/st-lagfix-core/src/vn_fold.rs`):** Loại bỏ 730 mã BMP lệch JS `normalize('NFD')` (gồm 58 Kana tiếng Nhật có dakuten/handakuten như `が/ガ/ゴブリン`) khỏi fast-path để tự lùi về JS NFD chuẩn 100%, giữ fast-path cho tiếng Việt, Hán tự và emoji (`U+1F000..=U+1FBFF`).
+
+### Sửa lỗi Trung bình & Nhẹ (`T1–T6`)
+- **`[T1]` Đồng bộ công tắc `#st_sb_wasm_core` vào Compute Worker & đọc sớm `localStorage` (`templates/st-v12-wasm-bridge.js`, `templates/st-v12-compute-worker.js`, `templates/st-v12-worker-client.js`, `extensions/ST-SpeedBoost/drawer-ui.js`):** Tắt WASM dừng cả luồng chính lẫn Worker; tải lại trang khi đã tắt sẽ không nạp `.wasm` thừa.
+- **`[T2]` An toàn bộ nhớ biên ABI Rust/WASM (`rust/st-lagfix-core/src/lib.rs`, `rust/st-lagfix-core/src/aho_corasick.rs`):** Căn lề 4 byte bằng `AlignedBuf`, sửa tràn số `io_u16_slice(u16_len)` (`n > IO_BUF_CAP / 2`), kẹp biên `read_hits`, bỏ cấp phát `vec!` 64 KB lặp lại trong `scan_stream_blocks` bằng buffer tĩnh.
+- **`[T3]` Chống lỗi đầu vào rỗng / `null` / `undefined` / phi-JSON (`templates/st-v8-stream-renderer.js`, `templates/st-v8-token-client.js`, `templates/st-v12-compute-worker.js`):** Chặn `TypeError` và chặn trả số âm `-2` khi mảng tin rỗng.
+- **`[T4]` Cache-busting `.wasm` & mở rộng loại trừ Service Worker (`templates/st-v12-wasm-bridge.js`, `templates/st-v8-sw.js`):** Thêm `?v=12.2.1` với `cache: 'default'`; loại trừ `st-v10-*`, `st-v12-*` và `st-lagfix-core.wasm` khỏi cache SW.
+- **`[T5]` Cài lặp lượt 2 không ghi đè/backup thừa `ST-SpeedBoost` (`modules/patch-primitives.mjs`):** `deploySpeedBoostFiles` đối chiếu nội dung trước khi ghi; lượt 2 trả `copied = 0`.
+- **`[T6]` & Dọn dẹp nhỏ:** Xóa toàn bộ đường dẫn ổ đĩa cục bộ trong `CHANGELOG.md` & `docs/OPTIMIZATION_PLAN.md`; sửa `"PR 3"` → `"PR #30"`; cập nhật `OWN_CODE_RE` trong `bug-hunter/cdp-driver.mjs`, thông báo `LagDoctor`, chú thích `st-v12-token-worker.js` và tham số mặc định `computeRecommendations`.
+
+### Kiểm thử hồi quy mới
+- **`P181–P185`** (`tests/v10-architecture.test.mjs`): Khóa chặt race băm async, 12 mẫu Regex escape/Unicode/v-flag, cài lẻ từng gói vá + Preflight thiếu import, quét vét cạn `65.536` mã BMP + tìm thẻ tiếng Nhật dakuten, tràn biên ABI WASM, đầu vào `null`/`undefined`, công tắc Worker, idempotency `ST-SpeedBoost` và quét đường dẫn riêng tư trong `CHANGELOG.md`.
+
+---
+
 ## v12.2.0 (2026-12-22) — Lõi Toán Học Rust → WASM (0 WASI), Tiền Lọc Regex Aho-Corasick & 7 Chốt Kiểm Thử
 
-> Hoàn tất Chặng 2 theo thiết kế [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #28` → `PR #29` → PR 3). Biên dịch tái lập trực tiếp từ `rust/st-lagfix-core/` trên GitHub Actions kèm Build Provenance.
+> Hoàn tất Chặng 2 theo thiết kế [`docs/V12.1_V12.2_DESIGN.md`](docs/V12.1_V12.2_DESIGN.md) · Triển khai tuần tự 3 PR (`PR #28` → `PR #29` → `PR #30`). Biên dịch tái lập trực tiếp từ `rust/st-lagfix-core/` trên GitHub Actions kèm Build Provenance.
 
 ### PR 1 (`PR #28`) — Nhân Toán Học Rust Thuần `st-lagfix-core.wasm` & Cầu Nối Duy Nhất
 - **[rust/st-lagfix-core/](rust/st-lagfix-core/Cargo.toml) → [templates/st-lagfix-core.wasm](templates/st-lagfix-core.wasm):** Crate Rust `0` phụ thuộc ngoài, **`46.12 KB`**, **`0` import hệ thống (`0` WASI)**, `ABI_VERSION = 1`, vùng đệm tĩnh `256 KB` (`io_buf`) + `64 KB` (`aux_buf`).
@@ -23,7 +46,7 @@
 - Thêm **Shared Aho-Corasick Regex Literal Prefilter** vào [templates/st-v12-regex-virtualizer.js](templates/st-v12-regex-virtualizer.js) và hook vào `public/scripts/extensions/regex/engine.js` (`_stRegexBatchPrefilterV122`), bỏ qua `>= 70%` luật chắc chắn không khớp và tự `rescan` khi luật trước sửa nội dung.
 - Thêm công tắc bật/tắt **🦀 Nhân Toán Học Rust WASM** trong `ST-SpeedBoost` (`#st_sb_wasm_core`) và dòng trạng thái trong `LagDoctor`.
 
-### PR 3 — Trọn Bộ 7 Chốt Kiểm Thử (`P177–P180`) & Phát Hành `v12.2.0`
+### PR #30 — Trọn Bộ 7 Chốt Kiểm Thử (`P177–P180`) & Phát Hành `v12.2.0`
 - **`P177`:** Kiểm toán nhị phân (`0 imports`, `<= 160 KB`), trần RAM `100 MB <= 4 MB`, 4 kịch bản ép lỗi fallback (`missing`, `corrupt`, `ABI mismatch`, `disabled`) và công tắc UI.
 - **`P178`:** `520` fuzz vector `XXH3-128` (`0..300 KB`) + `500` phép biến đổi MVU/Settings sâu 8 tầng (`WASM === JS` 100%).
 - **`P179`:** `220` mẫu UTF-16 HTML stream & `220` chuỗi tiếng Việt/CJK/Emoji (`WASM === JS` 100%).
@@ -262,7 +285,7 @@
   - Sửa 2 lỗi thật ở bộ quét: `core-patch-inspector.mjs` giờ đọc thêm `diagnostics-telemetry.js` (hết báo sai `needs_patch` cho `patch_v9_wave1_foundation`), và `scan-checklist.mjs` đọc đúng `worldsStats.totalFiles` thay vì `worldsStats.count`.
 - **Nền cộng tác, AI & CI (`0 skipped` trên mọi máy):**
   - Thêm [AGENTS.md](AGENTS.md) bản đồ ngắn gọn cho AI ở thư mục gốc và cập nhật [GLOSSARY.md](GLOSSARY.md) (mục 16–19).
-  - Bỏ 4 chỗ gõ cứng phiên bản trong test (`PKG_VERSION`) và 6 chỗ gõ cứng `D:\ST\SillyTavern` (`resolveRealStDir()` / `resolveVanillaFixture()` + bộ fixture nhỏ gọn tại `tests/fixtures/st-vanilla/`).
+  - Bỏ 4 chỗ gõ cứng phiên bản trong test (`PKG_VERSION`) và 6 chỗ gõ cứng `<thư mục SillyTavern>` (`resolveRealStDir()` / `resolveVanillaFixture()` + bộ fixture nhỏ gọn tại `tests/fixtures/st-vanilla/`).
   - Dọn worktree cũ `ST-LagFix-Optimizer-perf` và nhánh `perf/project-optimization`.
 - **Phase 1 — ST `1.20.1+` Polish & Node `26` Hardening:**
   - Scanner ([st-workspace.mjs](modules/st-workspace.mjs), [scan-checklist.mjs](modules/scan-checklist.mjs)): đọc thêm `listen` / `enableUserAccounts` và hiển thị 3 thẻ gợi ý `info` (không trừ điểm sức khỏe) cho `privateAddressWhitelist`, trần upload `500 MB`, và sao lưu Lorebook `characterFilter` 1 chiều.
@@ -282,7 +305,7 @@
 - **Vá lỗi màn hình đen trống khi nâng cấp SillyTavern (vd `1.19.1 → 1.20.1`) ([st-v8-sw.js](templates/st-v8-sw.js)):**
   - Service Worker nay chủ động đối chiếu `/api/plugins/st-lagfix-server/asset-manifest` (fallback `/api/st-v8/asset-manifest`) ngay khi mở/tải lại trang (`navigate`) và khi kích hoạt (`activate`), tự xóa sạch bucket cache phiên bản cũ trước khi trả bất kỳ file `/scripts/*.js` hay `/style.css` nào.
   - Nếu không xác minh được manifest mới từ server, Service Worker đi thẳng qua mạng thay vì trả file cache cũ gây lỗi lệch ES module (`#preloader` đứng tối).
-  - Bổ sung test hồi quy `P155` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)) và kiểm chứng sống tự phục hồi trên `D:\ST\SillyTavern` (`1.20.1`) khi giả lập cache hỏng `1.19.1`.
+  - Bổ sung test hồi quy `P155` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)) và kiểm chứng sống tự phục hồi trên `<thư mục SillyTavern>` (`1.20.1`) khi giả lập cache hỏng `1.19.1`.
 - **Đồng bộ khóa chụp nhanh `saveChat()` & `clearChat()` cho ST `1.20.1` ([chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [chat-and-save-safety.test.mjs](tests/chat-and-save-safety.test.mjs)):**
   - Giữ trọn vẹn `characterId`, `chatId`, `isLoadStarted`, `isChatLoading` mới của ST `1.20.1` trong khi vẫn chụp nhanh `_stSnapChar` / `_stSnapAvatar` / `_stSnapCharName` để chống ghi nhầm khi đổi thẻ nhanh.
   - Bọc thêm khóa `_stIsClearingChat` cho `clearChat()` bản ST `1.20.1` (giữ nguyên `chat.length = 0; isChatLoading = true; chatLoadCount++;` ở đầu hàm), và cập nhật `P121` nhận diện cả `export async function readFirstLine` gốc của ST `1.20.0+` (`PR #6472`).
@@ -446,7 +469,7 @@
 - **X-Quang script TavernHelper tắt >6 MB (chỉ đọc) & Bug Hunter ([scanner.mjs](modules/scanner.mjs), [main.mjs](public/js/main.mjs), [bug-hunter](bug-hunter/run.mjs)):**
   - Cảnh báo chỉ đọc khi các script TavernHelper đang TẮT chiếm `>= 6 MB` trong `settings.json` (không bao giờ tự xóa).
   - Bug Hunter sao chép `QuickReplies/*.json` nhẹ vào sandbox, tách riêng lỗi JS từ extension bên thứ 3 (`thirdPartyExtJs`), bỏ qua thẻ rỗng khi chọn thẻ nhẹ nhất và tăng độ ổn định trên ổ HDD.
-- **Số liệu đo thực tế trên Chrome CDP (`D:\ST\SillyTavern` chạy trong sandbox tách biệt):**
+- **Số liệu đo thực tế trên Chrome CDP (`<thư mục SillyTavern>` chạy trong sandbox tách biệt):**
   - Lưu thay đổi `extension_settings` (`~25,6 MB`) qua `/api/settings/st-v8-patch`: chỉ gửi **67 bytes** (thêm khóa lá) & **51 bytes** (xóa khóa lá), `exactHits` tăng lên **1.920** (`0` lần rớt về gửi nguyên file 25 MB).
   - `regex/engine.js` (`_stFastRegexV114`): **19** quy tắc đang bật xử lý qua **30** mốc văn bản tăng dần (~18 KB) chỉ tốn **1,9 ms** tổng cộng.
   - Mở ngăn cấu hình AI/Prompt (`PromptManager.js`): **31,2 ms**, trì hoãn `.sortable()` cho tới khi người dùng chạm/rê chuột vào danh sách (`sortableDeferredUntilHover: true`).
@@ -1012,7 +1035,7 @@
 
 ### Kiểm thử & Xác minh
 - Toàn bộ **`50/50` Property Tests** (`P1`–`P52`) trong `tests/property.test.mjs` đạt **PASS** (`0` fail, `0` skipped, `10.6s`).
-- Áp dụng trên `D:\ST\SillyTavern`: điểm quét đạt **`100/100`**; cả 4 repo extension bên thứ ba (`st-chatu8`, `st-chatu8-dna`, `PrefillCompatFix`, `RecentRequestLog`) đều có `git status --short` trống hoàn toàn (`[]`).
+- Áp dụng trên `<thư mục SillyTavern>`: điểm quét đạt **`100/100`**; cả 4 repo extension bên thứ ba (`st-chatu8`, `st-chatu8-dna`, `PrefillCompatFix`, `RecentRequestLog`) đều có `git status --short` trống hoàn toàn (`[]`).
 - Kiểm chứng live qua Chrome CDP: bấm `#st-chatu8-fab` sau khi Lazy DOM đã nén `16,214` node vẫn giải nén đủ `16,214` node và mở `#ch-settings-modal` (`1424×805`) trong `475 ms`; `getComputedStyle(#chat).willChange === 'auto'`; mô phỏng streaming 15 đoạn tăng chiều cao đơn điệu `62 → 1326 px` với `display: block` (`0` lần rỗng `0px`).
 
 ---
@@ -1105,7 +1128,7 @@
 - **`B5-v9` Heavy Culprit Radar & UI Card** (`modules/heavy-radar.mjs`, `app.mjs`, `public/index.html`):
   - Thêm API `POST /api/heavy-radar` và thẻ Radar rà soát nguyên nhân nặng (Worldbook, Preset, `settings.json`, `TH-script`, file ngoại lai, extension nặng) trên giao diện Optimizer (`scanHeavyCulprits` quét thực tế `7` điểm nặng trong `14.66s`).
 - **Kiểm thử & Độ ổn định:**
-  - `CORE_NEEDS: []` (đầy đủ toàn bộ bản vá lõi trên `D:\ST\SillyTavern`).
+  - `CORE_NEEDS: []` (đầy đủ toàn bộ bản vá lõi trên `<thư mục SillyTavern>`).
   - Property-Based Tests (`P1`–`P47`, `45/45 PASS`).
   - Stress Test 3 chu kỳ chuyển qua lại giữa 3 thẻ đại diện (`Thẻ nặng E` -> `Thẻ nặng F` -> `Thẻ nặng A`): hoàn tất ổn định (`4,337 ms` / `4,248 ms` / `4,523 ms`), giữ nguyên `35/35` iframe `TH-script--*`, và `0` lỗi console từ `st-v8`/`st-v9`.
   - Làm sạch hoàn toàn mọi thông số phần cứng cá nhân khỏi `CHANGELOG.md` và bộ kiểm thử.
@@ -1131,7 +1154,7 @@ Triển khai **Đợt 9.2** của `v9.0.0` (0 dependency ngoài, Sidecar module 
 - **Sửa lỗi nền (phát hiện qua `P21`):**
   - Sửa race condition trong `templates/st-v8-storage-engine.js` (`op === 'replace_tail'`): mở đích `.tmp` trước khi tạo `readline` stream trên file nguồn để tránh rớt dòng khi file nhỏ đọc xong trong lúc chờ mở file tạm.
 
-### Kết quả đo thực tế (`v9.0.0-wave1` → `v9.0.0-wave2` trên `D:\ST\SillyTavern`)
+### Kết quả đo thực tế (`v9.0.0-wave1` → `v9.0.0-wave2` trên `<thư mục SillyTavern>`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`39/39` PASS** (`0` fail/skip — bổ sung `P38` `S3-v9`, `P39` `S4-v9` 50 vòng, `P40` `A3-v9`, `P41` `B2-v9`).
 - **Live V8 CPU Profiler & Kiểm thử chức năng (`:8019` Chrome CDP):**
   - **Boot & DOM (`S3-v9 + A3-v9`):** DOM lúc khởi động giảm **`37,528 → 20,478` nodes** (`-45.4%`); CPU `Vibrant.min.js`: **`327.6 ms → 174.4 ms`** (Cold) → **`1.5 ms`** (Warm, `vibrantHits: 49`, **`180×–218×`** nhanh hơn); `querySelectorAll`: `538.1 ms → 208.9–250.2 ms`; `GC`: `162–342 ms → 68.5–86.6 ms`.
@@ -1159,22 +1182,22 @@ Triển khai **Đợt 9.1** của `v9.0.0` (0 dependency ngoài, móc tối thi�
 - **`B1-v9` — Native Perf HUD Siêu Nhẹ & Cảnh Báo `ST-Pipeline-Profiler` (`extensions/ST-SpeedBoost/index.js`, `modules/scanner.mjs`, `modules/patcher.mjs`):**
   - Tích hợp công tắc `perfHud` (tắt mặc định, `0` monkey-patch) theo dõi live FPS / LongTask / DOM / Heap / CDN hits, kèm tùy chọn `opt_disable_pipeline_profiler` để tắt `ST-Pipeline-Profiler` (`~133–215 ms` CPU) an toàn trong `settings.json`.
 
-### Kết quả đo thực tế (`v8.0.0` → `v9.0.0-wave1` trên `D:\ST\SillyTavern`)
+### Kết quả đo thực tế (`v8.0.0` → `v9.0.0-wave1` trên `<thư mục SillyTavern>`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`35/35` PASS** (`0` fail/skip — bổ sung P33 `P0.1`, P34 `S1-v9 + B7` 30 vòng, P35 `S2-v9` whitelist + dedup 6→1 + Comfy breaker, P36 `A2-v9` 50 chuỗi abort, P37 `B1-v9`).
 - **Live V8 CPU Profiler (`:8019` Chrome CDP):**
   - `P0.1` `classifyQuarantineState` lúc Boot: **`144.6 ms → 0.0 ms`**; `getClientRects` trong Stress Test 3 chu kỳ: **`542.1 ms → 0.0 ms`** (`quarantineMs: 0`).
   - `S2-v9` Fetch Shield & ComfyUI Breaker: Cold Boot **`cdnHits: 6, cdnDedups: 6, cdnFallbacks: 0`**; Warm Boot **`cdnHits: 4`**; `POST /api/sd/comfy/ping` lần 2 trả ngay `"ComfyUI ping circuit-breaker active (cached cooldown)"`.
   - `A2-v9` Bấm đổi 3 thẻ liên tiếp cách nhau `15 ms`: **`abortedSwitches: 2`**, chuyển chuẩn tới `Thẻ nặng A` (`0` lỗi).
   - Stress Test 3 chu kỳ (`Thẻ nặng E` → `Thẻ nặng F` → `Thẻ nặng A` × 3): **`9/9` lượt chuyển ổn định trong `163.1–399.9 ms`** (hết hẳn đột biến `18.4s`), **`35/35` `TH-script--*` iframes nguyên vẹn**, `heapMB: 596.2 MB`, **`0` lỗi `st-v8/v9-*`**.
-- **Quét `B7` nâng cấp chỉ-đọc trên `D:\ST\SillyTavern`:** Phát hiện trọn vẹn **`1,636.65 MB`** rác biến ngoại lai trên `25/35` save (`9,782 ms`), riêng `Thẻ nặng E` có **`109.91 MB` (`97.3%`)** trên `38` khóa (file gốc giữ nguyên).
+- **Quét `B7` nâng cấp chỉ-đọc trên `<thư mục SillyTavern>`:** Phát hiện trọn vẹn **`1,636.65 MB`** rác biến ngoại lai trên `25/35` save (`9,782 ms`), riêng `Thẻ nặng E` có **`109.91 MB` (`97.3%`)** trên `38` khóa (file gốc giữ nguyên).
 
 ---
 
 ## v8.0.0 (2026-12-13) — Đợt 4 Final Release (`A1 + A3 + A4 + A5 + A6 + B3 + S5` • Kiến Trúc Sidecar Toàn Diện)
 
-Hoàn tất **Đợt 4 (bản phát hành chính thức `v8.0.0`)**, khép lại toàn bộ lộ trình 4 đợt Sidecar cho `D:\ST\SillyTavern` (`v1.19.1`, 0 dependency ngoài, mỗi phân hệ có công tắc tắt nóng & backup/rollback riêng):
+Hoàn tất **Đợt 4 (bản phát hành chính thức `v8.0.0`)**, khép lại toàn bộ lộ trình 4 đợt Sidecar cho `<thư mục SillyTavern>` (`v1.19.1`, 0 dependency ngoài, mỗi phân hệ có công tắc tắt nóng & backup/rollback riêng):
 
-### Các phân hệ mới trong Đợt 4 (`templates/` → `D:\ST\SillyTavern`)
+### Các phân hệ mới trong Đợt 4 (`templates/` → `<thư mục SillyTavern>`)
 - **`A1` — Tiered Parallel Extension Loader (`templates/st-v8-ext-loader.js`, móc `public/scripts/extensions.js`):**
   - `planExtensionActivationTiers()` xếp lịch kích hoạt theo DAG `manifest.dependencies` và từng tầng `loading_order`, chạy song song tối đa `6` extension đồng thời trong mỗi tầng (thay cho `await` tuần tự 44+ extension, tự phá vòng phụ thuộc nếu có). Công tắc tắt: `globalThis.__ST_V8_DISABLE_EXT_PARALLEL__ = true`.
 - **`A3` — Content-Hashed Asset Manifest & Service Worker (`templates/st-v8-sw.js` + mở rộng `templates/st-v8-http-engine.js`, móc `public/script.js`):**
@@ -1205,7 +1228,7 @@ Hoàn tất **Đợt 4 (bản phát hành chính thức `v8.0.0`)**, khép lại
 
 Triển khai **Đợt 3** của kiến trúc Sidecar `v8.0.0`, hoàn thiện tối ưu tải khởi động, tìm kiếm UI World Info quy mô lớn, giải phóng RAM ảnh chat Base64 và phục vụ tài nguyên tĩnh qua RAM/ETag/LAN pre-compress:
 
-### Các phân hệ mới (`templates/` → `D:\ST\SillyTavern`)
+### Các phân hệ mới (`templates/` → `<thư mục SillyTavern>`)
 - **`S5` — Batched Extension Manifest Indexer & Parallel Boot (`templates/st-v8-boot-engine.js`, móc `src/endpoints/extensions.js`, `public/scripts/extensions.js`, `public/script.js`):**
   - Thêm route `GET /api/extensions/st-v8-manifests` gom toàn bộ danh sách extension (`system`, `local`, `global`) cùng `manifest.json` đã cache theo `mtimeMs + size` vào **1 HTTP request duy nhất** ở lúc khởi động.
   - Song song hóa `getClientVersion() + initSecrets()→readSecretState() + initLocales()` và `getUserAvatars() + getCharacters() + getBackgrounds() + initTokenizers()` qua `Promise.all`; bỏ qua `DOMPurify.sanitize()` thừa trên tên thẻ không chứa ký tự `<>&`.
@@ -1221,7 +1244,7 @@ Triển khai **Đợt 3** của kiến trúc Sidecar `v8.0.0`, hoàn thiện t�
   - Cache RAM tối đa `32 MB` cho các file tĩnh `.js`, `.mjs`, `.css`, `.woff2`, `.svg` (`<= 2 MB`, kiểm tra `mtimeMs` mỗi `1.5s`, chặn path traversal `..`/`%2e%2e`/null byte), phát `ETag` yếu trả `304 Not Modified` trực tiếp từ RAM, gửi buffer gốc `0`-gzip CPU cho `127.0.0.1`/`::1`, và nén trước `zstd`/`gzip` trong RAM cho máy LAN/điện thoại, kèm `writeEarlyHints` (`Link` preload `script.js`, `style.css`, `lib.js`) trên `GET /`.
   - Công tắc tắt nhanh: `process.env.ST_V8_DISABLE_HTTP_OPT = '1'`.
 
-### Kết quả đo thực tế (`v8.0.0-wave2` → `v8.0.0-wave3` trên `D:\ST\SillyTavern`)
+### Kết quả đo thực tế (`v8.0.0-wave2` → `v8.0.0-wave3` trên `<thư mục SillyTavern>`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`25/25` PASS** (`0` fail/skip — bổ sung P24 `S5` độ ưu tiên manifest & cache `mtimeMs`, P25 `A4` 100 truy vấn ngẫu nhiên + selector chuẩn DOM `DocumentFragment` + backfill, P26 `A6` 50 URI Base64 + LRU giữ pin refCount, P27 `B6` chặn path traversal + ETag/zstd/gzip LAN parity).
 - **`A4` Tìm kiếm UI Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,296` mục, Chrome CDP `:8019`):**
   - Tổng 3 truy vấn (`Giang Dật`, `Thẻ nặng A`, `cảnh giới`): `Fuse.js` gốc **`2,244.8 ms`** → `fastSearchWorldInfoUI` lạnh **`64.1 ms` (`35.0×`)** → ấm **`29.4 ms` (`76.4×`)** (`sampleHits: 282`), `updateWorldInfoList` `229` sách = `971 ms`.
@@ -1237,7 +1260,7 @@ Triển khai **Đợt 3** của kiến trúc Sidecar `v8.0.0`, hoàn thiện t�
 
 Triển khai **Đợt 2** của kiến trúc Sidecar `v8.0.0` tập trung vào đường dẫn ghi đĩa & mạng cho các save/settings nặng hàng chục MB:
 
-### Các phân hệ mới (`templates/` & Optimizer → `D:\ST\SillyTavern`)
+### Các phân hệ mới (`templates/` & Optimizer → `<thư mục SillyTavern>`)
 - **`S3` — Chat Delta-Save Engine + Verified Atomic Write (`templates/st-v8-storage-engine.js` + `templates/st-v8-chat-io.js`, móc `src/endpoints/chats.js` & `public/script.js`):**
   - Thêm route `POST /api/chats/st-v8-delta` hỗ trợ `stat`, `append` (ghi nối cuối file `r+` + `fsync`, không parse/serialize lại các dòng cũ) và `replace_tail` (chép stream phần đầu + đuôi mới ra `.tmp` → `verifyAtomicChatTmp()` kiểm tra khớp số dòng, dòng 0 JSON header và dòng cuối → `rename` nguyên tử + hàng đợi ghi tuần tự theo từng file).
   - Client `ChatDeltaTracker` tự đối chiếu hash Msg #0 + 5 lượt cuối và guard phần lịch sử cũ để chọn `noop` (`0 B`), `append` hoặc `replace_tail`; có đồng bộ `syncEpoch` chống race condition khi chuyển chat nhanh và tự lùi về full save nếu phát hiện sai lệch kích thước/dòng (`409`) hay sửa lịch sử cũ.
@@ -1260,7 +1283,7 @@ Triển khai **Đợt 2** của kiến trúc Sidecar `v8.0.0` tập trung vào �
   - `noop`: **`0` request HTTP (`0 B`)**, `124.3 ms`.
   - `patch` (`/api/settings/st-v8-patch`): `163,952 B` (~`155×` nhỏ hơn `25,452,158 B`), `146.2 ms` HTTP, **`0` Long Tasks** (`patchLongTasks: []`).
 - **`Generate('normal', {}, true)` (`dryRun`) trên `Thẻ nặng A` sau Stress Test 3 chu kỳ:** **`2,364.4 ms`** (so với `3,231.1–8,269.2 ms` ở Wave 1); triệt tiêu 3 lượt `/api/chats/st-save-stream` thừa (`1,276.7 ms` trước đây), giữ nguyên **`35/35` `TH-script--*` iframes** và **`0` lỗi sidecar `st-v8-*`**.
-- **Quét `B7` chỉ-đọc trên `D:\ST\SillyTavern`:** Quét `35` save `>= 10 MB` trong `12,110 ms` → phát hiện **`25` file** dính **`770.07 MB`** khóa timestamp ngoại lai (ví dụ `Thẻ nặng E` `112.9 MB` chứa **`40.22 MB` / `35.6%`** qua `13` khóa ngoại lai).
+- **Quét `B7` chỉ-đọc trên `<thư mục SillyTavern>`:** Quét `35` save `>= 10 MB` trong `12,110 ms` → phát hiện **`25` file** dính **`770.07 MB`** khóa timestamp ngoại lai (ví dụ `Thẻ nặng E` `112.9 MB` chứa **`40.22 MB` / `35.6%`** qua `13` khóa ngoại lai).
 
 ---
 
@@ -1268,7 +1291,7 @@ Triển khai **Đợt 2** của kiến trúc Sidecar `v8.0.0` tập trung vào �
 
 Triển khai **Đợt 1** của kiến trúc Sidecar `v8.0.0` (0 dependency ngoài, tách logic vào 4 module sidecar độc lập, chỉ móc `1–3` dòng vào lõi SillyTavern để dễ bảo trì khi `git pull`, kèm công tắc tắt nóng toàn cục & backup/rollback đầy đủ):
 
-### Các phân hệ mới (`templates/` → `D:\ST\SillyTavern`)
+### Các phân hệ mới (`templates/` → `<thư mục SillyTavern>`)
 - **`S1` — World Info Multi-World LRU + Scan Memoization + `getScore()` `O(1)` (`templates/st-v8-wi-engine.js`, móc `public/scripts/world-info.js`):**
   - Bộ đệm LRU 8 Worldbook tự động hóa Aho-Corasick không build lại khi chuyển thẻ/sách (`21.5 ms → 0.6 ms`), kết hợp LRU 64 kết quả quét buffer (`0.9 ms` lạnh → `0.0 ms` lặp lại) và đếm `priCount`/`secCount` chuẩn xác để hàm chấm điểm nhóm `WorldInfoBuffer.getScore()` chạy trong `0.4 ms` trên toàn bộ `1,282` mục (`14,310` từ khóa).
   - Bảo toàn 100% ngữ nghĩa `matchWholeWords` (`_isAsciiWord` khớp `(?:^|\W)...(?:$|\W)`), `caseSensitive`, 4 chế độ `selectiveLogic`, `{{macro}}` và `/regex/` (kể cả phân biệt khóa chưa `.trim()` khi chấm `getScore`).
@@ -1282,7 +1305,7 @@ Triển khai **Đợt 1** của kiến trúc Sidecar `v8.0.0` (0 dependency ngo�
   - Đóng băng các đoạn đã xong trong `.st-v8-stream-block`, chỉ format & cập nhật phần đuôi đang stream trong `.st-v8-stream-tail` gom nhịp `requestAnimationFrame`; khi `isFinal = true` chạy 1 lượt `messageFormatting` đầy đủ cuối cùng để DOM cuối khớp **100% từng ký tự** với bản gốc.
   - Công tắc tắt nhanh: `globalThis.__ST_V8_DISABLE_STREAM__ = true`.
 
-### Kết quả đo thực tế (`v7.0.0` → `v8.0.0-wave1` trên `D:\ST\SillyTavern`)
+### Kết quả đo thực tế (`v7.0.0` → `v8.0.0-wave1` trên `<thư mục SillyTavern>`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`18/18` PASS** (bổ sung P18 `S1` 500 tập ngẫu nhiên Việt/CJK/ASCII, P19 `S2` 50 lô ngẫu nhiên + gom 12 request thành 1 HTTP, P20 `A2` 200 tài liệu ngẫu nhiên + tính chất `O(T)` & khớp HTML 100%).
 - **`S1` Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,282` mục bật, `14,310` từ khóa):** `542.76 ms` quét tuyến tính (`v7` baseline đối chiếu) → **`0.9 ms` lạnh / `0.0 ms` memoized** (`21.5 ms` build lần đầu / `0.6 ms` hit LRU), `computeEntryScoreFast` cho cả `1,282` mục = **`0.4 ms`**.
 - **`S2` Đếm Token 15 tin đồng thời trên `Thẻ nặng A` (`258,043` tokens):** `2,559.4 ms` → **`63.5 ms` lạnh (1 HTTP batch duy nhất — nhanh hơn `40.3×`)** và **`3.5 ms` ấm**, `parityOk: true`. Lưu ý: trong `Generate('normal', { dryRun: true })` thực tế, thời gian tổng giảm ở lượt đã làm nóng (`8,269.2 ms → 3,231.1 ms` ở lượt đo thứ 2), trong khi các hàm bên thứ 3/ST vẫn gọi `await` tuần tự từng tin nên phần ghi chat `/api/chats/st-save-stream` (`1,276.7 ms` cho 3 lượt) & `settings.json` (`257.7 ms`) là điểm nghẽn tiếp theo ở **Đợt 2 (`S3 + S4`)**.
@@ -1312,7 +1335,7 @@ Khảo sát lại toàn diện trên Chrome `140.0` CDP không giới hạn nh�
 - **P2.1 – P2.3:** Tắt animation Toastr trong `ST-SmoothGPU/UltraLite` (`showDuration: 0, hideDuration: 0`), `redisplayChat()` lát `6 ms` dùng `scheduler.yield()`, và thêm banner cảnh báo chỉ-đọc trong `#alertsBox` khi phát hiện `ST-Pipeline-Profiler`.
 
 ### Kết quả đo thực tế (`v6.3.0` → `v7.0.0`, Chrome `140.0` CDP không giới hạn 60Hz)
-- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`15/15` pass** (bổ sung P13 Regex Windowing & Hysteresis, P14 Pure-FS `.git` Reader, P15 Popper Guard & `#chat`-only Iframe Guard, P16 `a11y`/`dna` Fast-Paths, P17 Integrity + Export + `_stChatLoadSaveGuardV7` trên `D:\ST\SillyTavern`), `0` fail, `0` skip.
+- **Property-Based Tests (`node --test tests/property.test.mjs`):** **`15/15` pass** (bổ sung P13 Regex Windowing & Hysteresis, P14 Pure-FS `.git` Reader, P15 Popper Guard & `#chat`-only Iframe Guard, P16 `a11y`/`dna` Fast-Paths, P17 Integrity + Export + `_stChatLoadSaveGuardV7` trên `<thư mục SillyTavern>`), `0` fail, `0` skip.
 - **Endpoint `/version` & Boot `APP_READY`:** `/version` `881.4 ms` → **`3.4 ms`** (**`259×`**); `APP_READY` `6,689.4 ms` → **`4,180.7 ms`** (`-37.5%`), Boot TBT `1,545 ms` → **`517 ms`** (`3.0×` giảm đơ).
 - **Tab Regex (`136` dòng, `P0.2` verified):** `9.0 / 10.3 FPS` (`med = 96.9 ms`, `UpdateLayoutTree 3,190 ms`, `Layout 1,477 ms`, `TBT 2,397 ms`) → **`59.2 / 196.1 FPS`** có Tracing (`med = 5.1 ms` — **`19.0×`**, `UpdateLayoutTree 471.8 ms`, `Layout 70.0 ms`, `TBT 185 ms`, **`≤ 28` dòng DOM**) và **`84.4 / 250.0 FPS`** không Tracing (`med = 4.0 ms`). Kéo-thả Sortable (`mountedDuringDrag: 40 → mountedAfterUp: 28`, node bấm giữ `isConnected === true`) & Select-All theo cuộn (`28/28` checked) đều hoạt động chuẩn xác.
 - **`Thẻ nặng A` (save `32.62 MB`, `43` tin, `75,258 px`, 36 `body > iframe` nguyên vẹn):** Cuộn `#chat` `18.5 / 36.2 FPS` (`med 27.6 ms`, `p95 175.8 ms`, `max 911.7 ms`, `TBT 1,746 ms`) → **`63.4 / 95.2 FPS`** (`med 10.5 ms`, **`p95 28.7 ms` (`6.1×`)**, `max 223.4 ms`, `TBT 159 ms` (**`11.0×` giảm đơ**)).
@@ -1425,7 +1448,7 @@ Nâng cấp toàn stack (Optimizer CLI, World Info Engine, Back-end Node/Bun, Fr
   - Gộp truy vấn GPU + Disk PowerShell chạy song song `detectBun()`, thêm `readCardJsonFastFromFile()` bỏ qua chunk `IDAT`, pool quét 16 luồng, và cache quét `mtimeMs` + `scan-cache`.
 
 ### Kết quả đo thực tế (`v5.3.1` → `v6.0.0`)
-- **Optimizer (`D:\ST\SillyTavern`):**
+- **Optimizer (`<thư mục SillyTavern>`):**
   - `getSystemInfo()`: `3,063.0 ms` → `1,845.6 ms`
   - `scanSillyTavern()`: `6,677.9 ms` → `2,364.6 ms` (cold không cache) / `105.6 ms` (tiến trình mới đọc disk cache) / **`49.8 ms`** (warm RAM cache — **`134.1×`**, `healthScore = 100`)
 - **World Info Engine (`Luan_Hoi_Lac_Vien_worldbook_fullv1.json`, `1.282` entries đang bật / `14.310` keys, 4 lượt tới `178.427` ký tự):**

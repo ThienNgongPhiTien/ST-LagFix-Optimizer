@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
-import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
+import { CORE_PATCH_SIDECARS, getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements, findFunctionBlock } from '../structural-patcher.mjs';
 
 export { applyAnchorReplacements };
@@ -174,7 +174,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave2_storage);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave2_storage'));
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -358,7 +358,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave3_boot_ui);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave3_boot_ui'));
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);

@@ -117,13 +117,15 @@ function readRegexQuantifier(pat, idx) {
 }
 
 export function extractRegexRequiredLiteral(branch, flags = '') {
-    if (typeof branch !== 'string' || !branch) return '';
+    if (typeof branch !== 'string' || !branch || flags.includes('v')) return '';
     const isIgnoreCase = flags.includes('i');
+    const isUnicode = flags.includes('u');
     let best = '';
     let cur = '';
+    let aborted = false;
     const flush = () => { if (cur.length > best.length) best = cur; cur = ''; };
     const walk = (seg, insideParens) => {
-        for (let i = 0; i < seg.length; ) {
+        for (let i = 0; i < seg.length && !aborted; ) {
             const ch = seg[i];
             if (ch === '^' || ch === '$') { flush(); i++; continue; }
             if (ch === '.') { flush(); i = readRegexQuantifier(seg, i + 1).endIdx; continue; }
@@ -166,14 +168,53 @@ export function extractRegexRequiredLiteral(branch, flags = '') {
             if (ch === '\\') {
                 if (i + 1 >= seg.length) { flush(); break; }
                 const next = seg[i + 1];
+                let escEnd = i + 2;
                 let litChar = null;
-                if (next === 'n') litChar = '\n';
+                if (next === 'u') {
+                    if (isUnicode && seg[i + 2] === '{') {
+                        const m = /^u\{([0-9a-fA-F]+)\}/.exec(seg.slice(i + 1));
+                        if (!m) { aborted = true; break; }
+                        escEnd = i + 1 + m[0].length;
+                        const cp = parseInt(m[1], 16);
+                        if (cp > 0x10FFFF) { aborted = true; break; }
+                        litChar = (cp >= 0xD800 && cp <= 0xDFFF) ? null : String.fromCodePoint(cp);
+                    } else if (/^u[0-9a-fA-F]{4}/.test(seg.slice(i + 1))) {
+                        escEnd = i + 6;
+                        const code = parseInt(seg.slice(i + 2, i + 6), 16);
+                        if (code >= 0xD800 && code <= 0xDBFF && isUnicode && /^\\u[dD][c-fC-F][0-9a-fA-F]{2}/.test(seg.slice(i + 6))) {
+                            escEnd = i + 12;
+                            litChar = null;
+                        } else if (code >= 0xD800 && code <= 0xDFFF) {
+                            litChar = null;
+                        } else {
+                            litChar = String.fromCharCode(code);
+                        }
+                    }
+                } else if (next === 'x') {
+                    if (/^x[0-9a-fA-F]{2}/.test(seg.slice(i + 1))) {
+                        escEnd = i + 4;
+                        litChar = String.fromCharCode(parseInt(seg.slice(i + 2, i + 4), 16));
+                    }
+                } else if (next === 'p' || next === 'P') {
+                    const m = /^[pP]\{[^}]*\}/.exec(seg.slice(i + 1));
+                    if (!m) { aborted = true; break; }
+                    escEnd = i + 1 + m[0].length;
+                } else if (next === 'k') {
+                    const m = /^k<[^>]+>/.exec(seg.slice(i + 1));
+                    if (m) escEnd = i + 1 + m[0].length;
+                } else if (next === 'c') {
+                    escEnd = (i + 2 < seg.length && /[A-Za-z]/.test(seg[i + 2])) ? i + 3 : i + 2;
+                } else if (next >= '0' && next <= '9') {
+                    while (escEnd < seg.length && seg[escEnd] >= '0' && seg[escEnd] <= '9') escEnd++;
+                } else if (next === 'n') litChar = '\n';
                 else if (next === 'r') litChar = '\r';
                 else if (next === 't') litChar = '\t';
+                else if (next === 'f') litChar = '\f';
+                else if (next === 'v') litChar = '\v';
                 else if (_escapeLiterals.has(next)) litChar = next;
-                const q = readRegexQuantifier(seg, i + 2);
-                if (litChar && !q.optional && q.endIdx === i + 2) cur += litChar;
-                else if (litChar && !q.optional) { cur += litChar; flush(); }
+                const q = readRegexQuantifier(seg, escEnd);
+                if (litChar && !q.optional && q.endIdx === escEnd) cur += litChar;
+                else if (litChar && !q.optional && !q.invalidBrace) { cur += litChar; flush(); }
                 else flush();
                 i = q.endIdx;
                 continue;
@@ -185,9 +226,18 @@ export function extractRegexRequiredLiteral(branch, flags = '') {
                 i = q.invalidBrace ? i + 1 : q.endIdx;
                 continue;
             }
-            const q = readRegexQuantifier(seg, i + 1);
-            if (!q.optional && q.endIdx === i + 1) cur += ch;
-            else if (!q.optional && !q.invalidBrace) { cur += ch; flush(); }
+            let atomLen = 1;
+            if (isUnicode) {
+                const c1 = seg.charCodeAt(i);
+                if (c1 >= 0xD800 && c1 <= 0xDBFF && i + 1 < seg.length) {
+                    const c2 = seg.charCodeAt(i + 1);
+                    if (c2 >= 0xDC00 && c2 <= 0xDFFF) atomLen = 2;
+                }
+            }
+            const atom = seg.slice(i, i + atomLen);
+            const q = readRegexQuantifier(seg, i + atomLen);
+            if (!q.optional && q.endIdx === i + atomLen) cur += atom;
+            else if (!q.optional && !q.invalidBrace) { cur += atom; flush(); }
             else flush();
             i = q.endIdx;
         }
@@ -195,8 +245,9 @@ export function extractRegexRequiredLiteral(branch, flags = '') {
     };
     walk(branch, false);
     flush();
-    if (best.length < 2) return '';
+    if (aborted || best.length < 2) return '';
     if (isIgnoreCase && /[^\x00-\x7F]/.test(best)) return '';
+    if (isIgnoreCase && isUnicode && /[ks]/i.test(best)) return '';
     return isIgnoreCase ? best.toLowerCase() : best;
 }
 
@@ -292,6 +343,10 @@ export function createRegexBatchPrefilter() {
                 continue;
             }
             const flags = rx.flags || '';
+            if (flags.includes('v')) {
+                alwaysRun[i] = 1;
+                continue;
+            }
             const alts = splitRegexTopLevelAlts(rx.source);
             const lits = new Array(alts.length);
             let ok = alts.length > 0;

@@ -17,11 +17,27 @@ function isWorkerEnabled() {
     return typeof Worker === 'function';
 }
 
+function isWasmDisabledForWorker() {
+    if (globalThis.__ST_V12_DISABLE_WASM_CORE__ === true) return true;
+    if (globalThis.__ST_V12_DISABLE_WASM_CORE__ === false) return false;
+    if (typeof localStorage !== 'undefined') {
+        try {
+            const raw = localStorage.getItem('st_speedboost_prefs_v2');
+            if (raw && JSON.parse(raw)?.wasmCore === false) return true;
+        } catch {}
+    }
+    return false;
+}
+
 function getWorker() {
     if (!isWorkerEnabled()) return null;
     if (worker) return worker;
     try {
-        worker = new Worker('/scripts/st-v12-compute-worker.js', { type: 'module' });
+        const wasmOff = isWasmDisabledForWorker();
+        worker = new Worker(
+            wasmOff ? '/scripts/st-v12-compute-worker.js?wasm=0' : '/scripts/st-v12-compute-worker.js',
+            { type: 'module' },
+        );
         worker.onmessage = (ev) => {
             const msg = ev?.data;
             const entry = msg && pending.get(msg.id);
@@ -128,6 +144,11 @@ export async function computeSaveHashWorker(payload, syncFallbackFn) {
     }
 }
 
+export function setComputeWorkerWasmEnabled(enabled) {
+    if (!worker) return;
+    void callWorker('set_wasm_enabled', { enabled: Boolean(enabled) }).catch(() => {});
+}
+
 export function getComputeWorkerStats() {
     return {
         active: Boolean(worker),
@@ -135,5 +156,12 @@ export function getComputeWorkerStats() {
         ops: stats.ops,
         fallbacks: stats.fallbacks,
         avgMs: stats.ops > 0 ? +(stats.totalMs / stats.ops).toFixed(2) : 0,
+    };
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ST_V12_COMPUTE_WORKER__ = {
+        setWasmEnabled: setComputeWorkerWasmEnabled,
+        getStats: getComputeWorkerStats,
     };
 }

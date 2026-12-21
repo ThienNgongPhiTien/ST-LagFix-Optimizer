@@ -163,7 +163,7 @@ export function analyzeLagDiagnosis(snapshot = {}) {
             impactMs: Math.min(2000, Math.round(walMB * 10)),
             count: 1,
             explanation: `File đệm SQLite WAL đang phình tới ${walMB.toFixed(1)} MB (trên ngưỡng 16 MB).`,
-            advice: 'Khởi động lại SillyTavern sạch với bản v12.1.0 để tự động checkpoint & thu gọn WAL về ≤16 MB.',
+            advice: 'Khởi động lại SillyTavern sạch với bản v12.1.0+ để tự động checkpoint & thu gọn WAL về ≤16 MB.',
         });
     }
 

@@ -6853,3 +6853,298 @@ test('P180 [v12.2.0 Safety Gate 3]: 2000-entry WI AC parity, 150-rule Regex Pref
         }
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 181 (v12.2.1 N1): Async XXH3-128 isolation & serialization
+// ---------------------------------------------------------------------------
+test('P181 [v12.2.1 Async XXH3 Isolation]: concurrent hashStr128Async and interleaved sync hash calls never corrupt digests', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    bridge.resetWasmCoreForTest();
+    const init = await bridge.initWasmCore();
+    assert.equal(init.ready, true);
+
+    const makeStr = (tag, len) => `${tag}-`.repeat(Math.ceil(len / (tag.length + 1))).slice(0, len);
+    const s1 = makeStr('alpha-vi-đường', 600_000);
+    const s2 = makeStr('beta-cjk-漢字', 450_000);
+    const s3 = makeStr('gamma-emoji-🔥', 350_000);
+    const syncSmall = makeStr('sync-interleave', 40_000);
+
+    const exp1 = bridge.hashStr128(s1);
+    const exp2 = bridge.hashStr128(s2);
+    const exp3 = bridge.hashStr128(s3);
+    const expSync = bridge.hashStr128(syncSmall);
+    const expStream = bridge.hashStreamingChunks(['chunk-a-', 'chunk-b-', syncSmall]);
+
+    const p1 = bridge.hashStr128Async(s1, 0);
+    const gotSync = bridge.hashStr128(syncSmall);
+    const gotStream = bridge.hashStreamingChunks(['chunk-a-', 'chunk-b-', syncSmall]);
+    const p2 = bridge.hashStr128Async(s2, 0);
+    const p3 = bridge.hashStr128Async(s3, 0);
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    assert.equal(gotSync, expSync);
+    assert.equal(gotStream, expStream);
+    assert.equal(r1, exp1);
+    assert.equal(r2, exp2);
+    assert.equal(r3, exp3);
+
+    // Disable WASM mid-await -> must fall back cleanly to JS with 0 exceptions
+    const pMid = bridge.hashStr128Async(s1, 0);
+    bridge.setWasmCoreEnabled(false);
+    const midRes = await pMid;
+    assert.equal(typeof midRes, 'string');
+    assert.ok(midRes.startsWith('h128:') || midRes.startsWith('x3:'));
+    bridge.setWasmCoreEnabled(true);
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 182 (v12.2.1 N2): Sound escape/Unicode/v-flag regex prefiltering
+// ---------------------------------------------------------------------------
+test('P182 [v12.2.1 Regex Prefilter Soundness]: 0 false negatives on escape, Unicode, /u surrogate, /iu k/s, and /v patterns (both sidecar & engine.js)', async () => {
+    const { extractRegexRequiredLiteral } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { patchRegexEngine } = await import('../modules/patches/frontend-regex-patch.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    const cases = [
+        { raw: /\u200B/g, sample: 'a\u200Bb' },
+        { raw: /\u00A0/g, sample: 'hello\u00A0world' },
+        { raw: /\x3cdiv\x3e/g, sample: '<span><div>ok</div></span>' },
+        { raw: /\p{Script=Han}+/gu, sample: 'hello 漢字 world' },
+        { raw: /\p{L}+/gu, sample: '123 ViệtNam 456' },
+        { raw: /<(?<tag>div|span)>.*?<\/\k<tag>>/gs, sample: '<div>hello</div>' },
+        { raw: /ab😀?/gu, sample: 'Prefix ab suffix' },
+        { raw: /\u{1F525}/gu, sample: 'Hot 🔥 item' },
+        { raw: /[[a-z]--[aeiou]]/gv, sample: 'xyz' },
+        { raw: /(foo)\12abc/g, sample: 'foo\nabc' },
+        { raw: /sk/iu, sample: '\u017F\u212A' },
+        { raw: /\cAfoo/g, sample: '\x01foo' },
+    ];
+
+    for (const { raw, sample } of cases) {
+        assert.equal(raw.test(sample), true, `Sample must match ${raw}`);
+        raw.lastIndex = 0;
+        const lit = extractRegexRequiredLiteral(raw.source, raw.flags);
+        if (lit) {
+            const hay = raw.flags.includes('i') ? sample.toLowerCase() : sample;
+            assert.equal(hay.includes(lit), true, `Sidecar prefilter literal ${JSON.stringify(lit)} rejected valid match for ${raw}`);
+        }
+    }
+
+    // Verify in-place upgrade of legacy _stExtractRequiredLiteral inside engine.js
+    const legacyEngine = [
+        "import { lodash } from '../../../lib.js';",
+        'export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth } = {}) {',
+        '    let finalString = rawString;',
+        '    const allRegex = getRegexScripts({ allowedOnly: true });',
+        '    // _stRegexQuietSkipV119 _stRegexBatchPrefilterV122',
+        '    return finalString;',
+        '}',
+        '// [ST-LagFix v11.4.0] _stFastRegexV6 _stFastRegexV114',
+        'const _ST_REGEX_ACCEL_CACHE = new Map();',
+        'const _ST_ESCAPE_LITERALS = new Set([\'/\', \'<\', \'>\', \'-\', \'.\', \':\', \'_\', \'`\', \'+\', \'*\', \'?\', \'(\', \')\', \'[\', \']\', \'{\', \'}\', \'^\', \'$\', \'|\', \'\\\\\', \'"\', "\'", \'!\', \'=\', \',\']);',
+        'function _stSplitTopLevelAlts(pat) { const out = []; let depth = 0, inClass = false, start = 0; for (let i = 0; i < pat.length; i++) { const ch = pat[i]; if (ch === "\\\\") { i++; continue; } if (inClass) { if (ch === "]") inClass = false; continue; } if (ch === "[") { inClass = true; continue; } if (ch === "(") { depth++; continue; } if (ch === ")") { if (depth > 0) depth--; continue; } if (ch === "|" && depth === 0) { out.push(pat.slice(start, i)); start = i + 1; } } out.push(pat.slice(start)); return out; }',
+        'function _stFindMatchingParen(pat, openIdx) { return pat.indexOf(\')\', openIdx); }',
+        'function _stReadQuantifier(pat, idx) {',
+        '    if (idx >= pat.length) return { endIdx: idx, optional: false };',
+        '    const ch = pat[idx];',
+        '    if (ch === \'?\' || ch === \'*\') return { endIdx: idx + 1, optional: true };',
+        '    if (ch === \'+\') return { endIdx: idx + 1, optional: false };',
+        '    return { endIdx: idx, optional: false };',
+        '}',
+        'function _stExtractRequiredLiteral(branch, flags) {',
+        '    return branch.slice(0, 2);',
+        '}',
+        'function _stCountCaptureGroups(branch) { return 0; }',
+        'function _stGetRegexAccel(findRegex) {',
+        '    const key = findRegex.source + \'\\0\' + findRegex.flags;',
+        '    const flags = findRegex.flags;',
+        '    const isIgnoreCase = flags.includes(\'i\');',
+        '    return { flags, isIgnoreCase };',
+        '}',
+    ].join('\n');
+
+    await withTempDir('st-p182-rx-', async (tmp) => {
+        const engPath = path.join(tmp, 'public/scripts/extensions/regex/engine.js');
+        fs.mkdirSync(path.dirname(engPath), { recursive: true });
+        fs.writeFileSync(engPath, legacyEngine, 'utf8');
+        const backup = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+        const appliedParts = [];
+        const failedParts = [];
+        const incompatibleFiles = [];
+        await patchRegexEngine({ stPath: tmp, backup, incompatibleFiles }, appliedParts, failedParts);
+        assert.deepEqual(failedParts, []);
+        const patched = fs.readFileSync(engPath, 'utf8');
+        assert.ok(patched.includes('_stRegexEscFixV1221'));
+        assert.ok(patched.includes("if (flags.includes('v'))"));
+        assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
+
+        const start = patched.indexOf('const _ST_ESCAPE_LITERALS');
+        const end = patched.indexOf('function _stCountCaptureGroups');
+        const evalFn = new Function(`${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)();
+        for (const { raw, sample } of cases) {
+            const lit = evalFn(raw.source, raw.flags);
+            if (lit !== null) {
+                const hay = raw.flags.includes('i') ? sample.toLowerCase() : sample;
+                assert.equal(hay.includes(lit), true, `engine.js literal ${JSON.stringify(lit)} rejected valid match for ${raw}`);
+            }
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 183 (v12.2.1 N3): Shared WASM sidecar deps & preflight import gate
+// ---------------------------------------------------------------------------
+test('P183 [v12.2.1 Sidecar Dependencies & Preflight]: selective patch apply deploys WASM bridge and preflight catches missing relative imports', async () => {
+    const { getRuntimeSidecarSpecs } = await import('../modules/core-patch-specs.mjs');
+    const { deployTemplateSidecars } = await import('../modules/patch-primitives.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { verifyRelativeStaticImports } = await import('../modules/preflight-engine.mjs');
+
+    for (const id of ['patch_frontend_render_perf', 'patch_v8_wave1_pipeline', 'patch_v8_wave2_storage', 'patch_v8_wave3_boot_ui']) {
+        const specs = getRuntimeSidecarSpecs(id);
+        const targets = specs.map(([, dst]) => dst);
+        assert.equal(targets.includes('public/scripts/st-v12-wasm-bridge.js'), true, `${id} must deploy st-v12-wasm-bridge.js`);
+        assert.equal(targets.includes('public/scripts/st-lagfix-core.wasm'), true, `${id} must deploy st-lagfix-core.wasm`);
+
+        await withTempDir(`st-p183-${id}-`, async (tmp) => {
+            const backup = new BackupSession(tmp, 'test', [id]);
+            const dep = await deployTemplateSidecars(tmp, backup, specs);
+            assert.equal(dep.ok, true, `${id} deploy failed: ${dep.failedReasons?.join('; ')}`);
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-v12-wasm-bridge.js')), true);
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-lagfix-core.wasm')), true);
+            const missing = verifyRelativeStaticImports(tmp, null, [id]);
+            assert.deepEqual(missing, [], `${id} had unresolved sidecar imports: ${JSON.stringify(missing)}`);
+        });
+    }
+
+    // Preflight static import check must detect a missing sidecar import
+    await withTempDir('st-p183-miss-', async (tmp) => {
+        const sidecar = path.join(tmp, 'public/scripts/st-v12-regex-virtualizer.js');
+        fs.mkdirSync(path.dirname(sidecar), { recursive: true });
+        fs.writeFileSync(sidecar, "import { isWasmCoreReady } from './st-v12-wasm-bridge.js';\nexport { isWasmCoreReady };\n", 'utf8');
+        const missing = verifyRelativeStaticImports(tmp, tmp, ['patch_frontend_render_perf']);
+        assert.equal(missing.length, 1);
+        assert.equal(missing[0].resolved, 'public/scripts/st-v12-wasm-bridge.js');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 184 (v12.2.1 N4): Exhaustive 65,536 BMP + astral Vietnamese fold parity
+// ---------------------------------------------------------------------------
+test('P184 [v12.2.1 Unicode Fold Parity]: 0/65536 BMP divergences vs JS NFD and Japanese dakuten search matches', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    bridge.resetWasmCoreForTest();
+    const init = await bridge.initWasmCore();
+    assert.equal(init.ready, true);
+
+    const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+
+    let checkedNonNull = 0;
+    let mismatches = 0;
+    let firstMismatch = null;
+    for (let cp = 0; cp <= 0xFFFF; cp++) {
+        const ch = String.fromCharCode(cp);
+        const w = bridge.wasmFoldVietnamese(ch);
+        if (w !== null) {
+            checkedNonNull++;
+            const j = jsFold(ch);
+            if (w !== j) {
+                mismatches++;
+                if (!firstMismatch) firstMismatch = { cp: 'U+' + cp.toString(16).toUpperCase(), w, j };
+            }
+        }
+    }
+    assert.equal(mismatches, 0, `BMP mismatch found: ${JSON.stringify(firstMismatch)}`);
+    assert.ok(checkedNonNull > 20000);
+
+    // Astral edge cases & emoji
+    for (const s of ['\u{10400}', '\u{1E900}', '\u{2F800}', '🔥', '👨‍👩‍👧‍👦', 'Nhân vật 漢字 🔥']) {
+        const w = bridge.wasmFoldVietnamese(s);
+        if (w !== null) {
+            assert.equal(w, jsFold(s), `Astral mismatch for ${s}`);
+        }
+    }
+
+    // End-to-end Japanese dakuten search match between Compute Worker and JS NFD query
+    const kernel = createComputeKernel();
+    const idx = kernel.buildCharIndex({
+        sig: 'jp-dakuten',
+        descriptors: [{ key: 'goblin', name: 'ゴブリン娘', tags: ['幻想'], highMeta: '', body: '' }],
+    });
+    const query = jsFold('ゴブリン');
+    assert.equal(idx.entries[0].nameFold.includes(query), true, 'Japanese dakuten character name must match main-thread JS NFD query');
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 185 (v12.2.1 T1-T6): ABI bounds, null/empty guards, worker toggle, idempotency & privacy
+// ---------------------------------------------------------------------------
+test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW exclusions, versioned WASM fetch, SpeedBoost idempotency & CHANGELOG privacy', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { renderStreamIncremental } = await import('../templates/st-v8-stream-renderer.js');
+    const { batchCountOpenAIMessages, coalescedCountText, getCachedOpenAIMsg } = await import('../templates/st-v8-token-client.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    const { deploySpeedBoostFiles, BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { computeRecommendations } = await import('../modules/system-info.mjs');
+
+    // 1. Direct WASM ABI boundary checks
+    const wasmBytes = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm'));
+    const mod = await WebAssembly.compile(wasmBytes);
+    assert.equal(WebAssembly.Module.imports(mod).length, 0);
+    const inst = await WebAssembly.instantiate(mod, {});
+    assert.equal(inst.exports.scan_unclosed_heavy_html(0x80000001), -1);
+    assert.equal(inst.exports.ac_reset(0, 10), 1);
+    assert.equal(inst.exports.ac_read_hits(0, 0), 0);
+
+    // 2. Null / undefined / empty / non-JSON guards
+    const fakeDom = { innerHTML: '', dataset: {} };
+    assert.equal(renderStreamIncremental({ messageId: 'p185-n', dom: fakeDom, processedText: null, isFinal: false, formatFn: (t) => t }).formattedChars, 0);
+    assert.equal(renderStreamIncremental({ messageId: 'p185-u', dom: fakeDom, processedText: undefined, isFinal: false, formatFn: (t) => t }).formattedChars, 0);
+    assert.equal(getCachedOpenAIMsg('gpt-4o', undefined), undefined);
+    assert.equal(await batchCountOpenAIMessages({ messages: [], model: 'gpt-4o', full: false }), 0);
+    const cntNull = await coalescedCountText({ tokenizerKey: 'gpt-4o', text: null, fallbackSingleFn: async () => 0 });
+    assert.equal(cntNull, 0);
+    const kernel = createComputeKernel();
+    const saveHash = kernel.computeSaveHash({ chatId: 'c1', characterId: 'k1', groupId: null, messages: [() => {}, Symbol('x')], metadata: undefined });
+    assert.equal(typeof saveHash, 'string');
+    assert.ok(saveHash.length > 0);
+    assert.equal(kernel.setWasmEnabled(false).enabled, false);
+    assert.equal(bridge.isWasmCoreReady(), false);
+    kernel.setWasmEnabled(true);
+    assert.ok(computeRecommendations().uvThreadpoolSize >= 4);
+    assert.ok(computeRecommendations(null).uvThreadpoolSize >= 4);
+
+    // 3. SW exclusions & versioned WASM URL
+    const swSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-sw.js'), 'utf8');
+    assert.ok(swSrc.includes('st-v[89]-'));
+    assert.ok(swSrc.includes('st-v1\\d-'));
+    assert.ok(swSrc.includes('/scripts/st-lagfix-core.wasm'));
+    const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-wasm-bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /\/scripts\/st-lagfix-core\.wasm\?v=\$\{WASM_ASSET_VERSION\}/);
+
+    // 4. deploySpeedBoostFiles pass 2 must copy 0 files and create 0 backup entries
+    await withTempDir('st-p185-sb-', async (tmp) => {
+        const srcDir = path.join(ROOT_DIR, 'extensions/ST-SpeedBoost');
+        const dstDir = path.join(tmp, 'public/scripts/extensions/third-party/ST-SpeedBoost');
+        const b1 = new BackupSession(tmp, 'test', ['opt_mobile_boost_ext']);
+        const r1 = await deploySpeedBoostFiles(srcDir, dstDir, { backup: b1, requireAll: true });
+        assert.equal(r1.ok, true);
+        assert.ok(r1.copied > 0);
+
+        const b2 = new BackupSession(tmp, 'test', ['opt_mobile_boost_ext']);
+        const r2 = await deploySpeedBoostFiles(srcDir, dstDir, { backup: b2, requireAll: true });
+        assert.equal(r2.ok, true);
+        assert.equal(r2.copied, 0);
+        assert.equal(b2.entries.length, 0);
+    });
+
+    // 5. Privacy check on CHANGELOG.md & OPTIMIZATION_PLAN.md
+    const changelog = fs.readFileSync(path.join(ROOT_DIR, 'CHANGELOG.md'), 'utf8');
+    assert.equal(/D:\\ST\\SillyTavern/i.test(changelog), false, 'CHANGELOG.md must not contain local Windows disk path');
+    const optPlan = fs.readFileSync(path.join(ROOT_DIR, 'docs/OPTIMIZATION_PLAN.md'), 'utf8');
+    assert.equal(/C:\\Users\\/i.test(optPlan), false, 'docs/OPTIMIZATION_PLAN.md must not contain local user directory path');
+    bridge.resetWasmCoreForTest();
+});

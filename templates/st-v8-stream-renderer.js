@@ -717,15 +717,16 @@ export function renderStreamIncremental({
 }) {
     if (!dom || typeof formatFn !== 'function') return { mode: 'noop' };
 
+    const safeText = typeof processedText === 'string' ? processedText : String(processedText ?? '');
     const key = String(messageId);
     const hasState = streamStates.has(key);
 
-    if (isFinal || globalThis.__ST_V8_DISABLE_STREAM__ === true || (!hasState && processedText.length < 600)) {
+    if (isFinal || globalThis.__ST_V8_DISABLE_STREAM__ === true || (!hasState && safeText.length < 600)) {
         clearStreamState(key);
         if (dom.dataset) delete dom.dataset.stStreamActive;
-        const html = formatFn(processedText);
+        const html = formatFn(safeText);
         applyHtml(dom, html, streamFadeIn, applyFadeInFn);
-        return { mode: 'full', formattedChars: processedText.length };
+        return { mode: 'full', formattedChars: safeText.length };
     }
 
     let st = streamStates.get(key);
@@ -750,7 +751,7 @@ export function renderStreamIncremental({
         syncGlobalStreamActiveFlag();
     }
 
-    st.latest = { dom, processedText, streamFadeIn, formatFn, applyFadeInFn };
+    st.latest = { dom, processedText: safeText, streamFadeIn, formatFn, applyFadeInFn };
 
     if (syncFlush) {
         return flushStreamStateNow(key);
