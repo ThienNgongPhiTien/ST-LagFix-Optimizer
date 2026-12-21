@@ -3472,21 +3472,23 @@ test('P138 [v11.4.3 Pass-Through Removal & Import Upgrade]: deleted 4 redundant 
 // ---------------------------------------------------------------------------
 // Property 139 (v11.4.3): Modular Patcher Facades
 // ---------------------------------------------------------------------------
-test('P139 [v11.4.3 Modular Patcher Facades]: 3 decomposed patch orchestrators stay slim (<80L) and export functions', async () => {
+test('P139 [v11.9.0 Leaf Patch Modules]: deprecated thin bridge facades are removed and leaf modules load cleanly', async () => {
     for (const rel of [
         'modules/patches/frontend-and-server.mjs',
         'modules/patches/chats-and-tokens.mjs',
         'modules/patches/worldinfo-patches.mjs',
+        'modules/patches/waves-v8-v9-v10.mjs',
     ]) {
-        const lineCount = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8').trimEnd().split(/\r?\n/).length;
-        assert.ok(lineCount < 80, `Expected slim facade (<80L) for ${rel}, got ${lineCount}L`);
+        assert.equal(fs.existsSync(path.join(ROOT_DIR, rel)), false, `Expected deprecated bridge ${rel} to be removed in v11.9.0`);
     }
-    const { applyFrontendAndServerPatches } = await import('../modules/patches/frontend-and-server.mjs');
-    const { applyChatsAndTokensPatches } = await import('../modules/patches/chats-and-tokens.mjs');
-    const { applyWorldInfoPatches } = await import('../modules/patches/worldinfo-patches.mjs');
-    assert.equal(typeof applyFrontendAndServerPatches, 'function');
-    assert.equal(typeof applyChatsAndTokensPatches, 'function');
-    assert.equal(typeof applyWorldInfoPatches, 'function');
+    const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { patchChatsBufferServer } = await import('../modules/patches/chats-buffer-server-patch.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    assert.equal(typeof applyFrontendRenderPatch, 'function');
+    assert.equal(typeof patchChatsBufferServer, 'function');
+    assert.equal(typeof patchWorldInfoServer, 'function');
+    assert.equal(typeof applyWave8Patches, 'function');
 });
 
 // ---------------------------------------------------------------------------

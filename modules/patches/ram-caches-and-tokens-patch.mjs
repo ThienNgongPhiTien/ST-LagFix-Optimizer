@@ -227,6 +227,7 @@ function _deleteWorldInfoRaw(p) {
         }
         worldInfoRawCache.delete(p);
     }
+    if (typeof _stWiParsedCache !== 'undefined') _stWiParsedCache.delete(p);
     try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}
 }
 function _compressColdWorldInfo() {

@@ -83,6 +83,6 @@ export default {
         } finally {
             try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
         }
-        return 'Cả 2 fallback cấu trúc trong chats-and-tokens.mjs chạy thật trên script.js đổi định dạng';
+        return 'Cả 2 fallback cấu trúc trong chats-buffer-client-patch.mjs chạy thật trên script.js đổi định dạng';
     },
 };

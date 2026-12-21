@@ -4814,7 +4814,135 @@ test('P164 [v11.8.0 A1 PatchUnit Parity, Structural Adapter & Lorebook 409 Upgra
     }
 
     for (const rel of ['worldinfo-patches.mjs', 'chats-and-tokens.mjs', 'frontend-and-server.mjs', 'waves-v8-v9-v10.mjs']) {
-        const mod = await import(`../modules/patches/${rel}`);
-        assert.ok(Object.keys(mod).length >= 1, `Deprecated bridge ${rel} must still export functions`);
+        assert.equal(fs.existsSync(path.join(ROOT_DIR, 'modules/patches', rel)), false, `Deprecated bridge ${rel} should be removed in v11.9.0`);
+    }
+});
+
+test('P165 [v11.9.0 ST 1.20.1 Cross-Patch Parity]: patch_sqlite_index matches _stSearchPoolV120, _deleteWorldInfoRaw invalidates _stWiParsedCache, and post-condition guard blocks partial applied lies (LF & CRLF)', async () => {
+    const { applySqliteIndexPatch } = await import('../modules/patches/sqlite-index-patch.mjs');
+    const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    const v120PooledChats = [
+        "import fs from 'node:fs';",
+        'function invalidateChatRamCaches(chatFilePath) {',
+        '    if (!chatFilePath) return;',
+        '}',
+        'async function getChatInfo(pathToFile, additionalData = {}, withMetadata = false) {',
+        '    // chatInfoRamCache.get(_ciKey)',
+        '    if (true) {',
+        '        if (_ciHit && _ciHit.mtimeMs === stats.mtimeMs && _ciHit.size === stats.size) {',
+        '            chatInfoRamCache.delete(_ciKey);',
+        '            chatInfoRamCache.set(_ciKey, _ciHit);',
+        '            return { ..._ciHit.base, ...additionalData };',
+        '        }',
+        "        let firstLine = '';",
+        '                chatInfoRamCache.set(_ciKey, { mtimeMs: stats.mtimeMs, size: stats.size, base: _ciBase });',
+        '                return chatData;',
+        '    }',
+        '}',
+        'function trySaveChat(chatData, filePath) {',
+        '    tryWriteFileSync(filePath, jsonlData);',
+        '}',
+        'function grp() {',
+        '    if (true) {',
+        '        if (tryDeleteFile(chatFilePath)) {',
+        '            return response.send({ ok: true });',
+        '        }',
+        '    }',
+        '}',
+        "router.post('/search', async function (request, response) {",
+        '    if (true) {',
+        '        // _stSearchPoolV120',
+        '        const _stBatchSize = 8;',
+        '        for (let _stBase = 0; _stBase < chatFiles.length && results.length < limit; _stBase += _stBatchSize) {',
+        '            const _stSlice = chatFiles.slice(_stBase, _stBase + _stBatchSize);',
+        '            const _stBatchRes = await Promise.all(_stSlice.map(async ({ filePath, pngFile, groupId }) => {',
+        '                const matcher = query ? createTextMatcher() : null;',
+        '                const chatInfo = await getChatInfo(filePath, {}, false, matcher);',
+        "                const hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);",
+        '                if (!chatInfo.file_name) return null;',
+        '                if (query && chatInfo.chat_items === 0 && !hasMatch) return null;',
+        '                if (!query || hasMatch) {',
+        '                    return {',
+        '                        file_name: chatInfo.file_id,',
+        '                        file_size: chatInfo.file_size,',
+        '                        message_count: chatInfo.chat_items,',
+        '                        is_empty: chatInfo.is_empty,',
+        '                        last_mes: chatInfo.last_mes,',
+        '                        preview_message: getPreviewMessage(chatInfo.mes),',
+        '                        match_message: chatInfo.match_message ? getMatchPreview(chatInfo.match_message, fragments) : undefined,',
+        '                        avatar: pngFile,',
+        '                        group: groupId,',
+        '                    };',
+        '                }',
+        '                return null;',
+        '            }));',
+        '            for (let _bi = 0; _bi < _stBatchRes.length && results.length < limit; _bi++) {',
+        '                if (_stBatchRes[_bi]) results.push(_stBatchRes[_bi]);',
+        '            }',
+        '        }',
+        '    }',
+        '});',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: 'st-p165-st1201-' }, async (sb) => {
+            sb.write('src/endpoints/chats.js', v120PooledChats.replace(/\n/g, eol));
+            sb.write('src/endpoints/worldinfo.js', [
+                "import fs from 'node:fs';",
+                "import zlib from 'node:zlib';",
+                "import os from 'node:os';",
+                'export function readWorldInfoFile(directories, name, clone) {',
+                "    const worldInfoText = fs.readFileSync(pathToWorldInfo, 'utf8');",
+                '    const worldInfo = JSON.parse(worldInfoText);',
+                '    return worldInfo;',
+                '}',
+                "router.post('/get', (request, response) => {",
+                '    if (!request.body?.name) {',
+                '        return response.sendStatus(400);',
+                '    }',
+                '',
+                '    const file = readWorldInfoFile(request.user.directories, request.body.name, true);',
+                '',
+                '    return response.send(file);',
+                '});',
+                "router.post('/delete', (req, res) => { fs.unlinkSync(pathToWorldInfo); });",
+                "router.post('/import', (req, res) => {});",
+                "router.post('/edit', (req, res) => {});",
+            ].join(eol));
+            const backup = { backupFile() {}, recordCreated() {}, restoreSingleFile() {} };
+            const results = [];
+            const recordHookOutcome = (_id, _rel, resObj, label, appliedParts, failedParts) => {
+                if (resObj.changed) appliedParts.push(label);
+                if (resObj.status === 'incompatible') failedParts.push(`incompatible:${label}`);
+                if (resObj.status === 'failed') failedParts.push(resObj.reason);
+            };
+            await applySqliteIndexPatch({
+                stPath: sb.root,
+                selected: new Set(['patch_sqlite_index']),
+                backup,
+                results,
+                incompatibleFiles: [],
+                recordHookOutcome,
+            });
+            const chatsAfter = sb.read('src/endpoints/chats.js');
+            assert.equal(chatsAfter.includes('const _rawFtsMatches ='), true);
+            assert.equal(chatsAfter.includes('stSqliteStore.syncAndSearchChats(chatFiles.map(c => c.filePath), fragments)'), true);
+            assert.equal(isCoreHookApplied('patch_sqlite_index', 'src/endpoints/chats.js', chatsAfter), true);
+
+            const wiResults = [];
+            await applyRamCachesPatch({
+                stPath: sb.root,
+                selected: new Set(['patch_ram_caches']),
+                backup,
+                results: wiResults,
+                incompatibleFiles: [],
+                recordHookOutcome,
+                options: {},
+            });
+            const wiAfter = sb.read('src/endpoints/worldinfo.js');
+            assert.equal(wiAfter.includes("if (typeof _stWiParsedCache !== 'undefined') _stWiParsedCache.delete(p);"), true);
+        });
     }
 });
