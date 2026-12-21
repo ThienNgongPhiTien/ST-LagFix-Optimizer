@@ -2,8 +2,40 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
-import { findFunctionBlock } from '../structural-patcher.mjs';
+import { findFunctionBlock, findStatementAnchor, tokenizeJs } from '../structural-patcher.mjs';
 import { updateConfigYamlText } from './config-and-settings.mjs';
+
+function findAnchorRange(src, anchor, preTokens = null) {
+    const exactIdx = src.indexOf(anchor);
+    if (exactIdx !== -1) {
+        return { start: exactIdx, end: exactIdx + anchor.length, text: anchor };
+    }
+    return findStatementAnchor(src, anchor, { preTokens });
+}
+
+/**
+ * Resolves all required anchors (exact fast-path, token-level structural fallback with shared `preTokens`)
+ * and applies non-overlapping replacements back-to-front by character offset.
+ */
+function applyAnchorReplacements(src, specs) {
+    const needsTokens = specs.some(([anchor]) => !src.includes(anchor));
+    const preTokens = needsTokens ? tokenizeJs(src) : null;
+    const resolved = [];
+    for (const [anchor, buildReplacement] of specs) {
+        const hit = findAnchorRange(src, anchor, preTokens);
+        if (!hit) return null;
+        resolved.push({ start: hit.start, end: hit.end, buildReplacement, text: hit.text });
+    }
+    resolved.sort((a, b) => b.start - a.start);
+    for (let i = 1; i < resolved.length; i++) {
+        if (resolved[i].end > resolved[i - 1].start) return null;
+    }
+    let out = src;
+    for (const item of resolved) {
+        out = out.slice(0, item.start) + item.buildReplacement(item.text) + out.slice(item.end);
+    }
+    return out;
+}
 
 function findSaveSettingsTryBlock(src) {
     const fn = findFunctionBlock(src, 'saveSettings');
@@ -40,14 +72,13 @@ export async function applyWavePatches(ctx) {
                 const autoAnchor = 'function _stGetWiAutomaton(sortedEntries) {\n    const defCs = !!world_info_case_sensitive;';
                 const scanRefAnchor = '        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        _stPassScanCache.clear();';
                 const scoreAnchor = '    getScore(entry, scanState) {\n        const bufferState = this.get(entry, scanState);';
-                if (!src.includes(impAnchor) || !src.includes(autoAnchor) || !src.includes(scanRefAnchor) || !src.includes(scoreAnchor)) {
-                    return { status: 'incompatible' };
-                }
-                let out = src;
-                out = out.replace(impAnchor, () => `${impAnchor}\nimport { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';`);
-                out = out.replace(autoAnchor, () => `function _stGetWiAutomaton(sortedEntries) {\n    if (!globalThis.__ST_V8_DISABLE_WI__) return getOrBuildWiIndex(sortedEntries, world_info_case_sensitive, world_info_match_whole_words, _wiGetCachedParsedRegex);\n    const defCs = !!world_info_case_sensitive;`);
-                out = out.replace(scanRefAnchor, () => `        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        buffer._stWiAuto = _stWiAuto;\n        buffer._stScanCache = _stPassScanCache;\n        _stPassScanCache.clear();`);
-                out = out.replace(scoreAnchor, () => `    getScore(entry, scanState) {\n        if (!globalThis.__ST_V8_DISABLE_WI__ && this._stWiAuto) {\n            const _b = this.getBundle(entry, scanState);\n            const _sv = this._stWiAuto.scanBundle(_b, this._stScanCache);\n            const _fastScore = computeEntryScoreFast(this._stWiAuto, entry, _sv, _b.text, (t, k, e) => this.matchKeys(t, k, e), world_info_logic);\n            if (_fastScore !== null) return _fastScore;\n        }\n        const bufferState = this.get(entry, scanState);`);
+                const out = applyAnchorReplacements(src, [
+                    [impAnchor, (t) => `${t}\nimport { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';`],
+                    [autoAnchor, () => `function _stGetWiAutomaton(sortedEntries) {\n    if (!globalThis.__ST_V8_DISABLE_WI__) return getOrBuildWiIndex(sortedEntries, world_info_case_sensitive, world_info_match_whole_words, _wiGetCachedParsedRegex);\n    const defCs = !!world_info_case_sensitive;`],
+                    [scanRefAnchor, () => `        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        buffer._stWiAuto = _stWiAuto;\n        buffer._stScanCache = _stPassScanCache;\n        _stPassScanCache.clear();`],
+                    [scoreAnchor, () => `    getScore(entry, scanState) {\n        if (!globalThis.__ST_V8_DISABLE_WI__ && this._stWiAuto) {\n            const _b = this.getBundle(entry, scanState);\n            const _sv = this._stWiAuto.scanBundle(_b, this._stScanCache);\n            const _fastScore = computeEntryScoreFast(this._stWiAuto, entry, _sv, _b.text, (t, k, e) => this.matchKeys(t, k, e), world_info_logic);\n            if (_fastScore !== null) return _fastScore;\n        }\n        const bufferState = this.get(entry, scanState);`],
+                ]);
+                if (!out) return { status: 'incompatible' };
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/scripts/world-info.js', rWiHook, 'hook world-info.js (S1)', appliedParts, failedParts);
@@ -77,15 +108,14 @@ export async function applyWavePatches(ctx) {
                 const oaiSyncAnchor = '        const hash = getStringHash(JSON.stringify(message));\n        const cacheKey = `${model}-${hash}`;\n        const cachedCount = cacheObject[cacheKey];\n\n        if (typeof cachedCount === \'number\') {';
                 const oaiAsyncAnchor = 'export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${getTokenizerModel()}`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }';
                 const initAnchor = '    await loadTokenCache();\n    registerDebugFunction(\'resetTokenCache\'';
-                if (!src.includes(impAnchor) || !src.includes(textCountAnchor) || !src.includes(oaiSyncAnchor) || !src.includes(oaiAsyncAnchor) || !src.includes(initAnchor)) {
-                    return { status: 'incompatible' };
-                }
-                let out = src;
-                out = out.replace(impAnchor, () => `import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';\nimport { batchCountOpenAIMessages, coalescedCountText, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';`);
-                out = out.replace(textCountAnchor, () => `    if (typeof cacheObject[cacheKey] === 'number') {\n        return cacheObject[cacheKey];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__ && TOKENIZER_URLS[tokenizerType]?.count) {\n        const _tokSlug = extractTokenizerKeyFromUrl(TOKENIZER_URLS[tokenizerType].count);\n        if (_tokSlug) {\n            return await coalescedCountText({\n                tokenizerKey: _tokSlug,\n                text: str,\n                padding,\n                cacheObject,\n                stCacheKey: cacheKey,\n                getHeadersFn: getRequestHeaders,\n                fallbackSingleFn: (t) => callTokenizerAsync(tokenizerType, t),\n            });\n        }\n    }\n\n    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;`);
-                out = out.replace(oaiSyncAnchor, () => `        const _serMsg = JSON.stringify(message);\n        const hash = getStringHash(_serMsg);\n        const cacheKey = \`\${model}-\${hash}\`;\n        const cachedCount = typeof cacheObject[cacheKey] === 'number' ? cacheObject[cacheKey] : getCachedOpenAIMsg(model, _serMsg);\n\n        if (typeof cachedCount === 'number') {`);
-                out = out.replace(oaiAsyncAnchor, () => `export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = \`/api/tokenizers/openai/count?model=\${getTokenizerModel()}\`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        return await batchCountOpenAIMessages({\n            messages,\n            model: getTokenizerModel(),\n            full,\n            cacheObject,\n            getStringHashFn: getStringHash,\n            getHeadersFn: getRequestHeaders,\n            fallbackSingleFn: async (msg, m) => {\n                const d = await jQuery.ajax({\n                    async: true,\n                    type: 'POST',\n                    url: \`/api/tokenizers/openai/count?model=\${m}\`,\n                    data: JSON.stringify([msg]),\n                    dataType: 'json',\n                    contentType: 'application/json',\n                });\n                return Number(d.token_count);\n            },\n        });\n    }`);
-                out = out.replace(initAnchor, () => `    await loadTokenCache();\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        installTokenPrewarmer({\n            eventSource,\n            event_types,\n            getMainApi: () => main_api,\n            getModel: getTokenizerModel,\n            getTokenizerInfo: () => {\n                let t = power_user.tokenizer;\n                if (t === tokenizers.BEST_MATCH) t = getTokenizerBestMatch(main_api);\n                return extractTokenizerKeyFromUrl(TOKENIZER_URLS[t]?.count || '');\n            },\n            getHeadersFn: getRequestHeaders,\n        });\n    }\n    registerDebugFunction('resetTokenCache'`);
+                const out = applyAnchorReplacements(src, [
+                    [impAnchor, () => `import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';\nimport { batchCountOpenAIMessages, coalescedCountText, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';`],
+                    [textCountAnchor, () => `    if (typeof cacheObject[cacheKey] === 'number') {\n        return cacheObject[cacheKey];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__ && TOKENIZER_URLS[tokenizerType]?.count) {\n        const _tokSlug = extractTokenizerKeyFromUrl(TOKENIZER_URLS[tokenizerType].count);\n        if (_tokSlug) {\n            return await coalescedCountText({\n                tokenizerKey: _tokSlug,\n                text: str,\n                padding,\n                cacheObject,\n                stCacheKey: cacheKey,\n                getHeadersFn: getRequestHeaders,\n                fallbackSingleFn: (t) => callTokenizerAsync(tokenizerType, t),\n            });\n        }\n    }\n\n    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;`],
+                    [oaiSyncAnchor, () => `        const _serMsg = JSON.stringify(message);\n        const hash = getStringHash(_serMsg);\n        const cacheKey = \`\${model}-\${hash}\`;\n        const cachedCount = typeof cacheObject[cacheKey] === 'number' ? cacheObject[cacheKey] : getCachedOpenAIMsg(model, _serMsg);\n\n        if (typeof cachedCount === 'number') {`],
+                    [oaiAsyncAnchor, () => `export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = \`/api/tokenizers/openai/count?model=\${getTokenizerModel()}\`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        return await batchCountOpenAIMessages({\n            messages,\n            model: getTokenizerModel(),\n            full,\n            cacheObject,\n            getStringHashFn: getStringHash,\n            getHeadersFn: getRequestHeaders,\n            fallbackSingleFn: async (msg, m) => {\n                const d = await jQuery.ajax({\n                    async: true,\n                    type: 'POST',\n                    url: \`/api/tokenizers/openai/count?model=\${m}\`,\n                    data: JSON.stringify([msg]),\n                    dataType: 'json',\n                    contentType: 'application/json',\n                });\n                return Number(d.token_count);\n            },\n        });\n    }`],
+                    [initAnchor, () => `    await loadTokenCache();\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        installTokenPrewarmer({\n            eventSource,\n            event_types,\n            getMainApi: () => main_api,\n            getModel: getTokenizerModel,\n            getTokenizerInfo: () => {\n                let t = power_user.tokenizer;\n                if (t === tokenizers.BEST_MATCH) t = getTokenizerBestMatch(main_api);\n                return extractTokenizerKeyFromUrl(TOKENIZER_URLS[t]?.count || '');\n            },\n            getHeadersFn: getRequestHeaders,\n        });\n    }\n    registerDebugFunction('resetTokenCache'`],
+                ]);
+                if (!out) return { status: 'incompatible' };
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/scripts/tokenizers.js', rTokCliHook, 'hook public/scripts/tokenizers.js (S2)', appliedParts, failedParts);
@@ -964,10 +994,11 @@ installV9SelectionGuard();`);
                 if (isCoreHookApplied('patch_v9_wave3_final', 'server.js', src)) return { status: 'already_applied' };
                 const anchor = "import { serverDirectory } from './src/server-directory.js';";
                 const importAnchor = "    await import('./src/server-main.js');";
-                if (!src.includes(anchor) || !src.includes(importAnchor)) return { status: 'incompatible' };
-                let out = src;
-                out = out.replace(anchor, () => `${anchor}\nimport { enableV9CompileCache } from './src/st-v9-compile-cache.js';`);
-                out = out.replace(importAnchor, () => `    enableV9CompileCache(serverDirectory);\n${importAnchor}`);
+                const out = applyAnchorReplacements(src, [
+                    [anchor, (t) => `${t}\nimport { enableV9CompileCache } from './src/st-v9-compile-cache.js';`],
+                    [importAnchor, (t) => `    enableV9CompileCache(serverDirectory);\n${t}`],
+                ]);
+                if (!out) return { status: 'incompatible' };
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v9_wave3_final', 'server.js', rSrvRoot, 'hook server.js (B3-v9)', appliedParts, failedParts);
@@ -981,21 +1012,14 @@ installV9SelectionGuard();`);
                 const sendFnAnchor = "function _stSendChatJsonBufFast(req, res, buf) {\n    res.setHeader('Content-Type', 'application/json; charset=utf-8');\n    const ip = req.socket?.remoteAddress || '';\n    const isLoopback = !req.headers['x-forwarded-for'] && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');\n    if (isLoopback) {\n        res.statusCode = 200;\n        res.setHeader('Content-Length', buf.length);\n        return res.end(buf);\n    }\n    return res.send(buf);\n}";
                 const sendCallAnchor = '    return _stSendChatJsonBufFast(request, response, _cachedChatBuf);';
                 const routeAnchor = "    getChatJsonBufCached: typeof getChatJsonBufCached === 'function' ? getChatJsonBufCached : null,";
-                if (
-                    !src.includes(impAnchor) ||
-                    !src.includes(invAnchor) ||
-                    !src.includes(sendFnAnchor) ||
-                    !src.includes(sendCallAnchor) ||
-                    !src.includes(routeAnchor)
-                ) {
-                    return { status: 'incompatible' };
-                }
-                let out = src;
-                out = out.replace(impAnchor, () => `${impAnchor}\nimport { createAsyncChatPrewarmerAndLanZstd } from '../st-v9-chat-async-prewarm.js';\nconst _v9Prewarm = createAsyncChatPrewarmerAndLanZstd({\n    getCachedEntry: (p, st) => {\n        if (hotChatRamMaxBytes <= 0) return null;\n        const hit = hotChatJsonCache.get(p);\n        return (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) ? hit : null;\n    },\n    putCachedEntry: (p, st, jsonBuf) => {\n        const bytes = jsonBuf.length;\n        if (bytes > 2 && bytes <= hotChatRamMaxBytes * 0.65) {\n            _deleteHotChatEntry(p);\n            _evictHotChatsToCap(bytes);\n            hotChatJsonCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, bytes, rawBytes: bytes, zstd: false, jsonBuf, zBuf: null });\n            hotChatJsonBytes += bytes;\n        }\n    },\n    fallbackParseJsonl: (p) => getChatData(p),\n});`);
-                out = out.replace(invAnchor, () => `${invAnchor}\n    _v9Prewarm.invalidate(chatFilePath);`);
-                out = out.replace(sendFnAnchor, () => `async function _stSendChatJsonBufFast(req, res, buf, chatFilePath = null) {\n    res.setHeader('Content-Type', 'application/json; charset=utf-8');\n    const ip = req.socket?.remoteAddress || '';\n    const isLoopback = !req.headers['x-forwarded-for'] && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');\n    if (isLoopback) {\n        res.statusCode = 200;\n        res.setHeader('Content-Length', buf.length);\n        return res.end(buf);\n    }\n    const enc = String(req.headers['accept-encoding'] || '').toLowerCase();\n    if (chatFilePath && enc.includes('zstd')) {\n        try {\n            const st = fs.statSync(chatFilePath);\n            const zBuf = await _v9Prewarm.getOrBuildLanZstdBufAsync(chatFilePath, st.mtimeMs, st.size, buf);\n            if (zBuf) {\n                res.statusCode = 200;\n                res.setHeader('Content-Encoding', 'zstd');\n                res.setHeader('Vary', 'Accept-Encoding');\n                res.setHeader('Content-Length', zBuf.length);\n                return res.end(zBuf);\n            }\n        } catch {}\n    }\n    return res.send(buf);\n}`);
-                out = out.replace(sendCallAnchor, () => '    return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);');
-                out = out.replace(routeAnchor, () => `${routeAnchor}\n    prewarmChatAsync: _v9Prewarm.prewarmChatAsync,`);
+                const out = applyAnchorReplacements(src, [
+                    [impAnchor, (t) => `${t}\nimport { createAsyncChatPrewarmerAndLanZstd } from '../st-v9-chat-async-prewarm.js';\nconst _v9Prewarm = createAsyncChatPrewarmerAndLanZstd({\n    getCachedEntry: (p, st) => {\n        if (hotChatRamMaxBytes <= 0) return null;\n        const hit = hotChatJsonCache.get(p);\n        return (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) ? hit : null;\n    },\n    putCachedEntry: (p, st, jsonBuf) => {\n        const bytes = jsonBuf.length;\n        if (bytes > 2 && bytes <= hotChatRamMaxBytes * 0.65) {\n            _deleteHotChatEntry(p);\n            _evictHotChatsToCap(bytes);\n            hotChatJsonCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, bytes, rawBytes: bytes, zstd: false, jsonBuf, zBuf: null });\n            hotChatJsonBytes += bytes;\n        }\n    },\n    fallbackParseJsonl: (p) => getChatData(p),\n});`],
+                    [invAnchor, (t) => `${t}\n    _v9Prewarm.invalidate(chatFilePath);`],
+                    [sendFnAnchor, () => `async function _stSendChatJsonBufFast(req, res, buf, chatFilePath = null) {\n    res.setHeader('Content-Type', 'application/json; charset=utf-8');\n    const ip = req.socket?.remoteAddress || '';\n    const isLoopback = !req.headers['x-forwarded-for'] && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');\n    if (isLoopback) {\n        res.statusCode = 200;\n        res.setHeader('Content-Length', buf.length);\n        return res.end(buf);\n    }\n    const enc = String(req.headers['accept-encoding'] || '').toLowerCase();\n    if (chatFilePath && enc.includes('zstd')) {\n        try {\n            const st = fs.statSync(chatFilePath);\n            const zBuf = await _v9Prewarm.getOrBuildLanZstdBufAsync(chatFilePath, st.mtimeMs, st.size, buf);\n            if (zBuf) {\n                res.statusCode = 200;\n                res.setHeader('Content-Encoding', 'zstd');\n                res.setHeader('Vary', 'Accept-Encoding');\n                res.setHeader('Content-Length', zBuf.length);\n                return res.end(zBuf);\n            }\n        } catch {}\n    }\n    return res.send(buf);\n}`],
+                    [sendCallAnchor, () => '    return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);'],
+                    [routeAnchor, (t) => `${t}\n    prewarmChatAsync: _v9Prewarm.prewarmChatAsync,`],
+                ]);
+                if (!out) return { status: 'incompatible' };
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v9_wave3_final', 'src/endpoints/chats.js', rChatsV9W3, 'hook src/endpoints/chats.js (A5-v9)', appliedParts, failedParts);

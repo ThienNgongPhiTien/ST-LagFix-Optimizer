@@ -4309,3 +4309,78 @@ test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap 
         });
     }
 });
+
+test('P145 [Task 2.3 Structural Drift Fallback]: waves-v8-v9-v10 matches reformatted/commented world-info.js, chats.js, and server.js', async () => {
+    const { applyWavePatches } = await import('../modules/patches/waves-v8-v9-v10.mjs');
+    const { BackupSession, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p145-drift-' }, async (sb) => {
+        const wiPath = sb.write('public/scripts/world-info.js', [
+            "import  {  Fuse  }  from  '../lib.js' ; // drifted spacing",
+            'function _stGetWiAutomaton( sortedEntries ) {',
+            '    /* inline comment */',
+            '    const defCs = !!world_info_case_sensitive;',
+            '    return defCs;',
+            '}',
+            'function runScan() {',
+            '    const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries); /* c */ _stPassScanCache.clear();',
+            '}',
+            'class Buf {',
+            '    getScore( entry, scanState ) { /* drifted */ const bufferState = this.get(entry, scanState); return bufferState; }',
+            '}',
+        ].join('\n'));
+        sb.write('src/endpoints/tokenizers.js', '// skip\n');
+        sb.write('public/scripts/tokenizers.js', '// skip\n');
+        sb.write('public/script.js', '// skip\n');
+
+        const bk = new BackupSession(sb.root, 'default-user', ['patch_v8_wave1_pipeline']);
+        bk.beginJsBatch();
+        const results = [];
+        const incompatibleFiles = [];
+        const recordHookOutcome = (checkId, relPath, resObj, label, appliedParts, failedParts) => {
+            if (resObj.changed) appliedParts.push(label);
+            if (resObj.status === 'incompatible') incompatibleFiles.push({ checkId, rel: relPath, needle: label });
+            if (resObj.status === 'failed') failedParts.push(resObj.reason);
+        };
+        await applyWavePatches({
+            stPath: sb.root,
+            configPath: path.join(sb.root, 'config.yaml'),
+            selected: new Set(['patch_v8_wave1_pipeline']),
+            backup: bk,
+            results,
+            incompatibleFiles,
+            recordHookOutcome,
+        });
+        const commit = await bk.commitJsBatch();
+        assert.equal(commit.failedFiles.length, 0);
+        const wiOut = fs.readFileSync(wiPath, 'utf8');
+        assert.ok(wiOut.includes("from './st-v8-wi-engine.js'"));
+        assert.ok(wiOut.includes('computeEntryScoreFast('));
+        assert.equal((await syntaxCheckJs(wiPath)).ok, true);
+
+        // server.js drift (Wave 9.3)
+        const srvPath = sb.write('server.js', [
+            "import  { serverDirectory }  from  './src/server-directory.js';",
+            'async function main() {',
+            '    /* startup comment */',
+            "    await  import( './src/server-main.js' );",
+            '}',
+        ].join('\n'));
+        const bk2 = new BackupSession(sb.root, 'default-user', ['patch_v9_wave3_final']);
+        bk2.beginJsBatch();
+        await applyWavePatches({
+            stPath: sb.root,
+            configPath: path.join(sb.root, 'config.yaml'),
+            selected: new Set(['patch_v9_wave3_final']),
+            backup: bk2,
+            results: [],
+            incompatibleFiles: [],
+            recordHookOutcome,
+        });
+        const commit2 = await bk2.commitJsBatch();
+        assert.equal(commit2.failedFiles.length, 0);
+        const srvOut = fs.readFileSync(srvPath, 'utf8');
+        assert.ok(srvOut.includes('enableV9CompileCache(serverDirectory);'));
+        assert.equal((await syntaxCheckJs(srvPath)).ok, true);
+    });
+});

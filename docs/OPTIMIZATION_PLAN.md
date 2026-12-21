@@ -166,7 +166,7 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
 
 ### Phase 2 — Cải tiến Processing Pipeline (Độ bền & loại bỏ vá/check lặp)
 
-- [ ] **Task 2.1 — Batch `patchJsFile()` theo file đích (Plan → Backup → Commit + 1 lượt `node --check` mỗi file)**
+- [x] **Task 2.1 — Batch `patchJsFile()` theo file đích (Plan → Backup → Commit + 1 lượt `node --check` mỗi file)**
   - **Phân loại:** `Pipeline`
   - **Mức độ rủi ro:** `Trung bình`
   - **File & Hàm liên quan:**
@@ -186,12 +186,19 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
     - Chạy benchmark Task 1.1: xác minh số lần spawn `node --check` cho `public/script.js` / `chats.js` giảm từ nhiều lần xuống **1 lần/file**, giảm số lượt ghi flash (tốt cho Android Termux).
     - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,07,08,18`.
   - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
-    - *Trạng thái:* Chưa làm
-    - *Thay đổi thực tế (`git diff`):* —
-    - *Số liệu Before → After:* —
-    - *Kết quả test:* —
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `modules/patch-primitives.mjs` (`+124/-10`): thêm `++_atomicSeq` cho `writeFileAtomic()`, thêm `beginJsBatch(seedFileCache)`, `readCurrentText()`, `invalidateStagedJs()`, `commitJsBatch()` (pool `SYNTAX_CHECK_CONCURRENCY = 4`, rollback từng file lỗi cú pháp). Giữ nguyên hành vi cũ cho mọi lời gọi lẻ ngoài batch.
+      - `modules/patcher.mjs` (`+50/-16`): bọc `runGroups()` trong `beginJsBatch()` / `commitJsBatch()` cho cả 3 luồng (force clean, incremental, clean-base recovery), thêm `markBatchSyntaxFailures()`.
+      - `modules/patches/frontend-render-patch.mjs` (`+1/-1`): dùng `backup.readCurrentText(tplPath)` thay vì `fs.readFileSync(tplPath)` trực tiếp.
+    - *Số liệu Before → After (scratch `bench-phase2.mjs`, mô phỏng 24 lượt vá lên 5 file lõi: `script.js` 8×, `chats.js` 5×, `world-info.js` 4×, `settings.js` 4×, `server-main.js` 3×, Node `v26.15.1` Windows 10 x64):*
+      - Wall time: **`1,643.57 ms → 273.07 ms`** (**−83.4%, nhanh ~6.02×**)
+      - `readFileSync`: **`34 → 5`** (**−85.3%**, 1 lần đọc/file)
+      - Atomic writes (`renameSync`): **`24 → 5`** (**−79.2%**, 1 lần ghi/file)
+      - `node --check` spawns: **`24 → 5`** (**−79.2%**, 1 lần check/file, chạy song song pool 4)
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`155/155` pass, `0` fail, `4` skipped** (`54.2s`).
 
-- [ ] **Task 2.2 — Tái sử dụng dữ liệu đọc giữa `preInspect`, `preModifiedFiles`, `captureVanillaBaseline` trong `patcher.mjs`**
+- [x] **Task 2.2 — Tái sử dụng dữ liệu đọc giữa `preInspect`, `preModifiedFiles`, `captureVanillaBaseline` trong `patcher.mjs`**
   - **Phân loại:** `Pipeline`
   - **Mức độ rủi ro:** `Trung bình`
   - **File & Hàm liên quan:** `modules/patcher.mjs` (`L97-L110`, `L177-L195`, `L216`), `modules/core-patch-inspector.mjs` (`inspectCorePatches`)
@@ -201,26 +208,30 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
     - Benchmark Task 1.1 xác nhận giảm số lần đọc đĩa ở đầu `applyOptimizations`.
     - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,18`.
   - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
-    - *Trạng thái:* Chưa làm
-    - *Thay đổi thực tế (`git diff`):* —
-    - *Số liệu Before → After:* —
-    - *Kết quả test:* —
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `modules/core-patch-inspector.mjs` (`+2/-2`): cho phép `inspectCorePatches(..., { fileCache = null })` dùng `Map` chia sẻ từ caller.
+      - `modules/patcher.mjs`: chia sẻ `preFileCache` qua `readPreCached()` cho `preInspect`, `preModifiedFiles`, `captureVanillaBaseline` và seed vào `backup.beginJsBatch(preFileCache)`; đưa `hasGitRepo(stPath)` ra ngoài vòng lặp; chỉ chạy `midInspect` khi có patch `skipped` có `PATCH_INSPECTOR_STATUS_KEY`.
+    - *Số liệu Before → After:* Đo gộp với Task 2.1 trong `bench-phase2.mjs` (`readFileSync`: `34 → 5`, **−85.3%**).
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`155/155` pass, `0` fail, `4` skipped** (`54.2s`).
 
-- [ ] **Task 2.3 — Chuyển dần các anchor chuỗi cứng dễ vỡ sang `modules/structural-patcher.mjs`**
+- [x] **Task 2.3 — Chuyển dần các anchor chuỗi cứng dễ vỡ sang `modules/structural-patcher.mjs`**
   - **Phân loại:** `Pipeline`
   - **Mức độ rủi ro:** `Trung bình`
   - **File & Hàm liên quan:**
     - `modules/structural-patcher.mjs` (`tokenizeJs`, `findFunctionBlock`, `findStatementAnchor`, `injectAtFunctionStart`, `injectBeforeFunctionEnd`, `replaceTokenSequence`)
     - Các file patch ưu tiên: `modules/patches/waves-v8-v9-v10.mjs`, `modules/patches/frontend-render-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`
-  - **Vấn đề hiện tại (Before):** `structural-patcher.mjs` đã sẵn sàng (469 dòng, hỗ trợ truyền `preTokens` để tránh tokenize lặp) nhưng toàn bộ `modules/patches/` hiện mới dùng đúng **3 lần** (`waves-v8-v9-v10.mjs`: 2, `frontend-regex-patch.mjs`: 1), trong khi các matcher chuỗi cứng `.includes()`/`.replace()` xuất hiện hàng trăm lần (dễ báo `incompatible` khi SillyTavern đổi format/whitespace).
-  - **Phương án xử lý (After):** Chuyển theo từng đợt nhỏ (không đổi hành vi runtime của bản vá): ưu tiên các hook thường vỡ khi ST cập nhật trên `public/script.js` và `public/scripts/world-info.js`. Truyền `preTokens = tokenizeJs(src)` dùng chung trong từng callback biến đổi để không tăng chi phí CPU.
+  - **Vấn đề hiện tại (Before):** `structural-patcher.mjs` đã sẵn sàng (469 dòng, hỗ trợ truyền `preTokens` để tránh tokenize lặp) nhưng toàn bộ `modules/patches/` hiện mới dùng hạn chế (`chats-buffer-client-patch.mjs`, `frontend-regex-patch.mjs`, `server-misc-patch.mjs`, `waves-v8-v9-v10.mjs`), trong khi nhiều hook đa dòng vẫn dùng `.includes()`/`.replace()` cứng (dễ báo `incompatible` khi SillyTavern đổi format/whitespace/comment).
+  - **Phương án xử lý (After):** Chuyển theo từng đợt nhỏ (không đổi hành vi runtime của bản vá): ưu tiên các hook thường vỡ khi ST cập nhật trên `public/script.js`, `public/scripts/world-info.js`, `public/scripts/tokenizers.js`, `src/endpoints/chats.js`, `server.js`. Truyền `preTokens = tokenizeJs(src)` dùng chung trong từng callback biến đổi để không tăng chi phí CPU.
   - **Cách đo hiệu quả & Kiểm chứng:**
     - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=01,05,07,08` (kiểm tra structural patcher drift).
   - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
-    - *Trạng thái:* Chưa làm
-    - *Thay đổi thực tế (`git diff`):* —
-    - *Số liệu Before → After:* —
-    - *Kết quả test:* —
+    - *Trạng thái:* Hoàn thành đợt 1 (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `modules/patches/waves-v8-v9-v10.mjs` (`+61/-37`): thêm `findAnchorRange()` + `applyAnchorReplacements()` (exact fast-path 0 ms overhead, fallback sang `tokenizeJs(src)` 1 lần duy nhất chia sẻ `preTokens`, kiểm tra chồng lấn và thay thế từ cuối về đầu theo offset); chuyển 4 cụm hook đa dòng (`world-info.js` Wave 1, `tokenizers.js` Wave 1, `server.js` Wave 9.3, `chats.js` Wave 9.3).
+      - `tests/v10-architecture.test.mjs` (`+75`): thêm test `P145` xác minh vá thành công & `node --check` xanh khi mã nguồn bị đổi spacing/thêm inline comment.
+    - *Số liệu Before → After:* Không thêm chi phí CPU khi mã gốc khớp exact; tự động chịu được drift whitespace/newline/inline comment trên 4 cụm hook đa dòng.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`156/156` pass, `0` fail, `4` skipped** (`57.7s`).
 
 - [ ] **Task 2.4 — Đánh giá & chuyển dần route server độc lập vào `templates/st-v10-server-plugin.mjs`**
   - **Phân loại:** `Pipeline`
