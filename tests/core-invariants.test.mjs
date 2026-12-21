@@ -75,6 +75,7 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'templates/st-v12-regex-virtualizer.js',
         'templates/st-v12-compute-worker.js',
         'templates/st-v12-worker-client.js',
+        'templates/st-v12-token-worker.js',
     ];
     for (const rel of jsFiles) {
         const abs = path.join(ROOT_DIR, rel);

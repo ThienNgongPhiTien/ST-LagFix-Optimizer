@@ -134,3 +134,18 @@ Canonical terms for the core modules, seams, and invariants of `ST-LagFix-Optimi
 ## 22. `PreSendTracer` (`v11.9.0`)
 - **Files**: `extensions/ST-SpeedBoost/profiler.js`, `extensions/ST-SpeedBoost/drawer-ui.js`, `extensions/ST-SpeedBoost/index.js`
 - **Role**: Opt-in pre-send latency tracer (default **OFF**, `prefs.preSendTracer = false`; zero event listeners or overhead when disabled) capturing up to 10 recent sends across 9 numeric stages (`saveChat`, `worldinfo`, `tokenizers`, `regex`, `promptAssembly`, `listeners`, `backendWait`, `firstByte`, `totalMs`), `/api/tokenizers/*` + `/api/chats/save*` + `/api/worldinfo/*` request counts/ms, and slow LoAF scripts without recording any prompt text, chat text, or API keys.
+
+## 23. `CoreFilePatchPipeline` (`v12.0.0` Wave 1)
+- **Files**: `modules/core-file-pipeline.mjs`, `modules/patcher.mjs`, `templates/st-v12-wi-virtualizer.js`, `templates/st-v12-regex-virtualizer.js`
+- **Role**: Centralizes core-file ownership planning (`buildFileOwnershipPlan`) and post-commit verification (`verifyCommittedPatchPostConditions`) using explicit `Result<Ok, Err>` helpers (`ok`, `err`) backed by `isCoreHookApplied`, while extracting reusable World Info and Regex logic out of inline patch strings into standalone testable ESM sidecars.
+- **Invariants**: Never reports false-green when a core hook is missing after commit; preserves existing patch IDs for 1-Click upgrades from `v11.x` to `v12.0.0`.
+
+## 24. `ComputeWorker` (`v12.0.0` Wave 2)
+- **Files**: `templates/st-v12-compute-worker.js`, `templates/st-v12-worker-client.js`, `templates/st-v9-wi-client.js`, `templates/st-v8-wi-engine.js`
+- **Role**: Lightweight pure-JS Web Worker (`< 3 MB` RAM, runs on both PC and Android) offloading World Info Aho-Corasick scanning (`wi_scan`, Transferable `Uint32Array`), Vietnamese accent-folded character search index construction (`char_index_build`), and lossless 2-lane FNV save hashing (`save_hash`).
+- **Invariants**: `fastSearchEntitiesUI` remains 100% synchronous (reads Worker-built index once ready); lazy initialization with `2500 ms` timeout and silent main-thread fallback; toggleable via `#st_sb_compute_worker`.
+
+## 25. `BrowserWorkerTokenizer` (`v12.0.0` Wave 3)
+- **Files**: `templates/st-v12-token-worker.js`, `templates/st-v8-token-client.js`, `templates/st-v10-server-plugin.mjs`
+- **Role**: Pure-JS ESM Web Worker that reuses SillyTavern's own pre-installed `tiktoken/lite/tiktoken_bg.wasm` (`~1.07 MB`), `tiktoken_bg.js`, and encoder JSONs served through a strict static allowlist route (`GET /api/plugins/st-lagfix-server/tokenizer-asset/:assetId`, cached in Cache Storage `st-lagfix-tok-v12`) to count tokens locally with `0` HTTP round-trips and `0` token delta.
+- **Invariants**: Zero `.wasm` binaries in the repository or release `.zip`; unknown/traversal `:assetId` keys always return `404`; auto-ON on PC `>= 8 GB RAM`, auto-OFF on Android/low-RAM/Ultra-Lite (`0 MB` WASM loaded); unsupported models or multimodal messages transparently fall back to `/api/tokenizers/st-v8-batch-count`; toggleable via `#st_sb_worker_tokenizer`.
