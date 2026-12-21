@@ -31,7 +31,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
         const regEngPath = path.join(stPath, 'public/scripts/extensions/regex/engine.js');
         if (fs.existsSync(regEngPath)) {
             const rReg = await patchJsFile(backup, regEngPath, (src) => {
-                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119')) return { status: 'already_applied' };
+                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119') && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js'))) return { status: 'already_applied' };
                 let out = src;
                 let didChange = false;
 
@@ -151,6 +151,18 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                 ].join('\n');
                 if (out.includes(planHelpersAnchor) && !out.includes('_ST_REPL_PLAN_CACHE')) {
                     out = out.replace(planHelpersAnchor, () => planHelpers + '\n' + planHelpersAnchor);
+                    didChange = true;
+                }
+                // v12.0.0: attach real ESM sidecar st-v12-regex-virtualizer.js seam
+                if (out.includes("import { lodash } from '../../../lib.js';") && !out.includes('../../st-v12-regex-virtualizer.js')) {
+                    out = out.replace(
+                        "import { lodash } from '../../../lib.js';",
+                        () => "import { lodash } from '../../../lib.js';\nimport { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+                    );
+                    const oldPlanFn = 'function _stGetReplPlan(rawRepl) {\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;';
+                    if (out.includes(oldPlanFn)) {
+                        out = out.replace(oldPlanFn, () => 'function _stGetReplPlan(rawRepl) {\n    if (typeof _stCompileReplPlanV12 === \'function\' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__) return _stCompileReplPlanV12(rawRepl);\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;');
+                    }
                     didChange = true;
                 }
 

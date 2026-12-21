@@ -5493,3 +5493,73 @@ test('P168 [v11.9.1 Full Token Pre-Warm & PreSendTracer Split]: upgrades v11.9.0
         else globalThis.screen = origScreen;
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 169 (v12.0.0 Wave 1): CoreFilePatchPipeline (Result<Ok,Err>) & Real WI/Regex Sidecars
+// ---------------------------------------------------------------------------
+test('P169 [v12.0.0 Wave 1 Pipeline & Sidecars]: Result<Ok,Err> catches false-green post-conditions, ownership plan maps multi-owner files, and WI/Regex sidecars run standalone', async () => {
+    const { ok, err, buildFileOwnershipPlan, verifyCommittedPatchPostConditions } = await import('../modules/core-file-pipeline.mjs');
+    const { createWiHeightStore, computeWiVisibleRange, detectWiScrollerCached, runWiBatchedToggle } = await import('../templates/st-v12-wi-virtualizer.js');
+    const { compileRegexReplacePlan, runCompiledRegexPlan, splitRegexTopLevelAlts, extractRegexRequiredLiteral, computeRegexWindowRange, computeRegexSpacerHeights } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Result helpers & ownership plan
+    assert.deepEqual(ok(42), { ok: true, value: 42 });
+    assert.deepEqual(err('E_TEST', 'boom', { a: 1 }), { ok: false, code: 'E_TEST', message: 'boom', meta: { a: 1 } });
+    const mockReg = new Map([
+        ['p1', { targets: ['public/script.js', 'src/a.js'] }],
+        ['p2', { targets: ['public/script.js'] }],
+    ]);
+    const owners = buildFileOwnershipPlan(['p1', 'p2'], mockReg, () => true);
+    assert.deepEqual(owners.get('public/script.js'), ['p1', 'p2']);
+    assert.deepEqual(owners.get('src/a.js'), ['p1']);
+
+    // 2. Post-condition gate downgrades false-green applied result to failed
+    const results = [{ id: 'p1', status: 'applied', message: 'ok' }, { id: 'p2', status: 'skipped', message: 'ok' }];
+    const incomp = [];
+    const post = verifyCommittedPatchPostConditions({
+        stPath: '/fake',
+        orderedPatchIds: ['p1', 'p2'],
+        results,
+        incompatibleFiles: incomp,
+        patchRegistryMap: mockReg,
+        hasCoreHookPredicateFn: (_id, rel) => rel === 'public/script.js',
+        isCoreHookAppliedFn: (id) => id === 'p1',
+        isSafeCoreCodeRelPathFn: () => true,
+        readFileFn: () => '// file text',
+    });
+    assert.equal(post.ok, false);
+    assert.equal(post.code, 'POST_CONDITION_MISMATCH');
+    assert.equal(results[0].status, 'applied');
+    assert.equal(results[1].status, 'failed');
+    assert.equal(incomp.length, 1);
+    assert.equal(incomp[0].checkId, 'p2');
+
+    // 3. Single-owner sidecar registration
+    assert.ok(CORE_PATCH_SIDECARS.patch_worldinfo_perf.some(([tpl]) => tpl === 'templates/st-v12-wi-virtualizer.js'));
+    assert.ok(CORE_PATCH_SIDECARS.patch_frontend_render_perf.some(([tpl]) => tpl === 'templates/st-v12-regex-virtualizer.js'));
+
+    // 4. WI virtualizer sidecar standalone checks
+    const hs = createWiHeightStore({ defaultClosedH: 50, defaultOpenH: 300 });
+    assert.equal(hs.get('u1', false), 50);
+    assert.equal(hs.get('u1', true), 300);
+    hs.set('u1', 120.4);
+    assert.equal(hs.get('u1', false), 120);
+    const rng = computeWiVisibleRange({ total: 100, scrollTop: 1000, viewportHeight: 500, overscanPx: 100, getItemHeight: () => 50 });
+    assert.ok(rng.start >= 16 && rng.end <= 34 && rng.totalHeight === 5000);
+    const scroller = { isConnected: true, clientHeight: 400, scrollHeight: 1200 };
+    assert.equal(detectWiScrollerCached({ _cachedScroller: scroller }, null), scroller);
+    const seen = [];
+    await new Promise((res) => runWiBatchedToggle([1, 2, 3, 4], (x) => seen.push(x), { batchSize: 2, onDone: res }));
+    assert.deepEqual(seen, [1, 2, 3, 4]);
+
+    // 5. Regex virtualizer & plan sidecar standalone checks
+    const plan = compileRegexReplacePlan('[$1|{{match}}|$<tag>]');
+    assert.equal(runCompiledRegexPlan(plan, ['FULL', 'CAP1', { tag: 'T9' }]), '[CAP1|FULL|T9]');
+    assert.deepEqual(splitRegexTopLevelAlts('foo|(a|b)|bar'), ['foo', '(a|b)', 'bar']);
+    assert.equal(extractRegexRequiredLiteral('<div\\s+class="abc">.*', 'i'), 'class="abc">');
+    const wr = computeRegexWindowRange({ total: 120, top: 0, scrollTop: 920, viewportHeight: 600, rowHeight: 46, gap: 4, maxMounted: 28 });
+    assert.ok(wr.end - wr.start <= 28);
+    const sp = computeRegexSpacerHeights({ total: 120, start: wr.start, end: wr.end, stride: wr.stride, gap: 4 });
+    assert.ok(sp.topPx >= 0 && sp.bottomPx >= 0);
+});

@@ -14,6 +14,8 @@ import {
     CORE_CLEAN_REINSTALL_IDS,
     resolvePatchOrder,
 } from './patch-registry.mjs';
+import { hasCoreHookPredicate, isCoreHookApplied } from './core-patch-specs.mjs';
+import { verifyCommittedPatchPostConditions } from './core-file-pipeline.mjs';
 import { inspectCorePatches } from './core-patch-inspector.mjs';
 import { TOOL_VERSION } from './logger.mjs';
 import {
@@ -262,6 +264,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
     let orderedEffective = [...orderedRequested];
     let backup = new BackupSession(stPath, targetUser, orderedRequested);
     let results = [];
+    let postConditionReport = null;
     let incompatibleFiles = [];
 
     if (forceCleanReinstall) {
@@ -346,6 +349,12 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         });
         const firstCommit = await backup.commitJsBatch();
         markBatchSyntaxFailures(firstCommit.failedFiles, results);
+        postConditionReport = verifyCommittedPatchPostConditions({
+            stPath, orderedPatchIds: orderedRequested, results, incompatibleFiles,
+            patchRegistryMap: PATCH_REGISTRY_MAP, hasCoreHookPredicateFn: hasCoreHookPredicate,
+            isCoreHookAppliedFn: isCoreHookApplied, isSafeCoreCodeRelPathFn: isSafeCoreCodeRelPath,
+            downgradeResults: Boolean(options.strictPostConditions),
+        });
         if (aborted) return aborted;
 
         // Clean-Base Recovery: only when an incremental pass hit incompatible OR silent skipped-loop on a previously LagFix-patched file
@@ -414,6 +423,12 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                 });
                 const recCommit = await backup.commitJsBatch();
                 markBatchSyntaxFailures(recCommit.failedFiles, recResults);
+                verifyCommittedPatchPostConditions({
+                    stPath, orderedPatchIds: orderedEffective, results: recResults, incompatibleFiles: recIncomp,
+                    patchRegistryMap: PATCH_REGISTRY_MAP, hasCoreHookPredicateFn: hasCoreHookPredicate,
+                    isCoreHookAppliedFn: isCoreHookApplied, isSafeCoreCodeRelPathFn: isSafeCoreCodeRelPath,
+                    downgradeResults: Boolean(options.strictPostConditions),
+                });
                 if (recAborted) return recAborted;
 
                 const recById = new Map(recResults.map((r) => [r.id, r]));
@@ -487,6 +502,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         },
         summary,
         results,
+        postConditionReport,
         ...(permanentBackup ? { permanentBackup } : {}),
     };
 }
