@@ -5147,3 +5147,25 @@ test('P157 [v11.7.0 Scroll Overhaul]: ScrollActivityScheduler, iframe cancel/imm
     const ssr = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/stream-steady-read.js'), 'utf8');
     assert.equal(ssr.includes('subscribeChatMutations'), true);
 });
+
+test('P158 [v11.7.1 Scroll Diagnostics & Media]: applyLazyChatMedia covers chatu8/thumbnail safely, drawer warns on disabled scroll flags, profiler logs 100-349ms silently', () => {
+    const vpSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/chat-viewport.js'), 'utf8');
+    assert.equal(vpSrc.includes('img[src*="/thumbnail?"]'), true);
+    assert.equal(vpSrc.includes('.st-chatu8-image-container img'), true);
+    assert.equal(vpSrc.includes('img[data-full-src]'), true);
+    assert.equal(vpSrc.includes("img.setAttribute('src'"), false, 'applyLazyChatMedia must never rewrite img src');
+
+    const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.equal(uiSrc.includes('st_sb_scroll_warn_box'), true);
+    assert.equal(uiSrc.includes('st_sb_restore_scroll_btn'), true);
+    assert.equal(uiSrc.includes('refreshScrollWarnUi'), true);
+
+    const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.equal(cssSrc.includes('.st-sb-scroll-warn'), true);
+
+    const profSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/profiler.js'), 'utf8');
+    assert.equal(profSrc.includes('MICRO_STALL_MIN_MS = 100'), true);
+    assert.equal(profSrc.includes('state.microStalls'), true);
+    assert.equal(profSrc.includes('KHÔNG BẬT TOAST'), true);
+    assert.equal(profSrc.includes('FREEZE_ALERT_MIN_MS = 500'), true);
+});

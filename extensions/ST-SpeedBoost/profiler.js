@@ -5,13 +5,15 @@ export function initLagProfiler({ enabled = true } = {}) {
     if (window.__ST_LAG_PROFILER_LOADED__) return;
     window.__ST_LAG_PROFILER_LOADED__ = true;
 
-    const VERSION = '1.4.4';
+    const VERSION = '1.4.5';
     let profilerEnabled = !!enabled;
+    const MICRO_STALL_MIN_MS = 100;    // Quietly log 100-349ms pauses in report without toast alert
     const FREEZE_LOG_MIN_MS = 350;     // Only log meaningful pauses into report
     const FREEZE_ALERT_MIN_MS = 500;   // Only alert on genuine freeze >= 500ms
     const SLOW_API_MIN_MS = 500;       // Only record genuinely slow requests (>= 500ms) or HTTP errors
     const AUTO_HIDE_MS = 90 * 1000;    // Auto-hide freeze alert toast after 90 seconds (1.5 min)
     const MAX_EVENTS = 250;
+    const MAX_MICRO_STALLS = 80;
     const MAX_FREEZES = 120;
     const MAX_SLOW_APIS = 100;
     const MAX_ERRORS = 40;
@@ -27,6 +29,7 @@ export function initLagProfiler({ enabled = true } = {}) {
         lastCardClickAt: 0,
         lastCardClickLabel: '',
         events: [],
+        microStalls: [],
         freezes: [],
         slowApis: [],
         scrollJanks: [],
@@ -137,7 +140,13 @@ export function initLagProfiler({ enabled = true } = {}) {
         const effectiveMs = entry.kind === 'LoAF'
             ? +(Math.max(entry.blockingMs || 0, entry.renderMs || 0, entry.totalScriptMs || 0)).toFixed(1)
             : entry.durationMs;
-        if (effectiveMs < FREEZE_LOG_MIN_MS) return;
+        if (effectiveMs < FREEZE_LOG_MIN_MS) {
+            if (effectiveMs >= MICRO_STALL_MIN_MS) {
+                entry.effectiveMs = effectiveMs;
+                pushCapped(state.microStalls, entry, MAX_MICRO_STALLS);
+            }
+            return;
+        }
         entry.effectiveMs = effectiveMs;
         pushCapped(state.freezes, entry, MAX_FREEZES);
         const isRealFreeze = effectiveMs >= FREEZE_ALERT_MIN_MS;
@@ -187,7 +196,7 @@ export function initLagProfiler({ enabled = true } = {}) {
 
                             // Ignore non-blocking idle/vsync/occluded compositor gaps (where Chrome reports dur=4000-22000ms with block=0ms & render<1ms!)
                             const activeWorkMs = Math.max(block, renderMs, styleMs, totalScriptMs);
-                            if (activeWorkMs < FREEZE_LOG_MIN_MS) continue;
+                            if (activeWorkMs < MICRO_STALL_MIN_MS) continue;
 
                             const scripts = rawScripts
                                 .slice()
@@ -804,6 +813,18 @@ export function initLagProfiler({ enabled = true } = {}) {
             }
         }
 
+        lines.push('', `[3b. CÁC ĐỢT KHỰNG NHẸ 100–${FREEZE_LOG_MIN_MS - 1}ms (KHÔNG BẬT TOAST, ${state.microStalls.length} bản ghi)]`);
+        if (!state.microStalls.length) {
+            lines.push('  (Không ghi nhận khựng nhẹ 100–349ms!)');
+        } else {
+            const topMicro = state.microStalls.slice().sort((a, b) => (b.effectiveMs || b.durationMs) - (a.effectiveMs || a.durationMs)).slice(0, 15);
+            for (const m of topMicro) {
+                const topSc = m.scripts?.[0];
+                const scTxt = topSc ? ` | ${topSc.durMs}ms ${topSc.fn || topSc.invoker || '(anon)'} @ ${topSc.url}` : '';
+                lines.push(`  - [t=+${m.t}s] ${m.effectiveMs}ms (LoAF:${m.durationMs}ms, block:${m.blockingMs || 0}ms, render:${m.renderMs || 0}ms)${scTxt} | card="${m.card}"`);
+            }
+        }
+
         lines.push('', `[4. CÁC REQUEST / API CHẬM (>=${SLOW_API_MIN_MS}ms) HOẶC LỖI HTTP (${state.slowApis.length} bản ghi)]`);
         const topApis = state.slowApis.slice().sort((a, b) => b.ms - a.ms).slice(0, 40);
         if (!topApis.length) {
@@ -882,6 +903,7 @@ export function initLagProfiler({ enabled = true } = {}) {
         return {
             version: VERSION,
             realFreezeCount: state.realFreezeCount,
+            microStallCount: state.microStalls.length,
             maxFreezeMs: state.maxFreezeMs,
             slowApiCount: state.slowApis.length,
             scrollJankCount: state.scrollJanks.length,

@@ -423,6 +423,28 @@ html.st-ultra-lite #chat > .mes:not(.last_mes):not(.st-mes-recent).st-mes-cv-vir
     background: rgba(16, 185, 129, 0.22) !important;
     color: #a7f3d0 !important;
 }
+.st-sb-scroll-warn {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(251, 146, 60, 0.55);
+    background: rgba(251, 146, 60, 0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.84em;
+    color: #fed7aa;
+}
+.st-sb-scroll-restore-btn {
+    width: auto !important;
+    align-self: flex-start;
+    margin: 0 !important;
+    padding: 4px 10px !important;
+    font-size: 0.9em !important;
+    font-weight: 600 !important;
+    border: 1px solid rgba(251, 146, 60, 0.7) !important;
+    background: rgba(251, 146, 60, 0.22) !important;
+    color: #ffedd5 !important;
+}
 .st-sb-ul-msg {
     font-size: 0.8em;
     color: #a7f3d0;
