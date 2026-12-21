@@ -116,17 +116,116 @@ export function createScrollActivityScheduler({
     const waiters = [];
     const waiterFlushTimers = [];
     const listeners = new Set();
+    const ROOT_SCAN_TTL_MS = 5000;
+    const BODY_SCAN_CAP = 2000;
+    const CHAT_SCAN_CAP = 4000;
+    const IFRAME_SCAN_CAP = 500;
     let pausedAnims = [];
+    let knownShadowHosts = [];
+    let lastRootScanAt = 0;
 
-    const pauseRunningAnimations = () => {
-        if (typeof targetDocument?.getAnimations !== 'function') return;
-        const clsList = targetDocument?.documentElement?.classList;
-        if (clsList && typeof clsList.contains === 'function' && !clsList.contains('st-smooth-gpu')) return;
+    const walkForShadowHosts = (el, foundHosts, seenRoots, budget, skipChat) => {
+        if (!el || budget.left <= 0) return;
+        if (skipChat && el.id === 'chat') return;
+        if (el.style?.contentVisibility === 'auto') return;
+        budget.left--;
+        const sr = el.shadowRoot;
+        if (sr && !seenRoots.has(sr)) {
+            seenRoots.add(sr);
+            foundHosts.push(el);
+            const srKids = sr.children;
+            if (srKids) {
+                for (let i = 0; i < srKids.length && budget.left > 0; i++) {
+                    walkForShadowHosts(srKids[i], foundHosts, seenRoots, budget, false);
+                }
+            }
+        }
+        const kids = el.children;
+        if (kids) {
+            for (let i = 0; i < kids.length && budget.left > 0; i++) {
+                walkForShadowHosts(kids[i], foundHosts, seenRoots, budget, skipChat);
+            }
+        }
+    };
+
+    const scanShadowHosts = () => {
+        const foundHosts = [];
+        const seenRoots = new Set();
+        const bodyKids = targetDocument?.body?.children;
+        if (bodyKids) {
+            const bodyBudget = { left: BODY_SCAN_CAP };
+            for (let i = 0; i < bodyKids.length && bodyBudget.left > 0; i++) {
+                walkForShadowHosts(bodyKids[i], foundHosts, seenRoots, bodyBudget, true);
+            }
+        }
+        const chatEl = typeof targetDocument?.getElementById === 'function' ? targetDocument.getElementById('chat') : null;
+        const mesList = chatEl && typeof chatEl.querySelectorAll === 'function' ? chatEl.querySelectorAll('.mes') : null;
+        if (mesList) {
+            const chatBudget = { left: CHAT_SCAN_CAP };
+            for (let i = 0; i < mesList.length && chatBudget.left > 0; i++) {
+                const mes = mesList[i];
+                if (!mes || mes.style?.contentVisibility === 'auto') continue;
+                walkForShadowHosts(mes, foundHosts, seenRoots, chatBudget, false);
+            }
+        }
+        knownShadowHosts = foundHosts;
+        lastRootScanAt = Date.now();
+    };
+
+    const getAnimRoots = () => {
+        const roots = [];
+        const seen = new Set();
+        const addRoot = (r) => {
+            if (r && !seen.has(r) && typeof r.getAnimations === 'function') {
+                seen.add(r);
+                roots.push(r);
+            }
+        };
+        addRoot(targetDocument);
+        const now = Date.now();
+        if (lastRootScanAt === 0 || (now - lastRootScanAt > ROOT_SCAN_TTL_MS)) {
+            try { scanShadowHosts(); } catch {}
+        }
+        if (knownShadowHosts.length > 0) {
+            const alive = [];
+            for (let i = 0; i < knownShadowHosts.length; i++) {
+                const host = knownShadowHosts[i];
+                if (!host || host.isConnected === false || !host.shadowRoot) continue;
+                alive.push(host);
+                addRoot(host.shadowRoot);
+            }
+            knownShadowHosts = alive;
+        }
+        const chatEl = typeof targetDocument?.getElementById === 'function' ? targetDocument.getElementById('chat') : null;
+        if (chatEl && typeof chatEl.getElementsByTagName === 'function') {
+            const iframes = chatEl.getElementsByTagName('iframe');
+            for (let i = 0; i < iframes.length; i++) {
+                try {
+                    const iframeDoc = iframes[i]?.contentDocument;
+                    if (!iframeDoc) continue;
+                    addRoot(iframeDoc);
+                    const iBodyKids = iframeDoc.body?.children;
+                    if (iBodyKids) {
+                        const iHosts = [];
+                        const iSeen = new Set();
+                        const iBudget = { left: IFRAME_SCAN_CAP };
+                        for (let j = 0; j < iBodyKids.length && iBudget.left > 0; j++) {
+                            walkForShadowHosts(iBodyKids[j], iHosts, iSeen, iBudget, false);
+                        }
+                        for (let k = 0; k < iHosts.length; k++) addRoot(iHosts[k].shadowRoot);
+                    }
+                } catch {}
+            }
+        }
+        return roots;
+    };
+
+    const pauseRootAnimations = (root) => {
         let list;
         try {
-            list = targetDocument.getAnimations({ subtree: true });
+            list = root.getAnimations();
         } catch {
-            try { list = targetDocument.getAnimations(); } catch { return; }
+            return;
         }
         if (!Array.isArray(list)) return;
         for (let i = 0; i < list.length; i++) {
@@ -139,6 +238,16 @@ export function createScrollActivityScheduler({
                 anim.pause();
                 pausedAnims.push(anim);
             } catch {}
+        }
+    };
+
+    const pauseRunningAnimations = () => {
+        if (typeof targetDocument?.getAnimations !== 'function') return;
+        const clsList = targetDocument?.documentElement?.classList;
+        if (clsList && typeof clsList.contains === 'function' && !clsList.contains('st-smooth-gpu')) return;
+        const roots = getAnimRoots();
+        for (let i = 0; i < roots.length; i++) {
+            pauseRootAnimations(roots[i]);
         }
     };
 
@@ -362,6 +471,8 @@ export function createScrollActivityScheduler({
         uiChatScrolling = false;
         heavyScrolling = false;
         resumePausedAnimations();
+        knownShadowHosts = [];
+        lastRootScanAt = 0;
         syncGlobals();
         emitState();
     };

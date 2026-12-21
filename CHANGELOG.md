@@ -4,6 +4,13 @@
 
 ---
 
+## v11.7.3 (2026-12-21) — Tạm Dừng Sâu Animation Lặp Vô Hạn Trong Shadow DOM & `<iframe>` Tin Nhắn
+
+- **Mở rộng WAAPI pause/resume xuống Shadow DOM mở và `<iframe>` cùng nguồn trong `#chat` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Bản `v11.7.2` chỉ gọi `document.getAnimations()` nên bỏ sót các animation lặp vô hạn nằm trong Shadow DOM (ngoài trang chính hoặc trong `.mes`) và trong `<iframe>` tin nhắn — vốn vẫn kích hoạt bão `Paint` liên tục khi cuộn.
+  - `ScrollActivityScheduler` nay lưu cache danh sách host Shadow DOM (quét lại tối đa mỗi 5s hoặc khi đổi chat qua `resetForChatChange()`, bỏ qua `.mes` đã ảo hóa `content-visibility: auto`, giới hạn nút quét `2.000` body + `4.000` `#chat`) và gọi `getAnimations()` an toàn (kèm `try/catch` chống lỗi cross-origin) trên từng `shadowRoot` mở và `iframe.contentDocument` trong `#chat`. Chỉ tạm dừng animation `iterations === Infinity` đang chạy khi `st-smooth-gpu` bật, rồi tự chạy lại khi dừng cuộn.
+- **Kiểm thử:** Thêm test hồi quy `P160` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)) xác minh pause/resume đa tầng (Document, body Shadow DOM, active `#chat .mes` Shadow DOM lồng nhau, same-origin `#chat` iframe), bỏ qua `.mes` ảo hóa / animation hữu hạn / iframe cross-origin và làm mới cache khi đổi chat.
+
 ## v11.7.2 (2026-12-21) — Gỡ Chặn GPU Compositor Scroll (`dom-handlers.js`, `utils.js`) & Tạm Dừng Animation `#chat` Đúng Lúc Cuộn
 
 - **Gỡ listener `wheel { passive: false }` toàn cục ở lõi SillyTavern ([frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs), [core-patch-inspector.mjs](modules/core-patch-inspector.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
