@@ -12,6 +12,21 @@ const STREAM_OUTER_PROSE_TAGS = new Set([
     'content', 'maintext', 'story', 'response', 'prose',
 ]);
 
+const STREAM_SAFE_BLOCK_WRAPPERS = new Set([
+    'content', 'maintext', 'story', 'response', 'prose',
+    'div', 'section', 'article', 'main', 'blockquote',
+]);
+
+const STREAM_INNER_PROSE_TAGS = new Set([
+    'div', 'section', 'article', 'main', 'blockquote',
+]);
+
+const HEAVY_HOLD_TAGS = new Set([
+    'style', 'script', 'iframe', 'svg', 'html', 'head',
+]);
+
+const HTML_FADE_BYPASS_RE = /<(?:style|script|iframe|svg|div|section|article|details|table|link|form|canvas)\b/i;
+
 const streamStates = new Map();
 
 function syncGlobalStreamActiveFlag() {
@@ -190,7 +205,8 @@ export function splitSafeStreamBlocks(text) {
         // Check blank line boundary `\n\n` (or `\r\n\r\n`) when stack & fence are empty
         // (or when only a single top-level outer prose wrapper like <content> is open)
         const stackSafeToSplit = tagStack.length === 0
-            || (tagStack.length === 1 && STREAM_OUTER_PROSE_TAGS.has(tagStack[0]));
+            || (tagStack.length === 1 && STREAM_SAFE_BLOCK_WRAPPERS.has(tagStack[0]))
+            || (tagStack.length === 2 && STREAM_OUTER_PROSE_TAGS.has(tagStack[0]) && STREAM_INNER_PROSE_TAGS.has(tagStack[1]));
         if (stackSafeToSplit && fenceChar === 0) {
             let sepLen = 0;
             if (ch === 10 && i + 1 < len && text.charCodeAt(i + 1) === 10) {
@@ -251,6 +267,162 @@ function cancelScheduledFrame(handle) {
 const HEAVY_HTML_DEDUP_BYTES = 131072;
 const STREAM_SPACING_STYLE_ID = 'st-v8-stream-spacing-css';
 
+export function detectUnclosedHeavyHtmlStart(text) {
+    if (typeof text !== 'string' || text.length === 0) return null;
+    const len = text.length;
+    let fenceChar = 0;
+    let fenceLen = 0;
+    let atLineStart = true;
+    const openStack = [];
+    let i = 0;
+
+    while (i < len) {
+        if (atLineStart) {
+            let p = i;
+            let spaces = 0;
+            while (p < len && text.charCodeAt(p) === 32 && spaces < 3) {
+                p++;
+                spaces++;
+            }
+            const fc = p < len ? text.charCodeAt(p) : 0;
+            if (fc === 96 || fc === 126) {
+                let run = 0;
+                while (p + run < len && text.charCodeAt(p + run) === fc) run++;
+                if (run >= 3) {
+                    const lineEnd = text.indexOf('\n', p + run);
+                    const eol = lineEnd === -1 ? len : lineEnd;
+                    if (fenceChar === 0) {
+                        if (fc !== 96 || !text.slice(p + run, eol).includes('`')) {
+                            fenceChar = fc;
+                            fenceLen = run;
+                            i = lineEnd === -1 ? len : lineEnd + 1;
+                            atLineStart = true;
+                            continue;
+                        }
+                    } else if (fc === fenceChar && run >= fenceLen) {
+                        let q = p + run;
+                        while (q < len && (text.charCodeAt(q) === 32 || text.charCodeAt(q) === 9)) q++;
+                        if (q >= len || text.charCodeAt(q) === 10 || text.charCodeAt(q) === 13) {
+                            fenceChar = 0;
+                            fenceLen = 0;
+                            i = lineEnd === -1 ? len : lineEnd + 1;
+                            atLineStart = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            atLineStart = false;
+        }
+
+        const ch = text.charCodeAt(i);
+        if (fenceChar !== 0) {
+            if (ch === 10) atLineStart = true;
+            i++;
+            continue;
+        }
+
+        if (ch === 96) {
+            let run = 1;
+            while (i + run < len && text.charCodeAt(i + run) === 96) run++;
+            const closeIdx = text.indexOf('`'.repeat(run), i + run);
+            if (closeIdx !== -1) {
+                const nl = text.indexOf('\n', i + run);
+                if (nl === -1 || closeIdx < nl) {
+                    i = closeIdx + run;
+                    continue;
+                }
+            }
+            i += run;
+            continue;
+        }
+
+        if (ch === 60) {
+            if (text.startsWith('<!--', i)) {
+                const endComment = text.indexOf('-->', i + 4);
+                if (endComment === -1) {
+                    return openStack.length > 0 ? openStack[0] : { index: i, tag: 'comment' };
+                }
+                i = endComment + 3;
+                continue;
+            }
+            const nextCh = i + 1 < len ? text.charCodeAt(i + 1) : 0;
+            if (nextCh === 33) {
+                const sliceLower = text.slice(i, i + 10).toLowerCase();
+                if (sliceLower.startsWith('<!doctype')) {
+                    const closeGt = text.indexOf('>', i + 9);
+                    if (closeGt === -1) {
+                        return openStack.length > 0 ? openStack[0] : { index: i, tag: 'doctype' };
+                    }
+                    const restLower = text.slice(closeGt + 1).toLowerCase();
+                    if (!restLower.includes('</html>')) {
+                        return openStack.length > 0 ? openStack[0] : { index: i, tag: 'html' };
+                    }
+                    i = closeGt + 1;
+                    continue;
+                }
+            } else if (nextCh === 47) {
+                let p = i + 2;
+                if (p < len && isTagNameStart(text.charCodeAt(p))) {
+                    const nameStart = p;
+                    while (p < len && isTagNameChar(text.charCodeAt(p))) p++;
+                    const closeGt = text.indexOf('>', p);
+                    if (closeGt !== -1) {
+                        const tagName = text.slice(nameStart, p).toLowerCase();
+                        for (let s = openStack.length - 1; s >= 0; s--) {
+                            if (openStack[s].tag === tagName) {
+                                openStack.length = s;
+                                break;
+                            }
+                        }
+                        i = closeGt + 1;
+                        continue;
+                    }
+                }
+            } else if (isTagNameStart(nextCh)) {
+                let p = i + 1;
+                while (p < len && isTagNameChar(text.charCodeAt(p))) p++;
+                const afterName = p < len ? text.charCodeAt(p) : 0;
+                const tagName = text.slice(i + 1, p).toLowerCase();
+                if (HEAVY_HOLD_TAGS.has(tagName) && (afterName === 0 || afterName === 62 || afterName === 32 || afterName === 9 || afterName === 10 || afterName === 13 || afterName === 47)) {
+                    let q = p;
+                    let inQuote = 0;
+                    while (q < len) {
+                        const qc = text.charCodeAt(q);
+                        if (inQuote) {
+                            if (qc === inQuote) inQuote = 0;
+                        } else if (qc === 34 || qc === 39) {
+                            inQuote = qc;
+                        } else if (qc === 62) {
+                            break;
+                        }
+                        q++;
+                    }
+                    if (q >= len) {
+                        return openStack.length > 0 ? openStack[0] : { index: i, tag: tagName };
+                    }
+                    const selfClosing = text.charCodeAt(q - 1) === 47;
+                    if (!selfClosing) {
+                        openStack.push({ index: i, tag: tagName });
+                    }
+                    i = q + 1;
+                    continue;
+                }
+            }
+        }
+
+        if (ch === 10) atLineStart = true;
+        i++;
+    }
+
+    return openStack.length > 0 ? openStack[0] : null;
+}
+
+export function containsHtmlForFadeBypass(html) {
+    if (typeof html !== 'string' || html.length === 0) return false;
+    return HTML_FADE_BYPASS_RE.test(html);
+}
+
 export function ensureStreamBlockSpacingStyle(doc) {
     if (!doc || !doc.head || typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') {
         return false;
@@ -264,7 +436,9 @@ export function ensureStreamBlockSpacingStyle(doc) {
         '.mes_text .st-v8-stream-block:not(:last-child) > maintext > p:last-child,' +
         '.mes_text .st-v8-stream-block:not(:last-child) > :is(story, response, prose) > p:last-child,' +
         '.mes_text .st-v8-stream-block:not(:last-child) > div > p:last-child{' +
-        'margin-bottom:10px;}';
+        'margin-bottom:10px;}' +
+        '.st-v12-stream-hold{margin:8px 0;padding:6px 10px;border-radius:6px;' +
+        'font-size:12px;opacity:0.85;border:1px dashed currentColor;}';
     doc.head.appendChild(styleEl);
     return true;
 }
@@ -288,11 +462,32 @@ function computeHeavyHtmlSig(html) {
 }
 
 function applyHtml(dom, html, streamFadeIn, applyFadeInFn) {
-    if (streamFadeIn && typeof applyFadeInFn === 'function') {
+    if (streamFadeIn && typeof applyFadeInFn === 'function' && !containsHtmlForFadeBypass(html)) {
         applyFadeInFn(dom, html);
     } else {
         dom.innerHTML = html;
     }
+}
+
+function buildStreamHoldPlaceholder(tag) {
+    const safeTag = String(tag || 'html').replace(/[^a-z0-9_-]/gi, '').slice(0, 16) || 'html';
+    return `<div class="st-v12-stream-hold" data-st-hold-tag="${safeTag}">⏳ Đang nạp khung HTML...</div>`;
+}
+
+function formatTailWithHeavyGuard(tail, formatFn) {
+    if (!tail) return { html: '', heldKey: null, heldTag: null };
+    const hold = detectUnclosedHeavyHtmlStart(tail);
+    if (!hold) {
+        return { html: formatFn(tail), heldKey: null, heldTag: null };
+    }
+    const visibleTail = hold.index > 0 ? tail.slice(0, hold.index) : '';
+    const visibleHtml = visibleTail ? formatFn(visibleTail) : '';
+    const placeholder = buildStreamHoldPlaceholder(hold.tag);
+    return {
+        html: visibleHtml + placeholder,
+        heldKey: `${hold.tag}:${visibleTail.length}:${visibleTail.slice(-32)}`,
+        heldTag: hold.tag,
+    };
 }
 
 export function flushStreamStateNow(messageId) {
@@ -328,13 +523,17 @@ export function flushStreamStateNow(messageId) {
             st.committedNodes = [];
             st.tailEl = null;
             st.lastHeavyBlockSig = '';
-            const fullHtml = formatFn(processedText);
-            renderedHtmlBytes += fullHtml.length;
-            applyHtml(dom, fullHtml, streamFadeIn, applyFadeInFn);
+            const heldFull = formatTailWithHeavyGuard(processedText, formatFn);
+            renderedHtmlBytes += heldFull.html.length;
+            if (!(heldFull.heldKey && heldFull.heldKey === st.lastHeldKey)) {
+                applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn);
+            }
+            st.holdingHeavyTag = heldFull.heldTag;
+            st.lastHeldKey = heldFull.heldKey;
             st.lastRenderedText = processedText;
             const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
             st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
-            return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs };
+            return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
         }
 
         const { committed, tail } = splitSafeStreamBlocks(processedText);
@@ -355,13 +554,17 @@ export function flushStreamStateNow(messageId) {
                 st.committedNodes = [];
                 st.tailEl = null;
                 st.lastHeavyBlockSig = '';
-                const fullHtml = formatFn(processedText);
-                renderedHtmlBytes += fullHtml.length;
-                applyHtml(dom, fullHtml, streamFadeIn, applyFadeInFn);
+                const heldFull = formatTailWithHeavyGuard(processedText, formatFn);
+                renderedHtmlBytes += heldFull.html.length;
+                if (!(heldFull.heldKey && heldFull.heldKey === st.lastHeldKey)) {
+                    applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn);
+                }
+                st.holdingHeavyTag = heldFull.heldTag;
+                st.lastHeldKey = heldFull.heldKey;
                 st.lastRenderedText = processedText;
                 const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
                 st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
-                return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs };
+                return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
             }
         }
 
@@ -393,9 +596,9 @@ export function flushStreamStateNow(messageId) {
             }
             const tailEl = doc.createElement('div');
             tailEl.className = 'st-v8-stream-tail';
-            const tailHtml = tail ? formatFn(tail) : '';
-            renderedHtmlBytes += tailHtml.length;
-            applyHtml(tailEl, tailHtml, streamFadeIn, applyFadeInFn);
+            const heldTail = formatTailWithHeavyGuard(tail, formatFn);
+            renderedHtmlBytes += heldTail.html.length;
+            applyHtml(tailEl, heldTail.html, streamFadeIn, applyFadeInFn);
             builtChildren.push(tailEl);
 
             if (typeof dom.replaceChildren === 'function') {
@@ -411,6 +614,8 @@ export function flushStreamStateNow(messageId) {
             st.committedTexts = nextTexts;
             st.committedNodes = nextNodes;
             st.tailEl = tailEl;
+            st.holdingHeavyTag = heldTail.heldTag;
+            st.lastHeldKey = heldTail.heldKey;
             st.lastRenderedText = processedText;
 
             const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
@@ -422,9 +627,11 @@ export function flushStreamStateNow(messageId) {
                 newlyCommitted: committed.length,
                 tailChars: tail.length,
                 cooldownMs,
+                holdingTag: heldTail.heldTag,
             };
         }
 
+        const newlyCommitted = committed.length - matchCount;
         for (let idx = matchCount; idx < committed.length; idx++) {
             const blockText = committed[idx].text;
             const blockHtml = buildCommittedHtml(blockText);
@@ -436,9 +643,22 @@ export function flushStreamStateNow(messageId) {
             st.committedNodes.push(blockEl);
         }
 
-        const tailHtml = tail ? formatFn(tail) : '';
-        renderedHtmlBytes += tailHtml.length;
-        applyHtml(st.tailEl, tailHtml, streamFadeIn, applyFadeInFn);
+        const heldTail = formatTailWithHeavyGuard(tail, formatFn);
+        if (newlyCommitted === 0 && heldTail.heldKey && heldTail.heldKey === st.lastHeldKey) {
+            st.lastRenderedText = processedText;
+            return {
+                mode: 'incremental_held_noop',
+                committedCount: committed.length,
+                newlyCommitted: 0,
+                tailChars: tail.length,
+                cooldownMs: 0,
+                holdingTag: heldTail.heldTag,
+            };
+        }
+        renderedHtmlBytes += heldTail.html.length;
+        applyHtml(st.tailEl, heldTail.html, streamFadeIn, applyFadeInFn);
+        st.holdingHeavyTag = heldTail.heldTag;
+        st.lastHeldKey = heldTail.heldKey;
         st.lastRenderedText = processedText;
 
         const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
@@ -447,9 +667,10 @@ export function flushStreamStateNow(messageId) {
         return {
             mode: 'incremental',
             committedCount: committed.length,
-            newlyCommitted: committed.length - matchCount,
+            newlyCommitted,
             tailChars: tail.length,
             cooldownMs,
+            holdingTag: heldTail.heldTag,
         };
     } catch {
         clearStreamState(key);
@@ -511,6 +732,8 @@ export function renderStreamIncremental({
             committedNodes: [],
             tailEl: null,
             lastRenderedText: null,
+            holdingHeavyTag: null,
+            lastHeldKey: null,
             prefixResets: 0,
             forceFull: false,
         };
