@@ -189,6 +189,8 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes('_stDebounceTokCacheV119')),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
+    'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
+        src.includes('_stFadeInSafeHtmlV121'),
 
     // Wave 2
     'patch_v8_wave2_storage::src/endpoints/chats.js': (src) =>

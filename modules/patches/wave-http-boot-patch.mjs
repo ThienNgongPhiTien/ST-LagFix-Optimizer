@@ -141,6 +141,21 @@ export async function applyWave8Patches(ctx) {
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/script.js', rStreamHook, 'hook public/script.js (A2)', appliedParts, failedParts);
+
+            // E. Hook public/scripts/util/stream-fadein.js (skip heavy/raw HTML tags so Intl.Segmenter & morphdom cannot freeze Edge)
+            const fadeInAbs = path.join(stPath, 'public/scripts/util/stream-fadein.js');
+            if (fs.existsSync(fadeInAbs)) {
+                const rFadeHook = await patchJsFile(backup, fadeInAbs, (src) => {
+                    if (isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', src)) {
+                        return { status: 'already_applied' };
+                    }
+                    const oldSkip = "if (textNode.parentElement && textNode.parentElement.closest('pre, code')) {";
+                    if (!src.includes(oldSkip)) return { status: 'incompatible' };
+                    const out = src.replace(oldSkip, () => "if (textNode.parentElement && textNode.parentElement.closest('pre, code, style, script, svg, iframe, textarea')) { /* _stFadeInSafeHtmlV121 */");
+                    return { status: 'applied', content: out };
+                });
+                recordHookOutcome('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', rFadeHook, 'hook stream-fadein.js (V12.1 HTML guard)', appliedParts, failedParts);
+            }
         }
 
         if (failedParts.length > 0) {

@@ -638,6 +638,7 @@ export const CORE_PATCH_UNITS = [
             ['src/endpoints/tokenizers.js'],
             ['public/scripts/tokenizers.js'],
             ['public/script.js'],
+            ['public/scripts/util/stream-fadein.js', (s) => !s || !s.includes("closest('pre, code')") || isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', s), () => true],
         ],
         appliedDetails: [
             'S1: st-v8-wi-engine.js (Multi-world LRU Aho-Corasick + Scan Memo + O(1) Score)',

@@ -5572,3 +5572,130 @@ test('P161 [v11.7.4 Heavy-Hold 41/41 WAAPI, Optional Lite GPU Shadow Strip & Edg
         assert.equal(res.findings.some(f => f.code === 'EDGE_SKIA_GRAPHITE_ADVISORY'), false, `must not emit advisory for ${bName} on ${osPlat}`);
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 173 (v12.1.0 PR 1): StreamHtmlGuard — Safe wrapper splitting, unclosed heavy HTML hold & fade-in bypass
+// ---------------------------------------------------------------------------
+test('P173 [v12.1.0 StreamHtmlGuard]: holds unclosed heavy HTML/CSS blocks, deduplicates DOM writes, bypasses Fade-In & matches canonical final HTML', async () => {
+    const {
+        splitSafeStreamBlocks,
+        detectUnclosedHeavyHtmlStart,
+        containsHtmlForFadeBypass,
+        renderStreamIncremental,
+    } = await import('../templates/st-v8-stream-renderer.js');
+
+    // 1. Top-level <div> and <content><div> commit paragraphs cleanly while keeping nested <details> intact
+    const divWrap = '<div class="prose">\nĐoạn 1: Tiếng Việt đĐ ⚡\n\nĐoạn 2: Đang viết tiếp\n\nĐoạn 3';
+    const spDiv = splitSafeStreamBlocks(divWrap);
+    assert.ok(spDiv.committed.length >= 2, `Expected >=2 committed blocks inside top-level <div>, got ${spDiv.committed.length}`);
+    assert.equal(spDiv.committed.map((c) => c.text + c.sep).join('') + spDiv.tail, divWrap);
+
+    const contentDivWrap = '<content>\n<div class="story">\nĐoạn A\n\nĐoạn B\n\nĐoạn C';
+    const spContentDiv = splitSafeStreamBlocks(contentDivWrap);
+    assert.ok(spContentDiv.committed.length >= 2, `Expected >=2 committed blocks inside <content><div>, got ${spContentDiv.committed.length}`);
+    assert.equal(spContentDiv.committed.map((c) => c.text + c.sep).join('') + spContentDiv.tail, contentDivWrap);
+
+    // 2. Heavy HTML detector handles unclosed tags, comments, doctype, and ignores code fences/inline code
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Mở đầu tiếng Việt <style>.a{color:red'), { index: 18, tag: 'style' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Trước <iframe srcdoc="x'), { index: 6, tag: 'iframe' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Trước <!DOCTYPE html><html><body>hi'), { index: 6, tag: 'html' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Trước <svg viewBox="0 0 10 10"><path d="M0 0"'), { index: 6, tag: 'svg' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Trước <!-- chưa đóng'), { index: 6, tag: 'comment' });
+    assert.equal(detectUnclosedHeavyHtmlStart('Trước <style>.a{}</style> sau'), null);
+    assert.equal(detectUnclosedHeavyHtmlStart('```html\n<style>.a{color:red\n```'), null);
+    assert.equal(detectUnclosedHeavyHtmlStart('Dùng `<style>` trong code'), null);
+
+    // 3. Fade-in bypass helper
+    assert.equal(containsHtmlForFadeBypass('<p>Chỉ văn bản thường</p>'), false);
+    assert.equal(containsHtmlForFadeBypass('<style>.x{}</style>'), true);
+    assert.equal(containsHtmlForFadeBypass('<div class="card">HP</div>'), true);
+    assert.equal(containsHtmlForFadeBypass('<iframe srcdoc="hi"></iframe>'), true);
+
+    // 4. Token-by-token streaming with unclosed <style> + streamFadeIn=true
+    let tailWrites = 0;
+    let fadeCalls = 0;
+    const makeNode = (tag) => {
+        const node = {
+            tagName: tag,
+            className: '',
+            children: [],
+            parentNode: null,
+            dataset: {},
+            _html: '',
+            ownerDocument: doc,
+            set innerHTML(v) {
+                if (this.className === 'st-v8-stream-tail') tailWrites++;
+                this._html = String(v);
+                this.children = [];
+            },
+            get innerHTML() {
+                if (this.children.length === 0) return this._html;
+                return this.children.map((c) => c.innerHTML).join('');
+            },
+            appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+            insertBefore(c, ref) {
+                c.parentNode = this;
+                const idx = this.children.indexOf(ref);
+                if (idx >= 0) this.children.splice(idx, 0, c);
+                else this.children.push(c);
+                return c;
+            },
+        };
+        return node;
+    };
+    const doc = { createElement: (t) => makeNode(t), head: null, getElementById: () => null };
+    const dom = makeNode('div');
+    const formatFn = (s) => `<p>${s}</p>`;
+    const applyFadeInFn = (el, html) => { fadeCalls++; el.innerHTML = html; };
+
+    const intro = 'Xin chào! Đây là đoạn văn mở đầu dài hơn sáu trăm ký tự. '.repeat(12) + '\n\n';
+    const cssOpen = '<style>';
+    const cssMid = '.box{color:red;background:black;}.box2{padding:12px;}';
+    const cssEnd = '</style>\n\nHoàn tất!';
+    const fullText = intro + cssOpen + cssMid + cssEnd;
+
+    // Frame 1: enter unclosed <style>
+    const r1 = renderStreamIncremental({
+        dom, messageId: 'p173', processedText: intro + cssOpen,
+        isFinal: false, streamFadeIn: true, formatFn, applyFadeInFn, syncFlush: true,
+    });
+    assert.equal(r1.holdingTag, 'style');
+    assert.ok(dom.innerHTML.includes('⏳ Đang nạp khung HTML...'));
+    assert.equal(fadeCalls, 0, 'Must bypass applyFadeInFn when placeholder HTML is present');
+    const writesAfterOpen = tailWrites;
+
+    // Frame 2 & 3: grow CSS body inside unclosed <style> — must dedup DOM writes!
+    for (let k = 10; k <= cssMid.length; k += 15) {
+        const rk = renderStreamIncremental({
+            dom, messageId: 'p173', processedText: intro + cssOpen + cssMid.slice(0, k),
+            isFinal: false, streamFadeIn: true, formatFn, applyFadeInFn, syncFlush: true,
+        });
+        assert.equal(rk.mode, 'incremental_held_noop');
+    }
+    assert.equal(tailWrites, writesAfterOpen, 'Must NOT rewrite tailEl DOM repeatedly while inside unclosed <style>');
+
+    // Frame 4: closing </style> arrives -> renders actual CSS immediately
+    const rClose = renderStreamIncremental({
+        dom, messageId: 'p173', processedText: fullText,
+        isFinal: false, streamFadeIn: true, formatFn, applyFadeInFn, syncFlush: true,
+    });
+    assert.equal(rClose.holdingTag, null);
+    assert.equal(dom.innerHTML.includes('⏳ Đang nạp khung HTML...'), false);
+    assert.ok(dom.innerHTML.includes('<style>'));
+
+    // Final frame matches canonical formatFn(fullText) 100% and bypasses applyFadeInFn because final HTML has <style>
+    const fadeBeforeFinal = fadeCalls;
+    renderStreamIncremental({
+        dom, messageId: 'p173', processedText: fullText,
+        isFinal: true, streamFadeIn: true, formatFn, applyFadeInFn, syncFlush: true,
+    });
+    assert.equal(dom.innerHTML, formatFn(fullText));
+    assert.equal(fadeCalls, fadeBeforeFinal, 'Must bypass applyFadeInFn when final HTML contains <style>');
+
+    // 5. Verify stream-fadein.js patch predicate & idempotence
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const vanillaFade = "if (textNode.parentElement && textNode.parentElement.closest('pre, code')) {";
+    const patchedFade = "if (textNode.parentElement && textNode.parentElement.closest('pre, code, style, script, svg, iframe, textarea')) { /* _stFadeInSafeHtmlV121 */";
+    assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', vanillaFade), false);
+    assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', patchedFade), true);
+});
