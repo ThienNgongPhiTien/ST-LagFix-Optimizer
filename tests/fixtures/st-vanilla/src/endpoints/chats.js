@@ -1,0 +1,583 @@
+import fs from 'node:fs';
+
+import path from 'node:path';
+
+import express from 'express';
+
+import { readFirstLine } from '../util.js';
+
+export const router = express.Router();
+
+export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory, isNewChat = false) {
+    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\n');
+
+    const doIntegrityCheck = (checkIntegrity && !skipIntegrityCheck);
+    const chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;
+
+    // Existing files with an integrity slug should not be overwritten if incoming metadata lost its slug
+    if (doIntegrityCheck) {
+        // A stream can still read a matching header from an unlinked or replaced file.
+        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+        const valid = await checkChatIntegrity(filePath, chatIntegritySlug, before);
+        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+        if (!valid || before?.ino !== after?.ino || before?.ctimeNs !== after?.ctimeNs || before?.size !== after?.size) {
+            throw new IntegrityMismatchError(`Chat integrity check failed for "${filePath}". The expected integrity slug was "${chatIntegritySlug}".`);
+        }
+    }
+
+    // A chat the client just started must not replace a file that already has messages: the client never loaded them.
+    if (doIntegrityCheck && isNewChat && (tryReadFileSync(filePath) ?? '').split('\n').filter(line => line.trim()).length > 1) {
+        throw new IntegrityMismatchError(`Chat integrity check failed for "${filePath}". A new chat would replace an existing chat.`);
+    }
+
+    // A confirmed overwrite (skipIntegrityCheck === true) replaces the existing chat file,
+    // which would permanently destroy the previous content. Before the file is overwritten,
+    // snapshot its current bytes so the user can always restore the pre-overwrite state.
+    // This must run synchronously (bypassing the throttled backup function) to guarantee the
+    // snapshot is on disk before the overwrite below. The dedicated prefix keeps these
+    // snapshots separate from regular backups while still being listable and restorable
+    // through the backup browser (they start with the CHAT_BACKUPS_PREFIX guard).
+    if (skipIntegrityCheck) {
+        const previousContent = tryReadFileSync(filePath);
+        if (previousContent) {
+            backupChat(backupDirectory, cardName, previousContent, 'chat_pre_overwrite_');
+        }
+    }
+
+    tryWriteFileSync(filePath, jsonlData);
+    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);
+}
+
+export async function getChatInfo(pathToFile, additionalData = {}, withMetadata = false, matcher = null) {
+    const parsedPath = path.parse(pathToFile);
+    const hasMatcher = (typeof matcher === 'function');
+
+    // A chat that is deleted while a scan is running is not an error: treat it like a corrupted chat and move on.
+    const chatVanished = () => {
+        console.warn('Chat file was deleted while it was being scanned:', pathToFile);
+        return { match: false };
+    };
+
+    let stats;
+    try {
+        stats = await fs.promises.stat(pathToFile);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return chatVanished();
+        }
+        throw error;
+    }
+
+    const chatData = {
+        match: false,
+        file_id: parsedPath.name,
+        file_name: parsedPath.base,
+        file_size: formatBytes(stats.size),
+        chat_items: 0,
+        is_empty: true,
+        mes: '[The chat is empty]',
+        last_mes: stats.mtimeMs,
+        ...additionalData,
+    };
+
+    if (stats.size === 0) {
+        return chatData;
+    }
+
+    return new Promise((res, rej) => {
+        const fileStream = fs.createReadStream(pathToFile);
+
+        // The file can still disappear between the stat above and the stream opening
+        fileStream.on('error', (error) => {
+            if (error.code === 'ENOENT') {
+                res(chatVanished());
+                return;
+            }
+            rej(error);
+        });
+
+        const rl = readline.createInterface({
+            input: fileStream,
+            crlfDelay: Infinity,
+        });
+
+        // readline re-emits input stream errors; without a listener the emit throws
+        rl.on('error', (error) => {
+            if (error.code === 'ENOENT') {
+                res(chatVanished());
+                return;
+            }
+            rej(error);
+        });
+
+        let lastLine;
+        let itemCounter = 0;
+        let hasAnyMatch = false;
+        let matchBuffer = [];
+        rl.on('line', (line) => {
+            if (withMetadata && itemCounter === 0) {
+                const jsonData = tryParse(line);
+                if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {
+                    chatData.chat_metadata = jsonData.chat_metadata;
+                }
+            }
+            // Skip matching if any match was already found
+            if (hasMatcher && !hasAnyMatch && itemCounter > 0) {
+                const jsonData = tryParse(line);
+                if (jsonData) {
+                    matchBuffer.push(jsonData.mes || '');
+                    if (matcher(matchBuffer)) {
+                        hasAnyMatch = true;
+                        chatData.match_message = String(jsonData.mes || '');
+                        matchBuffer = [];
+                    }
+                }
+            }
+            itemCounter++;
+            lastLine = line;
+        });
+        rl.on('close', () => {
+            if (lastLine) {
+                const jsonData = tryParse(lastLine);
+                if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {
+                    chatData.chat_items = (itemCounter - 1);
+                    // A single line is the header, unless it is a message from a file without one
+                    chatData.is_empty = itemCounter === 1 && jsonData.mes === undefined;
+                    chatData.mes = chatData.is_empty ? chatData.mes : (jsonData.mes || '[The message is empty]');
+                    chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();
+                    chatData.match = hasMatcher ? hasAnyMatch : true;
+
+                    res(chatData);
+                } else {
+                    // The last line is unparseable or lacks known fields (e.g. a truncated write or an external edit).
+                    // Resolve a degraded preview from the stat data instead of hiding an otherwise intact chat
+                    // from the chat list, search and recents.
+                    console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);
+                    // Exclude both the metadata line and the unreadable trailing line.
+                    chatData.chat_items = Math.max(itemCounter - 2, 0);
+                    chatData.is_empty = false;
+                    chatData.mes = '[The message is empty]';
+                    chatData.match = hasMatcher ? hasAnyMatch : true;
+                    res(chatData);
+                }
+            } else {
+                // The file was truncated after the stat reported a non-zero size; treat it like an empty chat
+                res(chatData);
+            }
+        });
+    });
+}
+
+router.post('/save', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        const handle = request.user.profile.handle;
+        const cardName = String(request.body.avatar_url).replace('.png', '');
+        const chatData = request.body.chat;
+        const chatFileName = `${String(request.body.file_name)}.jsonl`;
+        const chatFilePath = path.join(request.user.directories.chats, cardName, sanitize(chatFileName));
+        if (!isPathUnderParent(request.user.directories.chats, chatFilePath)) {
+            return response.sendStatus(400);
+        }
+
+        if (Array.isArray(chatData)) {
+            await trySaveChat(chatData, chatFilePath, request.body.force, handle, cardName, request.user.directories.backups, request.body.new_chat);
+            return response.send({ ok: true });
+        } else {
+            return response.status(400).send({ error: 'The request\'s body.chat is not an array.' });
+        }
+    } catch (error) {
+        if (error instanceof IntegrityMismatchError) {
+            console.error(error.message);
+            return response.status(400).send({ error: 'integrity' });
+        }
+        console.error(error);
+        return response.status(500).send({ error: 'An error has occurred, see the console logs for more information.' });
+    }
+});
+
+router.post('/get', validateAvatarUrlMiddleware, function (request, response) {
+    try {
+        const dirName = String(request.body.avatar_url).replace('.png', '');
+        const directoryPath = path.join(request.user.directories.chats, dirName);
+        if (!isPathUnderParent(request.user.directories.chats, directoryPath)) {
+            return response.sendStatus(400);
+        }
+        const chatDirExists = fs.existsSync(directoryPath);
+
+        //if no chat dir for the character is found, make one with the character name
+        if (!chatDirExists) {
+            fs.mkdirSync(directoryPath);
+            return response.send({});
+        }
+
+        if (!request.body.file_name) {
+            return response.send({});
+        }
+
+        const chatFileName = `${String(request.body.file_name)}.jsonl`;
+        const chatFilePath = path.join(directoryPath, sanitize(chatFileName));
+
+        return response.send(getChatData(chatFilePath));
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/delete', validateAvatarUrlMiddleware, function (request, response) {
+    try {
+        if (!path.extname(request.body.chatfile)) {
+            request.body.chatfile += '.jsonl';
+        }
+
+        const dirName = String(request.body.avatar_url).replace('.png', '');
+        const chatFileName = String(request.body.chatfile);
+        const chatFilePath = path.join(request.user.directories.chats, dirName, sanitize(chatFileName));
+        if (!isPathUnderParent(request.user.directories.chats, chatFilePath)) {
+            return response.sendStatus(400);
+        }
+        //Return success if the file was deleted.
+        if (tryDeleteFile(chatFilePath)) {
+            return response.send({ ok: true });
+        } else {
+            console.error('The chat file was not deleted.');
+            return response.sendStatus(400);
+        }
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/search', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        const { query, avatar_url, group_id, all, max } = request.body;
+
+        /** @type {Partial<ChatFile>[]} */
+        let chatFiles = [];
+
+        if (all) {
+            // Every chat of the user, latest first
+            chatFiles = (await listAllChatFiles(request.user.directories)).sort((a, b) => b.mtime - a.mtime);
+        } else if (group_id) {
+            // Find group's chat IDs first
+            const groupDir = path.join(request.user.directories.groups);
+            const groupFiles = fs.readdirSync(groupDir)
+                .filter(file => path.extname(file) === '.json');
+
+            let targetGroup;
+            for (const groupFile of groupFiles) {
+                try {
+                    const groupData = JSON.parse(fs.readFileSync(path.join(groupDir, groupFile), 'utf8'));
+                    if (groupData.id === group_id) {
+                        targetGroup = groupData;
+                        break;
+                    }
+                } catch (error) {
+                    console.warn(groupFile, 'group file is corrupted:', error);
+                }
+            }
+
+            if (!Array.isArray(targetGroup?.chats)) {
+                return response.send([]);
+            }
+
+            // Find group chat files for given group ID
+            const groupChatsDir = path.join(request.user.directories.groupChats);
+            chatFiles = targetGroup.chats
+                .map(chatId => ({ filePath: path.join(groupChatsDir, sanitize(`${chatId}.jsonl`)) }))
+                .filter(({ filePath }) => fs.existsSync(filePath));
+        } else {
+            // Regular character chat directory
+            const character_name = sanitizeFileName(String(avatar_url ?? '').replace('.png', ''));
+            const directoryPath = path.join(request.user.directories.chats, character_name);
+
+            if (!character_name || !fs.existsSync(directoryPath)) {
+                return response.send([]);
+            }
+
+            chatFiles = fs.readdirSync(directoryPath)
+                .filter(file => path.extname(file) === '.jsonl')
+                .map(fileName => ({ filePath: path.join(directoryPath, fileName) }));
+        }
+
+        /**
+         * @type {SearchChatResult[]}
+         * @typedef {object} SearchChatResult
+         * @property {string} [file_name] - The name of the chat file
+         * @property {string} [file_size] - The size of the chat file in a human-readable format
+         * @property {number} [message_count] - The number of messages in the chat
+         * @property {number|string} [last_mes] - The timestamp of the last message
+         * @property {boolean} [is_empty] - Whether the chat has no messages
+         * @property {string} [preview_message] - A preview of the last message
+         * @property {string} [match_message] - An excerpt of the message that matched the query, if one did
+         * @property {string} [avatar] - The avatar of the character the chat belongs to, when searching all chats
+         * @property {string} [group] - The ID of the group the chat belongs to, when searching all chats
+         */
+        const results = [];
+
+        /** @type {string[]} */
+        const fragments = query ? query.trim().toLowerCase().split(/\s+/).filter(x => x) : [];
+
+        /**
+         * Creates a matcher for one chat. The terms may be spread over several messages, and the matcher is called
+         * again for every message added, so it remembers the terms it still has to find and only reads the last one.
+         * @returns {ChatMatchFunction}
+         */
+        const createTextMatcher = () => {
+            let missing = fragments;
+            return (textArray) => {
+                const text = String(textArray.at(-1) ?? '').toLowerCase();
+                missing = missing.filter(fragment => !text.includes(fragment));
+                return missing.length === 0;
+            };
+        };
+
+        const limit = Number(max) > 0 ? Number(max) : Number.MAX_SAFE_INTEGER;
+
+        for (const { filePath, pngFile, groupId } of chatFiles) {
+            if (results.length >= limit) {
+                break;
+            }
+
+            const matcher = query ? createTextMatcher() : null;
+            const chatInfo = await getChatInfo(filePath, {}, false, matcher);
+            const hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);
+
+            // Skip corrupted or invalid chat files
+            if (!chatInfo.file_name) {
+                continue;
+            }
+
+            // Empty chats without a file name match are skipped when searching with a query
+            if (query && chatInfo.chat_items === 0 && !hasMatch) {
+                continue;
+            }
+
+            // If no search query or a match was found, include the chat in results
+            if (!query || hasMatch) {
+                results.push({
+                    file_name: chatInfo.file_id,
+                    file_size: chatInfo.file_size,
+                    message_count: chatInfo.chat_items,
+                    is_empty: chatInfo.is_empty,
+                    last_mes: chatInfo.last_mes,
+                    preview_message: getPreviewMessage(chatInfo.mes),
+                    match_message: chatInfo.match_message ? getMatchPreview(chatInfo.match_message, fragments) : undefined,
+                    avatar: pngFile,
+                    group: groupId,
+                });
+            }
+        }
+
+        return response.send(results);
+    } catch (error) {
+        console.error('Chat search error:', error);
+        return response.status(500).json({ error: 'Search failed' });
+    }
+});
+
+
+function _stStub() {}
+
+async function checkChatIntegrity(filePath, integritySlug, before) {
+    if (!before || before.size === 0n) {
+        return true;
+    }
+
+    // Parse the first line of the chat file as JSON. Strip a UTF-8 BOM an external editor may have added.
+    const firstLine = await readFirstLine(filePath);
+    const jsonData = tryParse(String(firstLine ?? '').replace(/^\uFEFF/, ''));
+
+    // If the first line of a non-empty file is not a JSON object, the file may be corrupted or truncated.
+    // Fail the check so the client asks for an explicit overwrite confirmation instead of silently losing data.
+    if (typeof jsonData !== 'object' || jsonData === null || Array.isArray(jsonData)) {
+        console.warn(`File "${filePath}" is not empty, but its first line could not be parsed as a chat header. Overwriting it requires an explicit confirmation.`);
+        return false;
+    }
+
+    const chatIntegrity = jsonData?.chat_metadata?.integrity;
+
+    // If the chat has no integrity metadata, assume it's intact (legacy chats created before integrity checks existed)
+    if (!chatIntegrity) {
+        console.debug(`File "${filePath}" does not have integrity metadata matching "${integritySlug}". The integrity validation has been skipped.`);
+        return true;
+    }
+
+    // Check if the integrity matches
+    return chatIntegrity === integritySlug;
+}
+
+router.post('/rename', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        if (!request.body || !request.body.original_file || !request.body.renamed_file) {
+            return response.sendStatus(400);
+        }
+
+        const pathToFolder = request.body.is_group
+            ? request.user.directories.groupChats
+            : path.join(request.user.directories.chats, String(request.body.avatar_url).replace('.png', ''));
+        if (!request.body.is_group && !isPathUnderParent(request.user.directories.chats, pathToFolder)) {
+            return response.sendStatus(400);
+        }
+        const pathToOriginalFile = path.join(pathToFolder, sanitize(request.body.original_file));
+        const pathToRenamedFile = path.join(pathToFolder, sanitize(request.body.renamed_file));
+        const sanitizedFileName = path.parse(pathToRenamedFile).name;
+        console.debug('Old chat name', pathToOriginalFile);
+        console.debug('New chat name', pathToRenamedFile);
+
+        if (!fs.existsSync(pathToOriginalFile) || fs.existsSync(pathToRenamedFile)) {
+            console.error('Either Source or Destination files are not available');
+            return response.status(400).send({ error: true });
+        }
+
+        fs.copyFileSync(pathToOriginalFile, pathToRenamedFile);
+        fs.unlinkSync(pathToOriginalFile);
+        console.info('Successfully renamed chat file.');
+        return response.send({ ok: true, sanitizedFileName });
+    } catch (error) {
+        console.error('Error renaming chat file:', error);
+        return response.status(500).send({ error: true });
+    }
+});
+
+router.post('/import', validateAvatarUrlMiddleware, function (request, response) {
+    if (!request.body) return response.sendStatus(400);
+
+    const format = request.body.file_type;
+    const avatarUrl = (request.body.avatar_url).replace('.png', '');
+    const characterName = sanitize(request.body.character_name) || 'Character';
+    const userName = sanitize(request.body.user_name) || 'User';
+    const fileNames = [];
+
+    if (!request.file) {
+        return response.sendStatus(400);
+    }
+
+    const directoryPath = path.join(request.user.directories.chats, avatarUrl);
+    if (!isPathUnderParent(request.user.directories.chats, directoryPath)) {
+        return response.sendStatus(400);
+    }
+
+    try {
+        const pathToUpload = path.join(request.file.destination, request.file.filename);
+        const data = fs.readFileSync(pathToUpload, 'utf8');
+
+        if (format === 'json') {
+            fs.unlinkSync(pathToUpload);
+            const jsonData = JSON.parse(data);
+
+            /** @type {function(string, string, object): string|string[]} */
+            let importFunc;
+
+            if (jsonData.savedsettings !== undefined) { // Kobold Lite format
+                importFunc = importKoboldLiteChat;
+            } else if (jsonData.histories !== undefined) { // CAI Tools format
+                importFunc = importCAIChat;
+            } else if (Array.isArray(jsonData.data_visible)) { // oobabooga's format
+                importFunc = importOobaChat;
+            } else if (Array.isArray(jsonData.messages)) { // Agnai's format
+                importFunc = importAgnaiChat;
+            } else if (jsonData.type === 'risuChat') { // RisuAI format
+                importFunc = importRisuChat;
+            } else { // Unknown format
+                console.error('Incorrect chat format .json');
+                return response.send({ error: true });
+            }
+
+            const handleChat = (chat) => {
+                const base = `${characterName} - ${humanizedDateTime()} imported`;
+                const name = getUniqueName(base, candidate => fs.existsSync(path.join(directoryPath, `${candidate}.jsonl`)), { startIndex: 0 });
+                if (!name) {
+                    throw new Error('Could not allocate an imported chat name');
+                }
+                const fileName = `${name}.jsonl`;
+                const filePath = path.join(directoryPath, fileName);
+                fileNames.push(fileName);
+                writeFileAtomicSync(filePath, chat, 'utf8');
+            };
+
+            const chat = importFunc(userName, characterName, jsonData);
+
+            if (Array.isArray(chat)) {
+                chat.forEach(handleChat);
+            } else {
+                handleChat(chat);
+            }
+
+            return response.send({ res: true, fileNames });
+        }
+
+        if (format === 'jsonl') {
+            const importedData = removeInjectFilters(data);
+            let lines = importedData.split('\n');
+            const header = lines[0];
+
+            const jsonData = JSON.parse(header);
+
+            if (!(jsonData.user_name !== undefined || jsonData.name !== undefined || jsonData.chat_metadata !== undefined)) {
+                console.error('Incorrect chat format .jsonl');
+                return response.send({ error: true });
+            }
+
+            // Do a tiny bit of work to import Chub Chat data
+            // Processing the entire file is so fast that it's not worth checking if it's a Chub chat first
+            let flattenedChat = importedData;
+            try {
+                // flattening is unlikely to break, but it's not worth failing to
+                // import normal chats in an attempt to import a Chub chat
+                flattenedChat = flattenChubChat(userName, characterName, lines);
+            } catch (error) {
+                console.warn('Failed to flatten Chub Chat data: ', error);
+            }
+
+            const fileName = `${characterName} - ${humanizedDateTime()} imported.jsonl`;
+            const filePath = path.join(directoryPath, fileName);
+            fileNames.push(fileName);
+            if (flattenedChat !== data) {
+                writeFileAtomicSync(filePath, flattenedChat, 'utf8');
+            } else {
+                fs.copyFileSync(pathToUpload, filePath);
+            }
+            fs.unlinkSync(pathToUpload);
+            response.send({ res: true, fileNames });
+        }
+    } catch (error) {
+        console.error(error);
+        return response.send({ error: true });
+    }
+});
+
+router.post('/recent', async function (request, response) {
+    try {
+        /** @type {import('../../public/scripts/welcome-screen.js').PinnedChat[]} */
+        const pinnedChats = Array.isArray(request.body.pinned) ? request.body.pinned : [];
+        const allChatFiles = await listAllChatFiles(request.user.directories);
+
+        const max = parseInt(request.body.max ?? Number.MAX_SAFE_INTEGER) + pinnedChats.length;
+        const isPinned = (/** @type {ChatFile} */ chatFile) => pinnedChats.some(p => p.file_name === path.basename(chatFile.filePath) && (p.avatar === chatFile.pngFile || p.group === chatFile.groupId));
+        const recentChats = allChatFiles.sort((a, b) => {
+            const isAPinned = isPinned(a);
+            const isBPinned = isPinned(b);
+
+            if (isAPinned && !isBPinned) return -1;
+            if (!isAPinned && isBPinned) return 1;
+
+            return b.mtime - a.mtime;
+        }).slice(0, max);
+        const jsonFilesPromise = recentChats.map((file) => {
+            const withMetadata = !!request.body.metadata;
+            return file.groupId
+                ? getChatInfo(file.filePath, { group: file.groupId }, withMetadata)
+                : getChatInfo(file.filePath, { avatar: file.pngFile }, withMetadata);
+        });
+
+        const chatData = (await Promise.allSettled(jsonFilesPromise)).filter(x => x.status === 'fulfilled').map(x => x.value);
+        const validFiles = chatData.filter(i => i.file_name);
+
+        return response.send(validFiles);
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});

@@ -171,12 +171,34 @@ export function installV9PresetMirror() {
     if (singletonMirror) return singletonMirror;
     const idb = openIdbBackend();
     const store = createPresetMirrorStore({ maxEntries: 24, idbBackend: idb });
+    let eventSourceAttached = false;
+    const attachEventSource = (eventSource, eventTypes) => {
+        if (eventSourceAttached || !eventSource || typeof eventSource.on !== 'function' || !eventTypes) return false;
+        const evNames = [eventTypes.OAI_PRESET_SAVED, eventTypes.OAI_PRESET_CHANGED_AFTER].filter(Boolean);
+        if (evNames.length === 0) return false;
+        eventSourceAttached = true;
+        for (const ev of evNames) {
+            try {
+                eventSource.on(ev, (payload) => {
+                    const name = typeof payload === 'string' ? payload : (payload?.name || payload?.presetName || '');
+                    if (name) store.invalidate(name);
+                });
+            } catch {}
+        }
+        return true;
+    };
+
     singletonMirror = {
         getSync: (name) => store.getSync(name),
         put: (name, etag, data) => store.put(name, etag, data),
         invalidate: (name) => store.invalidate(name),
         getStats: () => store.getStats(),
+        attachEventSource,
         async warmFromServer(getHeadersFn) {
+            try {
+                const ctx = globalThis.SillyTavern?.getContext?.();
+                if (ctx?.eventSource && ctx?.eventTypes) attachEventSource(ctx.eventSource, ctx.eventTypes);
+            } catch {}
             if (globalThis.__ST_V9_DISABLE_PRESET_MIRROR__ === true) return 0;
             try {
                 const headers = typeof getHeadersFn === 'function' ? getHeadersFn() : {};

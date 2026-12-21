@@ -591,7 +591,8 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
     const dnaSrc = read(dnaPath);
     const sbIdxSrc = read('public/scripts/extensions/third-party/ST-SpeedBoost/index.js');
     const sbGuardsSrc = read('public/scripts/extensions/third-party/ST-SpeedBoost/runtime-guards.js');
-    const sbGuardsCombined = `${sbGuardsSrc || ''}\n${sbIdxSrc || ''}`;
+    const sbDiagSrc = read('public/scripts/extensions/third-party/ST-SpeedBoost/diagnostics-telemetry.js');
+    const sbGuardsCombined = `${sbGuardsSrc || ''}\n${sbDiagSrc || ''}\n${sbIdxSrc || ''}`;
     let extHookNeed = 0;
     let extHookApplied = 0;
     const extHookDetails = [];

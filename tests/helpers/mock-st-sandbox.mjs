@@ -5,6 +5,32 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+export const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version;
+
+export function resolveRealStDir() {
+    const envDir = process.env.ST_TEST_DIR;
+    if (envDir !== undefined) {
+        const trimmed = String(envDir).trim();
+        if (!trimmed) return null;
+        return fs.existsSync(path.join(trimmed, 'package.json')) ? trimmed : null;
+    }
+    const fallback = 'D:\\ST\\SillyTavern';
+    return fs.existsSync(path.join(fallback, 'package.json')) ? fallback : null;
+}
+
+export function resolveVanillaFixture(relPath) {
+    const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const stDir = resolveRealStDir();
+    if (stDir) {
+        const basePath = path.join(stDir, '_st_vanilla_baseline/files', norm);
+        if (fs.existsSync(basePath)) return { path: basePath, source: 'real-vanilla' };
+        const livePath = path.join(stDir, norm);
+        if (fs.existsSync(livePath)) return { path: livePath, source: 'real-live' };
+    }
+    const fixturePath = path.join(ROOT_DIR, 'tests/fixtures/st-vanilla', norm);
+    if (fs.existsSync(fixturePath)) return { path: fixturePath, source: 'fixture' };
+    return null;
+}
 
 export function createRng(seed = 0x630C0DE) {
     let a = seed >>> 0;

@@ -15,6 +15,8 @@ export function parseConfigYaml(configPath) {
         numberOfBackups: 50,
         maxTotalBackups: -1,
         thumbnailQuality: 95,
+        listen: false,
+        enableUserAccounts: false,
         privateAddressWhitelistMode: null,
         trustedProxies: [],
         maxUploadFileSizeMb: null,
@@ -48,6 +50,8 @@ export function parseConfigYaml(configPath) {
             subSection = '';
             if (key === 'port' && val) result.port = Number(val) || 8000;
             if (key === 'dataRoot' && val) result.dataRoot = val;
+            if (key === 'listen' && val) result.listen = val === 'true';
+            if (key === 'enableUserAccounts' && val) result.enableUserAccounts = val === 'true';
         } else if (indent <= 2) {
             if (!val) {
                 subSection = key;
@@ -121,6 +125,7 @@ export const ST_SPEEDBOOST_FILES = [
     'style.css',
     'index.js',
     'profiler.js',
+    'diagnostics-telemetry.js',
     'runtime-guards.js',
     'chat-viewport.js',
     'stream-steady-read.js',

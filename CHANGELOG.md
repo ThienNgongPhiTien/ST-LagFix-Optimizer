@@ -4,6 +4,31 @@
 
 ---
 
+## v11.6.0 (2026-12-21) — Cuộn Mượt Thẻ Nặng, Tối Ưu ST `1.20.1+` & Node `26`, Event Gốc & Nền Cộng Tác `0 skipped`
+
+- **Cuộn mượt trên thẻ nặng ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Chặn khôi phục `lazyIframes` và ngủ đông/đánh thức iframe (`toggleInChatIframeHibernation`) giữa lúc đang lăn chuột (`isChatActivelyScrolling`): xếp hàng chờ đến lúc dừng cuộn rồi xả mượt **1 iframe/frame** (`rAF`), đồng thời dãn nhịp đánh thức `_stScrollIdleWaiters` bằng `setTimeout` (`16 ms`/job) thay vì gọi đồng bộ trong `unlock()`.
+  - Vá lỗi TavernHelper đóng băng chiều cao giả `247k–855k px` khi đo `<pre>` chưa ẩn (`#chat .TH-render > pre.hidden\! { display: none !important }` + `hasUnhiddenRawFrontendPre`), và giữ `contain: layout style` (không ép `content-visibility: auto` trên chat `<= 12` tin theo kết quả A/B 4 chế độ — mượt hơn cả lượt cuộn lạnh lẫn nóng).
+  - Gỡ `filter: drop-shadow(...)` / `brightness(...)` / `grayscale(...)` thừa trên nút tin nhắn, ô chọn và thanh sửa tin trong `#chat` (giữ nguyên độ nét Windows LCD ClearType — không dùng `will-change: scroll-position` trên `#chat`).
+  - Gắn `ResizeObserver` (debounce `200 ms`) lên `#chat` để tự đo lại chiều cao ảo hóa khi kéo `Chat Width` hoặc bật/tắt Custom CSS.
+  - Sửa 2 lỗi thật ở bộ quét: `core-patch-inspector.mjs` giờ đọc thêm `diagnostics-telemetry.js` (hết báo sai `needs_patch` cho `patch_v9_wave1_foundation`), và `scan-checklist.mjs` đọc đúng `worldsStats.totalFiles` thay vì `worldsStats.count`.
+- **Nền cộng tác, AI & CI (`0 skipped` trên mọi máy):**
+  - Thêm [AGENTS.md](AGENTS.md) bản đồ ngắn gọn cho AI ở thư mục gốc và cập nhật [GLOSSARY.md](GLOSSARY.md) (mục 16–19).
+  - Bỏ 4 chỗ gõ cứng phiên bản trong test (`PKG_VERSION`) và 6 chỗ gõ cứng `D:\ST\SillyTavern` (`resolveRealStDir()` / `resolveVanillaFixture()` + bộ fixture nhỏ gọn tại `tests/fixtures/st-vanilla/`).
+  - Dọn worktree cũ `ST-LagFix-Optimizer-perf` và nhánh `perf/project-optimization`.
+- **Phase 1 — ST `1.20.1+` Polish & Node `26` Hardening:**
+  - Scanner ([st-workspace.mjs](modules/st-workspace.mjs), [scan-checklist.mjs](modules/scan-checklist.mjs)): đọc thêm `listen` / `enableUserAccounts` và hiển thị 3 thẻ gợi ý `info` (không trừ điểm sức khỏe) cho `privateAddressWhitelist`, trần upload `500 MB`, và sao lưu Lorebook `characterFilter` 1 chiều.
+  - Bảo vệ delta save World Info ([worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs)): trả `409 { ok: false, fallbackFullSave: true }` nếu sắp ghi đè mảng `characterFilter` lên sách cũ dạng object trên đĩa, để client tự lưu toàn bộ 1 lần sạch sẽ.
+  - Cải tiến `comfyBreaker` ([st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js)): giảm cooldown từ `5 phút` xuống `45s`, không khóa với `403` (kèm nhắc `privateAddressWhitelist`), hỗ trợ `?force=1` / header `x-st-comfy-retry: 1`, và đặt route sau `setupPrivateEndpoints(app)` ([wave-network-plugin-patch.mjs](modules/patches/wave-network-plugin-patch.mjs)).
+  - Chặn nghẽn tìm kiếm all-chats ([st-sqlite-store.js](templates/st-sqlite-store.js), [sqlite-index-patch.mjs](modules/patches/sqlite-index-patch.mjs), [chats-buffer-server-patch.mjs](modules/patches/chats-buffer-server-patch.mjs)): giới hạn index lạnh mỗi lượt (`≤ 40` file / `250 ms`), phần dư chạy nền theo lô `15` file; bổ sung pool quét song song theo lô `8` cho ST `1.20.1`.
+  - Node `26` built-in hardening: nén Zstd/Gzip bất đồng bộ có gộp job (`getCompressedBufferAsync` trong [st-v8-http-engine.js](templates/st-v8-http-engine.js)), chuyển 4 chỗ `crypto.createHash` sang `crypto.hash()` có fallback Node `22`, và bật `{ defensive: true }` có feature-detect cho `node:sqlite`.
+- **Phase 2 — Event gốc ST `1.20.0+` & Tách `runtime-guards.js`:**
+  - Ưu tiên `ctx?.isGenerating?.()` ([stream-steady-read.js](extensions/ST-SpeedBoost/stream-steady-read.js)), `POPUP_OPENED`/`POPUP_CLOSED` ([editor-booster.js](extensions/ST-SpeedBoost/editor-booster.js)), `OAI_PRESET_SAVED`/`OAI_PRESET_CHANGED_AFTER` ([st-v9-preset-mirror.js](templates/st-v9-preset-mirror.js)), và theo dõi `#custom-style` + `THEME_UPDATED`/`BACKGROUND_CHANGED` ([st-v9-closed-dom.js](templates/st-v9-closed-dom.js), [index.js](extensions/ST-SpeedBoost/index.js)) kèm fallback ST `<= 1.19`.
+  - Tách nhóm theo dõi & chẩn đoán (`installTabRamWarning`, `createPerfHudController`, `createTelemetryReporter`, `classifyTabResetEvent`, `installTabResetForensics`) sang [diagnostics-telemetry.js](extensions/ST-SpeedBoost/diagnostics-telemetry.js) (re-export từ [runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js) để giữ tương thích 100%).
+  - Thay vòng lặp `setInterval(250ms)` khởi động trong [index.js](extensions/ST-SpeedBoost/index.js) bằng event `APP_READY`/`APP_INITIALIZED` + timer lùi bậc đơn (`300 / 1000 / 2500 ms`).
+
+---
+
 ## v11.5.2 (2026-12-21) — Vá Triệt Để Màn Hình Đen Khi Nâng Cấp ST (`st-v8-sw.js`) & Đồng Bộ `saveChat()` / `clearChat()` Cho ST `1.20.1`
 
 - **Vá lỗi màn hình đen trống khi nâng cấp SillyTavern (vd `1.19.1 → 1.20.1`) ([st-v8-sw.js](templates/st-v8-sw.js)):**
@@ -199,7 +224,7 @@
   - Đưa `st-v9-fetch-shield.js` về đường trả đồng bộ 0-Promise-bọc cho toàn bộ request nội bộ không thuộc danh sách CDN.
 - **Gia cố Bug Hunter Kịch bản `12` ([cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [12](bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs)) & Kiểm thử `P124` ([frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)):**
   - Bắt buộc `cvSubBlockCount === 0` (không còn `<p>` gắn `content-visibility: auto`) và theo dõi số lần nhảy `scrollHeight` trong quá trình cuộn thật; `P124` fuzz 100 mẫu ngẫu nhiên chứng minh `_appendJson === JSON.stringify` 100% chính xác từng byte.
-- **Đo thực tế Trước → Sau trên Chrome thật (thẻ `Gia đình ASMR`, chat `~171 MB` với `147,5 MB` `LWB_SNAP`):**
+- **Đo thực tế Trước → Sau trên Chrome thật (thẻ `Thẻ nặng C`, chat `~171 MB` với `147,5 MB` `LWB_SNAP`):**
   - **Nhảy chiều cao khi cuộn (`scrollHeightJumps`):** `227` lần / `51.980 px` (xuống) & `61` lần / `23.380 px` (lên) → **còn `0` lần / `0 px` khi cuộn lên & `1` lần dàn trang ban đầu khi cuộn xuống (`0` lặp lại)**.
   - **Thời gian vẽ Paint & IntersectionObserver:** Paint giảm từ `353,1 ms` xuống `< 21,3 ms` khi cuộn xuống (`40 ms` cả 108 lượt cuộn lên), `IntersectionObserver` từ `335,5 ms` xuống **`0 ms`**.
   - **Độ mượt FPS:** `62,7 FPS` → **`91,8 FPS` (cuộn xuống) & `99,8 FPS` (cuộn lên, `p95: 10,1 ms`, `max: 20 ms`, `0` khung giật >20ms, `0` LongTask)**.
@@ -820,10 +845,10 @@
   - **Đo thực tế (CDP):** trên kho `109` nhân vật, DOM chỉ mount `15` thẻ thay vì toàn bộ `109`.
 - **`A5-v9` Async Non-Blocking Chat Prewarm & LAN Zstd Buffer Cache** (`templates/st-v9-chat-async-prewarm.js`, `templates/st-v8-storage-engine.js`):
   - Prewarm chuyển đổi `.jsonl` sang mảng JSON bất đồng bộ theo lát cắt `4 MB` (`setImmediate`) để không chặn Event Loop, kết hợp bộ đệm nén Zstd sẵn trên RAM (`getOrBuildLanZstdBufAsync`) cho truy cập LAN/điện thoại.
-  - **Đo thực tế** trên chat `Luân Hồi Lạc Viên zod` (`5,784,516`–`5,786,859` bytes): HTTP `POST /api/chats/st-v8-prewarm` mất `14.9 ms`; nén Zstd `5,786,861` bytes -> `866,815` bytes trong `8.97 ms` (**giảm `85.0%` dung lượng**, truy xuất lại từ RAM `0.01 ms`).
+  - **Đo thực tế** trên chat `Thẻ nặng A` (`5,784,516`–`5,786,859` bytes): HTTP `POST /api/chats/st-v8-prewarm` mất `14.9 ms`; nén Zstd `5,786,861` bytes -> `866,815` bytes trong `8.97 ms` (**giảm `85.0%` dung lượng**, truy xuất lại từ RAM `0.01 ms`).
 - **`A6-v9` Prompt Static-Turn Regex Memoization** (`templates/st-v9-prompt-memo.js`):
   - Ghi nhớ kết quả xử lý Regex cho các tin nhắn tĩnh ở xa (`depth >= 3`) không chứa macro động/EJS (`__ST_V9_PROMPT_MEMO_STATS__`).
-  - **Đo thực tế (CDP)** trên chat 19 tin `Luân Hồi Lạc Viên zod` (`Generate('normal', {}, true)`): lần 1 `4,900.1 ms` (`hits: 32, misses: 16`) -> lần 2 `1,000.5 ms` (**nhanh hơn `4.9×`**, `hits: 48, misses: 16`, `0` miss phát sinh thêm ở lượt 2).
+  - **Đo thực tế (CDP)** trên chat 19 tin `Thẻ nặng A` (`Generate('normal', {}, true)`): lần 1 `4,900.1 ms` (`hits: 32, misses: 16`) -> lần 2 `1,000.5 ms` (**nhanh hơn `4.9×`**, `hits: 48, misses: 16`, `0` miss phát sinh thêm ở lượt 2).
 - **`B3-v9` Node V8 Compile Cache** (`templates/st-v9-compile-cache.js`):
   - Kích hoạt `module.enableCompileCache` vào `data/_cache/v8_compile` ngay khi khởi động `server.js` (xác nhận `enabled: true, status: 1` trên Node.js).
 - **`B4-v9` Preset Mirror (IndexedDB + ETag Sync)** (`templates/st-v9-preset-mirror.js`):
@@ -834,7 +859,7 @@
 - **Kiểm thử & Độ ổn định:**
   - `CORE_NEEDS: []` (đầy đủ toàn bộ bản vá lõi trên `D:\ST\SillyTavern`).
   - Property-Based Tests (`P1`–`P47`, `45/45 PASS`).
-  - Stress Test 3 chu kỳ chuyển qua lại giữa 3 thẻ đại diện (`《Đạo Uyên》v5.2` -> `Bàn Tay Vàng` -> `Luân Hồi Lạc Viên zod`): hoàn tất ổn định (`4,337 ms` / `4,248 ms` / `4,523 ms`), giữ nguyên `35/35` iframe `TH-script--*`, và `0` lỗi console từ `st-v8`/`st-v9`.
+  - Stress Test 3 chu kỳ chuyển qua lại giữa 3 thẻ đại diện (`Thẻ nặng E` -> `Thẻ nặng F` -> `Thẻ nặng A`): hoàn tất ổn định (`4,337 ms` / `4,248 ms` / `4,523 ms`), giữ nguyên `35/35` iframe `TH-script--*`, và `0` lỗi console từ `st-v8`/`st-v9`.
   - Làm sạch hoàn toàn mọi thông số phần cứng cá nhân khỏi `CHANGELOG.md` và bộ kiểm thử.
 
 ---
@@ -877,7 +902,7 @@ Triển khai **Đợt 9.1** của `v9.0.0` (0 dependency ngoài, móc tối thi�
   - Triệt tiêu **100%** các lời gọi Forced Synchronous Layout (`getClientRects`, `getBoundingClientRect`, `getComputedStyle`) từng tốn `144.6 ms` lúc Boot và `542.1 ms` khi đổi thẻ; tách riêng observer của `#top-settings-holder` và `#st-chatu8-settings` ở độ phức tạp `O(1)` thuần `classList`/`style`.
 - **`S1-v9` — Tường Lửa Chặn Rò Biến Chéo TMN & Nâng Cấp `B7` (`templates/st-v9-var-firewall.js`, `modules/chat-cleaner.mjs`, móc `src/endpoints/chats.js`):**
   - Tự động phát hiện và tách các khóa ngoại lai chứa schema `dreamtalkHistory` / `capturedContents` / `dynamicProfiles` (kể cả khóa `"undefined"` và mốc giờ có dấu cách `"YYYY-M-D @HHh MMm SSs"`) ra khỏi dòng 0 `chat_metadata.variables` trước khi `trySaveChat` và `/st-save-stream` ghi xuống đĩa (lưu 1 bản sao nguyên tử sang `_v9_tmn_quarantine/`, giữ nguyên 100% biến của chat hiện tại). Công tắc tắt: `process.env.ST_V9_DISABLE_VAR_FIREWALL = '1'`.
-  - Mở rộng bộ quét `B7` (`scanForeignChatMetadata`) bắt đủ mọi định dạng rác TMN ngoại lai (tăng vùng phát hiện từ `770.07 MB` → **`1,636.65 MB`** trên `25/35` save; riêng `《Đạo Uyên》v5.2` lộ rõ **`109.91 MB` / `97.3%`** trên `38` khóa).
+  - Mở rộng bộ quét `B7` (`scanForeignChatMetadata`) bắt đủ mọi định dạng rác TMN ngoại lai (tăng vùng phát hiện từ `770.07 MB` → **`1,636.65 MB`** trên `25/35` save; riêng `Thẻ nặng E` lộ rõ **`109.91 MB` / `97.3%`** trên `38` khóa).
 - **`S2-v9` — Local CDN Cache Proxy + Deduplicator + ComfyUI Circuit Breaker (`templates/st-v9-cdn-cache.js` + `templates/st-v9-fetch-shield.js`, móc `src/server-main.js` & `public/script.js`):**
   - Backend thêm `GET /api/st-v9/ext-cache` (whitelist nghiêm ngặt 7 host CDN/HF/GitHub/GitLab HTTPS, RAM LRU `32 MB` + cache đĩa `data/_cache/v9_cdn/` Stale-While-Revalidate 24h, khử trùng lặp in-flight) và bộ ngắt mạch ComfyUI (`cooldownMs: 300,000` cho `POST /api/sd/comfy/ping` khi cổng `8188` trả `500`).
   - Frontend `installV9FetchShield()` tự động gộp `6` lượt gọi `huggingface.co/Xenova/t5-small` trùng nhau lúc Boot thành 1 qua proxy cục bộ (không bao giờ đụng API LLM hay proxy AI). Công tắc tắt: `globalThis.__ST_V9_DISABLE_FETCH_SHIELD__ = true`, `process.env.ST_V9_DISABLE_COMFY_BREAKER = '1'`.
@@ -891,9 +916,9 @@ Triển khai **Đợt 9.1** của `v9.0.0` (0 dependency ngoài, móc tối thi�
 - **Live V8 CPU Profiler (`:8019` Chrome CDP):**
   - `P0.1` `classifyQuarantineState` lúc Boot: **`144.6 ms → 0.0 ms`**; `getClientRects` trong Stress Test 3 chu kỳ: **`542.1 ms → 0.0 ms`** (`quarantineMs: 0`).
   - `S2-v9` Fetch Shield & ComfyUI Breaker: Cold Boot **`cdnHits: 6, cdnDedups: 6, cdnFallbacks: 0`**; Warm Boot **`cdnHits: 4`**; `POST /api/sd/comfy/ping` lần 2 trả ngay `"ComfyUI ping circuit-breaker active (cached cooldown)"`.
-  - `A2-v9` Bấm đổi 3 thẻ liên tiếp cách nhau `15 ms`: **`abortedSwitches: 2`**, chuyển chuẩn tới `Luân Hồi Lạc Viên zod` (`0` lỗi).
-  - Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `zod` × 3): **`9/9` lượt chuyển ổn định trong `163.1–399.9 ms`** (hết hẳn đột biến `18.4s`), **`35/35` `TH-script--*` iframes nguyên vẹn**, `heapMB: 596.2 MB`, **`0` lỗi `st-v8/v9-*`**.
-- **Quét `B7` nâng cấp chỉ-đọc trên `D:\ST\SillyTavern`:** Phát hiện trọn vẹn **`1,636.65 MB`** rác biến ngoại lai trên `25/35` save (`9,782 ms`), riêng `《Đạo Uyên》v5.2` có **`109.91 MB` (`97.3%`)** trên `38` khóa (file gốc giữ nguyên).
+  - `A2-v9` Bấm đổi 3 thẻ liên tiếp cách nhau `15 ms`: **`abortedSwitches: 2`**, chuyển chuẩn tới `Thẻ nặng A` (`0` lỗi).
+  - Stress Test 3 chu kỳ (`Thẻ nặng E` → `Thẻ nặng F` → `Thẻ nặng A` × 3): **`9/9` lượt chuyển ổn định trong `163.1–399.9 ms`** (hết hẳn đột biến `18.4s`), **`35/35` `TH-script--*` iframes nguyên vẹn**, `heapMB: 596.2 MB`, **`0` lỗi `st-v8/v9-*`**.
+- **Quét `B7` nâng cấp chỉ-đọc trên `D:\ST\SillyTavern`:** Phát hiện trọn vẹn **`1,636.65 MB`** rác biến ngoại lai trên `25/35` save (`9,782 ms`), riêng `Thẻ nặng E` có **`109.91 MB` (`97.3%`)** trên `38` khóa (file gốc giữ nguyên).
 
 ---
 
@@ -924,7 +949,7 @@ Hoàn tất **Đợt 4 (bản phát hành chính thức `v8.0.0`)**, khép lại
   - **`A4` Quarantine:** `9` drawer đóng + `#st-chatu8-settings` đã được gắn `.st-v8-quarantined` tự động.
   - **`S5` World Info `25/trang`:** Mở `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,296` mục) bật `data-st-virtual="1"` với đúng `25` hàng tóm tắt (`wiOpenMs: 2,653.8 ms` ở lượt đầu bao gồm tải HTTP `13.5 MB`).
   - **`B3` Prewarm:** `POST /api/chats/st-v8-prewarm` trả `200` (`prewarmed: true`, `bytes: 470,745`).
-  - **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** `8/9` lượt chuyển `197.8–566 ms` (1 lượt `18,442.1 ms` khi nạp card zod nặng), **`35/35` `TH-script--*` iframes nguyên vẹn**, `domNodes: 42,902`, `heapMB: 643.5 MB` (giảm `186.1 MB` so với `829.6 MB` ở Wave 3), **`0` lỗi `st-v8-*`**.
+  - **Stress Test 3 chu kỳ (`Thẻ nặng E` → `Thẻ nặng F` → `Thẻ nặng A` × 3):** `8/9` lượt chuyển `197.8–566 ms` (1 lượt `18,442.1 ms` khi nạp card zod nặng), **`35/35` `TH-script--*` iframes nguyên vẹn**, `domNodes: 42,902`, `heapMB: 643.5 MB` (giảm `186.1 MB` so với `829.6 MB` ở Wave 3), **`0` lỗi `st-v8-*`**.
 
 ---
 
@@ -951,12 +976,12 @@ Triển khai **Đợt 3** của kiến trúc Sidecar `v8.0.0`, hoàn thiện t�
 ### Kết quả đo thực tế (`v8.0.0-wave2` → `v8.0.0-wave3` trên `D:\ST\SillyTavern`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`25/25` PASS** (`0` fail/skip — bổ sung P24 `S5` độ ưu tiên manifest & cache `mtimeMs`, P25 `A4` 100 truy vấn ngẫu nhiên + selector chuẩn DOM `DocumentFragment` + backfill, P26 `A6` 50 URI Base64 + LRU giữ pin refCount, P27 `B6` chặn path traversal + ETag/zstd/gzip LAN parity).
 - **`A4` Tìm kiếm UI Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,296` mục, Chrome CDP `:8019`):**
-  - Tổng 3 truy vấn (`Giang Dật`, `Luân Hồi`, `cảnh giới`): `Fuse.js` gốc **`2,244.8 ms`** → `fastSearchWorldInfoUI` lạnh **`64.1 ms` (`35.0×`)** → ấm **`29.4 ms` (`76.4×`)** (`sampleHits: 282`), `updateWorldInfoList` `229` sách = `971 ms`.
+  - Tổng 3 truy vấn (`Giang Dật`, `Thẻ nặng A`, `cảnh giới`): `Fuse.js` gốc **`2,244.8 ms`** → `fastSearchWorldInfoUI` lạnh **`64.1 ms` (`35.0×`)** → ấm **`29.4 ms` (`76.4×`)** (`sampleHits: 282`), `updateWorldInfoList` `229` sách = `971 ms`.
 - **`B6` HTTP Loopback & Warm Reload (`/scripts/world-info.js`, `366,847 B`):**
   - Loopback `Content-Encoding: null` (`0` CPU nén gzip), cấp `ETag` & trả **`304 Not Modified` trong `3.31 ms`** (`coldMs: 38.39 ms`); Warm Reload qua Chrome CDP ghi nhận **`73` lượt `304` + `89` browser cache hits** (`warmReadyMs: 5,682.5 ms` do thời gian thực thi JS 35 iframe khởi động).
 - **`S5` Cold Boot Chrome CDP:** `/api/extensions/st-v8-manifests` trả `200`, kéo số request `/manifest.json` lẻ xuống còn `2`, `coldReadyMs: 5,839.7 ms` (`109` thẻ, `111` DOM card).
 - **`A6` Live DOM Test:** Ảnh thử nghiệm `data:image/png;base64` (`24 KB`) trong `#chat` tự động chuyển sang `blob:` (`convertedToBlob: true`, `decoding: "async"`, `hasBlobKey: true`).
-- **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** **`35/35` `TH-script--*` iframes nguyên vẹn**, `46,521` DOM nodes, `heapMB: 829.6 MB`, **`0` lỗi `st-v8-*`**.
+- **Stress Test 3 chu kỳ (`Thẻ nặng E` → `Thẻ nặng F` → `Thẻ nặng A` × 3):** **`35/35` `TH-script--*` iframes nguyên vẹn**, `46,521` DOM nodes, `heapMB: 829.6 MB`, **`0` lỗi `st-v8-*`**.
 
 ---
 
@@ -979,15 +1004,15 @@ Triển khai **Đợt 2** của kiến trúc Sidecar `v8.0.0` tập trung vào �
 
 ### Kết quả đo thực tế (`v8.0.0-wave1` → `v8.0.0-wave2`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`21/21` PASS** (`0` fail/skip, `3,566.55 ms` — bổ sung P21 `S3` 50 vòng ngẫu nhiên append/replace_tail/guard `400`/`409`, P22 `S4` 50 vòng patch giữ nguyên subtree nặng & chặn prototype pollution, P23 `B7` 20 file save ngẫu nhiên xác thực backup SHA-256 & khớp byte dòng `1..EOF`).
-- **`S3` Live Delta Benchmark (`5.58 MB` bản sao `Luân Hồi Lạc Viên zod` qua Chrome CDP `:8019`):**
+- **`S3` Live Delta Benchmark (`5.58 MB` bản sao `Thẻ nặng A` qua Chrome CDP `:8019`):**
   - `append`: **`294 B`** / `15.5 ms` HTTP (`139.8 ms` tổng) vs `5,858,328 B` full stream save (**nhỏ hơn `19,926×`**).
   - `replace_tail`: **`329 B`** / `63.1 ms` HTTP (`169.8 ms` tổng).
   - `noop`: **`0` request HTTP (`0 B`)**, `108.9 ms`.
 - **`S4` Live Settings Delta-Patch (`25.45 MB` payload `settings.json`):**
   - `noop`: **`0` request HTTP (`0 B`)**, `124.3 ms`.
   - `patch` (`/api/settings/st-v8-patch`): `163,952 B` (~`155×` nhỏ hơn `25,452,158 B`), `146.2 ms` HTTP, **`0` Long Tasks** (`patchLongTasks: []`).
-- **`Generate('normal', {}, true)` (`dryRun`) trên `Luân Hồi Lạc Viên zod` sau Stress Test 3 chu kỳ:** **`2,364.4 ms`** (so với `3,231.1–8,269.2 ms` ở Wave 1); triệt tiêu 3 lượt `/api/chats/st-save-stream` thừa (`1,276.7 ms` trước đây), giữ nguyên **`35/35` `TH-script--*` iframes** và **`0` lỗi sidecar `st-v8-*`**.
-- **Quét `B7` chỉ-đọc trên `D:\ST\SillyTavern`:** Quét `35` save `>= 10 MB` trong `12,110 ms` → phát hiện **`25` file** dính **`770.07 MB`** khóa timestamp ngoại lai (ví dụ `《Đạo Uyên》v5.2` `112.9 MB` chứa **`40.22 MB` / `35.6%`** qua `13` khóa ngoại lai).
+- **`Generate('normal', {}, true)` (`dryRun`) trên `Thẻ nặng A` sau Stress Test 3 chu kỳ:** **`2,364.4 ms`** (so với `3,231.1–8,269.2 ms` ở Wave 1); triệt tiêu 3 lượt `/api/chats/st-save-stream` thừa (`1,276.7 ms` trước đây), giữ nguyên **`35/35` `TH-script--*` iframes** và **`0` lỗi sidecar `st-v8-*`**.
+- **Quét `B7` chỉ-đọc trên `D:\ST\SillyTavern`:** Quét `35` save `>= 10 MB` trong `12,110 ms` → phát hiện **`25` file** dính **`770.07 MB`** khóa timestamp ngoại lai (ví dụ `Thẻ nặng E` `112.9 MB` chứa **`40.22 MB` / `35.6%`** qua `13` khóa ngoại lai).
 
 ---
 
@@ -1012,9 +1037,9 @@ Triển khai **Đợt 1** của kiến trúc Sidecar `v8.0.0` (0 dependency ngo�
 ### Kết quả đo thực tế (`v7.0.0` → `v8.0.0-wave1` trên `D:\ST\SillyTavern`)
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`18/18` PASS** (bổ sung P18 `S1` 500 tập ngẫu nhiên Việt/CJK/ASCII, P19 `S2` 50 lô ngẫu nhiên + gom 12 request thành 1 HTTP, P20 `A2` 200 tài liệu ngẫu nhiên + tính chất `O(T)` & khớp HTML 100%).
 - **`S1` Worldbook `Luan_Hoi_Lac_Vien_worldbook_fullv1` (`1,282` mục bật, `14,310` từ khóa):** `542.76 ms` quét tuyến tính (`v7` baseline đối chiếu) → **`0.9 ms` lạnh / `0.0 ms` memoized** (`21.5 ms` build lần đầu / `0.6 ms` hit LRU), `computeEntryScoreFast` cho cả `1,282` mục = **`0.4 ms`**.
-- **`S2` Đếm Token 15 tin đồng thời trên `Luân Hồi Lạc Viên zod` (`258,043` tokens):** `2,559.4 ms` → **`63.5 ms` lạnh (1 HTTP batch duy nhất — nhanh hơn `40.3×`)** và **`3.5 ms` ấm**, `parityOk: true`. Lưu ý: trong `Generate('normal', { dryRun: true })` thực tế, thời gian tổng giảm ở lượt đã làm nóng (`8,269.2 ms → 3,231.1 ms` ở lượt đo thứ 2), trong khi các hàm bên thứ 3/ST vẫn gọi `await` tuần tự từng tin nên phần ghi chat `/api/chats/st-save-stream` (`1,276.7 ms` cho 3 lượt) & `settings.json` (`257.7 ms`) là điểm nghẽn tiếp theo ở **Đợt 2 (`S3 + S4`)**.
-- **`A2` AI Streaming `17.1 KB` / `250` chunks trên `Bàn Tay Vàng` (`136` Regex):** `720.8 ms` → **`209.4 ms`** chế độ flush từng chunk (`3.4×`) và **`108.9 ms`** chế độ gom `rAF` (**`6.6×`**); tổng số ký tự phải format giảm **`2,137,500 → 49,081`** (**`43.5×` ít CPU hơn**), `finalDomParityOk: true`.
-- **Stress Test 3 chu kỳ (`《Đạo Uyên》v5.2` → `Bàn Tay Vàng` → `Luân Hồi Lạc Viên zod` × 3):** `9/9` lượt chuyển thẻ thành công (`35/35` `TH-script--*` iframe nguyên vẹn qua cả 3 chu kỳ, `0` lỗi từ sidecar `st-v8-*`).
+- **`S2` Đếm Token 15 tin đồng thời trên `Thẻ nặng A` (`258,043` tokens):** `2,559.4 ms` → **`63.5 ms` lạnh (1 HTTP batch duy nhất — nhanh hơn `40.3×`)** và **`3.5 ms` ấm**, `parityOk: true`. Lưu ý: trong `Generate('normal', { dryRun: true })` thực tế, thời gian tổng giảm ở lượt đã làm nóng (`8,269.2 ms → 3,231.1 ms` ở lượt đo thứ 2), trong khi các hàm bên thứ 3/ST vẫn gọi `await` tuần tự từng tin nên phần ghi chat `/api/chats/st-save-stream` (`1,276.7 ms` cho 3 lượt) & `settings.json` (`257.7 ms`) là điểm nghẽn tiếp theo ở **Đợt 2 (`S3 + S4`)**.
+- **`A2` AI Streaming `17.1 KB` / `250` chunks trên `Thẻ nặng F` (`136` Regex):** `720.8 ms` → **`209.4 ms`** chế độ flush từng chunk (`3.4×`) và **`108.9 ms`** chế độ gom `rAF` (**`6.6×`**); tổng số ký tự phải format giảm **`2,137,500 → 49,081`** (**`43.5×` ít CPU hơn**), `finalDomParityOk: true`.
+- **Stress Test 3 chu kỳ (`Thẻ nặng E` → `Thẻ nặng F` → `Thẻ nặng A` × 3):** `9/9` lượt chuyển thẻ thành công (`35/35` `TH-script--*` iframe nguyên vẹn qua cả 3 chu kỳ, `0` lỗi từ sidecar `st-v8-*`).
 
 ---
 
@@ -1030,7 +1055,7 @@ Khảo sát lại toàn diện trên Chrome `140.0` CDP không giới hạn nh�
   - **Slot Pool tái chế tại chỗ + Hysteresis căn giữa (`Text.nodeValue`):** Loại bỏ 3.865 DOM `childList` mutations khi cuộn và bỏ `content-visibility: auto` trên các bảng extension lân cận trong `#extensions_settings`/`#extensions_settings2` (chỉ giữ `contain: layout style`), giữ nguyên toàn bộ thao tác kéo-thả SortableJS (capture `mousedown` trên `.drag-handle` mở đủ dòng cùng chỗ bằng `_stMaterializeForDragInPlace` mà không tách node đang bấm, rồi tự thu gọn lại sau `mouseup`/`stop`).
 - **P0.3 — Scroll-Aware Cooperative Scheduler + Vá Lỗi Kẹt & Ghi Đè Chat Khi Đổi Thẻ (`extensions/ST-SpeedBoost/index.js`, `public/script.js`):**
   - Xuất trạng thái cuộn toàn cục `window.__ST_IS_SCROLLING__` & `__ST_WAIT_SCROLL_IDLE__(ms)`; `_stSendStreamSave()` (`_stStreamSaveScrollAwareV7`) và `_stStringifyObjSliced()` (`_stSlicedSettingsSaveV7`) chia lát `6 ms` và tự nhường khi người dùng đang cuộn (`<= 1000 ms`).
-  - `selectCharacterById()` chờ tối đa `1800 ms` cho `isChatSaving` hoàn tất (`_stSelectCharWaitV7`) thay vì hủy ngang lúc đổi thẻ nhanh; bổ sung **`_stChatLoadSaveGuardV7`** chặn `saveChat()` ghi file `0 tin` lúc cửa sổ chuyển giao `clearChat() -> getChat()` khi extension gọi lưu nền (ngăn mất file save `Luân Hồi Lạc Viên zod` `32.62 MB` & `5.51 MB`).
+  - `selectCharacterById()` chờ tối đa `1800 ms` cho `isChatSaving` hoàn tất (`_stSelectCharWaitV7`) thay vì hủy ngang lúc đổi thẻ nhanh; bổ sung **`_stChatLoadSaveGuardV7`** chặn `saveChat()` ghi file `0 tin` lúc cửa sổ chuyển giao `clearChat() -> getChat()` khi extension gọi lưu nền (ngăn mất file save `Thẻ nặng A` `32.62 MB` & `5.51 MB`).
 - **P0.4 — Cô Lập Drawer Đóng & Ngủ Đông Iframe Trong `#chat` An Toàn (`extensions/ST-SpeedBoost/style.css` & `index.js`):**
   - `html.st-cv-auto .drawer-content.closedDrawer { content-visibility: hidden !important; contain: strict; }` + lưu chiều cao thật từ `IntersectionObserverEntry.boundingClientRect` (0 reflow) + tạm dừng animation của `.TH-render` / `.st-has-iframe` nằm **bên trong `#chat`** khi cuộn xa (`rootMargin: 450px`, chỉ khi `.closest('#chat') && !.last_mes`) — **giữ nguyên 100%** `36` iframe nền `body > iframe` (`TH-script--*`).
 - **P1.1 — Zero-Spawn Pure-FS `.git` Reader (`src/util.js`, `_stFastGitVersionV7`):** Đọc trực tiếp `.git/HEAD`, loose refs, `packed-refs` và `.git` worktree file thay cho 6 lần gọi `git.exe` (`881.4 ms → 3.4 ms`, **259× nhanh hơn**).
@@ -1042,10 +1067,10 @@ Khảo sát lại toàn diện trên Chrome `140.0` CDP không giới hạn nh�
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`15/15` pass** (bổ sung P13 Regex Windowing & Hysteresis, P14 Pure-FS `.git` Reader, P15 Popper Guard & `#chat`-only Iframe Guard, P16 `a11y`/`dna` Fast-Paths, P17 Integrity + Export + `_stChatLoadSaveGuardV7` trên `D:\ST\SillyTavern`), `0` fail, `0` skip.
 - **Endpoint `/version` & Boot `APP_READY`:** `/version` `881.4 ms` → **`3.4 ms`** (**`259×`**); `APP_READY` `6,689.4 ms` → **`4,180.7 ms`** (`-37.5%`), Boot TBT `1,545 ms` → **`517 ms`** (`3.0×` giảm đơ).
 - **Tab Regex (`136` dòng, `P0.2` verified):** `9.0 / 10.3 FPS` (`med = 96.9 ms`, `UpdateLayoutTree 3,190 ms`, `Layout 1,477 ms`, `TBT 2,397 ms`) → **`59.2 / 196.1 FPS`** có Tracing (`med = 5.1 ms` — **`19.0×`**, `UpdateLayoutTree 471.8 ms`, `Layout 70.0 ms`, `TBT 185 ms`, **`≤ 28` dòng DOM**) và **`84.4 / 250.0 FPS`** không Tracing (`med = 4.0 ms`). Kéo-thả Sortable (`mountedDuringDrag: 40 → mountedAfterUp: 28`, node bấm giữ `isConnected === true`) & Select-All theo cuộn (`28/28` checked) đều hoạt động chuẩn xác.
-- **`Luân Hồi Lạc Viên zod` (save `32.62 MB`, `43` tin, `75,258 px`, 36 `body > iframe` nguyên vẹn):** Cuộn `#chat` `18.5 / 36.2 FPS` (`med 27.6 ms`, `p95 175.8 ms`, `max 911.7 ms`, `TBT 1,746 ms`) → **`63.4 / 95.2 FPS`** (`med 10.5 ms`, **`p95 28.7 ms` (`6.1×`)**, `max 223.4 ms`, `TBT 159 ms` (**`11.0×` giảm đơ**)).
-- **`Bàn Tay Vàng` (`1,193 px` `#chat`):** `med = 3.1 ms` (`322.6 FPS`), `p95 = 41.4 ms`, `max = 111.9 ms` → **`med = 1.3 ms` (`769.2 FPS`)**, `p95 = 7.2 ms` (`5.75×`), `max = 18.5 ms` (`96.7%` khung `≤ 8.33 ms`).
-- **`《Đạo Uyên》`:** Mở thẻ `3,972.4 ms` (`TBT 2,106 ms`) → **`1,166.2 ms`** (**`3.4×`**, `TBT 303 ms` — **`6.95×`**); Cuộn `med 50.9 ms` (`19.6 FPS`) → **`med 3.5 ms` (`285.7 FPS` — `14.5×`)**, `p95 176.2 ms → 32.4 ms`.
-- **Stress Test 3 chu kỳ liên tiếp (`zod -> Bàn Tay Vàng -> Đạo Uyên` × 3):** `9/9` lượt chuyển thẻ thành công (`0` kẹt `isChatSaving`), `0` lỗi Popper/LagFix, hai file save `44` dòng (`32.62 MB`) & `20` dòng (`5.51 MB`) giữ nguyên **`100%`** sau stress test nhờ `_stChatLoadSaveGuardV7`.
+- **`Thẻ nặng A` (save `32.62 MB`, `43` tin, `75,258 px`, 36 `body > iframe` nguyên vẹn):** Cuộn `#chat` `18.5 / 36.2 FPS` (`med 27.6 ms`, `p95 175.8 ms`, `max 911.7 ms`, `TBT 1,746 ms`) → **`63.4 / 95.2 FPS`** (`med 10.5 ms`, **`p95 28.7 ms` (`6.1×`)**, `max 223.4 ms`, `TBT 159 ms` (**`11.0×` giảm đơ**)).
+- **`Thẻ nặng F` (`1,193 px` `#chat`):** `med = 3.1 ms` (`322.6 FPS`), `p95 = 41.4 ms`, `max = 111.9 ms` → **`med = 1.3 ms` (`769.2 FPS`)**, `p95 = 7.2 ms` (`5.75×`), `max = 18.5 ms` (`96.7%` khung `≤ 8.33 ms`).
+- **`Thẻ nặng E`:** Mở thẻ `3,972.4 ms` (`TBT 2,106 ms`) → **`1,166.2 ms`** (**`3.4×`**, `TBT 303 ms` — **`6.95×`**); Cuộn `med 50.9 ms` (`19.6 FPS`) → **`med 3.5 ms` (`285.7 FPS` — `14.5×`)**, `p95 176.2 ms → 32.4 ms`.
+- **Stress Test 3 chu kỳ liên tiếp (`zod -> Thẻ nặng F -> Thẻ nặng E` × 3):** `9/9` lượt chuyển thẻ thành công (`0` kẹt `isChatSaving`), `0` lỗi Popper/LagFix, hai file save `44` dòng (`32.62 MB`) & `20` dòng (`5.51 MB`) giữ nguyên **`100%`** sau stress test nhờ `_stChatLoadSaveGuardV7`.
 - *(Lưu ý đo đạc trung thực: `196–769 FPS` là tốc độ Main-Thread rAF không khóa vsync khi chạy headless Chrome CDP; trên màn hình thật, tốc độ hiển thị tối đa khóa theo tần số quét màn hình `60Hz / 120Hz / 144Hz`, nhưng `medFrameMs ≤ 8.33 ms` chứng minh CPU trình duyệt đủ nhanh để giữ mượt 120Hz. Ngoài ra `ST-Pipeline-Profiler` nếu người dùng tự bật vẫn chiếm ~200–350 ms nền và nên tắt khi chơi bình thường.)*
 
 ---
@@ -1078,16 +1103,16 @@ Thực hiện khảo sát, benchmark đa tầng và kiểm thử tự động tr
 - **Property-Based Tests (`node --test tests/property.test.mjs`):** **`10/10` pass**, 0 lỗi, 0 skip.
 - **Optimizer Web UI (`port 8791`):** Scan UI `418.6 / 197.8 ms` → **`187.7 / 109.4 ms`**, DOM cố định `991` node qua 5 lần quét, `consoleErrors = []` (`0` lỗi 404).
 - **Khởi động SillyTavern (`APP_READY`):** `6,935.2 ms` → **`3,690.9 ms`** (`1.88×`).
-- **Card 1 — `《Đạo Uyên》v5.2` (save `112.90 MB`, `991.6 KB` Regex):** Mở thẻ `4,675.4 ms` → **`1,694.9 ms`** (**`2.76×`**); TBT `2,777 ms` → **`671 ms`** (`-75.8%`); Cuộn `#chat` `32.9 FPS` → **`64.9 FPS`**, `bottomDriftPx = 0`.
-- **Card 2 — `Hệ Thống Bàn Tay Vàng v0.15.14` (`37` Regex):** Mở thẻ `3,499.6 ms` → **`1,883.3 ms`**, Cuộn `#chat` `24.2 FPS` → **`62.0 FPS`**, Click-to-Paint `63.0 ms` → **`28.2 ms`**, Tab Regex (`136` dòng) `7.5–9.0 FPS` (`105–128 ms`) → **`15.2 FPS`** (`med = 57.0 ms`, Blink Layout/Paint giảm `2,551.9 → 1,498.1 ms`).
-- **Card 3 — `Luân Hồi Lạc Viên zod` (save `32.62 MB`, `15` TH scripts / `37` iframes, `9` WB ngoài):** Mở thẻ `8,119.6 ms` → **`3,645.1 ms`** (**`2.23×`**); Long Tasks `43` (`TBT 4,849 ms`) → **`16`** (`TBT 1,452 ms`, giảm `70.1%`); Cuộn `#chat` `13.1 FPS` (`max = 947.4 ms`) → **`30.6 FPS`** (`med = 14.0 ms`, `max = 184.7 ms`, `bottomDriftPx = 0`).
+- **Card 1 — `Thẻ nặng E` (save `112.90 MB`, `991.6 KB` Regex):** Mở thẻ `4,675.4 ms` → **`1,694.9 ms`** (**`2.76×`**); TBT `2,777 ms` → **`671 ms`** (`-75.8%`); Cuộn `#chat` `32.9 FPS` → **`64.9 FPS`**, `bottomDriftPx = 0`.
+- **Card 2 — `Thẻ nặng F` (`37` Regex):** Mở thẻ `3,499.6 ms` → **`1,883.3 ms`**, Cuộn `#chat` `24.2 FPS` → **`62.0 FPS`**, Click-to-Paint `63.0 ms` → **`28.2 ms`**, Tab Regex (`136` dòng) `7.5–9.0 FPS` (`105–128 ms`) → **`15.2 FPS`** (`med = 57.0 ms`, Blink Layout/Paint giảm `2,551.9 → 1,498.1 ms`).
+- **Card 3 — `Thẻ nặng A` (save `32.62 MB`, `15` TH scripts / `37` iframes, `9` WB ngoài):** Mở thẻ `8,119.6 ms` → **`3,645.1 ms`** (**`2.23×`**); Long Tasks `43` (`TBT 4,849 ms`) → **`16`** (`TBT 1,452 ms`, giảm `70.1%`); Cuộn `#chat` `13.1 FPS` (`max = 947.4 ms`) → **`30.6 FPS`** (`med = 14.0 ms`, `max = 184.7 ms`, `bottomDriftPx = 0`).
 - **World Info `log()` hot-loop (`world-info.js:6702`):** Biến mất hoàn toàn khỏi Top 15 V8 CPU hotspot.
 
 ---
 
 ## v6.2.0 (2026-12-12) — V8 Flamegraph Tuned: Fast Plain-JSON Clone `6.5×`, Zero-Alloc `getContext()`, Chia Lát `saveSettings()` & Vá Log 16 MB `st-chatu8`
 
-Phân tích V8 CPU Flamegraph trực tiếp trên Chrome (`12.6s` trace lúc mở thẻ `Luân Hồi Lạc Viên zod`) để bóc tách tiếp các nút thắt CPU phía trình duyệt sau `v6.1.0`:
+Phân tích V8 CPU Flamegraph trực tiếp trên Chrome (`12.6s` trace lúc mở thẻ `Thẻ nặng A`) để bóc tách tiếp các nút thắt CPU phía trình duyệt sau `v6.1.0`:
 
 ### Cải tiến cốt lõi
 - **Fast Plain-JSON Clone cho `StructuredCloneMap` (`public/scripts/util/StructuredCloneMap.js`, `_stFastCloneV62`):** Thay `structuredClone()` lặp gần `2.000` lần trên `worldInfoCache` bằng `_stFastCloneJson()` (tự lùi về `structuredClone()` cho prototype đặc biệt hoặc độ sâu `> 48`; đo đơn vị trên Worldbook `3.2 MB`: `5.21 ms → 0.80 ms`, nhanh gấp **`6.5×`**, khớp byte `100%` & cách ly tham chiếu).
@@ -1100,7 +1125,7 @@ Phân tích V8 CPU Flamegraph trực tiếp trên Chrome (`12.6s` trace lúc m�
   - Tắt lệnh `console.log("[WorldBook] Processed globalLore and charLore entries", JSON.stringify(data));` trong `st-chatu8/index.js` (`_stChatu8LogFixV62`, cắt hơn `511 ms` CPU/lượt + `16.5 MB` log rác Console).
   - Thêm mục thông báo trong `scanner.mjs` khi phát hiện đang bật extension `ST-Pipeline-Profiler` (gây tốn thêm `~900–974 ms` CPU nền vì bọc mọi `JSON.stringify`/`JSON.parse`/`EventEmitter`).
 
-### Kết quả đo thực tế trên Chrome (`v6.1.0` → `v6.2.0`, thẻ `Luân Hồi Lạc Viên zod` / chat `32.62 MB`, `76,378 px`)
+### Kết quả đo thực tế trên Chrome (`v6.1.0` → `v6.2.0`, thẻ `Thẻ nặng A` / chat `32.62 MB`, `76,378 px`)
 - **Thời gian `window.structuredClone` trong lúc mở thẻ:** `846.1 ms` (`1,953` lần) → **`173.6 ms`** (**4.87× nhanh hơn**, tự thân `649.1 ms → 131.2 ms`)
 - **Long Tasks cực đại (`maxLongTaskMs`):** `1,759 ms` (`v6.0.0`) → `1,037 ms` (`v6.1.0`) → **`649 ms`** (**giảm 63.1%**)
 - **Tổng thời gian Long Tasks:** `13,743 ms` (`v6.0.0`) → `6,697 ms` (`v6.1.0`) → **`5,871 ms`** (`v6.2.0`)
@@ -1112,7 +1137,7 @@ Phân tích V8 CPU Flamegraph trực tiếp trên Chrome (`12.6s` trace lúc m�
 
 ## v6.1.0 (2026-12-12) — Diệt Khựng 15–20s Khi Mở Thẻ Nặng & Hết Lag Cuộn Chat (`_stWiInFlightV61` + `_stSaveChatCoalesceV61` + Scoped In-Chat Anim Killer)
 
-Khắc phục triệt để nguyên nhân thực tế gây đơ 15–20 giây ngay lúc mở thẻ/chat nặng (`Luân Hồi Lạc Viên zod` `32.61 MB`) và khựng FPS khi cuộn chat:
+Khắc phục triệt để nguyên nhân thực tế gây đơ 15–20 giây ngay lúc mở thẻ/chat nặng (`Thẻ nặng A` `32.61 MB`) và khựng FPS khi cuộn chat:
 
 ### Cải tiến cốt lõi
 - **Chống bão lưu chat 27 MB & No-Op Guard lúc mở thẻ (`public/script.js`, `_stSaveChatCoalesceV61`):**
@@ -1124,7 +1149,7 @@ Khắc phục triệt để nguyên nhân thực tế gây đơ 15–20 giây ng
   - Tắt `animation-duration`, `transition-duration`, `box-shadow`, `text-shadow` bên trong `html.st-smooth-gpu #chat .mes *` (trừ `.fa-spin`, `.flash`, `.animated`, `.st-keep-anim`) và tạm dừng animation khi `#chat.st-is-scrolling`, nhưng **không đụng tới phần tử gắn ngoài `#chat` trên `body`** để vòng xoay / huy hiệu nổi của card vẫn xoay mượt.
   - Mở rộng `content-visibility: auto; contain-intrinsic-block-size: auto 96px;` lên các khối phía trên của tin nhắn cuối cùng `:last-child` khổng lồ (giữ nguyên 4–6 khối cuối cùng luôn `visible` → vừa ảo hóa tin cuối hàng chục nghìn px vừa giữ `0 px` giật đáy), và tắt `filter: drop-shadow(...)` thừa trên `.prompt-manager-*-action`.
 
-### Kết quả đo thực tế trên Chrome (`v6.0.0` → `v6.1.0`, thẻ `Luân Hồi Lạc Viên zod` / chat `32.62 MB`, `43` tin, `76,474 px`)
+### Kết quả đo thực tế trên Chrome (`v6.0.0` → `v6.1.0`, thẻ `Thẻ nặng A` / chat `32.62 MB`, `43` tin, `76,474 px`)
 - **Sự kiện mở thẻ `chat_id_changed`:** `15,672.5 ms` → **`3,184.5 ms`** (**`4.92×`** nhanh hơn, giảm `79.7%`)
 - **Tổng thời gian treo Long Tasks lúc mở thẻ:** `13,743.0 ms` (`52` lượt, max `1,759.0 ms`) → **`6,697.0 ms`** (`41` lượt, max `1,037.0 ms`, giảm `51.3%`)
 - **Bão tải Worldbook `/api/worldinfo/get`:** `13` request (kèm nhiều request trùng `1,268–1,334 ms`) → **`9` request** duy nhất (`0` request trùng giữa các cuốn)
@@ -1315,7 +1340,7 @@ Phát hành sau khi stress test cực hạn bản **v4.9.0 vs v5.0.0** trên sav
 ---
 
 ## v4.5.0 (2026-12-10) — Chế Độ Siêu Đơn Giản 1-Click & Sửa Treo EJS `0% CPU`
-- Sửa triệt để lỗi treo vô hạn `"đang chạy lệnh"` `0% CPU` trên card EJS nặng (như *Luân Hồi Lạc Viên zod*): giữ `EjsTemplate.cache_enabled = 2` và đặt `compile_workers = false`.
+- Sửa triệt để lỗi treo vô hạn `"đang chạy lệnh"` `0% CPU` trên card EJS nặng (như *Thẻ nặng A*): giữ `EjsTemplate.cache_enabled = 2` và đặt `compile_workers = false`.
 - Thêm nút Bật/Tắt 1-Click **`🥔 Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)`** có đảo ngược an toàn trong cả Optimizer lẫn `ST-SpeedBoost`.
 
 ---

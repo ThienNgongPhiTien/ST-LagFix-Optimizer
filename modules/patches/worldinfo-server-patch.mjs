@@ -199,6 +199,17 @@ router.post('/edit-entry', async (request, response) => {
         if (!book || !book.entries || typeof book.entries !== 'object') {
             return response.status(400).send({ ok: false, error: 'Invalid world book on disk' });
         }
+        const _stPatchHasArrayFilter = Object.values(request.body.patches).some(
+            (e) => e && typeof e === 'object' && Array.isArray(e.characterFilter),
+        );
+        if (_stPatchHasArrayFilter) {
+            const _stHasLegacyFilterOnDisk = Object.values(book.entries).some(
+                (e) => e && typeof e === 'object' && e.characterFilter && typeof e.characterFilter === 'object' && !Array.isArray(e.characterFilter),
+            );
+            if (_stHasLegacyFilterOnDisk) {
+                return response.status(409).send({ ok: false, fallbackFullSave: true, reason: 'characterFilter_schema_migration' });
+            }
+        }
         let patchedCount = 0;
         for (const [uid, entryObj] of Object.entries(request.body.patches)) {
             if (entryObj && typeof entryObj === 'object') {

@@ -75,7 +75,9 @@ export function createStreamSteadyReadController({
         if (!W || !D) return false;
         if (globalThis.__ST_STREAM_ACTIVE__ === true) return true;
         try {
-            const sp = W.SillyTavern?.getContext?.()?.streamingProcessor;
+            const ctx = W.SillyTavern?.getContext?.();
+            if (typeof ctx?.isGenerating === 'function' && ctx.isGenerating()) return true;
+            const sp = ctx?.streamingProcessor;
             if (sp && !sp.isFinished && !sp.isStopped) return true;
         } catch {}
         try {
@@ -83,6 +85,15 @@ export function createStreamSteadyReadController({
         } catch {}
         if (!isGenerating) return false;
         try {
+            const ctx = W.SillyTavern?.getContext?.();
+            if (typeof ctx?.isGenerating === 'function') {
+                if (Date.now() - Math.max(genStartedAt, lastStreamActivityAt) > 15000) {
+                    isGenerating = false;
+                    genStartedAt = 0;
+                    return false;
+                }
+                return true;
+            }
             const stopBtn = D.getElementById('mes_stop');
             if (stopBtn) {
                 const cs = W.getComputedStyle ? W.getComputedStyle(stopBtn) : null;

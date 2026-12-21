@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { cleanChatJsonl } from '../modules/chat-cleaner.mjs';
-import { ROOT_DIR, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
+import { ROOT_DIR, resolveVanillaFixture, createRng, randInt, pick, withMockStSandbox, withTempDir } from './helpers/mock-st-sandbox.mjs';
 
 // ---------------------------------------------------------------------------
 // Property 7 (v4.7-v4.8 invariant): 100 random .jsonl saves preserve 100% mes & Line 0 TMN
@@ -1079,22 +1079,16 @@ test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB
 
     await withMockStSandbox({ prefix: 'st-p121-integrity-' }, async (sb) => {
         // 1. Patch realistic chats.js + script.js + util.js (from vanilla baseline if present, else realistic stock template)
-        const vanillaBase = 'D:\\ST\\SillyTavern\\_st_vanilla_baseline\\files';
-        const hasVanilla = fs.existsSync(path.join(vanillaBase, 'src/endpoints/chats.js'))
-            && fs.existsSync(path.join(vanillaBase, 'public/script.js'))
-            && fs.existsSync(path.join(vanillaBase, 'src/util.js'));
+        const fxChats = resolveVanillaFixture('src/endpoints/chats.js');
+        const fxScript = resolveVanillaFixture('public/script.js');
+        const fxUtil = resolveVanillaFixture('src/util.js');
+        assert.ok(fxChats && fxScript && fxUtil, 'Missing chats.js/script.js/util.js fixtures for P121');
 
-        const cPath = hasVanilla
-            ? sb.write('src/endpoints/chats.js', fs.readFileSync(path.join(vanillaBase, 'src/endpoints/chats.js'), 'utf8'))
-            : null;
-        const sPath = hasVanilla
-            ? sb.write('public/script.js', fs.readFileSync(path.join(vanillaBase, 'public/script.js'), 'utf8'))
-            : null;
-        const uPath = hasVanilla
-            ? sb.write('src/util.js', fs.readFileSync(path.join(vanillaBase, 'src/util.js'), 'utf8'))
-            : null;
+        const cPath = sb.write('src/endpoints/chats.js', fs.readFileSync(fxChats.path, 'utf8'));
+        const sPath = sb.write('public/script.js', fs.readFileSync(fxScript.path, 'utf8'));
+        const uPath = sb.write('src/util.js', fs.readFileSync(fxUtil.path, 'utf8'));
 
-        if (hasVanilla) {
+        {
             const ctx = {
                 stPath: sb.root,
                 selected: new Set(['patch_chats_buffer', 'patch_server_misc']),

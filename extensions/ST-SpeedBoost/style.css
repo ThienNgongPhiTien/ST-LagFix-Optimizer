@@ -100,6 +100,17 @@ html.st-smooth-gpu #chat {
     contain: layout style;
 }
 
+html.st-smooth-gpu #chat .mes_button,
+html.st-smooth-gpu #chat .mes_edit_buttons,
+html.st-smooth-gpu #chat .mes_edit_buttons .menu_button,
+html.st-smooth-gpu #chat .mes_reasoning_edit,
+html.st-smooth-gpu #chat .mes_reasoning_edit_done,
+html.st-smooth-gpu #chat .mes_reasoning_edit_cancel,
+html.st-smooth-gpu #chat .mes_reasoning_delete,
+html.st-smooth-gpu #chat .del_checkbox {
+    filter: none !important;
+}
+
 html.st-smooth-gpu #form_sheld,
 html.st-smooth-gpu #send_form {
     contain: layout style;
@@ -122,6 +133,11 @@ html.st-smooth-gpu #chat .mes:hover .avatar img {
 .st-iframe-hibernated-wrap {
     content-visibility: hidden !important;
     contain: layout style paint;
+}
+
+#chat .TH-render > pre.hidden\!,
+#chat .TH-render > pre.hidden {
+    display: none !important;
 }
 
 html.st-cv-auto .regex-script-container .regex-script-label:not(.ui-sortable-helper) {
