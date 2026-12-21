@@ -277,19 +277,25 @@ export default {
 
             await new Promise((r) => setTimeout(r, isHeavy ? 900 : 450));
 
-            if (typeof browser.realVariedScroll === 'function') {
+            const multiSpeedProfiles = [
+                { name: 'SLOW_WHEEL_24px', mode: 'wheel', deltaY: 24, count: 14, delayMs: 22 },
+                { name: 'FAST_WHEEL_420px', mode: 'wheel', deltaY: 420, count: 10, delayMs: 16 },
+            ];
+            let multiSpeed = [];
+            if (typeof browser.measureScrollMultiSpeed === 'function') {
+                multiSpeed = await browser.measureScrollMultiSpeed('#chat', { profiles: multiSpeedProfiles, withTrace: false }).catch(() => []);
+            } else if (typeof browser.realVariedScroll === 'function') {
                 await browser.realVariedScroll('#chat', { cycles: 6, fastOnly: false }).catch(() => false);
             } else if (typeof browser.realWheelScroll === 'function') {
                 await browser.realWheelScroll('#chat', { steps: 5, deltaY: -360, pauseMs: 35 }).catch(() => false);
             }
 
-            // Slow mouse-wheel notch check (200ms spacing catches .st-is-scrolling / scroll-idle thrashing)
-            if (typeof browser.realWheelScroll === 'function') {
-                await browser.realWheelScroll('#chat', { steps: 4, deltaY: -120, pauseMs: 200 }).catch(() => false);
-                await browser.realWheelScroll('#chat', { steps: 4, deltaY: 120, pauseMs: 200 }).catch(() => false);
-            }
-
             const metrics = await browser.measureScrollAndLongTasks('#chat', { cycles: 6 });
+            const worstWheelMaxMs = multiSpeed.reduce((acc, r) => Math.max(acc, r?.maxMs || 0), 0);
+            const wheelShJumps = multiSpeed.reduce((acc, r) => acc + (r?.shJumps || 0), 0);
+            if (worstWheelMaxMs > metrics.maxFrameMs) metrics.maxFrameMs = worstWheelMaxMs;
+            metrics.scrollHeightJumps = Math.max(metrics.scrollHeightJumps || 0, wheelShJumps);
+            metrics.multiSpeed = multiSpeed;
             const domCheck = await browser.evaluate(`(() => {
                 const chat = document.getElementById('chat');
                 const toasts = Array.from(document.querySelectorAll('.toast-error .toast-message')).map(el => el.textContent.trim());

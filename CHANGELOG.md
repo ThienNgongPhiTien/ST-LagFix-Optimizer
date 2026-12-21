@@ -4,6 +4,33 @@
 
 ---
 
+## v11.7.0 (2026-12-21) — Đại Tu Kiến Trúc Cuộn Thẻ Nặng (`C4 → C2 → C1 → C3 → C5`), Phẳng Hóa Màu Ngoài `#chat` & Kiểm Chứng Edge `159` / Chrome `140`
+
+- **Phẳng hóa màu ngoài `#chat` (không đụng 1% đến Regex / độ đẹp trong `#chat .mes *`) ([style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Thay `filter: grayscale(0.5)` / `brightness(...)` / `drop-shadow(...)` của ST lõi trên khung ngoài `#chat` (`.menu_button`, `.menu_button_icon`, `.right_menu_button`, `.inline-drawer-icon`, `input[type="checkbox"]`, `input[type="range"]`, `.neo-range-slider`, `.tag`, `.editor_maximize`, `.checkbox_label`, `.drag-grabber`, `.ch_fav_icon`, `.prompt_order .disabled`, `.fa-solid`) bằng màu phẳng — giảm số phần tử `filter:` từ **`2,204 → 207–219` (`−90.1%` đến `−90.6%`)**; `IN_FILTERS` trong `#chat .mes` bằng `0` trên `Luân Hồi` / `Truyền Thuyết Đô Thị`.
+  - Đổi `.world_entry.disabledWIEntry` từ `opacity: 0.45` sang màu chữ/viền xám phẳng (`opacity: 1`), khôi phục độ tương phản khi hover/focus.
+  - Tạm dừng animation của các widget nổi ngoài `#chat` (`#lhlv-fab`, `#lhlv-fab *`, `.acu-desk-pet__body`, `.fab-art-img`, `.fab-upd-dot.show`, `[class*="lhf-"]`, `#st-steady-read-pill`) đúng lúc đang cuộn (`html.st-active-scroll`) — giảm `Layout` tới **`−86%`** (`303 → 42–43` trên `Luân Hồi`, `39–40` trên `Truyền Thuyết Đô Thị`), dừng cuộn chạy lại bình thường. Giữ nguyên độ nét Windows LCD ClearType (`P52`, không bật `will-change: scroll-position` trên `#chat`).
+- **`ScrollActivityScheduler` & chống bỏ đói `content-visibility: auto` ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [st-v8-settings-client.js](templates/st-v8-settings-client.js)):**
+  - Gom toàn bộ khóa cuộn/hẹn giờ rời rạc vào `createScrollActivityScheduler()` dùng generation token, tách khóa hover UI (`140 ms`) khỏi thời gian chờ việc nặng (**`HEAVY_IDLE_SETTLE_MS = 950 ms`** để lăn chuột chậm cách nhịp không bị khựng giữa chừng), đổi `markChatScroll()` sang mốc `lastScrollTs` (bỏ hủy/tạo timer liên tục mỗi frame), bỏ ép `unlock()` `0 ms` khi bấm giữ thanh cuộn (`pointerdown`/`mousedown`), đổi `instanceof` sang kiểm tra an toàn cross-realm (`nodeType === 1`).
+  - Vá lỗi thật khiến `OOO.jsonl` (`49` tin nhắn, `69,618` node, `496,127 px`) bị **`cvAuto = 0`**: thêm `scheduler.hasJob('mes-virt')` và `settleMs: 16` để mutation của thẻ không bỏ đói job ảo hóa (`0/43 → 43/43` tin cũ ảo hóa + `21` khung iframe ngủ đông!), kèm tự đo lại chiều cao theo lô cho tin cũ dirty khi ảnh tải xong.
+  - Cập nhật `yieldSlice()` trong `st-v8-settings-client.js` tiếp tục nhường tối đa `2.7s` khi đang cuộn dài (không quay lại băm `settings.json` giữa lúc cuộn).
+- **`ChatIframeLifecycle` & vá 2 lỗi xuyên seam ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [st-v9-iframe-scheduler.js](templates/st-v9-iframe-scheduler.js)):**
+  - Hợp nhất `io` và `chatMesVpObs` thành 1 `IntersectionObserver` duy nhất có `root: #chat`.
+  - Bọc thêm `Element.prototype.removeAttribute('srcdoc')`, xuất adapter `cancelQueued` (`__ST_V9_CANCEL_TH_IFRAME__`) và `writeImmediate` (`__ST_V9_WRITE_TH_IFRAME_NOW__`) để tránh ghi đè `srcdoc` cũ lên iframe đã defer hoặc re-queue gây trắng khung khi khôi phục.
+  - Đổ dữ liệu thật vào `dataset.stHibH` trong pha đọc `offsetHeight` lúc rảnh (`cacheIframeWrapHeightsBatch`, bỏ qua tin có `<pre>` chưa ẩn) để `.st-iframe-hibernated-wrap` không co về `0px`; phá vòng lặp write→read→write trong `deferIframesBatch`.
+- **Gom 1 observer `#chat` duy nhất ([chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js), [stream-steady-read.js](extensions/ST-SpeedBoost/stream-steady-read.js), [index.js](extensions/ST-SpeedBoost/index.js)):**
+  - Cấp seam `onChatMutations(cb)` cho `stream-steady-read.js` (bỏ `MutationObserver` thứ hai lên `#chat`), và thu hẹp `applyLazyChatMedia(document)` lúc boot về `#chat`.
+- **`ScrollBenchmarkHarness` ([scroll-benchmark.mjs](bug-hunter/scroll-benchmark.mjs), [cdp-driver.mjs](bug-hunter/cdp-driver.mjs), [12-st-live-browser-open-card-scroll-and-lag.scenario.mjs](bug-hunter/scenarios/12-st-live-browser-open-card-scroll-and-lag.scenario.mjs)):**
+  - Tách module đo đủ 4 tốc độ (`ULTRA_SLOW_3px`, `SLOW_WHEEL_24px`, `MED_WHEEL_120px`, `FAST_WHEEL_420px`) kèm CDP Tracing CPU `ms/frame` headroom, sửa đọc `el.scrollHeight` gây reflow trong `rAF` (dùng `ResizeObserver`), và giữ số đo con lăn chuột thật trong kịch bản `#12`.
+- **Kết quả đo thực tế (`1920×1080 @ 100 Hz`, `--disable-extensions`, [V11.7_SCROLL_PLAN.md](docs/V11.7_SCROLL_PLAN.md)):**
+  - **`SLOW / MED / FAST` (18/18 lượt Edge `159` + Chrome `140`):** đều đạt **`≤ 2.06 ms/frame` (`485–2,128 FPS` headroom)** (`98–100 FPS` khóa sát trần màn `100 Hz`).
+  - **`Truyền Thuyết Đô Thị v3.7.1` (`ULTRA_SLOW_3px`):** Edge **`90 FPS / 4.72 ms/f → 100 FPS / 3.09 ms/f` (`0` frame `> 20 ms`, `0` nhảy `scrollHeight`, `layout = 39`)**; Chrome `99 FPS / 3.30 ms/f` (`0` frame `> 20 ms`).
+  - **`Luân Hồi Lạc Viên zod` (`3` tin):** Edge `SLOW` **`100 FPS / 1.56 ms/f`**, `MED` **`100 FPS / 1.66 ms/f`** (`0` frame `> 20 ms`), `ULTRA_SLOW_3px` **`96 FPS / 2.85 ms/f`** (Chrome `89 FPS / 3.69 ms/f`).
+  - **`OOO.jsonl` (`49` tin, `69.6k` node, `496k px`):** **`cvAuto = 43`, `hib = 21`**, Edge **`100 / 100 / 98 FPS`** (`1.85 / 1.50 / 1.68 ms/f`), Chrome **`100 / 100 / 100 FPS`** (`0` frame `> 20 ms` ở cả `SLOW/MED/FAST`). *(Ghi chú trung thực: `ULTRA_SLOW_3px` còn chịu chi phí từ script bên thứ ba `SillyTavernWordCount`, `JS-Slash-Runner` `hideAll`, `about:srcdoc` scroll listener của thẻ và `keyboard.js`; trên hồ sơ Edge thật có cài `Dark Reader` nên tắt riêng cho `127.0.0.1`.)*
+- **Lộ trình & kiểm định:** Dời Phase 3 kiến trúc sâu (`A1–A3` + mục nhỏ `worldinfo.js` `409`) sang **`v11.8.0`** ([V11.6_PLAN.md](docs/V11.6_PLAN.md)); cập nhật `P58`, `P156`, bổ sung `P157`.
+
+---
+
 ## v11.6.1 (2026-12-21) — Hotfix Hồi Quy Cuộn `v11.6.0` (Khởi Động `applyCssModes()` & Khoảng Nghỉ Xả Iframe Trên Edge/Chrome)
 
 - **Khôi phục `applyCssModes()` ngay khi khởi động ([index.js](extensions/ST-SpeedBoost/index.js)):**
