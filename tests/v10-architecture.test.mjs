@@ -5311,3 +5311,185 @@ async function saveChatConditional() {
         else globalThis.screen = prevScreen;
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 168 (v11.9.1): Full Prompt/WI Token Pre-Warm (Macro-Safe) & PreSendTracer Split
+// ---------------------------------------------------------------------------
+test('P168 [v11.9.1 Full Token Pre-Warm & PreSendTracer Split]: upgrades v11.9.0->v11.9.1 (LF & CRLF), skips side-effect/random WI macros, avoids double substituteParams, and splits Frontend/Backend with tokenCallers', async () => {
+    const vm = await import('node:vm');
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Upgrade openai.js & world-info.js from v11.9.0 -> v11.9.1 in BOTH LF and CRLF
+    const oaiV119 = [
+        'function loadOpenAISettings(data, settings) {',
+        '    if (data.openai_settings_lazy === true) { return; }',
+        '}',
+        'async function populateChatHistory(messages) {',
+        '    // [ST-LagFix v11.9.0] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+        '    const chatPool = [...messages].reverse();',
+        '    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === \'function\') {',
+        '        const _stWarmLimit = Math.min(chatPool.length, 64);',
+        '    }',
+        '}',
+        'class ChatCompletionMock {',
+        '    async squashSystemMessages() { // _stFastSquashV119',
+        '    }',
+        '}',
+        'async function populateChatCompletion() {',
+        '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+        '    // [ST-LagFix v11.9.0] _stPreWarmStaticPromptsV119: warm 7 static prompt slots in 1 microtask burst',
+        '    if (typeof tokenHandler?.countAsync === \'function\') {',
+        '        const _stSlots = [\'worldInfoBefore\', \'main\', \'worldInfoAfter\', \'charDescription\', \'charPersonality\', \'scenario\', \'personaDescription\'];',
+        '        const _stJobs = [];',
+        '        for (const _sk of _stSlots) {',
+        '            if (!prompts.has(_sk)) continue;',
+        '            if (promptManager.isPromptDisabledForActiveCharacter(_sk) && _sk !== \'main\') continue;',
+        '            const _sp = prompts.get(_sk);',
+        '            if (!_sp || _sp.injection_position === INJECTION_POSITION.ABSOLUTE || !_sp.content) continue;',
+        '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
+        '            if (_sp.name) _pl.name = _sp.name;',
+        '            _stJobs.push(tokenHandler.countAsync(_pl));',
+        '        }',
+        '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+        '    }',
+        '    // Character and world information',
+        "    await addToChatCompletion('worldInfoBefore');",
+        '}',
+    ].join('\n');
+
+    const wiV119 = [
+        'async function checkWorldInfo(newEntries) {',
+        '        // [ST-LagFix v11.9.0] _stWiBatchTokV119: warm batch token cache in 1 microtask burst',
+        '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;',
+        '        if (newEntries.length > 1 && typeof getTokenCountAsync === \'function\') {',
+        '            const _stWiWarm = [];',
+        '            const _stWiMax = Math.min(newEntries.length, 64);',
+        '            for (let _wi = 0; _wi < _stWiMax; _wi++) {',
+        '                const _we = newEntries[_wi];',
+        '                if (!_we || _we.ignoreBudget || !_we.content) continue;',
+        '                _stWiWarm.push(getTokenCountAsync(`${substituteParams(_we.content)}\\n`));',
+        '            }',
+        '            if (_stWiWarm.length > 0) await Promise.all(_stWiWarm).catch(() => {});',
+        '        }',
+        '',
+        '        for (const entry of newEntries) {',
+        '            entry.content = substituteParams(entry.content);',
+        '        }',
+        '}',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox(async ({ root: stPath, write, read }) => {
+            write('src/endpoints/presets.js', "router.post('/st-get-openai'); caches.presets; Math.round(mb * 0.04); _stAsyncPresetSaveV52; _stPresetBufSendV6;\n");
+            write('src/endpoints/settings.js', 'const wantsLazyOpenAI = request.body?.st_lazy_openai === true;\n');
+            write('public/script.js', 'st_lazy_openai: true;\n');
+            write('public/scripts/openai.js', oaiV119.replace(/\n/g, eol));
+            write('public/scripts/world-info.js', wiV119.replace(/\n/g, eol));
+
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', read('public/scripts/openai.js')), false);
+            await applyOptimizations(stPath, 'default-user', ['patch_openai_presets_lazy', 'patch_worldinfo_perf'], {
+                isAndroid: false,
+                platform: 'win32',
+                skipPermanentBackup: true,
+            });
+            const oaiOut = read('public/scripts/openai.js');
+            const wiOut = read('public/scripts/world-info.js');
+            assert.ok(oaiOut.includes('_stPreWarmAllPromptsV1191'), `openai.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
+            assert.ok(oaiOut.includes('Math.min(chatPool.length, 160)'), 'populateChatHistory cap should be bumped to 160');
+            assert.equal(isCoreHookApplied('patch_openai_presets_lazy', 'public/scripts/openai.js', oaiOut), true);
+            assert.ok(wiOut.includes('_stWiBatchTokV1191'), `world-info.js did not upgrade (${eol === '\n' ? 'LF' : 'CRLF'})`);
+            assert.ok(wiOut.includes('Math.min(newEntries.length, 500)'), 'WI warm cap should be bumped to 500');
+            assert.ok(wiOut.includes('_stWiSubCache.has(entry)'), 'WI loop should reuse cached substituteParams');
+        });
+    }
+
+    // 2. Behavioral safety check for WI macro skip + >64 warm-up + single substituteParams on static entries
+    const wiSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/worldinfo-runtime-hooks-patch.mjs'), 'utf8');
+    const wiMatch = wiSrc.match(/const wiLoopBatched = \[\s*([\s\S]*?)\s*\]\.join\('\\n'\);/);
+    assert.ok(wiMatch, 'Missing wiLoopBatched block');
+    const wiCode = vm.runInNewContext(`[${wiMatch[1]}].join('\\n')`);
+    const entries = [
+        ...Array.from({ length: 80 }, (_, i) => ({ id: i, content: `Static lore ${i}`, ignoreBudget: false })),
+        { id: 80, content: '{{setvar::hp::50}}HP updated', ignoreBudget: false },
+        { id: 81, content: '{{random::a,b}}Choice', ignoreBudget: false },
+        { id: 82, content: '{{roll::1d20}}Roll', ignoreBudget: false },
+    ];
+    const subCalls = new Map();
+    const tokCalls = [];
+    const fnBody = `async function run() { ${wiCode}\n entry.content = _stWiSubCache.has(entry) ? _stWiSubCache.get(entry) : substituteParams(entry.content); } return entries; } return run();`;
+    const runResult = await vm.runInNewContext(`(async () => { ${fnBody} })()`, {
+        newEntries: entries,
+        entries,
+        substituteParams: (s) => {
+            subCalls.set(s, (subCalls.get(s) || 0) + 1);
+            return `SUB:${s}`;
+        },
+        getTokenCountAsync: async (s) => {
+            tokCalls.push(s);
+            return s.length;
+        },
+    });
+    assert.equal(tokCalls.length, 80, 'All 80 static entries (>64) should be pre-warmed, skipping 3 unsafe macro entries');
+    assert.equal(subCalls.get('Static lore 0'), 1, 'Static entry must run substituteParams exactly once');
+    assert.equal(subCalls.get('Static lore 79'), 1, 'Static entry #80 must run substituteParams exactly once');
+    assert.equal(subCalls.get('{{setvar::hp::50}}HP updated'), 1, 'Unsafe setvar entry must run exactly once inside main loop');
+    assert.equal(subCalls.get('{{random::a,b}}Choice'), 1, 'Unsafe random entry must run exactly once inside main loop');
+    assert.equal(subCalls.get('{{roll::1d20}}Roll'), 1, 'Unsafe roll entry must run exactly once inside main loop');
+    assert.equal(runResult[80].content, 'SUB:{{setvar::hp::50}}HP updated');
+
+    // 3. PreSendTracer v1.5.1 splits Frontend vs Backend and records tokenCallers (privacy-clean)
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('Trước khi gửi (Frontend):') && drawerSrc.includes('Chờ AI (Backend):'));
+    assert.ok(drawerSrc.includes('Nguồn gọi Token:'));
+    const origWin = globalThis.window;
+    const origDoc = globalThis.document;
+    const origScreen = globalThis.screen;
+    try {
+        const mockWin = {
+            location: { origin: 'http://127.0.0.1:8000' },
+            matchMedia: () => ({ matches: false }),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => {},
+            fetch: async (url) => {
+                if (String(url).includes('/api/backends/')) await new Promise((r) => setTimeout(r, 25));
+                else await new Promise((r) => setTimeout(r, 10));
+                return { ok: true, status: 200, headers: { get: () => '' } };
+            },
+            SillyTavern: { getContext: () => ({ name2: 'TestCard' }) },
+        };
+        const mockDoc = {
+            readyState: 'complete',
+            body: { appendChild: () => {} },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            getElementById: () => null,
+            querySelectorAll: () => [],
+            getElementsByTagName: () => [],
+            createElement: () => ({ getContext: () => null, style: {}, attachShadow: () => ({ innerHTML: '', getElementById: () => ({ addEventListener: () => {}, classList: { contains: () => false, toggle: () => {} }, style: {} }) }) }),
+        };
+        globalThis.window = mockWin;
+        globalThis.document = mockDoc;
+        globalThis.screen = { width: 1280, height: 720 };
+        const { initLagProfiler } = await import(`../extensions/ST-SpeedBoost/profiler.js?v1191=${Date.now()}`);
+        const prof = initLagProfiler({ enabled: false, preSendTracer: true });
+        prof.recordPreSendStage('listeners', 1, { trigger: 'p168_test' });
+        await mockWin.fetch('/api/tokenizers/st-v8-batch-count', { method: 'POST' });
+        await mockWin.fetch('/api/backends/chat-completions/generate', { method: 'POST' });
+        const traces = prof.getPreSendTraces();
+        assert.equal(traces.length, 1);
+        assert.ok(traces[0].stages.frontendMs >= 0, 'frontendMs must be recorded');
+        assert.ok(traces[0].stages.backendWait >= 10, 'backendWait must be recorded');
+        assert.ok(Array.isArray(traces[0].tokenCallers) && traces[0].tokenCallers.length >= 1, 'tokenCallers must capture caller stats');
+        assert.equal(traces[0].tokenCallers[0].count, 1);
+        const rep = prof.buildReportText();
+        assert.ok(rep.includes('frontend=') && rep.includes('tokenCallers:'));
+        prof.setPreSendTracerEnabled(false);
+    } finally {
+        globalThis.window = origWin;
+        globalThis.document = origDoc;
+        if (origScreen === undefined) delete globalThis.screen;
+        else globalThis.screen = origScreen;
+    }
+});

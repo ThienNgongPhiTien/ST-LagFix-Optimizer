@@ -1401,10 +1401,10 @@ router.post('/save', async function (request, response) {
                 // v11.9.0: Pre-batch token warm-up before populateChatHistory sequential loop
                 const oldHistLoop = '    const chatPool = [...messages].reverse();\n    for (let index = 0; index < chatPool.length; index++) {';
                 const newHistLoop = [
-                    '    // [ST-LagFix v11.9.0] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
+                    '    // [ST-LagFix v11.9.1] _stPreBatchTokV119: warm batch token cache in 1 microtask burst',
                     '    const chatPool = [...messages].reverse();',
                     '    if (chatPool.length > 1 && typeof tokenHandler?.countAsync === \'function\') {',
-                    '        const _stWarmLimit = Math.min(chatPool.length, 64);',
+                    '        const _stWarmLimit = Math.min(chatPool.length, 160);',
                     '        const _stWarmJobs = [];',
                     '        for (let _wi = 0; _wi < _stWarmLimit; _wi++) {',
                     '            const _wp = new Prompt(chatPool[_wi]);',
@@ -1424,10 +1424,34 @@ router.post('/save', async function (request, response) {
                 if (out.includes(oldHistLoop) && !out.includes('_stPreBatchTokV119')) {
                     out = out.replace(oldHistLoop, () => newHistLoop);
                     didChange = true;
+                } else if (out.includes('const _stWarmLimit = Math.min(chatPool.length, 64);')) {
+                    out = out.replace(
+                        'const _stWarmLimit = Math.min(chatPool.length, 64);',
+                        () => 'const _stWarmLimit = Math.min(chatPool.length, 160);',
+                    );
+                    didChange = true;
                 }
 
-                const oldPopWiBefore = "    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>\n    // Character and world information\n    await addToChatCompletion('worldInfoBefore');";
                 const newPopWiBefore = [
+                    '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
+                    '    // [ST-LagFix v11.9.1] _stPreWarmAllPromptsV1191: warm ALL enabled prompt slots (preset, custom, absolute, extension) in 1 microtask burst',
+                    '    if (typeof tokenHandler?.countAsync === \'function\' && Array.isArray(prompts?.collection)) {',
+                    '        const _stJobs = [];',
+                    '        for (let _pi = 0; _pi < prompts.collection.length; _pi++) {',
+                    '            const _sp = prompts.collection[_pi];',
+                    '            if (!_sp || !_sp.content) continue;',
+                    '            if (_sp.identifier && _sp.identifier !== \'main\' && promptManager.isPromptDisabledForActiveCharacter?.(_sp.identifier)) continue;',
+                    '            const _pl = { role: _sp.role || \'system\', content: _sp.content };',
+                    '            if (_sp.name) _pl.name = _sp.name;',
+                    '            _stJobs.push(tokenHandler.countAsync(_pl));',
+                    '        }',
+                    '        if (_stJobs.length > 0) await Promise.all(_stJobs).catch(() => {});',
+                    '    }',
+                    '    // Character and world information',
+                    "    await addToChatCompletion('worldInfoBefore');",
+                ].join('\n');
+                const oldPopWiBefore = "    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>\n    // Character and world information\n    await addToChatCompletion('worldInfoBefore');";
+                const oldPopWiBeforeV119 = [
                     '    chatCompletion.reserveBudget(3); // every reply is primed with <|start|>assistant<|message|>',
                     '    // [ST-LagFix v11.9.0] _stPreWarmStaticPromptsV119: warm 7 static prompt slots in 1 microtask burst',
                     '    if (typeof tokenHandler?.countAsync === \'function\') {',
@@ -1447,9 +1471,14 @@ router.post('/save', async function (request, response) {
                     '    // Character and world information',
                     "    await addToChatCompletion('worldInfoBefore');",
                 ].join('\n');
-                if (out.includes(oldPopWiBefore) && !out.includes('_stPreWarmStaticPromptsV119')) {
-                    out = out.replace(oldPopWiBefore, () => newPopWiBefore);
-                    didChange = true;
+                if (!out.includes('_stPreWarmAllPromptsV1191')) {
+                    if (out.includes(oldPopWiBeforeV119)) {
+                        out = out.replace(oldPopWiBeforeV119, () => newPopWiBefore);
+                        didChange = true;
+                    } else if (out.includes(oldPopWiBefore)) {
+                        out = out.replace(oldPopWiBefore, () => newPopWiBefore);
+                        didChange = true;
+                    }
                 }
 
                 if (didChange) return { status: 'applied', content: out };

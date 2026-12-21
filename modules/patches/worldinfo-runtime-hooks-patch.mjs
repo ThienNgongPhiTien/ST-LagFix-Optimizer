@@ -275,10 +275,10 @@ const _stDecoCache = new Map();`;
                 didChange = true;
             }
         }
-        // Part R (v11.9.0): Pre-batch World Info token count warm-up before budget accumulation loop
-        if (!out.includes('_stWiBatchTokV119')) {
+        // Part R (v11.9.1): Pre-batch World Info token warm-up (up to 500 static entries, zero double substituteParams, skips side-effect/random/time macros)
+        if (!out.includes('_stWiBatchTokV1191')) {
             const wiLoopAnchor = '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;\n\n        for (const entry of newEntries) {';
-            const wiLoopBatched = [
+            const wiLoopAnchorV119 = [
                 '        // [ST-LagFix v11.9.0] _stWiBatchTokV119: warm batch token cache in 1 microtask burst',
                 '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;',
                 '        if (newEntries.length > 1 && typeof getTokenCountAsync === \'function\') {',
@@ -294,8 +294,40 @@ const _stDecoCache = new Map();`;
                 '',
                 '        for (const entry of newEntries) {',
             ].join('\n');
-            if (out.includes(wiLoopAnchor)) {
+            const wiLoopBatched = [
+                '        // [ST-LagFix v11.9.1] _stWiBatchTokV1191: warm up to 500 static entries; skip side-effect/random/time macros',
+                '        let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;',
+                '        const _stWiSubCache = new Map();',
+                '        const _stUnsafeWiMacroRe = /\\{\\{\\s*(?:setvar|addvar|incvar|decvar|setglobalvar|addglobalvar|incglobalvar|decglobalvar|flushvar|flushglobalvar|random|pick|roll|time|date|weekday|isotime|isodate|idle_duration)\\b/i;',
+                '        if (newEntries.length > 1 && typeof getTokenCountAsync === \'function\') {',
+                '            const _stWiWarm = [];',
+                '            const _stWiMax = Math.min(newEntries.length, 500);',
+                '            for (let _wi = 0; _wi < _stWiMax; _wi++) {',
+                '                const _we = newEntries[_wi];',
+                '                if (!_we || _we.ignoreBudget || !_we.content) continue;',
+                '                if (_stUnsafeWiMacroRe.test(_we.content)) continue;',
+                '                const _sub = substituteParams(_we.content);',
+                '                _stWiSubCache.set(_we, _sub);',
+                '                _stWiWarm.push(getTokenCountAsync(`${_sub}\\n`));',
+                '            }',
+                '            if (_stWiWarm.length > 0) await Promise.all(_stWiWarm).catch(() => {});',
+                '        }',
+                '',
+                '        for (const entry of newEntries) {',
+            ].join('\n');
+            const oldSubLine = '            entry.content = substituteParams(entry.content);';
+            const newSubLine = '            entry.content = _stWiSubCache.has(entry) ? _stWiSubCache.get(entry) : substituteParams(entry.content);';
+            if (out.includes(wiLoopAnchorV119)) {
+                out = out.replace(wiLoopAnchorV119, () => wiLoopBatched);
+                if (out.includes(oldSubLine)) {
+                    out = out.replace(oldSubLine, () => newSubLine);
+                }
+                didChange = true;
+            } else if (out.includes(wiLoopAnchor)) {
                 out = out.replace(wiLoopAnchor, () => wiLoopBatched);
+                if (out.includes(oldSubLine)) {
+                    out = out.replace(oldSubLine, () => newSubLine);
+                }
                 didChange = true;
             }
         }

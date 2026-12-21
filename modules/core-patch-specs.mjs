@@ -225,7 +225,7 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWiQuietLogV63')
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
         && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114'))
-        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV119')),
+        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV1191')),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes('_stStreamCompleteFixV112'))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
@@ -363,7 +363,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('st_lazy_openai: true'),
     'patch_openai_presets_lazy::public/scripts/openai.js': (src) =>
         src.includes('data.openai_settings_lazy === true')
-        && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119')),
+        && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119'))
+        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes('_stPreWarmAllPromptsV1191')),
     'patch_macros2_perf::public/scripts/macros/engine/MacroEngine.js': (src) =>
         src.includes("if (!preProcessed.includes('{{'))")
         && (src.includes('_stTrimFastRe') || !src.includes("source: 'core:legacy-trim'")),
