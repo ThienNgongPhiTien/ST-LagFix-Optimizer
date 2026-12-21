@@ -5,7 +5,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     if (window.__ST_LAG_PROFILER_LOADED__) return;
     window.__ST_LAG_PROFILER_LOADED__ = true;
 
-    const VERSION = '1.5.0';
+    const VERSION = '1.5.1';
     let profilerEnabled = !!enabled;
     let preSendTracerEnabled = !!preSendTracer;
     const MAX_PRESEND_TRACES = 10;
@@ -370,15 +370,17 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             const url = sanitizeUrl(typeof input === 'string' ? input : (input?.url || ''));
             const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
             const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
-            // Lightweight caller trace ONLY on heavy/diagnostic endpoints (called rarely -> ~0ms overhead)
-            const caller = (profilerEnabled && (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/')))
+            const traceCaller = (traceApiBucket === 'tokenizers' || traceApiBucket === 'saveChat')
                 ? extractFetchCaller()
                 : '';
+            const caller = (profilerEnabled && (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/')))
+                ? (traceCaller || extractFetchCaller())
+                : traceCaller;
             const t0 = performance.now();
             return origFetch.apply(this, arguments).then(
                 (resp) => {
                     const ms = +(performance.now() - t0).toFixed(1);
-                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms);
+                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms, t0, traceCaller);
                     if (!profilerEnabled) return resp;
                     const cl = Number(resp.headers?.get?.('content-length') || 0);
                     const enc = resp.headers?.get?.('content-encoding') || 'none';
@@ -400,7 +402,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 },
                 (err) => {
                     const ms = +(performance.now() - t0).toFixed(1);
-                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, 'ERR', ms);
+                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, 'ERR', ms, t0, traceCaller);
                     if (profilerEnabled) {
                         pushCapped(state.slowApis, {
                             src: 'fetch_err',
@@ -781,6 +783,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             card: state.activeCard,
             startedAt,
             lastMarkAt: startedAt,
+            backendSentAt: null,
             stages: {
                 saveChat: 0,
                 worldinfo: 0,
@@ -788,6 +791,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 regex: 0,
                 promptAssembly: 0,
                 listeners: 0,
+                frontendMs: 0,
                 backendWait: 0,
                 firstByte: 0,
                 totalMs: 0,
@@ -798,6 +802,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 worldinfo: { count: 0, ms: 0 },
                 backendWait: { count: 0, ms: 0 },
             },
+            tokenCallers: new Map(),
             slowScripts: [],
             done: false,
         };
@@ -808,8 +813,14 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         const tr = activePreSend;
         tr.done = true;
         tr.endReason = String(reason || 'done');
-        tr.stages.totalMs = +(performance.now() - tr.startedAt).toFixed(1);
+        const now = performance.now();
+        tr.stages.totalMs = +(now - tr.startedAt).toFixed(1);
+        tr.stages.frontendMs = +(Math.max(0, (tr.backendSentAt ?? now) - tr.startedAt)).toFixed(1);
         if (preSendTimeoutId) { clearTimeout(preSendTimeoutId); preSendTimeoutId = null; }
+        const tokenCallers = [...(tr.tokenCallers?.entries?.() || [])]
+            .map(([callerPath, v]) => ({ caller: callerPath, count: v.count, ms: +v.ms.toFixed(1) }))
+            .sort((a, b) => b.ms - a.ms || b.count - a.count)
+            .slice(0, 6);
         const snapshot = {
             at: tr.at,
             trigger: tr.trigger,
@@ -822,6 +833,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 worldinfo: { ...tr.apis.worldinfo },
                 backendWait: { ...tr.apis.backendWait },
             },
+            tokenCallers,
             slowScripts: tr.slowScripts.slice(0, 6),
         };
         pushCapped(preSendTraces, snapshot, MAX_PRESEND_TRACES);
@@ -851,13 +863,21 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         if (meta?.finish) finalizePreSendTrace(meta.reason || stage);
     }
 
-    function recordPreSendFetch(bucket, url, status, ms) {
+    function recordPreSendFetch(bucket, url, status, ms, t0, callerPath) {
         const tr = activePreSend;
         if (!tr || !tr.apis[bucket]) return;
         tr.apis[bucket].count++;
         tr.apis[bucket].ms = +(tr.apis[bucket].ms + ms).toFixed(1);
         tr.stages[bucket] = +(tr.stages[bucket] + ms).toFixed(1);
+        if (bucket === 'tokenizers') {
+            const key = callerPath ? sanitizeUrl(callerPath) : '(unknown)';
+            const cur = tr.tokenCallers.get(key) || { count: 0, ms: 0 };
+            cur.count++;
+            cur.ms = +(cur.ms + ms).toFixed(1);
+            tr.tokenCallers.set(key, cur);
+        }
         if (bucket === 'backendWait') {
+            if (tr.backendSentAt === null && typeof t0 === 'number') tr.backendSentAt = t0;
             tr.stages.firstByte = +(performance.now() - tr.startedAt).toFixed(1);
             finalizePreSendTrace(`backend_${status}`);
         }
@@ -1102,7 +1122,10 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             lines.push('', `[9. PRESENDTRACER — ĐỘ TRỄ TRƯỚC KHI GỬI (${preSendTraces.length} lượt gần nhất)]`);
             for (const tr of preSendTraces) {
                 const st = tr.stages;
-                lines.push(`  - [${tr.at}] trigger=${tr.trigger} end=${tr.endReason} total=${st.totalMs}ms | save=${st.saveChat}ms(${tr.apis.saveChat.count}) wi=${st.worldinfo}ms(${tr.apis.worldinfo.count}) tok=${st.tokenizers}ms(${tr.apis.tokenizers.count}) regex=${st.regex}ms prompt=${st.promptAssembly}ms listeners=${st.listeners}ms backend=${st.backendWait}ms firstByte=${st.firstByte}ms`);
+                lines.push(`  - [${tr.at}] trigger=${tr.trigger} end=${tr.endReason} frontend=${st.frontendMs ?? 0}ms backend=${st.backendWait}ms total=${st.totalMs}ms | save=${st.saveChat}ms(${tr.apis.saveChat.count}) wi=${st.worldinfo}ms(${tr.apis.worldinfo.count}) tok=${st.tokenizers}ms(${tr.apis.tokenizers.count}) regex=${st.regex}ms prompt=${st.promptAssembly}ms listeners=${st.listeners}ms firstByte=${st.firstByte}ms`);
+                if (tr.tokenCallers?.length) {
+                    lines.push(`      tokenCallers: ${tr.tokenCallers.map((c) => `${c.caller}(${c.count}req/${c.ms}ms)`).join(', ')}`);
+                }
                 for (const sc of tr.slowScripts || []) {
                     lines.push(`      * ${sc.durMs}ms ${sc.fn} @ ${sc.url}`);
                 }

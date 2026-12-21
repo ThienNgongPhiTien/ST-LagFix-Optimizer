@@ -4,6 +4,19 @@
 
 ---
 
+## v11.9.1 (2026-12-21) — Gom Đủ Lô Token Preset/World Info (An Toàn 100% Macro Động) & Tách Rõ Frontend/Backend Trong `PreSendTracer`
+
+- **Gom trước token cho toàn bộ prompt trong `openai.js` (`_stPreWarmAllPromptsV1191`):**
+  - Mở rộng từ 7 ô prompt mặc định sang **toàn bộ `prompts.collection` đang bật** (cả preset tùy chỉnh, `absolute` và prompt của extension) trong 1 đợt microtask `Promise.all`; đồng thời nâng mức tiền nạp lịch sử chat (`populateChatHistory`) từ `64` lên **`160`** tin.
+  - Chỉ tính trước vào `tokenCache`, giữ nguyên 100% thứ tự, nội dung và chất lượng prompt gửi AI.
+- **Gom trước token cho tới `500` mục World Info & tránh chạy trùng `substituteParams` (`_stWiBatchTokV1191`):**
+  - Mở rộng giới hạn tiền nạp từ `64` lên **`500`** mục `newEntries` không `ignoreBudget` và tái sử dụng kết quả `substituteParams` cho các mục tĩnh (tránh tính lặp 2 lần).
+  - Tự động **bỏ qua** mọi mục chứa macro có tác dụng phụ hoặc ngẫu nhiên/thời gian (`setvar`, `addvar`, `incvar`, `decvar`, `setglobalvar`, `addglobalvar`, `incglobalvar`, `decglobalvar`, `flushvar`, `flushglobalvar`, `random`, `pick`, `roll`, `time`, `date`, `weekday`, `isotime`, `isodate`, `idle_duration`) để chúng vẫn chạy nguyên vẹn đúng thứ tự gốc (100% bảo toàn MVU và xúc xắc).
+- **Nâng cấp bảng `PreSendTracer` (`ST-LagProfiler v1.5.1`):**
+  - Tách rõ 2 con số **`Trước khi gửi (Frontend)`** và **`Chờ AI (Backend)`** thay vì cộng gộp dễ gây hiểu nhầm.
+  - Ghi thêm danh sách **nguồn gọi Token (`tokenCallers`)** (chỉ lưu đường dẫn script, số request và ms — tuyệt đối không lưu nội dung chat hay prompt).
+- **Kiểm thử:** Thêm `P168`.
+
 ## v11.9.0 (2026-12-21) — Sửa Lỗi SQLite `1.20.1`, Cập Nhật ST An Toàn 3 Lớp & Tối Ưu Độ Trễ Trước Khi Gửi + `PreSendTracer`
 
 - **Sửa lỗi `patch_sqlite_index` kẹt "Cần tối ưu" trên ST `1.20.1` & dọn 4 file cầu nối cũ (`PR #16`):**

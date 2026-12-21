@@ -561,9 +561,15 @@ export function createDrawerUi(handle = {}) {
             const st = last.stages || {};
             const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
             const topSc = (last.slowScripts || []).slice(0, 3).map((x) => `${x.durMs}ms ${esc(x.fn)} @ ${esc(x.url)}`).join('<br>');
-            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>⏱️ Lượt gửi gần nhất (${traces.length}/10): ${st.totalMs} ms</b><button type="button" class="menu_button" id="st_sb_presend_clear" style="padding:1px 7px;font-size:11px;">🧹 Xóa</button></div>`
+            const feSec = ((Number(st.frontendMs) || Math.max(0, (Number(st.totalMs) || 0) - (Number(st.backendWait) || 0))) / 1000).toFixed(2);
+            const beSec = ((Number(st.backendWait) || 0) / 1000).toFixed(2);
+            const totSec = ((Number(st.totalMs) || 0) / 1000).toFixed(2);
+            const tokCallersHtml = (last.tokenCallers || []).slice(0, 4).map((c) => `${esc(c.caller)} (${c.count} req / ${c.ms} ms)`).join(' • ');
+            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>⏱️ Trước khi gửi (Frontend): ${feSec}s • Chờ AI (Backend): ${beSec}s</b><button type="button" class="menu_button" id="st_sb_presend_clear" style="padding:1px 7px;font-size:11px;">🧹 Xóa</button></div>`
+                + `<div style="opacity:0.85;margin-bottom:2px;">Tổng lượt (${traces.length}/10): <b>${totSec}s</b></div>`
                 + `<div>Lưu chat: <b>${st.saveChat} ms</b> (${last.apis?.saveChat?.count ?? 0}) • WI: <b>${st.worldinfo} ms</b> (${last.apis?.worldinfo?.count ?? 0}) • Token: <b>${st.tokenizers} ms</b> (${last.apis?.tokenizers?.count ?? 0})</div>`
-                + `<div>Regex: <b>${st.regex} ms</b> • Prompt: <b>${st.promptAssembly} ms</b> • Listeners: <b>${st.listeners} ms</b> • Backend: <b>${st.backendWait} ms</b></div>`
+                + `<div>Regex: <b>${st.regex} ms</b> • Prompt: <b>${st.promptAssembly} ms</b> • Listeners: <b>${st.listeners} ms</b></div>`
+                + (tokCallersHtml ? `<div style="margin-top:3px;opacity:0.85;">Nguồn gọi Token: ${tokCallersHtml}</div>` : '')
                 + (topSc ? `<div style="margin-top:3px;opacity:0.85;">Script chậm:<br>${topSc}</div>` : '');
             document.getElementById('st_sb_presend_clear')?.addEventListener('click', () => {
                 window.__ST_LAG_PROFILER__?.clearPreSendTraces?.();
