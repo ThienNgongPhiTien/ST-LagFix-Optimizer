@@ -314,10 +314,24 @@ router.post('/edit', async (request, response) => {
                     didChange = true;
                 }
             }
-            if (out.includes('_stWiParsedCache') && !out.includes('_stWiParsedCache.delete(pathToWorldInfo)')) {
-                out = out.replace('    _deleteWorldInfoRaw(pathToWorldInfo);', '    _deleteWorldInfoRaw(pathToWorldInfo);\n    _stWiParsedCache.delete(pathToWorldInfo);');
-                out = out.replace('    _deleteWorldInfoRaw(pathToNewFile);', '    _deleteWorldInfoRaw(pathToNewFile);\n    _stWiParsedCache.delete(pathToNewFile);');
-                didChange = true;
+            if (out.includes('_stWiParsedCache') && out.includes('function _deleteWorldInfoRaw(p) {') && !out.includes('_stWiParsedCache.delete(p);')) {
+                const next = out.replace(
+                    '        worldInfoRawCache.delete(p);\n    }',
+                    '        worldInfoRawCache.delete(p);\n    }\n    if (typeof _stWiParsedCache !== \'undefined\') _stWiParsedCache.delete(p);',
+                );
+                if (next !== out) {
+                    out = next;
+                    didChange = true;
+                }
+            }
+            if (out.includes('_stWiParsedCache') && !out.includes('_stWiParsedCache.delete(p);') && !out.includes('_stWiParsedCache.delete(pathToWorldInfo)')) {
+                const next = out
+                    .replace('    _deleteWorldInfoRaw(pathToWorldInfo);', '    _deleteWorldInfoRaw(pathToWorldInfo);\n    _stWiParsedCache.delete(pathToWorldInfo);')
+                    .replace('    _deleteWorldInfoRaw(pathToNewFile);', '    _deleteWorldInfoRaw(pathToNewFile);\n    _stWiParsedCache.delete(pathToNewFile);');
+                if (next !== out) {
+                    out = next;
+                    didChange = true;
+                }
             }
             if (out.includes("raw: jsonText, buf: null")) {
                 out = out.replace(

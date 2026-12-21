@@ -127,11 +127,15 @@ export async function applySqliteIndexPatch(ctx) {
                 const searchLoopFts5V120Parallel = `${searchLoopFts5New.replace('syncAndSearchChats(chatFiles, fragments)', 'syncAndSearchChats(chatFiles.map(c => c.filePath), fragments)')}\n        // _stSearchPoolV120\n        const _stBatchSize = 8;\n        for (let _stBase = 0; _stBase < chatFiles.length && results.length < limit; _stBase += _stBatchSize) {\n            const _stSlice = chatFiles.slice(_stBase, _stBase + _stBatchSize);\n            const _stBatchRes = await Promise.all(_stSlice.map(async ({ filePath, pngFile, groupId }) => {\n                let chatInfo;\n                let hasMatch;\n                if (_ftsMatches !== null) {\n                    const _fileId = path.parse(filePath).name;\n                    const _nameHit = createTextMatcher()([_fileId]);\n                    if (!_ftsMatches.has(filePath) && !_nameHit) return null;\n                    chatInfo = await getChatInfo(filePath, {}, false, null);\n                    hasMatch = true;\n                } else {\n                    const matcher = query ? createTextMatcher() : null;\n                    chatInfo = await getChatInfo(filePath, {}, false, matcher);\n                    hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);\n                }\n                if (!chatInfo.file_name) return null;\n                if (query && chatInfo.chat_items === 0 && !hasMatch) return null;\n                if (!query || hasMatch) {\n                    return {\n                        file_name: chatInfo.file_id,\n                        file_size: chatInfo.file_size,\n                        message_count: chatInfo.chat_items,\n                        is_empty: chatInfo.is_empty,\n                        last_mes: chatInfo.last_mes,\n                        preview_message: getPreviewMessage(chatInfo.mes),\n                        match_message: chatInfo.match_message ? getMatchPreview(chatInfo.match_message, fragments) : undefined,\n                        avatar: pngFile,\n                        group: groupId,\n                    };\n                }\n                return null;\n            }));\n            for (let _bi = 0; _bi < _stBatchRes.length && results.length < limit; _bi++) {\n                if (_stBatchRes[_bi]) results.push(_stBatchRes[_bi]);\n            }\n        }`;
                 const searchLoopAnchorV120 = `        for (const { filePath, pngFile, groupId } of chatFiles) {\n            if (results.length >= limit) {\n                break;\n            }\n\n            const matcher = query ? createTextMatcher() : null;\n            const chatInfo = await getChatInfo(filePath, {}, false, matcher);\n            const hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);`;
                 const searchLoopFts5V120 = `${searchLoopFts5New.replace('syncAndSearchChats(chatFiles, fragments)', "syncAndSearchChats(chatFiles.map(c => c.filePath), fragments)")}\n        for (const { filePath, pngFile, groupId } of chatFiles) {\n            if (results.length >= limit) {\n                break;\n            }\n\n            let chatInfo;\n            let hasMatch;\n            if (_ftsMatches !== null) {\n                const _fileId = path.parse(filePath).name;\n                const _nameHit = createTextMatcher()([_fileId]);\n                if (!_ftsMatches.has(filePath) && !_nameHit) {\n                    continue;\n                }\n                chatInfo = await getChatInfo(filePath, {}, false, null);\n                hasMatch = true;\n            } else {\n                const matcher = query ? createTextMatcher() : null;\n                chatInfo = await getChatInfo(filePath, {}, false, matcher);\n                hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);\n            }`;
+                const searchPoolAnchorV120 = `        // _stSearchPoolV120\n        const _stBatchSize = 8;\n        for (let _stBase = 0; _stBase < chatFiles.length && results.length < limit; _stBase += _stBatchSize) {\n            const _stSlice = chatFiles.slice(_stBase, _stBase + _stBatchSize);\n            const _stBatchRes = await Promise.all(_stSlice.map(async ({ filePath, pngFile, groupId }) => {\n                const matcher = query ? createTextMatcher() : null;\n                const chatInfo = await getChatInfo(filePath, {}, false, matcher);\n                const hasMatch = chatInfo.match || createTextMatcher()([chatInfo.file_id ?? '']);\n                if (!chatInfo.file_name) return null;\n                if (query && chatInfo.chat_items === 0 && !hasMatch) return null;\n                if (!query || hasMatch) {\n                    return {\n                        file_name: chatInfo.file_id,\n                        file_size: chatInfo.file_size,\n                        message_count: chatInfo.chat_items,\n                        is_empty: chatInfo.is_empty,\n                        last_mes: chatInfo.last_mes,\n                        preview_message: getPreviewMessage(chatInfo.mes),\n                        match_message: chatInfo.match_message ? getMatchPreview(chatInfo.match_message, fragments) : undefined,\n                        avatar: pngFile,\n                        group: groupId,\n                    };\n                }\n                return null;\n            }));\n            for (let _bi = 0; _bi < _stBatchRes.length && results.length < limit; _bi++) {\n                if (_stBatchRes[_bi]) results.push(_stBatchRes[_bi]);\n            }\n        }`;
                 if (out.includes(searchLoopAnchor) && !out.includes('stSqliteStore.syncAndSearchChats(')) {
                     out = out.replace(searchLoopAnchor, searchLoopFts5);
                     changed = true;
                 } else if (out.includes(searchLoopAnchorV120Full) && !out.includes('stSqliteStore.syncAndSearchChats(')) {
                     out = out.replace(searchLoopAnchorV120Full, searchLoopFts5V120Parallel);
+                    changed = true;
+                } else if (out.includes(searchPoolAnchorV120) && !out.includes('stSqliteStore.syncAndSearchChats(')) {
+                    out = out.replace(searchPoolAnchorV120, searchLoopFts5V120Parallel);
                     changed = true;
                 } else if (out.includes(searchLoopAnchorV120) && !out.includes('stSqliteStore.syncAndSearchChats(')) {
                     out = out.replace(searchLoopAnchorV120, searchLoopFts5V120);
@@ -144,7 +148,11 @@ export async function applySqliteIndexPatch(ctx) {
                     changed = true;
                 }
 
-                return changed ? { status: 'applied', content: out } : { status: 'incompatible' };
+                if (!changed) return { status: 'incompatible' };
+                if (!isCoreHookApplied('patch_sqlite_index', 'src/endpoints/chats.js', out)) {
+                    return { status: 'incompatible', reason: 'Thiếu sub-hook bắt buộc trong src/endpoints/chats.js' };
+                }
+                return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_sqlite_index', 'src/endpoints/chats.js', rChats, 'chats.js (chat_meta + Lá chắn bảo vệ save + FTS5 Search)', appliedParts, failedParts);
 
@@ -222,7 +230,11 @@ export async function applySqliteIndexPatch(ctx) {
                 });
                 if (out !== beforeDel) changed = true;
 
-                return changed ? { status: 'applied', content: out } : { status: 'incompatible' };
+                if (!changed) return { status: 'incompatible' };
+                if (!isCoreHookApplied('patch_sqlite_index', 'src/endpoints/worldinfo.js', out)) {
+                    return { status: 'incompatible', reason: 'Thiếu sub-hook bắt buộc trong src/endpoints/worldinfo.js' };
+                }
+                return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_sqlite_index', 'src/endpoints/worldinfo.js', rWi, 'worldinfo.js (worldinfo_meta + FTS5 Cross-Search + API SQLite)', appliedParts, failedParts);
 
@@ -288,7 +300,11 @@ export async function applySqliteIndexPatch(ctx) {
                     changed = true;
                 }
 
-                return changed ? { status: 'applied', content: out } : { status: 'incompatible' };
+                if (!changed) return { status: 'incompatible' };
+                if (!isCoreHookApplied('patch_sqlite_index', 'src/endpoints/tokenizers.js', out)) {
+                    return { status: 'incompatible', reason: 'Thiếu sub-hook bắt buộc trong src/endpoints/tokenizers.js' };
+                }
+                return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_sqlite_index', 'src/endpoints/tokenizers.js', rTok, 'tokenizers.js (token_cache bền vững định danh chuẩn theo model)', appliedParts, failedParts);
 
@@ -341,7 +357,11 @@ export async function applySqliteIndexPatch(ctx) {
                     changed = true;
                 }
 
-                return changed ? { status: 'applied', content: out } : { status: 'incompatible' };
+                if (!changed) return { status: 'incompatible' };
+                if (!isCoreHookApplied('patch_sqlite_index', 'src/endpoints/characters.js', out)) {
+                    return { status: 'incompatible', reason: 'Thiếu sub-hook bắt buộc trong src/endpoints/characters.js' };
+                }
+                return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_sqlite_index', 'src/endpoints/characters.js', rChars, 'characters.js (char_shallow bền vững)', appliedParts, failedParts);
 
