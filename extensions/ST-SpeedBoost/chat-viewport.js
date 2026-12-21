@@ -261,7 +261,7 @@ export function createScrollActivityScheduler({
     const pauseRunningAnimations = () => {
         if (typeof targetDocument?.getAnimations !== 'function') return;
         const clsList = targetDocument?.documentElement?.classList;
-        if (clsList && typeof clsList.contains === 'function' && !clsList.contains('st-smooth-gpu')) return;
+        if (!clsList || typeof clsList.contains !== 'function' || !clsList.contains('st-pause-anim-scroll')) return;
         const roots = getAnimRoots();
         for (let i = 0; i < roots.length; i++) {
             pauseRootAnimations(roots[i]);
@@ -508,6 +508,7 @@ export function createScrollActivityScheduler({
         hasJob: (key) => jobs.has(key) || pendingWhenIdle.has(key),
         waitIdle,
         resetForChatChange,
+        resumePausedAnimations,
         isScrolling: () => Boolean(uiChatScrolling || uiPanelScrolling || heavyScrolling),
         isHeavyScrolling: () => heavyScrolling,
         isUiChatScrolling: () => uiChatScrolling,
@@ -1350,5 +1351,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         onStreamSettled,
         handleChatChanged,
         handleLayoutThemeChanged: scheduleVirtRefreshDebounced,
+        syncScrollAnimPause: () => {
+            if (!prefs?.pauseAnimOnScroll) scheduler.resumePausedAnimations();
+        },
     };
 }

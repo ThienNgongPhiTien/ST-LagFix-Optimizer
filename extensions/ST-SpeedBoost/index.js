@@ -65,7 +65,7 @@ import { createDrawerUi } from './drawer-ui.js';
         freeCropAvatar: true,
         mobileWorldSelect2: true,
         lazyIframes: true,
-        gpuLiteMode: isMobileUa,
+        gpuLiteMode: isMobileUa, pauseAnimOnScroll: false,
         streamSteadyRead: false,
         lagProfilerEnabled: false,
         perfHud: false,
@@ -208,22 +208,21 @@ import { createDrawerUi } from './drawer-ui.js';
     }
 
     function applyCssModes() {
-        document.documentElement.classList.toggle('st-ultra-lite', !!prefs.ultraLiteMode);
-        document.documentElement.classList.toggle('st-smooth-gpu', !!(prefs.smoothGpuBoost || prefs.ultraLiteMode));
-        document.documentElement.classList.toggle('st-cv-auto', !!prefs.contentVisibility);
-        document.documentElement.classList.toggle('st-charlist-boost', !!prefs.charListBoost);
-        document.documentElement.classList.toggle('st-mobile-lite', !!(prefs.gpuLiteMode || prefs.ultraLiteMode));
-        document.documentElement.classList.toggle('st-regex-boost', !!prefs.regexEditorBoost);
-        document.documentElement.classList.toggle('st-wb-ui-boost', !!prefs.worldbookUiBoost);
+        const rootCls = document.documentElement.classList;
+        rootCls.toggle('st-ultra-lite', !!prefs.ultraLiteMode);
+        rootCls.toggle('st-smooth-gpu', !!(prefs.smoothGpuBoost || prefs.ultraLiteMode));
+        rootCls.toggle('st-cv-auto', !!prefs.contentVisibility);
+        rootCls.toggle('st-charlist-boost', !!prefs.charListBoost);
+        rootCls.toggle('st-mobile-lite', !!(prefs.gpuLiteMode || prefs.ultraLiteMode));
+        rootCls.toggle('st-pause-anim-scroll', !!prefs.pauseAnimOnScroll);
+        rootCls.toggle('st-regex-boost', !!prefs.regexEditorBoost);
+        rootCls.toggle('st-wb-ui-boost', !!prefs.worldbookUiBoost);
+        viewport?.syncScrollAnimPause?.();
         applyCharListLazyImages();
         syncToastrPerfMode();
         viewport?.syncMessageLevelVirtualization?.();
         if ((prefs.gpuLiteMode || prefs.ultraLiteMode || prefs.smoothGpuBoost) && isMobileUa) {
-            try {
-                if (!localStorage.getItem('km-statusbar:v1')) {
-                    localStorage.setItem('km-statusbar:v1', JSON.stringify({ motion: 'low' }));
-                }
-            } catch {}
+            try { if (!localStorage.getItem('km-statusbar:v1')) localStorage.setItem('km-statusbar:v1', JSON.stringify({ motion: 'low' })); } catch {}
         }
     }
 

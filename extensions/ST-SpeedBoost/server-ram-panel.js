@@ -1,15 +1,29 @@
 async function fetchPluginWithFallback(pluginPath, fallbackPath, init) {
-    let lastResp = null;
-    for (const url of [pluginPath, fallbackPath]) {
-        try {
-            const resp = await fetch(url, init);
-            lastResp = resp;
-            if (resp && resp.status !== 404) return resp;
-        } catch (err) {
-            if (url === fallbackPath) throw err;
-        }
+    const shared = globalThis.__ST_V10_PLUGIN_CLIENT__;
+    if (shared && typeof shared.fetchPluginFirst === 'function') {
+        return shared.fetchPluginFirst(pluginPath, fallbackPath, init);
     }
-    return lastResp;
+    if (globalThis.__ST_V10_PLUGIN_AVAIL__ === false && fallbackPath) {
+        return fetch(fallbackPath, init);
+    }
+    try {
+        const resp = await fetch(pluginPath, init);
+        if (resp) {
+            const ct = typeof resp.headers?.get === 'function'
+                ? String(resp.headers.get('content-type') || '').toLowerCase()
+                : '';
+            const missingPlugin404 = resp.status === 404 && !ct.includes('application/json');
+            if (!missingPlugin404) {
+                globalThis.__ST_V10_PLUGIN_AVAIL__ = true;
+                if (resp.status !== 404 || !fallbackPath) return resp;
+            } else {
+                globalThis.__ST_V10_PLUGIN_AVAIL__ = false;
+            }
+        }
+    } catch (err) {
+        if (!fallbackPath) throw err;
+    }
+    return fetch(fallbackPath, init);
 }
 
 const FALLBACK_SERVER_CACHE_POLICY = Object.freeze({
@@ -491,7 +505,7 @@ export function createServerRamPanelController({
         }
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/server-ram', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/server-ram', '/api/worldinfo/server-ram', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,
@@ -599,7 +613,7 @@ export function createServerRamPanelController({
         if (box) box.innerHTML = `<span style="opacity:0.8;">⏳ Đang quét dung lượng kho Chat, Worldbook, Thumbnail &amp; Preset trên đĩa...</span>`;
         try {
             const headers = await getAuthPostHeaders();
-            const resp = await fetch('/api/worldinfo/server-ram-scan', {
+            const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/server-ram-scan', '/api/worldinfo/server-ram-scan', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers,

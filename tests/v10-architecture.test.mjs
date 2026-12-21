@@ -4659,3 +4659,95 @@ test('P148 [Task 2.4c Plugin-First RAM & SQLite]: v10 plugin mirrors 6 RAM/SQLit
         globalThis.__ST_SERVER_RAM_CFG__ = prevCfg;
     }
 });
+
+test('P163 [v11.8.0 A3 Unified Plugin Transport, /server-ram Routes & Opt-In Scroll Anim Pause]: memoizes disabled plugin on non-JSON 404, keeps JSON 404 non-poisoning, serves /server-ram & /server-ram-scan, drops normalizeDrawerHandle, and defaults pauseAnimOnScroll OFF', async () => {
+    const pluginClient = await import('../templates/st-v10-plugin-client.js');
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const { createScrollActivityScheduler } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    pluginClient.resetPluginAvailability();
+    const seen = [];
+    const html404Fetch = async (url) => {
+        seen.push(url);
+        if (url.includes('/api/plugins/')) {
+            return { ok: false, status: 404, headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/html' : null) } };
+        }
+        return { ok: true, status: 200, headers: { get: () => 'application/json' } };
+    };
+    const r1 = await pluginClient.fetchPluginFirst('/api/plugins/st-lagfix-server/wi-page', '/api/worldinfo/st-v9-page', {}, { fetchFn: html404Fetch });
+    const r2 = await pluginClient.fetchPluginFirst('/api/plugins/st-lagfix-server/wi-page', '/api/worldinfo/st-v9-page', {}, { fetchFn: html404Fetch });
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(pluginClient.getPluginAvailability(), false, 'HTML 404 must mark plugin unavailable');
+    assert.equal(seen.filter((u) => u.includes('/api/plugins/')).length, 1, 'must try missing plugin URL only once');
+
+    pluginClient.resetPluginAvailability();
+    const json404Fetch = async (url) => {
+        if (url.includes('/api/plugins/')) {
+            return { ok: false, status: 404, headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null) } };
+        }
+        return { ok: true, status: 200, headers: { get: () => 'application/json' } };
+    };
+    const j1 = await pluginClient.fetchPluginFirst('/api/plugins/st-lagfix-server/sqlite-vault-list', '/api/worldinfo/sqlite-vault-list', {}, { fetchFn: json404Fetch });
+    assert.equal(j1.status, 200);
+    assert.equal(pluginClient.getPluginAvailability(), true, 'JSON 404 from mounted plugin must not poison plugin availability');
+    pluginClient.resetPluginAvailability();
+
+    const prevBus = globalThis.__ST_SERVER_RAM_BUS__;
+    const prevCfg = globalThis.__ST_SERVER_RAM_CFG__;
+    try {
+        await withMockStSandbox({ prefix: 'st-p163-srvram-' }, async (sb) => {
+            sb.write('server.js', '// mock');
+            sb.write('data/default-user/worlds/w1.json', '{"entries":{}}');
+            globalThis.__ST_SERVER_RAM_CFG__ = undefined;
+            globalThis.__ST_SERVER_RAM_BUS__ = { caches: {} };
+            const routes = { get: new Map(), post: new Map() };
+            await plugin.init(
+                { get: (p, h) => routes.get.set(p, h), post: (p, h) => routes.post.set(p, h) },
+                { serverDirectory: sb.root, userDirs: { worlds: path.join(sb.root, 'data/default-user/worlds') } },
+            );
+            const invoke = async (method, routePath, body = {}) => {
+                let status = 200;
+                let payload = null;
+                await routes[method].get(routePath)({ body }, {
+                    status(c) { status = c; return this; },
+                    json(d) { payload = d; return this; },
+                });
+                return { status, body: payload };
+            };
+            const health = await invoke('get', '/health');
+            assert.equal(health.body.routes.includes('/server-ram'), true);
+            assert.equal(health.body.routes.includes('/server-ram-scan'), true);
+            const bad = await invoke('post', '/server-ram', { budget_mb: 0 });
+            assert.equal(bad.status, 400);
+            const ok = await invoke('post', '/server-ram', { budget_mb: 999999, mode: 'auto' });
+            assert.equal(ok.status, 200);
+            assert.equal(ok.body.was_clamped, true);
+            const scan = await invoke('post', '/server-ram-scan');
+            assert.equal(scan.status, 200);
+            assert.equal(scan.body.ok, true);
+            assert.equal(scan.body.worlds.count, 1);
+        });
+    } finally {
+        globalThis.__ST_SERVER_RAM_BUS__ = prevBus;
+        globalThis.__ST_SERVER_RAM_CFG__ = prevCfg;
+    }
+
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.equal(drawerSrc.includes('normalizeDrawerHandle'), false, 'normalizeDrawerHandle should be removed');
+    const panelSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/server-ram-panel.js'), 'utf8');
+    assert.equal(panelSrc.includes('/api/plugins/st-lagfix-server/server-ram'), true);
+    assert.equal(panelSrc.includes('/api/plugins/st-lagfix-server/server-ram-scan'), true);
+
+    const anim = { playState: 'running', effect: { getComputedTiming: () => ({ iterations: Infinity }) }, pause() { this.playState = 'paused'; }, play() { this.playState = 'running'; } };
+    const cls = new Set(['st-smooth-gpu', 'st-pause-anim-scroll']);
+    const fakeDoc = {
+        documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
+        getAnimations: () => [anim],
+    };
+    const sched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: fakeDoc });
+    sched.markChatScroll();
+    assert.equal(anim.playState, 'paused');
+    sched.resumePausedAnimations();
+    assert.equal(anim.playState, 'running', 'turning pauseAnimOnScroll off must resume paused animations immediately');
+});

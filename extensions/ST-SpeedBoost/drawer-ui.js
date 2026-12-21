@@ -1,44 +1,7 @@
 import { createServerRamPanelController } from './server-ram-panel.js';
 
-function normalizeDrawerHandle(raw = {}) {
-    if (raw.env && raw.hostRam && raw.actions) return raw;
-    return {
-        prefs: raw.prefs,
-        stats: raw.stats,
-        env: {
-            isMobileUa: raw.isMobileUa,
-            hostRamCacheKey: raw.HOST_RAM_CACHE_KEY,
-        },
-        hostRam: {
-            detectWiCacheHardware: raw.detectWiCacheHardware,
-            getHostRamGB: raw.getDetectedHostRamGB,
-            setHostRamGB: raw.setDetectedHostRamGB,
-            getServerRam: raw.getDetectedServerRam,
-            setServerRam: raw.setDetectedServerRam,
-        },
-        forensics: {
-            getReport: raw.getTabForensicsReport,
-            clearReport: raw.clearTabForensicsReport,
-            formatLine: raw.formatTabForensicsLine,
-        },
-        actions: {
-            savePrefs: raw.savePrefs,
-            applyCssModes: raw.applyCssModes,
-            syncPerfHud: raw.syncPerfHud,
-            syncV9CompatMode: raw.syncV9CompatMode,
-            syncRegexEditorObserver: raw.syncRegexEditorObserver,
-            syncLazyIframeObservers: raw.syncLazyIframeObservers,
-            syncStreamSteadyRead: raw.syncStreamSteadyRead,
-            installFreeCropHook: raw.installFreeCropHook,
-            syncMobileWorldSelect2: raw.syncMobileWorldSelect2,
-            setUltraLiteMode: raw.setUltraLiteMode,
-            updateStatsUi: raw.updateStatsUi,
-        },
-    };
-}
-
 export function createDrawerUi(handle = {}) {
-    const { prefs, stats, env, hostRam, forensics, actions } = normalizeDrawerHandle(handle);
+    const { prefs, stats, env, hostRam, forensics, actions } = handle;
     const { isMobileUa, hostRamCacheKey } = env;
     const { detectWiCacheHardware, getHostRamGB, setHostRamGB, getServerRam, setServerRam } = hostRam;
     const { getReport: getTabForensicsReport, clearReport: clearTabForensicsReport, formatLine: formatTabForensicsLine } = forensics;
@@ -170,6 +133,14 @@ export function createDrawerUi(handle = {}) {
                   <span>
                     <b>Chế độ Lite giảm tải GPU (Laptop yếu / Điện thoại / Edge khựng bóng đổ)</b>
                     <span class="st-speedboost-hint">Mặc định TẮT trên PC. Khi bật sẽ tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ (<code>box-shadow</code>, <code>text-shadow</code>, <code>filter: drop-shadow</code>) bên trong <code>#chat</code> và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_pause_anim_scroll" ${prefs.pauseAnimOnScroll ? 'checked' : ''} />
+                  <span>
+                    <b>⏸️ Tạm dừng animation lặp khi đang cuộn (Bật để nhẹ máy / giảm tải vẽ)</b>
+                    <span class="st-speedboost-hint">Mặc định TẮT (animation vẫn chạy bình thường khi cuộn). Khi bật sẽ tạm dừng các hiệu ứng xoay/nhấp nháy lặp vô hạn (kể cả trong Shadow DOM &amp; iframe) lúc bạn đang cuộn và tự chạy lại khi dừng tay — giúp giảm tải GPU/Paint trên thẻ nặng.</span>
                   </span>
                 </label>
 
@@ -423,6 +394,7 @@ export function createDrawerUi(handle = {}) {
             refreshFn?.();
         });
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
+        bind('st_sb_pause_anim_scroll', 'pauseAnimOnScroll', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
         bind('st_sb_console_guard', 'consoleLogGuard');
         bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {

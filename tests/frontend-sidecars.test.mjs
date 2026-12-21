@@ -5363,7 +5363,7 @@ test('P159 [v11.7.2 Compositor Scroll Unlock & Active-Scroll Pause]: lazy dom-ha
     const infRun2 = makeAnim('running', Infinity);
     const finiteRun = makeAnim('running', 1);
     const infPrePaused = makeAnim('paused', Infinity);
-    const waapiCls = new Set(['st-smooth-gpu']);
+    const waapiCls = new Set(['st-smooth-gpu', 'st-pause-anim-scroll']);
     const waapiDoc = {
         documentElement: { classList: { add: (c) => waapiCls.add(c), remove: (c) => waapiCls.delete(c), contains: (c) => waapiCls.has(c) } },
         getAnimations: () => [infRun1, infRun2, finiteRun, infPrePaused],
@@ -5385,14 +5385,14 @@ test('P159 [v11.7.2 Compositor Scroll Unlock & Active-Scroll Pause]: lazy dom-ha
     assert.equal(infPrePaused.plays, 0);
 
     const noGpuAnim = makeAnim('running', Infinity);
-    const noGpuCls = new Set();
+    const noGpuCls = new Set(['st-smooth-gpu']);
     const noGpuDoc = {
         documentElement: { classList: { add: (c) => noGpuCls.add(c), remove: (c) => noGpuCls.delete(c), contains: (c) => noGpuCls.has(c) } },
         getAnimations: () => [noGpuAnim],
     };
     const noGpuSched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: noGpuDoc });
     noGpuSched.markChatScroll();
-    assert.equal(noGpuAnim.playState, 'running', 'must not pause animations when st-smooth-gpu is off');
+    assert.equal(noGpuAnim.playState, 'running', 'must not pause animations when opt-in st-pause-anim-scroll is off even if st-smooth-gpu is on');
     assert.equal(noGpuAnim.pauses, 0);
 
     const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
@@ -5437,7 +5437,7 @@ test('P160 [v11.7.3 Deep WAAPI Scroll Pause]: pauses/resumes infinite animations
         getElementsByTagName: (tag) => (tag === 'iframe' ? [sameOriginIframe, crossOriginIframe] : []),
     };
 
-    const cls = new Set(['st-smooth-gpu']);
+    const cls = new Set(['st-smooth-gpu', 'st-pause-anim-scroll']);
     const fakeDoc = {
         documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
         body: { children: [bodyShadowHost, chatEl] },
@@ -5498,7 +5498,7 @@ test('P161 [v11.7.4 Heavy-Hold 41/41 WAAPI, Optional Lite GPU Shadow Strip & Edg
         children: [],
         shadowRoot: { children: [], getAnimations: () => [lateWidgetAnim] },
     };
-    const cls = new Set(['st-smooth-gpu']);
+    const cls = new Set(['st-smooth-gpu', 'st-pause-anim-scroll']);
     const fakeDoc = {
         documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
         body: { children: [bigSibling, lateWidgetHost] },
@@ -5515,10 +5515,13 @@ test('P161 [v11.7.4 Heavy-Hold 41/41 WAAPI, Optional Lite GPU Shadow Strip & Edg
 
     const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const sbIndex = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    const sbDrawer = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
     assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?box-shadow:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip box-shadow inside #chat .mes *');
     assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?text-shadow:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip text-shadow inside #chat .mes *');
     assert.equal(/html\.st-mobile-lite\s+#chat\s+\.mes\s+\*[\s\S]*?filter:\s*none\s*!important/.test(sbCss), true, 'Lite GPU mode must strip filter inside #chat .mes *');
     assert.equal(/gpuLiteMode:\s*isMobileUa\b/.test(sbIndex), true, 'gpuLiteMode must stay default OFF on desktop');
+    assert.equal(/pauseAnimOnScroll:\s*false\b/.test(sbIndex), true, 'pauseAnimOnScroll must default OFF');
+    assert.equal(sbDrawer.includes('id="st_sb_pause_anim_scroll"'), true, 'drawer-ui must expose #st_sb_pause_anim_scroll toggle');
 
     const winEdgeDefault = classifyBrowserCompatibility({
         browserName: 'Microsoft Edge',

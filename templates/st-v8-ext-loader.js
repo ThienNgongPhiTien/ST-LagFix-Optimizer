@@ -1,3 +1,5 @@
+import { fetchPluginFirst } from './st-v10-plugin-client.js';
+
 export const SERIAL_SENSITIVE_EXT_RE = /(?:^|\/)(?:JS-Slash-Runner|TavernHelper|LittleWhiteBox|ST-Prompt-template|st-memory-enhancement)$/i;
 
 export function isSerialSensitiveExtension(item) {
@@ -133,13 +135,14 @@ export async function activateExtensionsParallel(candidates, activateOneFn, { co
  */
 export async function fetchExtensionsBundleWithFallback(fetchFn = globalThis.fetch, headers = {}) {
     if (typeof fetchFn !== 'function') return null;
-    for (const endpoint of ['/api/plugins/st-lagfix-server/extensions-bundle', '/api/extensions/st-v8-manifests']) {
-        try {
-            const res = await fetchFn(endpoint, { method: 'GET', headers, cache: 'no-cache' });
-            if (res && res.ok) {
-                return await res.json();
-            }
-        } catch {}
-    }
+    try {
+        const res = await fetchPluginFirst(
+            '/api/plugins/st-lagfix-server/extensions-bundle',
+            '/api/extensions/st-v8-manifests',
+            { method: 'GET', headers, cache: 'no-cache' },
+            { fetchFn, checkOk: (r) => Boolean(r && r.ok) },
+        );
+        if (res && res.ok) return await res.json();
+    } catch {}
     return null;
 }

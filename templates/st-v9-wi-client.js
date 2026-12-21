@@ -4,6 +4,7 @@ import {
     scoreWiSearchTokens,
     tokenizeWiQuery,
 } from './st-v9-wi-shared.js';
+import { fetchPluginFirst } from './st-v10-plugin-client.js';
 
 const stats = typeof globalThis !== 'undefined'
     ? (globalThis.__ST_V9_WI_PAGER_STATS__ ||= {
@@ -293,14 +294,11 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
             body: payload,
             cache: 'no-cache',
         };
-        let res = null;
-        for (const endpoint of ['/api/plugins/st-lagfix-server/wi-page', '/api/worldinfo/st-v9-page']) {
-            try {
-                const candidate = await fetch(endpoint, reqInit);
-                res = candidate;
-                if (candidate && candidate.status !== 404) break;
-            } catch {}
-        }
+        const res = await fetchPluginFirst(
+            '/api/plugins/st-lagfix-server/wi-page',
+            '/api/worldinfo/st-v9-page',
+            reqInit,
+        );
         if (!res || !res.ok) return { ok: false };
         const text = await res.text();
         const json = JSON.parse(text);
