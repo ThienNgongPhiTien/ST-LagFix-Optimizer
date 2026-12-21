@@ -51,6 +51,14 @@ jobs:
         with:
           node-version: '26'
 
+      - name: Setup Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Test Rust core & build WASM kernel from source
+        run: |
+          cargo test --manifest-path rust/st-lagfix-core/Cargo.toml
+          node scripts/build-wasm.mjs
+
       - name: Verify package.json matches tag version
         env:
           EXPECTED_VERSION: ${{ steps.meta.outputs.version }}

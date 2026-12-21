@@ -509,6 +509,24 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 failedReasons.push(`Thiếu file nguồn ${templateRel}`);
                 continue;
             }
+            const isBinarySidecar = templateRel.toLowerCase().endsWith('.wasm');
+            if (isBinarySidecar) {
+                const desiredBuf = fs.readFileSync(srcAbs);
+                const exists = fs.existsSync(dstAbs);
+                const curBuf = exists ? fs.readFileSync(dstAbs) : null;
+                if (!exists || !curBuf.equals(desiredBuf)) {
+                    const prevBuf = (exists && !backup) ? curBuf : null;
+                    if (backup) {
+                        if (exists) backup.backupFile(dstAbs);
+                        else backup.recordCreated(dstAbs);
+                    }
+                    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+                    writeFileAtomic(dstAbs, desiredBuf);
+                    touched.push({ dstAbs, exists, prevBuf, label: displayLabel });
+                    appliedLabels.push(displayLabel);
+                }
+                continue;
+            }
             const desired = fs.readFileSync(srcAbs, 'utf8');
             const exists = fs.existsSync(dstAbs);
             const cur = exists ? fs.readFileSync(dstAbs, 'utf8') : '';
