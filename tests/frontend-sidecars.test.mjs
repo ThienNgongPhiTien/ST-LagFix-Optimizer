@@ -5395,3 +5395,75 @@ test('P159 [v11.7.2 Compositor Scroll Unlock & Active-Scroll Pause]: lazy dom-ha
     const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     assert.equal(/details\.custom-thinking-description\s*\{[^}]*will-change:\s*auto\s*!important/.test(sbCss), true, 'must clear invalid will-change: height on details.custom-thinking-description');
 });
+
+test('P160 [v11.7.3 Deep WAAPI Scroll Pause]: pauses/resumes infinite animations across Document, open Shadow DOM (body, active #chat .mes, nested) & same-origin #chat iframes, skips virtualized .mes & cross-origin iframes, resets cache on chat change', async () => {
+    const { createScrollActivityScheduler } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const makeAnim = (playState, iterations) => ({
+        playState,
+        pauses: 0,
+        plays: 0,
+        effect: { getComputedTiming: () => ({ iterations }) },
+        pause() { this.playState = 'paused'; this.pauses++; },
+        play() { this.playState = 'running'; this.plays++; },
+    });
+
+    const docInf = makeAnim('running', Infinity);
+    const docFinite = makeAnim('running', 1);
+    const bodySrInf = makeAnim('running', Infinity);
+    const bodySrPrePaused = makeAnim('paused', Infinity);
+    const mesSrInf = makeAnim('running', Infinity);
+    const nestedSrInf = makeAnim('running', Infinity);
+    const virtSrInf = makeAnim('running', Infinity);
+    const iframeInf = makeAnim('running', Infinity);
+    const newHostInf = makeAnim('running', Infinity);
+
+    const bodyShadowHost = { isConnected: true, style: {}, children: [], shadowRoot: { children: [], getAnimations: () => [bodySrInf, bodySrPrePaused] } };
+    const nestedShadowHost = { isConnected: true, style: {}, children: [], shadowRoot: { children: [], getAnimations: () => [nestedSrInf] } };
+    const mesShadowHost = { isConnected: true, style: {}, children: [], shadowRoot: { children: [nestedShadowHost], getAnimations: () => [mesSrInf] } };
+    const activeMes = { id: 'm1', style: {}, children: [mesShadowHost] };
+    const virtMes = { id: 'm2', style: { contentVisibility: 'auto' }, children: [{ isConnected: true, style: {}, children: [], shadowRoot: { children: [], getAnimations: () => [virtSrInf] } }] };
+    const mesList = [activeMes, virtMes];
+
+    const sameOriginIframe = { contentDocument: { body: { children: [] }, getAnimations: () => [iframeInf] } };
+    const crossOriginIframe = { get contentDocument() { throw new Error('SecurityError'); } };
+    const chatEl = {
+        id: 'chat',
+        style: {},
+        children: mesList,
+        querySelectorAll: (sel) => (sel === '.mes' ? mesList : []),
+        getElementsByTagName: (tag) => (tag === 'iframe' ? [sameOriginIframe, crossOriginIframe] : []),
+    };
+
+    const cls = new Set(['st-smooth-gpu']);
+    const fakeDoc = {
+        documentElement: { classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } },
+        body: { children: [bodyShadowHost, chatEl] },
+        getElementById: (id) => (id === 'chat' ? chatEl : null),
+        getAnimations: () => [docInf, docFinite],
+    };
+
+    const sched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: {}, targetDocument: fakeDoc });
+    sched.markChatScroll();
+    assert.equal(cls.has('st-active-scroll'), false, 'deep WAAPI path must not toggle st-active-scroll');
+    assert.equal(docInf.playState, 'paused');
+    assert.equal(docFinite.playState, 'running', 'finite animation must keep running');
+    assert.equal(bodySrInf.playState, 'paused', 'body shadow root infinite anim must pause');
+    assert.equal(bodySrPrePaused.plays, 0);
+    assert.equal(mesSrInf.playState, 'paused', 'active #chat .mes shadow root infinite anim must pause');
+    assert.equal(nestedSrInf.playState, 'paused', 'nested shadow root infinite anim must pause');
+    assert.equal(virtSrInf.playState, 'running', 'virtualized .mes shadow root must be skipped');
+    assert.equal(iframeInf.playState, 'paused', 'same-origin #chat iframe infinite anim must pause');
+
+    await new Promise((r) => setTimeout(r, 45));
+    for (const a of [docInf, bodySrInf, mesSrInf, nestedSrInf, iframeInf]) {
+        assert.equal(a.playState, 'running', 'paused animations must resume after uiLockMs');
+    }
+    assert.equal(bodySrPrePaused.playState, 'paused', 'pre-paused animation must remain paused');
+    assert.equal(bodySrPrePaused.plays, 0);
+
+    const newHost = { isConnected: true, style: {}, children: [], shadowRoot: { children: [], getAnimations: () => [newHostInf] } };
+    activeMes.children.push(newHost);
+    sched.resetForChatChange();
+    sched.markChatScroll();
+    assert.equal(newHostInf.playState, 'paused', 'resetForChatChange must clear shadow host cache so new hosts are discovered');
+});
