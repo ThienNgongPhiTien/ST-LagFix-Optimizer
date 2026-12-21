@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SCROLL_SPEED_PROFILES, runScrollSpeedProfile } from './scroll-benchmark.mjs';
 
-export const BENIGN_HTTP_RE = /(?:favicon\.ico|\/api\/sd\/comfy\/|\/chatu8_config\/|\/user\/images\/chatu8|\/user\/files\/|\/User%20Avatars\/|\/thumbnail\?type=persona|\/characters\/.*\.(?:png|webp|jpg)$|\/backgrounds\/|\/scripts\/extensions\/third-party\/[^/]+\/(?:assets\/)?locales\/[^/]+\.json)/i;
+export const BENIGN_HTTP_RE = /(?:favicon\.ico|\/api\/sd\/comfy\/|\/chatu8_config\/|\/user\/images\/chatu8|\/user\/files\/|\/User%20Avatars\/|\/thumbnail\?type=persona|\/characters\/.*\.(?:png|webp|jpg)$|\/backgrounds\/|\/scripts\/extensions\/third-party\/[^/]+\/(?:assets\/)?locales\/[^/]+\.json|\/scripts\/world-info\/character-filters\.js)/i;
 
 const THIRD_PARTY_SRCDOC_RE = /(?:@ about:srcdoc|\(about:srcdoc:\d+:\d+\))/i;
 const THIRD_PARTY_EXT_RE = /\/scripts\/extensions\/third-party\/(?!ST-SpeedBoost\/)([^/:\s?#]+)/i;

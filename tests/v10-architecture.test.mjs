@@ -1594,7 +1594,7 @@ test('P102 [v10.7.1 _stWiSafeAnV1071]: guards undefined extensionPrompts[NOTE_MO
             "import { buildServerRamPayload } from '../st-server-ram-core.js';",
             "router.post('/names', () => {});",
             "router.post('/server-ram', () => {});",
-            "router.post('/edit-entry', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
             'const _stWiParsedCache = new Map();',
             'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
             '',
@@ -4310,7 +4310,8 @@ test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap 
 });
 
 test('P145 [Task 2.3 Structural Drift Fallback]: waves-v8-v9-v10 matches reformatted/commented world-info.js, chats.js, and server.js', async () => {
-    const { applyWavePatches } = await import('../modules/patches/waves-v8-v9-v10.mjs');
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { applyWave9And10Patches } = await import('../modules/patches/wave-network-plugin-patch.mjs');
     const { BackupSession, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
 
     await withMockStSandbox({ prefix: 'st-p145-drift-' }, async (sb) => {
@@ -4341,7 +4342,7 @@ test('P145 [Task 2.3 Structural Drift Fallback]: waves-v8-v9-v10 matches reforma
             if (resObj.status === 'incompatible') incompatibleFiles.push({ checkId, rel: relPath, needle: label });
             if (resObj.status === 'failed') failedParts.push(resObj.reason);
         };
-        await applyWavePatches({
+        await applyWave8Patches({
             stPath: sb.root,
             configPath: path.join(sb.root, 'config.yaml'),
             selected: new Set(['patch_v8_wave1_pipeline']),
@@ -4367,7 +4368,7 @@ test('P145 [Task 2.3 Structural Drift Fallback]: waves-v8-v9-v10 matches reforma
         ].join('\n'));
         const bk2 = new BackupSession(sb.root, 'default-user', ['patch_v9_wave3_final']);
         bk2.beginJsBatch();
-        await applyWavePatches({
+        await applyWave9And10Patches({
             stPath: sb.root,
             configPath: path.join(sb.root, 'config.yaml'),
             selected: new Set(['patch_v9_wave3_final']),
@@ -4750,4 +4751,70 @@ test('P163 [v11.8.0 A3 Unified Plugin Transport, /server-ram Routes & Opt-In Scr
     assert.equal(anim.playState, 'paused');
     sched.resumePausedAnimations();
     assert.equal(anim.playState, 'running', 'turning pauseAnimOnScroll off must resume paused animations immediately');
+});
+
+test('P164 [v11.8.0 A1 PatchUnit Parity, Structural Adapter & Lorebook 409 Upgrade]: moves applyAnchorReplacements to structural-patcher, derives PATCH_INSPECTOR_STATUS_KEY from CORE_PATCH_UNITS, upgrades v11.5.1 worldinfo.js with 409 guard (LF & CRLF), and keeps deprecated bridges loadable', async () => {
+    const { applyAnchorReplacements } = await import('../modules/structural-patcher.mjs');
+    const waveMod = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { CORE_PATCH_UNITS } = await import('../modules/patch-units.mjs');
+    const { PATCH_INSPECTOR_STATUS_KEY } = await import('../modules/patch-registry.mjs');
+    const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+
+    assert.equal(waveMod.applyAnchorReplacements, applyAnchorReplacements, 'wave-http-boot-patch must re-export shared applyAnchorReplacements');
+    const drifted = 'function demo() {\n  /* c */ const  x  =  1 ;\n  return  x ;\n}';
+    const updated = applyAnchorReplacements(drifted, [['const x = 1;', () => 'const x = 2;']]);
+    assert.ok(updated && updated.includes('const x = 2;'), 'applyAnchorReplacements must handle formatting/comment drift');
+    assert.equal(applyAnchorReplacements('abc def', [['abc def', () => '1'], ['def', () => '2']]), null, 'overlapping specs must return null');
+
+    const unitKeys = new Set(CORE_PATCH_UNITS.map((u) => u.id));
+    for (const key of Object.keys(PATCH_INSPECTOR_STATUS_KEY)) {
+        if (key === 'opt_mobile_boost_ext' || key === 'create_start_fast') continue;
+        assert.equal(unitKeys.has(key), true, `CORE_PATCH_UNITS missing ${key}`);
+    }
+    const inspectorLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/core-patch-inspector.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.equal(inspectorLines < 260, true, `Expected lean core-patch-inspector.mjs (<260 lines), got ${inspectorLines}`);
+
+    await withMockStSandbox({ prefix: 'st-p164-insp-' }, async (sb) => {
+        sb.write('Start-Bun.bat', 'set UV_THREADPOOL_SIZE=8\nset ST_SERVER_RAM_BUDGET_MB=4096\nset BUN_JSC_gcMaxHeapSize=4294967296\n');
+        const res = inspectCorePatches(sb.root, false, 'win32');
+        for (const statusKey of Object.values(PATCH_INSPECTOR_STATUS_KEY)) {
+            assert.equal(typeof res[statusKey], 'string', `inspectCorePatches missing status key ${statusKey}`);
+        }
+        assert.equal(res.startBunStatus, 'already_applied');
+    });
+
+    for (const crlf of [false, true]) {
+        await withMockStSandbox({ prefix: 'st-p164-wi409-' }, async (sb) => {
+            const v1151Wi = [
+                "import { applyServerRamUpdate } from '../st-server-ram-core.js';",
+                'export const router = express.Router();',
+                "router.post('/names', () => {});",
+                "router.post('/server-ram', () => {});",
+                'const _stWiParsedCache = new Map();',
+                'function __ST_INVALIDATE_SETTINGS_RESP_CACHE__() {}',
+                "router.post('/edit-entry', async (request, response) => {",
+                '    const book = _stWiGetParsedBook(pathToFile);',
+                '    if (!book || !book.entries || typeof book.entries !== \'object\') {',
+                "        return response.status(400).send({ ok: false, error: 'Invalid world book on disk' });",
+                '    }',
+                '    return response.send({ ok: true });',
+                '});',
+            ].join(crlf ? '\r\n' : '\n');
+            sb.write('src/endpoints/worldinfo.js', v1151Wi);
+            assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', v1151Wi), false, 'v11.5.1 worldinfo.js missing 409 guard must be detected');
+            const backup = { backupFile() {}, recordCreated() {}, restoreSingleFile() {} };
+            const r = await patchWorldInfoServer({ stPath: sb.root, backup });
+            assert.equal(r.status, 'applied');
+            const after = sb.read('src/endpoints/worldinfo.js');
+            assert.equal(after.includes('characterFilter_schema_migration'), true);
+            assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', after), true);
+        });
+    }
+
+    for (const rel of ['worldinfo-patches.mjs', 'chats-and-tokens.mjs', 'frontend-and-server.mjs', 'waves-v8-v9-v10.mjs']) {
+        const mod = await import(`../modules/patches/${rel}`);
+        assert.ok(Object.keys(mod).length >= 1, `Deprecated bridge ${rel} must still export functions`);
+    }
 });

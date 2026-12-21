@@ -2,6 +2,7 @@ import { applyWorldInfoRuntimeHooks } from './worldinfo-runtime-hooks-patch.mjs'
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied } from '../core-patch-specs.mjs';
+import { applyAnchorReplacements } from '../structural-patcher.mjs';
 
 export async function patchWorldInfoClient(ctx, wiServerReady) {
     const { stPath, backup } = ctx;
@@ -24,6 +25,12 @@ export async function patchWorldInfoClient(ctx, wiServerReady) {
             } else if (out.includes(oldStockFetch)) {
                 out = out.replace(oldStockFetch, newFetch);
                 didChange = true;
+            } else {
+                const patchedStruct = applyAnchorReplacements(out, [[oldStockFetch, () => newFetch]]);
+                if (patchedStruct) {
+                    out = patchedStruct;
+                    didChange = true;
+                }
             }
         }
 

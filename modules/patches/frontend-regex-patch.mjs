@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied } from '../core-patch-specs.mjs';
-import { findFunctionBlock } from '../structural-patcher.mjs';
+import { findFunctionBlock, findStatementAnchor } from '../structural-patcher.mjs';
 
 function findGetRegexedStringLoop(src, exactLoop) {
     if (src.includes(exactLoop)) return exactLoop;
+    const tokHit = findStatementAnchor(src, exactLoop);
+    if (tokHit) return tokHit.text;
     const fn = findFunctionBlock(src, 'getRegexedString');
     const scope = fn ? fn.bodyText : src;
     const m = scope.match(/[ \t]*const\s+allRegex\s*=\s*getRegexScripts\(\{\s*allowedOnly:\s*true\s*\}\);[\s\S]*?allRegex\.forEach\(\s*\(\s*script\s*\)\s*=>\s*\{[\s\S]*?finalString\s*=\s*runRegexScript\(script,\s*finalString,\s*\{\s*characterOverride\s*\}\);[\s\S]*?\}\);/);

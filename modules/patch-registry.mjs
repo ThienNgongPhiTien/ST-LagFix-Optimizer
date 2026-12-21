@@ -1,4 +1,5 @@
 import { CORE_PATCH_SIDECARS } from './core-patch-specs.mjs';
+import { CORE_PATCH_UNITS } from './patch-units.mjs';
 import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
 
 function sidecarsFor(id, explicit = []) {
@@ -422,32 +423,11 @@ export const PATCH_REGISTRY = [
 
 export const PATCH_REGISTRY_MAP = new Map(PATCH_REGISTRY.map(d => [d.id, d]));
 
-export const PATCH_INSPECTOR_STATUS_KEY = {
-    patch_png_simd: 'pngStatus',
-    patch_worldinfo_perf: 'wiStatus',
-    patch_quickreply_list: 'qrStatus',
-    patch_characters_cache: 'charsStatus',
-    patch_png_workers: 'pngWorkersStatus',
-    patch_chats_buffer: 'chatsStatus',
-    patch_tokenizer_cache: 'tokStatus',
-    patch_ram_caches: 'ramCacheStatus',
-    patch_openai_presets_lazy: 'lazyOaiStatus',
-    patch_macros2_perf: 'macros2Status',
-    patch_frontend_render_perf: 'frontendRenderStatus',
-    patch_server_misc: 'miscStatus',
-    patch_ext_fetch_hooks: 'extHookStatus',
-    patch_sqlite_index: 'sqliteStatus',
-    patch_v8_wave1_pipeline: 'wave1Status',
-    patch_v8_wave2_storage: 'wave2Status',
-    patch_v8_wave3_boot_ui: 'wave3Status',
-    patch_v8_wave4_final: 'wave4Status',
-    patch_v9_wave1_foundation: 'wave91Status',
-    patch_v9_wave2_boot_dom: 'wave92Status',
-    patch_v9_wave3_final: 'wave93Status',
-    patch_v10_server_plugin: 'v10PluginStatus',
+export const PATCH_INSPECTOR_STATUS_KEY = Object.freeze({
+    ...Object.fromEntries(CORE_PATCH_UNITS.map((u) => [u.id, u.statusKey])),
     opt_mobile_boost_ext: 'mobileBoostStatus',
     create_start_fast: 'startFastStatus',
-};
+});
 
 export const CORE_CLEAN_REINSTALL_IDS = resolvePatchOrder([
     'create_start_fast',

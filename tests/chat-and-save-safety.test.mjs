@@ -981,8 +981,10 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
     }
 
     // Surgical upgrade verification on mocked chats.js / presets.js / worldinfo.js
-    const { applyChatsAndTokensPatches } = await import('../modules/patches/chats-and-tokens.mjs');
-    const { applyWorldInfoPatches } = await import('../modules/patches/worldinfo-patches.mjs');
+    const { patchChatsBufferServer } = await import('../modules/patches/chats-buffer-server-patch.mjs');
+    const { patchChatsBufferClient } = await import('../modules/patches/chats-buffer-client-patch.mjs');
+    const { applyOpenAiPresetsLazyPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
     await withMockStSandbox({ prefix: 'st-p85-queue-' }, async (sb) => {
         const chatsOld = [
             "import fs from 'node:fs';",
@@ -1030,7 +1032,7 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
         ].join('\n');
         const wiOld = [
             "export const router = express.Router();",
-            "// router.post('/names' ../st-server-ram-core.js router.post('/server-ram' router.post('/edit-entry' _stWiParsedCache __ST_INVALIDATE_SETTINGS_RESP_CACHE__",
+            "// router.post('/names' ../st-server-ram-core.js router.post('/server-ram' router.post('/edit-entry' characterFilter_schema_migration _stWiParsedCache __ST_INVALIDATE_SETTINGS_RESP_CACHE__",
             "const _stWiWriteQueues = new Map();",
             "function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {",
             "    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();",
@@ -1057,8 +1059,10 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
             results: [],
             incompatibleFiles: [],
         };
-        await applyChatsAndTokensPatches(ctx);
-        await applyWorldInfoPatches(ctx);
+        await patchChatsBufferServer(ctx);
+        await patchChatsBufferClient(ctx);
+        await applyOpenAiPresetsLazyPatch(ctx);
+        await patchWorldInfoServer(ctx);
 
         assert.equal(fs.readFileSync(cPath, 'utf8').includes('}).catch(() => {});'), true);
         assert.equal(fs.readFileSync(pPath, 'utf8').includes('}).catch(() => {});'), true);
@@ -1073,8 +1077,9 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
 // Property 121 (v11.3.1): Chat Integrity False-Positive & Concurrency Elimination
 // ---------------------------------------------------------------------------
 test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB Line 0, tainted delete-all, missing-slug heal & client snapshot/queue', async () => {
-    const { applyChatsAndTokensPatches } = await import('../modules/patches/chats-and-tokens.mjs');
-    const { applyFrontendAndServerPatches } = await import('../modules/patches/frontend-and-server.mjs');
+    const { patchChatsBufferServer } = await import('../modules/patches/chats-buffer-server-patch.mjs');
+    const { patchChatsBufferClient } = await import('../modules/patches/chats-buffer-client-patch.mjs');
+    const { applyServerMiscPatch } = await import('../modules/patches/server-misc-patch.mjs');
     const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
 
     await withMockStSandbox({ prefix: 'st-p121-integrity-' }, async (sb) => {
@@ -1096,8 +1101,9 @@ test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB
                 results: [],
                 incompatibleFiles: [],
             };
-            await applyChatsAndTokensPatches(ctx);
-            await applyFrontendAndServerPatches(ctx);
+            await patchChatsBufferServer(ctx);
+            await patchChatsBufferClient(ctx);
+            await applyServerMiscPatch(ctx);
 
             execFileSync(process.execPath, ['--check', cPath]);
             execFileSync(process.execPath, ['--check', sPath]);

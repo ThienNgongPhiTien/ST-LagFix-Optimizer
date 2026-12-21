@@ -1,3 +1,4 @@
+/** @deprecated Scheduled for removal in v11.9.0; import leaf patch modules directly. */
 import { patchWorldInfoServer } from './worldinfo-server-patch.mjs';
 import { patchWorldInfoClient } from './worldinfo-client-patch.mjs';
 

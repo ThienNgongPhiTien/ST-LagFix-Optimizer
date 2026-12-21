@@ -2,39 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
-import { findFunctionBlock, findStatementAnchor, tokenizeJs } from '../structural-patcher.mjs';
+import { applyAnchorReplacements, findFunctionBlock } from '../structural-patcher.mjs';
 
-function findAnchorRange(src, anchor, preTokens = null) {
-    const exactIdx = src.indexOf(anchor);
-    if (exactIdx !== -1) {
-        return { start: exactIdx, end: exactIdx + anchor.length, text: anchor };
-    }
-    return findStatementAnchor(src, anchor, { preTokens });
-}
-
-/**
- * Resolves all required anchors (exact fast-path, token-level structural fallback with shared `preTokens`)
- * and applies non-overlapping replacements back-to-front by character offset.
- */
-export function applyAnchorReplacements(src, specs) {
-    const needsTokens = specs.some(([anchor]) => !src.includes(anchor));
-    const preTokens = needsTokens ? tokenizeJs(src) : null;
-    const resolved = [];
-    for (const [anchor, buildReplacement] of specs) {
-        const hit = findAnchorRange(src, anchor, preTokens);
-        if (!hit) return null;
-        resolved.push({ start: hit.start, end: hit.end, buildReplacement, text: hit.text });
-    }
-    resolved.sort((a, b) => b.start - a.start);
-    for (let i = 1; i < resolved.length; i++) {
-        if (resolved[i].end > resolved[i - 1].start) return null;
-    }
-    let out = src;
-    for (const item of resolved) {
-        out = out.slice(0, item.start) + item.buildReplacement(item.text) + out.slice(item.end);
-    }
-    return out;
-}
+export { applyAnchorReplacements };
 
 function findSaveSettingsTryBlock(src) {
     const fn = findFunctionBlock(src, 'saveSettings');

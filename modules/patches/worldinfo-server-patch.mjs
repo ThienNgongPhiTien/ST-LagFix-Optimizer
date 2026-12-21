@@ -338,6 +338,14 @@ router.post('/edit', async (request, response) => {
                 out = out.replace(oldWiQueueCleanup, () => "    next.finally(() => {\n        if (_stWiWriteQueues.get(pathToFile) === next) _stWiWriteQueues.delete(pathToFile);\n    }).catch(() => {});");
                 didChange = true;
             }
+            if (out.includes("router.post('/edit-entry'") && !out.includes('characterFilter_schema_migration')) {
+                const invRe = /([ \t]*return response\.status\(400\)\.send\(\{ ok: false, error: 'Invalid world book on disk' \}\);\n[ \t]*\})/;
+                const migrationGuard = `        const _stPatchHasArrayFilter = Object.values(request.body.patches).some(\n            (e) => e && typeof e === 'object' && Array.isArray(e.characterFilter),\n        );\n        if (_stPatchHasArrayFilter) {\n            const _stHasLegacyFilterOnDisk = Object.values(book.entries).some(\n                (e) => e && typeof e === 'object' && e.characterFilter && typeof e.characterFilter === 'object' && !Array.isArray(e.characterFilter),\n            );\n            if (_stHasLegacyFilterOnDisk) {\n                return response.status(409).send({ ok: false, fallbackFullSave: true, reason: 'characterFilter_schema_migration' });\n            }\n        }`;
+                if (invRe.test(out)) {
+                    out = out.replace(invRe, `$1\n${migrationGuard}`);
+                    didChange = true;
+                }
+            }
 
             if (didChange) return { status: 'applied', content: out };
             if (isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', src)) return { status: 'already_applied' };

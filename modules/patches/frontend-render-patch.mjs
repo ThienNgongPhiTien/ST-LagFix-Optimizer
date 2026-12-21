@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied } from '../core-patch-specs.mjs';
+import { applyAnchorReplacements } from '../structural-patcher.mjs';
 import { patchRegexEngine, patchRegexUi } from './frontend-regex-patch.mjs';
 
 export async function applyFrontendRenderPatch(ctx) {
@@ -21,13 +22,12 @@ export async function applyFrontendRenderPatch(ctx) {
                 }
                 const cacheAnchor = 'const TEMPLATE_CACHE = new Map();';
                 const fetchAnchor = `    async function fetchTemplateAsync(pathToTemplate) {\n        let template = TEMPLATE_CACHE.get(pathToTemplate);\n        if (!template) {\n            const templateContent = await getUrlAsync(pathToTemplate);\n            template = Handlebars.compile(templateContent);\n            TEMPLATE_CACHE.set(pathToTemplate, template);\n        }\n        return template;\n    }`;
-                if (!src.includes(cacheAnchor) || !src.includes(fetchAnchor)) return { status: 'incompatible' };
-                let out = src.replace(
-                    cacheAnchor,
-                    `${cacheAnchor}\n// [ST-LagFix v4.4.1] In-flight deduplication & HTTP/1.1-friendly (concurrency=2) startup template prefetch\nconst TEMPLATE_INFLIGHT = new Map();\nasync function _stFetchTemplateAsync(pathToTemplate) {\n    let template = TEMPLATE_CACHE.get(pathToTemplate);\n    if (template) return template;\n    let pending = TEMPLATE_INFLIGHT.get(pathToTemplate);\n    if (!pending) {\n        pending = getUrlAsync(pathToTemplate).then((templateContent) => {\n            const compiled = Handlebars.compile(templateContent);\n            TEMPLATE_CACHE.set(pathToTemplate, compiled);\n            return compiled;\n        }).finally(() => {\n            TEMPLATE_INFLIGHT.delete(pathToTemplate);\n        });\n        TEMPLATE_INFLIGHT.set(pathToTemplate, pending);\n    }\n    return pending;\n}\nexport function prefetchTemplates(ids = []) {\n    if (!Array.isArray(ids) || !ids.length) return;\n    const queue = [];\n    for (const id of ids) {\n        if (!id || typeof id !== 'string') continue;\n        const p = id.startsWith('/') ? id : \`/scripts/templates/\${id}.html\`;\n        if (!TEMPLATE_CACHE.has(p) && !TEMPLATE_INFLIGHT.has(p)) queue.push(p);\n    }\n    if (!queue.length) return;\n    const workers = Math.min(2, queue.length);\n    let idx = 0;\n    const run = async () => {\n        while (idx < queue.length) {\n            const target = queue[idx++];\n            try { await _stFetchTemplateAsync(target); } catch {}\n        }\n    };\n    for (let i = 0; i < workers; i++) run();\n}`,
-                );
-                out = out.replace(fetchAnchor, `    const fetchTemplateAsync = _stFetchTemplateAsync;`);
-                return { status: 'applied', content: out };
+                const replaced = applyAnchorReplacements(src, [
+                    [cacheAnchor, (m) => `${m}\n// [ST-LagFix v4.4.1] In-flight deduplication & HTTP/1.1-friendly (concurrency=2) startup template prefetch\nconst TEMPLATE_INFLIGHT = new Map();\nasync function _stFetchTemplateAsync(pathToTemplate) {\n    let template = TEMPLATE_CACHE.get(pathToTemplate);\n    if (template) return template;\n    let pending = TEMPLATE_INFLIGHT.get(pathToTemplate);\n    if (!pending) {\n        pending = getUrlAsync(pathToTemplate).then((templateContent) => {\n            const compiled = Handlebars.compile(templateContent);\n            TEMPLATE_CACHE.set(pathToTemplate, compiled);\n            return compiled;\n        }).finally(() => {\n            TEMPLATE_INFLIGHT.delete(pathToTemplate);\n        });\n        TEMPLATE_INFLIGHT.set(pathToTemplate, pending);\n    }\n    return pending;\n}\nexport function prefetchTemplates(ids = []) {\n    if (!Array.isArray(ids) || !ids.length) return;\n    const queue = [];\n    for (const id of ids) {\n        if (!id || typeof id !== 'string') continue;\n        const p = id.startsWith('/') ? id : \`/scripts/templates/\${id}.html\`;\n        if (!TEMPLATE_CACHE.has(p) && !TEMPLATE_INFLIGHT.has(p)) queue.push(p);\n    }\n    if (!queue.length) return;\n    const workers = Math.min(2, queue.length);\n    let idx = 0;\n    const run = async () => {\n        while (idx < queue.length) {\n            const target = queue[idx++];\n            try { await _stFetchTemplateAsync(target); } catch {}\n        }\n    };\n    for (let i = 0; i < workers; i++) run();\n}`],
+                    [fetchAnchor, () => `    const fetchTemplateAsync = _stFetchTemplateAsync;`],
+                ]);
+                if (!replaced) return { status: 'incompatible' };
+                return { status: 'applied', content: replaced };
             });
             if (rTpl.changed) appliedParts.push('Tiền tải song song Template khởi động (templates.js)');
             if (rTpl.status === 'failed') failedParts.push(rTpl.reason);

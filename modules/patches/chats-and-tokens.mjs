@@ -1,3 +1,4 @@
+/** @deprecated Scheduled for removal in v11.9.0; import leaf patch modules directly. */
 import { patchChatsBufferServer } from './chats-buffer-server-patch.mjs';
 import { patchChatsBufferClient } from './chats-buffer-client-patch.mjs';
 import {
