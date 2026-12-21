@@ -21,6 +21,8 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v8-token-client.js', 'public/scripts/st-v8-token-client.js', 'S2 Frontend Token Batch + Prewarm'],
         ['templates/st-v8-stream-renderer.js', 'public/scripts/st-v8-stream-renderer.js', 'A2 Incremental AI Streaming O(T)'],
         ['templates/st-v12-token-worker.js', 'public/scripts/st-v12-token-worker.js', 'V12 Browser Worker Tokenizer'],
+        ['templates/st-v12-wasm-bridge.js', 'public/scripts/st-v12-wasm-bridge.js', 'V12.2 Rust-WASM Math Bridge (Safe JS Fallback)'],
+        ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
     ],
     patch_v8_wave2_storage: [
         ['templates/st-v8-storage-engine.js', 'src/st-v8-storage-engine.js', 'S3 Backend Chat Delta-Save Engine'],

@@ -1,0 +1,712 @@
+// ST-LagFix v12.2.0 Deep Module: Single Rust-WASM Math Bridge with Silent JS Fallback
+// Exports streaming XXH3-128, shared UTF-16 Aho-Corasick (4 slots), UTF-16 HTML/Markdown scanner,
+// and table-verified Vietnamese fold. Always fails open to pure JS when WASM is absent, corrupted,
+// ABI-mismatched, or disabled.
+
+export const EXPECTED_ABI_VERSION = 1;
+const EXPECTED_IO_CAP = 262_144;
+const EXPECTED_AUX_CAP = 65_536;
+const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
+const MAX_FOLD_U16 = EXPECTED_AUX_CAP >>> 1; // 32768
+const HEAVY_TAG_NAMES = ['comment', 'doctype', 'html', 'style', 'script', 'iframe', 'svg', 'head'];
+
+const HEX_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
+const PRIME32_1 = 0x9E3779B1n;
+const PRIME32_2 = 0x85EBCA77n;
+const PRIME32_3 = 0xC2B2AE3Dn;
+const PRIME64_1 = 0x9E3779B185EBCA87n;
+const PRIME64_2 = 0xC2B2AE3D27D4EB4Fn;
+const PRIME64_3 = 0x165667B19E3779F9n;
+const PRIME64_4 = 0x85EBCA77C2B2AE63n;
+const PRIME64_5 = 0x27D4EB2F165667C5n;
+const MASK64 = 0xFFFFFFFFFFFFFFFFn;
+const MASK32 = 0xFFFFFFFFn;
+
+const DEFAULT_SECRET = new Uint8Array([
+    0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7, 0x21, 0xad, 0x1c,
+    0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40, 0xa4, 0xa4, 0xb7, 0xb3, 0x67, 0x1f,
+    0xcb, 0x79, 0xe6, 0x4e, 0xcc, 0xc0, 0xe5, 0x78, 0x82, 0x5a, 0xd0, 0x7d, 0xcc, 0xff, 0x72, 0x21,
+    0xb8, 0x08, 0x46, 0x74, 0xf7, 0x43, 0x24, 0x8e, 0xe0, 0x35, 0x90, 0xe6, 0x81, 0x3a, 0x26, 0x4c,
+    0x3c, 0x28, 0x52, 0xbb, 0x91, 0xc3, 0x00, 0xcb, 0x88, 0xd0, 0x65, 0x8b, 0x1b, 0x53, 0x2e, 0xa3,
+    0x71, 0x64, 0x48, 0x97, 0xa2, 0x0d, 0xf9, 0x4e, 0x38, 0x19, 0xef, 0x46, 0xa9, 0xde, 0xac, 0xd8,
+    0xa8, 0xfa, 0x76, 0x3f, 0xe3, 0x9c, 0x34, 0x3f, 0xf9, 0xdc, 0xbb, 0xc7, 0xc7, 0x0b, 0x4f, 0x1d,
+    0x8a, 0x51, 0xe0, 0x4b, 0xcd, 0xb4, 0x59, 0x31, 0xc8, 0x9f, 0x7e, 0xc9, 0xd9, 0x78, 0x73, 0x64,
+    0xea, 0xc5, 0xac, 0x83, 0x34, 0xd3, 0xeb, 0xc3, 0xc5, 0x81, 0xa0, 0xff, 0xfa, 0x13, 0x63, 0xeb,
+    0x17, 0x0d, 0xdd, 0x51, 0xb7, 0xf0, 0xda, 0x49, 0xd3, 0x16, 0x55, 0x26, 0x29, 0xd4, 0x68, 0x9e,
+    0x2b, 0x16, 0xbe, 0x58, 0x7d, 0x47, 0xa1, 0xfc, 0x8f, 0xf8, 0xb8, 0xd1, 0x7a, 0xd0, 0x31, 0xce,
+    0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
+]);
+
+let wasmState = {
+    instance: null,
+    exports: null,
+    memory: null,
+    ioPtr: 0,
+    auxPtr: 0,
+    abiVersion: 0,
+    ready: false,
+    initPromise: null,
+    failed: false,
+    lastError: '',
+    ops: 0,
+    fallbacks: 0,
+    overrideSource: null,
+    forceDisabled: false,
+};
+
+function isWasmDisabled() {
+    if (wasmState.forceDisabled) return true;
+    if (globalThis.__ST_V12_DISABLE_WASM_CORE__ === true) return true;
+    return false;
+}
+
+function getMemViews() {
+    const buf = wasmState.memory.buffer;
+    return {
+        u8: new Uint8Array(buf),
+        u16: new Uint16Array(buf),
+        u32: new Uint32Array(buf),
+        dv: new DataView(buf),
+    };
+}
+
+function formatHex16(u8, offset) {
+    let out = '';
+    for (let i = 0; i < 16; i++) out += HEX_LUT[u8[offset + i]];
+    return out;
+}
+
+async function defaultLoadWasmBytes(wasmUrl) {
+    if (wasmState.overrideSource) {
+        if (typeof wasmState.overrideSource === 'function') {
+            return await wasmState.overrideSource();
+        }
+        return wasmState.overrideSource;
+    }
+    const url = wasmUrl || '/scripts/st-lagfix-core.wasm';
+    if (typeof fetch === 'function' && (typeof window !== 'undefined' || typeof self !== 'undefined')) {
+        const res = await fetch(url, { cache: 'force-cache' });
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        return new Uint8Array(await res.arrayBuffer());
+    }
+    const fs = await import(/* @vite-ignore */ 'node:fs');
+    const nodeUrl = await import(/* @vite-ignore */ 'node:url');
+    const wasmPath = nodeUrl.fileURLToPath(new URL('./st-lagfix-core.wasm', import.meta.url));
+    const buf = fs.readFileSync(wasmPath);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
+    if (isWasmDisabled()) {
+        return { ready: false, backend: 'js-fallback', reason: 'disabled' };
+    }
+    if (wasmState.ready && wasmState.exports) {
+        return { ready: true, backend: 'wasm', abiVersion: wasmState.abiVersion };
+    }
+    if (wasmState.failed) {
+        return { ready: false, backend: 'js-fallback', reason: wasmState.lastError || 'previously-failed' };
+    }
+    if (wasmState.initPromise) {
+        return await wasmState.initPromise;
+    }
+
+    wasmState.initPromise = (async () => {
+        try {
+            const bytes = wasmBytes ?? await defaultLoadWasmBytes(wasmUrl);
+            if (!(bytes instanceof Uint8Array || bytes instanceof ArrayBuffer)) {
+                throw new Error('Invalid WASM byte source');
+            }
+            const mod = await WebAssembly.compile(bytes);
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length > 0) {
+                throw new Error(`Rejected WASM with ${imports.length} unexpected import(s)`);
+            }
+            const instance = await WebAssembly.instantiate(mod, {});
+            const exp = instance.exports;
+            if (!exp || typeof exp.abi_version !== 'function') {
+                throw new Error('Missing abi_version export');
+            }
+            const abi = exp.abi_version() >>> 0;
+            if (abi !== EXPECTED_ABI_VERSION) {
+                throw new Error(`ABI mismatch: expected ${EXPECTED_ABI_VERSION}, got ${abi}`);
+            }
+            if (exp.io_buf_cap() !== EXPECTED_IO_CAP || exp.aux_buf_cap() !== EXPECTED_AUX_CAP) {
+                throw new Error('Unexpected WASM static buffer capacity');
+            }
+            if (!exp.memory) {
+                throw new Error('Missing WASM linear memory export');
+            }
+            wasmState.instance = instance;
+            wasmState.exports = exp;
+            wasmState.memory = exp.memory;
+            wasmState.ioPtr = exp.io_buf_ptr() >>> 0;
+            wasmState.auxPtr = exp.aux_buf_ptr() >>> 0;
+            wasmState.abiVersion = abi;
+            wasmState.ready = true;
+            wasmState.failed = false;
+            wasmState.lastError = '';
+            return { ready: true, backend: 'wasm', abiVersion: abi };
+        } catch (err) {
+            wasmState.ready = false;
+            wasmState.failed = true;
+            wasmState.lastError = String(err?.message || err);
+            wasmState.fallbacks++;
+            return { ready: false, backend: 'js-fallback', reason: wasmState.lastError };
+        } finally {
+            wasmState.initPromise = null;
+        }
+    })();
+
+    return await wasmState.initPromise;
+}
+
+export function setWasmCoreEnabled(enabled) {
+    wasmState.forceDisabled = !enabled;
+}
+
+export function isWasmCoreReady() {
+    return !isWasmDisabled() && wasmState.ready && Boolean(wasmState.exports);
+}
+
+export function getWasmCoreStats() {
+    const ready = isWasmCoreReady();
+    return {
+        ready,
+        backend: ready ? 'wasm' : 'js-fallback',
+        disabled: isWasmDisabled(),
+        abiVersion: wasmState.abiVersion,
+        memoryBytes: wasmState.memory ? wasmState.memory.buffer.byteLength : 0,
+        ops: wasmState.ops,
+        fallbacks: wasmState.fallbacks,
+        lastError: wasmState.lastError,
+    };
+}
+
+export function resetWasmCoreForTest({ overrideSource = null, forceDisabled = false } = {}) {
+    wasmState = {
+        instance: null,
+        exports: null,
+        memory: null,
+        ioPtr: 0,
+        auxPtr: 0,
+        abiVersion: 0,
+        ready: false,
+        initPromise: null,
+        failed: false,
+        lastError: '',
+        ops: 0,
+        fallbacks: 0,
+        overrideSource,
+        forceDisabled: Boolean(forceDisabled),
+    };
+}
+
+// ============================================================================
+// Pure-JS Fallbacks & Bit-Exact Reference XXH3-128 (BigInt)
+// ============================================================================
+
+function jsHashStrPair(s) {
+    const str = String(s ?? '');
+    const len = str.length;
+    let h1 = (2166136261 ^ len) | 0;
+    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+    for (let i = 0; i < len; i++) {
+        const c = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+    }
+    return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+function jsHashStr128(s) {
+    const str = String(s ?? '');
+    const len = str.length;
+    let h1 = (2166136261 ^ len) | 0;
+    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+    let h3 = (0x9e3779b9 ^ len) | 0;
+    let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
+    for (let i = 0; i < len; i++) {
+        const c = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+        h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
+        h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
+    }
+    return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+}
+
+function readU32LE(b, off) {
+    return (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+}
+
+function readU64LE(b, off) {
+    return BigInt(readU32LE(b, off)) | (BigInt(readU32LE(b, off + 4)) << 32n);
+}
+
+function bswap32(v) {
+    return (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24)) >>> 0;
+}
+
+function bswap64(x) {
+    const lo = bswap32(Number(x & MASK32));
+    const hi = bswap32(Number((x >> 32n) & MASK32));
+    return (BigInt(lo) << 32n) | BigInt(hi);
+}
+
+function rotl32(v, r) {
+    return ((v << r) | (v >>> (32 - r))) >>> 0;
+}
+
+function xorshift64(v, s) {
+    return v ^ (v >> BigInt(s));
+}
+
+function mul128(a, b) {
+    const p = (a & MASK64) * (b & MASK64);
+    return [p & MASK64, (p >> 64n) & MASK64];
+}
+
+function mul128Fold64(a, b) {
+    const [lo, hi] = mul128(a, b);
+    return lo ^ hi;
+}
+
+function xxh64Avalanche(h) {
+    h &= MASK64;
+    h ^= h >> 33n;
+    h = (h * PRIME64_2) & MASK64;
+    h ^= h >> 29n;
+    h = (h * PRIME64_3) & MASK64;
+    h ^= h >> 32n;
+    return h;
+}
+
+function xxh3Avalanche(h) {
+    h = xorshift64(h & MASK64, 37);
+    h = (h * 0x165667919E3779F9n) & MASK64;
+    return xorshift64(h, 32);
+}
+
+function refMix16B(input, inOff, sec, secOff) {
+    const i0 = readU64LE(input, inOff);
+    const i1 = readU64LE(input, inOff + 8);
+    return mul128Fold64(i0 ^ readU64LE(sec, secOff), i1 ^ readU64LE(sec, secOff + 8));
+}
+
+function refMix32B(acc, i1, off1, i2, off2, sec, secOff) {
+    let lo = (acc[0] + refMix16B(i1, off1, sec, secOff)) & MASK64;
+    lo ^= (readU64LE(i2, off2) + readU64LE(i2, off2 + 8)) & MASK64;
+    let hi = (acc[1] + refMix16B(i2, off2, sec, secOff + 16)) & MASK64;
+    hi ^= (readU64LE(i1, off1) + readU64LE(i1, off1 + 8)) & MASK64;
+    return [lo, hi];
+}
+
+function refAccumulate512(acc, input, inOff, sec, secOff) {
+    for (let i = 0; i < 8; i++) {
+        const dv = readU64LE(input, inOff + i * 8);
+        const dk = dv ^ readU64LE(sec, secOff + i * 8);
+        acc[i ^ 1] = (acc[i ^ 1] + dv) & MASK64;
+        acc[i] = (acc[i] + ((dk & MASK32) * (dk >> 32n))) & MASK64;
+    }
+}
+
+function refScramble(acc, sec, secOff) {
+    for (let i = 0; i < 8; i++) {
+        let v = xorshift64(acc[i], 47);
+        v ^= readU64LE(sec, secOff + i * 8);
+        acc[i] = (v * PRIME32_1) & MASK64;
+    }
+}
+
+function refMergeAccs(acc, sec, secOff, start) {
+    let r = start & MASK64;
+    for (let i = 0; i < 8; i += 2) {
+        r = (r + mul128Fold64(acc[i] ^ readU64LE(sec, secOff + i * 8), acc[i + 1] ^ readU64LE(sec, secOff + i * 8 + 8))) & MASK64;
+    }
+    return xxh3Avalanche(r);
+}
+
+/**
+ * Pure-JS BigInt reference XXH3-128 (seed = 0), returning 32-char lowercase hex (`hi64 || lo64`).
+ */
+export function jsRefXxh3_128(inputBytes) {
+    const b = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
+    const len = b.length;
+    const sec = DEFAULT_SECRET;
+    let lo = 0n;
+    let hi = 0n;
+    if (len === 0) {
+        lo = xxh64Avalanche(readU64LE(sec, 64) ^ readU64LE(sec, 72));
+        hi = xxh64Avalanche(readU64LE(sec, 80) ^ readU64LE(sec, 88));
+    } else if (len <= 3) {
+        const c1 = b[0];
+        const c2 = b[len >> 1];
+        const c3 = b[len - 1];
+        const combinedl = ((c1 << 16) | (c2 << 24) | c3 | (len << 8)) >>> 0;
+        const combinedh = rotl32(bswap32(combinedl), 13);
+        const bitflipl = BigInt((readU32LE(sec, 0) ^ readU32LE(sec, 4)) >>> 0);
+        const bitfliph = BigInt((readU32LE(sec, 8) ^ readU32LE(sec, 12)) >>> 0);
+        lo = xxh64Avalanche(BigInt(combinedl) ^ bitflipl);
+        hi = xxh64Avalanche(BigInt(combinedh) ^ bitfliph);
+    } else if (len <= 8) {
+        const i64 = BigInt(readU32LE(b, 0)) | (BigInt(readU32LE(b, len - 4)) << 32n);
+        const bitflip = readU64LE(sec, 16) ^ readU64LE(sec, 24);
+        const [ml, mh] = mul128(i64 ^ bitflip, (PRIME64_1 + BigInt(len << 2)) & MASK64);
+        hi = (mh + ((ml << 1n) & MASK64)) & MASK64;
+        lo = xorshift64(ml ^ (hi >> 3n), 35);
+        lo = (lo * 0x9FB21C651E98DF25n) & MASK64;
+        lo = xorshift64(lo, 28);
+        hi = xxh3Avalanche(hi);
+    } else if (len <= 16) {
+        const bitflipl = readU64LE(sec, 32) ^ readU64LE(sec, 40);
+        const bitfliph = readU64LE(sec, 48) ^ readU64LE(sec, 56);
+        const ilo = readU64LE(b, 0);
+        let ihi = readU64LE(b, len - 8);
+        let [ml, mh] = mul128(ilo ^ ihi ^ bitflipl, PRIME64_1);
+        ml = (ml + (BigInt(len - 1) << 54n)) & MASK64;
+        ihi ^= bitfliph;
+        mh = (mh + ihi + ((ihi & MASK32) * (PRIME32_2 - 1n))) & MASK64;
+        ml ^= bswap64(mh);
+        const [hl, hh] = mul128(ml, PRIME64_2);
+        lo = xxh3Avalanche(hl);
+        hi = xxh3Avalanche((hh + (mh * PRIME64_2)) & MASK64);
+    } else if (len <= 128) {
+        let acc = [(BigInt(len) * PRIME64_1) & MASK64, 0n];
+        if (len > 32) {
+            if (len > 64) {
+                if (len > 96) acc = refMix32B(acc, b, 48, b, len - 64, sec, 96);
+                acc = refMix32B(acc, b, 32, b, len - 48, sec, 64);
+            }
+            acc = refMix32B(acc, b, 16, b, len - 32, sec, 32);
+        }
+        acc = refMix32B(acc, b, 0, b, len - 16, sec, 0);
+        lo = xxh3Avalanche((acc[0] + acc[1]) & MASK64);
+        hi = (0n - xxh3Avalanche((acc[0] * PRIME64_1 + acc[1] * PRIME64_4 + BigInt(len) * PRIME64_2) & MASK64)) & MASK64;
+    } else if (len <= 240) {
+        const nbRounds = Math.floor(len / 32);
+        let acc = [(BigInt(len) * PRIME64_1) & MASK64, 0n];
+        for (let i = 0; i < 4; i++) acc = refMix32B(acc, b, 32 * i, b, 32 * i + 16, sec, 32 * i);
+        acc = [xxh3Avalanche(acc[0]), xxh3Avalanche(acc[1])];
+        for (let i = 4; i < nbRounds; i++) acc = refMix32B(acc, b, 32 * i, b, 32 * i + 16, sec, 3 + 32 * (i - 4));
+        acc = refMix32B(acc, b, len - 16, b, len - 32, sec, 192 - 17 - 16);
+        lo = xxh3Avalanche((acc[0] + acc[1]) & MASK64);
+        hi = (0n - xxh3Avalanche((acc[0] * PRIME64_1 + acc[1] * PRIME64_4 + BigInt(len) * PRIME64_2) & MASK64)) & MASK64;
+    } else {
+        const acc = [PRIME32_3, PRIME64_1, PRIME64_2, PRIME64_3, PRIME64_4, PRIME32_2, PRIME64_5, PRIME32_1];
+        const nbStripesPerBlock = 16;
+        const nbStripes = Math.floor((len - 1) / 64);
+        for (let s = 0; s < nbStripes; s++) {
+            refAccumulate512(acc, b, s * 64, sec, (s % nbStripesPerBlock) * 8);
+            if ((s + 1) % nbStripesPerBlock === 0) refScramble(acc, sec, 192 - 64);
+        }
+        refAccumulate512(acc, b, len - 64, sec, 192 - 64 - 7);
+        lo = refMergeAccs(acc, sec, 11, (BigInt(len) * PRIME64_1) & MASK64);
+        hi = refMergeAccs(acc, sec, 192 - 64 - 11, (~((BigInt(len) * PRIME64_2) & MASK64)) & MASK64);
+    }
+    return hi.toString(16).padStart(16, '0') + lo.toString(16).padStart(16, '0');
+}
+
+// ============================================================================
+// WASM Kernel Wrappers (Streaming XXH3-128, AC, HTML Scanner, Vietnamese Fold)
+// ============================================================================
+
+export function wasmXxh3_128Bytes(bytes) {
+    if (!isWasmCoreReady()) return null;
+    const exp = wasmState.exports;
+    const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    wasmState.ops++;
+    exp.xxh3_reset(0, 0);
+    let pos = 0;
+    while (pos < src.length) {
+        const take = Math.min(EXPECTED_IO_CAP, src.length - pos);
+        const { u8 } = getMemViews();
+        u8.set(src.subarray(pos, pos + take), wasmState.ioPtr);
+        exp.xxh3_update(take);
+        pos += take;
+    }
+    exp.xxh3_digest_to_aux();
+    const { u8 } = getMemViews();
+    return formatHex16(u8, wasmState.auxPtr);
+}
+
+function writeStringU16Chunk(str, start, len) {
+    const { u16 } = getMemViews();
+    const base = wasmState.ioPtr >>> 1;
+    for (let i = 0; i < len; i++) {
+        u16[base + i] = str.charCodeAt(start + i);
+    }
+}
+
+export function wasmHashStringXxh3(str) {
+    if (!isWasmCoreReady()) return null;
+    const s = String(str ?? '');
+    const exp = wasmState.exports;
+    wasmState.ops++;
+    exp.xxh3_reset(0, 0);
+    let pos = 0;
+    while (pos < s.length) {
+        const take = Math.min(MAX_U16_PER_IO, s.length - pos);
+        writeStringU16Chunk(s, pos, take);
+        exp.xxh3_update(take * 2);
+        pos += take;
+    }
+    exp.xxh3_digest_to_aux();
+    const { u8 } = getMemViews();
+    return `x3:${s.length}:${formatHex16(u8, wasmState.auxPtr)}`;
+}
+
+export function hashStrPair(s) {
+    const str = String(s ?? '');
+    const wh = wasmHashStringXxh3(str);
+    if (wh !== null) return wh;
+    return jsHashStrPair(str);
+}
+
+export function hashStr128(s) {
+    const str = String(s ?? '');
+    const wh = wasmHashStringXxh3(str);
+    if (wh !== null) return wh;
+    return jsHashStr128(str);
+}
+
+export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null) {
+    const str = String(s ?? '');
+    if (!isWasmCoreReady()) {
+        if (str.length <= 524288) return jsHashStr128(str);
+        const len = str.length;
+        let h1 = (2166136261 ^ len) | 0;
+        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
+        let h3 = (0x9e3779b9 ^ len) | 0;
+        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
+        const chunkLen = 262144;
+        let t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        for (let start = 0; start < len; start += chunkLen) {
+            const end = Math.min(len, start + chunkLen);
+            for (let i = start; i < end; i++) {
+                const c = str.charCodeAt(i);
+                h1 = Math.imul(h1 ^ c, 16777619);
+                h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+                h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
+                h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
+            }
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (end < len && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
+                if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
+                    await waitScrollIdleFn(120);
+                } else {
+                    await new Promise((r) => setTimeout(r, 0));
+                }
+                t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            }
+        }
+        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+    }
+    if (str.length <= MAX_U16_PER_IO) {
+        return hashStr128(str);
+    }
+    const exp = wasmState.exports;
+    wasmState.ops++;
+    exp.xxh3_reset(0, 0);
+    let pos = 0;
+    let t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    while (pos < str.length) {
+        const take = Math.min(MAX_U16_PER_IO, str.length - pos);
+        writeStringU16Chunk(str, pos, take);
+        exp.xxh3_update(take * 2);
+        pos += take;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (pos < str.length && (now - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
+            if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
+                await waitScrollIdleFn(120);
+            } else {
+                await new Promise((r) => setTimeout(r, 0));
+            }
+            t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        }
+    }
+    exp.xxh3_digest_to_aux();
+    const { u8 } = getMemViews();
+    return `x3:${str.length}:${formatHex16(u8, wasmState.auxPtr)}`;
+}
+
+export function hashStreamingChunks(chunks) {
+    if (!isWasmCoreReady()) return null;
+    const exp = wasmState.exports;
+    wasmState.ops++;
+    exp.xxh3_reset(0, 0);
+    let totalBytes = 0;
+    for (let i = 0; i < chunks.length; i++) {
+        const c = chunks[i];
+        if (typeof c === 'string') {
+            let pos = 0;
+            while (pos < c.length) {
+                const take = Math.min(MAX_U16_PER_IO, c.length - pos);
+                writeStringU16Chunk(c, pos, take);
+                exp.xxh3_update(take * 2);
+                pos += take;
+                totalBytes += take * 2;
+            }
+        } else if (c instanceof Uint8Array) {
+            let pos = 0;
+            while (pos < c.length) {
+                const take = Math.min(EXPECTED_IO_CAP, c.length - pos);
+                const { u8 } = getMemViews();
+                u8.set(c.subarray(pos, pos + take), wasmState.ioPtr);
+                exp.xxh3_update(take);
+                pos += take;
+                totalBytes += take;
+            }
+        }
+    }
+    exp.xxh3_digest_to_aux();
+    const { u8 } = getMemViews();
+    return `x3b:${totalBytes}:${formatHex16(u8, wasmState.auxPtr)}`;
+}
+
+export function wasmAcReset(slot, entryCount) {
+    if (!isWasmCoreReady()) return false;
+    return wasmState.exports.ac_reset(slot | 0, entryCount | 0) === 1;
+}
+
+export function wasmAcAddPattern(slot, pat, slotCode, isWholeWord) {
+    if (!isWasmCoreReady() || typeof pat !== 'string' || pat.length === 0 || pat.length > MAX_U16_PER_IO) {
+        return false;
+    }
+    writeStringU16Chunk(pat, 0, pat.length);
+    return wasmState.exports.ac_add_pattern(slot | 0, pat.length, slotCode | 0, isWholeWord ? 1 : 0) === 1;
+}
+
+export function wasmAcBuild(slot) {
+    if (!isWasmCoreReady()) return false;
+    return wasmState.exports.ac_build(slot | 0) === 1;
+}
+
+export function wasmAcScan(slot, text, priHit, secCount, priCount = null) {
+    if (!isWasmCoreReady()) return false;
+    const s = String(text ?? '');
+    const exp = wasmState.exports;
+    wasmState.ops++;
+    if (exp.ac_scan_begin(slot | 0) !== 1) return false;
+    if (s.length === 0) return true;
+
+    let pos = 0;
+    while (pos < s.length) {
+        const take = Math.min(MAX_U16_PER_IO, s.length - pos);
+        const isFirst = pos === 0 ? 1 : 0;
+        const isLast = pos + take >= s.length ? 1 : 0;
+        writeStringU16Chunk(s, pos, take);
+        exp.ac_scan_chunk(slot | 0, take, isFirst, isLast);
+        pos += take;
+    }
+
+    let offset = 0;
+    const auxU32Base = wasmState.auxPtr >>> 2;
+    while (true) {
+        const count = exp.ac_read_hits(slot | 0, offset);
+        if (count === 0) break;
+        const { u32 } = getMemViews();
+        let lastIdx = offset;
+        for (let i = 0; i < count; i++) {
+            const base = auxU32Base + i * 4;
+            const eIdx = u32[base];
+            const pHit = u32[base + 1];
+            const pCnt = u32[base + 2];
+            const sCnt = u32[base + 3];
+            if (pHit && priHit && eIdx < priHit.length) priHit[eIdx] = 1;
+            if (pCnt && priCount && eIdx < priCount.length) priCount[eIdx] += pCnt;
+            if (sCnt && secCount && eIdx < secCount.length) secCount[eIdx] += sCnt;
+            lastIdx = eIdx;
+        }
+        offset = lastIdx + 1;
+    }
+    return true;
+}
+
+export function wasmSplitSafeStreamBlocks(text) {
+    if (!isWasmCoreReady() || typeof text !== 'string' || text.length > MAX_U16_PER_IO) {
+        return null;
+    }
+    if (text.length === 0) {
+        return { committed: [], tail: '', tailStart: 0 };
+    }
+    wasmState.ops++;
+    writeStringU16Chunk(text, 0, text.length);
+    const n = wasmState.exports.scan_stream_blocks(text.length);
+    if (n < 0) return null;
+    const { u32 } = getMemViews();
+    const auxU32Base = wasmState.auxPtr >>> 2;
+    const committed = new Array(n);
+    let tailStart = 0;
+    for (let i = 0; i < n; i++) {
+        const base = auxU32Base + i * 3;
+        const start = u32[base];
+        const end = u32[base + 1];
+        const sepLen = u32[base + 2];
+        committed[i] = {
+            start,
+            end,
+            sep: text.slice(end, end + sepLen),
+            text: text.slice(start, end),
+        };
+        tailStart = end + sepLen;
+    }
+    return {
+        committed,
+        tail: text.slice(tailStart),
+        tailStart,
+    };
+}
+
+/**
+ * Returns:
+ * - `undefined` when WASM is unavailable or input exceeds IO buffer (caller must run JS fallback)
+ * - `null` when WASM scanned the full string and confirmed no unclosed heavy tag
+ * - `{ index, tag }` when WASM detected an unclosed heavy HTML tag / comment / doctype
+ */
+export function wasmDetectUnclosedHeavyHtmlStart(text) {
+    if (!isWasmCoreReady() || typeof text !== 'string' || text.length > MAX_U16_PER_IO) {
+        return undefined;
+    }
+    if (text.length === 0) return null;
+    wasmState.ops++;
+    writeStringU16Chunk(text, 0, text.length);
+    const idx = wasmState.exports.scan_unclosed_heavy_html(text.length);
+    if (idx < 0) return null;
+    const { u32 } = getMemViews();
+    const code = u32[wasmState.auxPtr >>> 2];
+    return { index: idx, tag: HEAVY_TAG_NAMES[code] || 'html' };
+}
+
+export function wasmFoldVietnamese(text) {
+    if (!isWasmCoreReady() || typeof text !== 'string') return null;
+    if (text.length === 0) return '';
+    if (text.length > MAX_FOLD_U16) return null;
+    wasmState.ops++;
+    writeStringU16Chunk(text, 0, text.length);
+    const outLen = wasmState.exports.fold_vietnamese_u16(text.length);
+    if (outLen < 0) return null;
+    const { u16 } = getMemViews();
+    const auxU16Base = wasmState.auxPtr >>> 1;
+    const CHUNK = 4096;
+    let out = '';
+    for (let i = 0; i < outLen; i += CHUNK) {
+        const end = Math.min(outLen, i + CHUNK);
+        out += String.fromCharCode.apply(null, u16.subarray(auxU16Base + i, auxU16Base + end));
+    }
+    return out;
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ST_V12_WASM_BRIDGE__ = {
+        init: initWasmCore,
+        setEnabled: setWasmCoreEnabled,
+        isReady: isWasmCoreReady,
+        getStats: getWasmCoreStats,
+    };
+}
+
+// Non-blocking background warm-up in browser & worker contexts
+if (typeof self !== 'undefined' && typeof fetch === 'function' && !isWasmDisabled()) {
+    void initWasmCore();
+}

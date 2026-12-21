@@ -5663,7 +5663,7 @@ test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks tr
     // 1. Registered under single owner patch_v8_wave1_pipeline
     assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline.some(([tpl]) => tpl === 'templates/st-v12-token-worker.js'));
 
-    // 2. Zero .wasm files anywhere in shipped repo directories
+    // 2. Only the audited zero-import st-lagfix-core.wasm kernel is allowed in shipped directories
     const scanDirs = ['modules', 'templates', 'public', 'extensions', 'scripts'];
     const walkFindWasm = (dir) => {
         const hits = [];
@@ -5675,8 +5675,19 @@ test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks tr
         }
         return hits;
     };
+    const allowedCoreWasm = path.join(ROOT_DIR, 'templates', 'st-lagfix-core.wasm');
     const repoWasms = scanDirs.flatMap((d) => walkFindWasm(path.join(ROOT_DIR, d)));
-    assert.deepEqual(repoWasms, [], `Repository must contain 0 .wasm binaries, found: ${repoWasms.join(', ')}`);
+    assert.deepEqual(
+        repoWasms,
+        fs.existsSync(allowedCoreWasm) ? [allowedCoreWasm] : [],
+        `Only templates/st-lagfix-core.wasm is allowed in shipped directories, found: ${repoWasms.join(', ')}`,
+    );
+    if (fs.existsSync(allowedCoreWasm)) {
+        const coreBytes = fs.readFileSync(allowedCoreWasm);
+        assert.ok(coreBytes.byteLength <= 160 * 1024, `st-lagfix-core.wasm exceeds 160 KB: ${coreBytes.byteLength}`);
+        const coreMod = await WebAssembly.compile(coreBytes);
+        assert.deepEqual(WebAssembly.Module.imports(coreMod), [], 'st-lagfix-core.wasm must have 0 imports');
+    }
 
     // 3. Encoding resolution & non-tiktoken / multimodal guards
     assert.equal(resolveStTokenizerModel('gpt-4o-2024-11-20'), 'gpt-4o');
