@@ -138,6 +138,14 @@ app.post('/api/settings/save', (req, res, next) => {
         if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
             return res.status(400).send('Invalid JSON object');
         }
+        try {
+            const parsedCheck = JSON.parse(rawStr);
+            if (!parsedCheck || typeof parsedCheck !== 'object' || Array.isArray(parsedCheck)) {
+                return res.status(400).send('Invalid JSON object');
+            }
+        } catch {
+            return res.status(400).send('Invalid JSON object');
+        }
         req._stRawSettingsJson = rawStr;
         req.body = {};
         req._body = true;

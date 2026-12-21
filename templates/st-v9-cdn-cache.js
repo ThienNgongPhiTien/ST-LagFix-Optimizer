@@ -15,6 +15,64 @@ export const ALLOWED_CDN_HOSTS = new Set([
 ]);
 
 const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
+const MAX_REDIRECT_HOPS = 5;
+const SAFE_PROXY_MIME_SET = new Set([
+    'application/javascript',
+    'text/javascript',
+    'application/json',
+    'text/css',
+    'text/plain',
+    'application/octet-stream',
+    'application/wasm',
+]);
+let _cdnTmpSeq = 0;
+
+export function sanitizeProxyContentType(rawType) {
+    const base = String(rawType || '').split(';')[0].trim().toLowerCase();
+    if (!base) return 'application/octet-stream';
+    if (SAFE_PROXY_MIME_SET.has(base)) return String(rawType);
+    if (base.startsWith('font/')) return String(rawType);
+    if (base.startsWith('image/') && base !== 'image/svg+xml') return String(rawType);
+    return 'application/octet-stream';
+}
+
+async function readResponseWithLimit(res, maxFileBytes) {
+    const clHeader = res.headers?.get?.('content-length');
+    if (clHeader !== null && clHeader !== undefined && clHeader !== '') {
+        const cl = Number(clHeader);
+        if (Number.isFinite(cl) && cl > maxFileBytes) {
+            try { await res.body?.cancel?.(); } catch {}
+            throw new Error('Cached asset exceeds limit');
+        }
+    }
+    if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+                total += chunk.byteLength;
+                if (total > maxFileBytes) {
+                    try { await reader.cancel(); } catch {}
+                    throw new Error('Cached asset exceeds limit');
+                }
+                chunks.push(chunk);
+            }
+        } finally {
+            try { reader.releaseLock(); } catch {}
+        }
+        return Buffer.concat(chunks, total);
+    }
+    const ab = await res.arrayBuffer();
+    const buf = Buffer.from(ab);
+    if (buf.length > maxFileBytes) {
+        throw new Error('Cached asset exceeds limit');
+    }
+    return buf;
+}
 
 export function normalizeCdnCacheUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
@@ -117,12 +175,13 @@ export function createCdnCacheStore({
 
     async function writeDiskAsync(key, entry) {
         if (!cacheDir) return;
+        const suffix = `${process.pid}.${Date.now()}.${++_cdnTmpSeq}`;
+        const binPath = path.join(cacheDir, `${key}.bin`);
+        const metaPath = path.join(cacheDir, `${key}.meta.json`);
+        const tmpBin = `${binPath}.tmp.${suffix}`;
+        const tmpMeta = `${metaPath}.tmp.${suffix}`;
         try {
             await fs.promises.mkdir(cacheDir, { recursive: true });
-            const binPath = path.join(cacheDir, `${key}.bin`);
-            const metaPath = path.join(cacheDir, `${key}.meta.json`);
-            const tmpBin = `${binPath}.tmp.${process.pid}`;
-            const tmpMeta = `${metaPath}.tmp.${process.pid}`;
             await fs.promises.writeFile(tmpBin, entry.buf);
             await fs.promises.rename(tmpBin, binPath);
             await fs.promises.writeFile(tmpMeta, JSON.stringify({
@@ -133,7 +192,10 @@ export function createCdnCacheStore({
             }), 'utf8');
             await fs.promises.rename(tmpMeta, metaPath);
             await pruneDiskIfNeeded();
-        } catch {}
+        } catch {
+            try { await fs.promises.unlink(tmpBin); } catch {}
+            try { await fs.promises.unlink(tmpMeta); } catch {}
+        }
     }
 
     async function readDiskAsync(key) {
@@ -159,20 +221,45 @@ export function createCdnCacheStore({
     }
 
     async function fetchAndStore(safeUrl, key, fetchFn) {
-        const useTimeout = Number.isFinite(fetchTimeoutMs) && fetchTimeoutMs > 0 && typeof AbortSignal?.timeout === 'function';
-        const res = useTimeout
-            ? await fetchFn(safeUrl, { signal: AbortSignal.timeout(fetchTimeoutMs) })
-            : await fetchFn(safeUrl);
+        let currentUrl = safeUrl;
+        let res = null;
+        for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            const reqInit = { redirect: 'manual' };
+            if (Number.isFinite(fetchTimeoutMs) && fetchTimeoutMs > 0 && typeof AbortSignal?.timeout === 'function') {
+                reqInit.signal = AbortSignal.timeout(fetchTimeoutMs);
+            }
+            res = await fetchFn(currentUrl, reqInit);
+            if (!res) throw new Error('Upstream HTTP ERR');
+            if (res.status >= 300 && res.status < 400) {
+                if (hop === MAX_REDIRECT_HOPS) {
+                    throw new Error('Too many redirects');
+                }
+                const loc = res.headers?.get?.('location');
+                if (!loc) throw new Error('Redirect without Location header');
+                const resolvedNext = new URL(loc, currentUrl).toString();
+                const validatedNext = validateCacheableUrl(resolvedNext);
+                if (!validatedNext) {
+                    throw new Error('Redirect target host not allowlisted');
+                }
+                try { await res.body?.cancel?.(); } catch {}
+                currentUrl = validatedNext;
+                continue;
+            }
+            break;
+        }
         if (!res || !res.ok) {
             throw new Error(`Upstream HTTP ${res?.status || 'ERR'}`);
         }
-        const ab = await res.arrayBuffer();
-        const buf = Buffer.from(ab);
-        if (buf.length > maxFileBytes) {
-            throw new Error('Cached asset exceeds limit');
+        if (res.url) {
+            const finalValid = validateCacheableUrl(res.url);
+            if (!finalValid) {
+                try { await res.body?.cancel?.(); } catch {}
+                throw new Error('Final host not allowlisted');
+            }
         }
-        const contentType = res.headers?.get?.('content-type') || 'application/octet-stream';
-        const entry = { url: safeUrl, contentType, fetchedAt: Date.now(), buf };
+        const buf = await readResponseWithLimit(res, maxFileBytes);
+        const contentType = sanitizeProxyContentType(res.headers?.get?.('content-type') || 'application/octet-stream');
+        const entry = { url: currentUrl, contentType, fetchedAt: Date.now(), buf };
         putRam(key, entry);
         await writeDiskAsync(key, entry);
         return entry;
@@ -277,6 +364,15 @@ export function createComfyCircuitBreaker({ cooldownMs = 45000 } = {}) {
     };
 }
 
+export function getSharedCdnCacheStore(opts = {}) {
+    const key = opts?.cacheDir ? path.resolve(opts.cacheDir) : '__default__';
+    const registry = (globalThis.__ST_V9_SHARED_CDN_STORES__ ||= new Map());
+    if (!registry.has(key)) {
+        registry.set(key, createCdnCacheStore(opts));
+    }
+    return registry.get(key);
+}
+
 export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cache', parseBody = null } = {}) {
     return async (req, res) => {
         try {
@@ -289,7 +385,9 @@ export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cac
             if (!out.ok) {
                 return res.status(out.status || 400).json({ error: out.error });
             }
-            res.setHeader?.('Content-Type', out.contentType);
+            res.setHeader?.('Content-Type', sanitizeProxyContentType(out.contentType));
+            res.setHeader?.('X-Content-Type-Options', 'nosniff');
+            res.setHeader?.('Content-Security-Policy', 'sandbox');
             res.setHeader?.('Cache-Control', 'public, max-age=86400');
             res.setHeader?.(cacheHeader, out.source);
             return res.status(200).end(out.buf);
@@ -304,7 +402,7 @@ export function registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot } = {}
 
     const baseData = dataRoot || path.join(serverDirectory || process.cwd(), 'data');
     const cacheDir = path.join(baseData, '_cache', 'v9_cdn');
-    const store = createCdnCacheStore({ cacheDir });
+    const store = getSharedCdnCacheStore({ cacheDir });
     const comfyBreaker = createComfyCircuitBreaker({ cooldownMs: 45000 });
 
     const extCacheHandler = createCdnCacheRequestHandler(store, { cacheHeader: 'X-ST-V9-Cache' });

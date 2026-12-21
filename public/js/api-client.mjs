@@ -20,9 +20,14 @@ export function esc(s) {
  * @returns {Promise<{ ok?: boolean, error?: string, [key: string]: any }>}
  */
 export async function api(url, opts = {}) {
+    const { headers: customHeaders, ...restOpts } = opts;
     const res = await fetch(url, {
-        headers: { 'Content-Type': 'application/json' },
-        ...opts,
+        ...restOpts,
+        headers: {
+            'Content-Type': 'application/json',
+            'X-ST-Optimizer-Request': '1',
+            ...(customHeaders || {}),
+        },
     });
     const data = await res.json();
     if (!res.ok && !data.error) data.error = 'Lỗi HTTP ' + res.status;

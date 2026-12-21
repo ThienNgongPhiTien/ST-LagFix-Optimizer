@@ -877,11 +877,56 @@ export function createOptimizerController(deps = {}) {
     registerBrowserAndDiagnosticRoutes(registrar);
     const routes = registrar.toMap();
 
+    const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
+
+    function isAllowedLocalRequest(req, httpMethod) {
+        const headers = req.headers || {};
+        const hostHeader = headers.host;
+        let expectedPort = '';
+        if (hostHeader !== undefined) {
+            const hostMatch = LOOPBACK_HOST_RE.exec(String(hostHeader).trim());
+            if (!hostMatch) return { ok: false, error: 'Blocked non-local Host header' };
+            expectedPort = hostMatch[1] || '80';
+        }
+
+        if (httpMethod !== 'GET' && httpMethod !== 'HEAD') {
+            const secFetchSite = headers['sec-fetch-site'];
+            if (secFetchSite !== undefined) {
+                const site = String(secFetchSite).toLowerCase().trim();
+                if (site && site !== 'same-origin' && site !== 'none') {
+                    return { ok: false, error: 'Blocked cross-site request' };
+                }
+            }
+            const origin = headers.origin;
+            if (origin !== undefined) {
+                try {
+                    const originUrl = new URL(String(origin));
+                    const isLocalOrigin = originUrl.protocol === 'http:' && LOOPBACK_HOST_RE.test(originUrl.host);
+                    const originPort = originUrl.port || '80';
+                    if (!isLocalOrigin || (expectedPort && originPort !== expectedPort)) {
+                        return { ok: false, error: 'Blocked cross-origin request' };
+                    }
+                } catch {
+                    return { ok: false, error: 'Blocked invalid Origin header' };
+                }
+            }
+            if ((origin !== undefined || secFetchSite !== undefined) && headers['x-st-optimizer-request'] !== '1') {
+                return { ok: false, error: 'Missing required local request header' };
+            }
+        }
+        return { ok: true };
+    }
+
     async function handleRequest(req, res) {
         try {
             const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
             const pathname = urlObj.pathname;
             const httpMethod = String(req.method || 'GET').toUpperCase();
+
+            const guard = isAllowedLocalRequest(req, httpMethod);
+            if (!guard.ok) {
+                return sendJson(res, 403, { ok: false, error: guard.error });
+            }
 
             if (httpMethod === 'GET' && pathname.startsWith('/js/')) {
                 return serveStaticJs(pathname, res);

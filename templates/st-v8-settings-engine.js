@@ -2,10 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_PARSED_SETTINGS_CACHE = 8;
 const parsedSettingsCache = new Map();
-const settingsPatchQueues = new Map();
 const SHADOW_BLOB_THRESHOLD_BYTES = 512 * 1024;
 const prettyFragCache = new WeakMap();
+let _settingsTmpSeq = 0;
+
+function getSharedSettingsQueues() {
+    if (typeof globalThis !== 'undefined') {
+        globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map();
+        return globalThis.__ST_SETTINGS_FILE_QUEUES__;
+    }
+    return new Map();
+}
 
 function isPlainSettingsObj(val) {
     return Boolean(
@@ -292,6 +301,10 @@ export function createIncrementalSettingsSerializer(initialObj) {
                         extFrags.delete(ek);
                     } else {
                         rebuildExtFrag(ek, nextExtVal);
+                        const frag = extFrags.get(ek);
+                        if (frag && frag.length >= SHADOW_BLOB_THRESHOLD_BYTES && !heavyChangedKeys.includes(ek)) {
+                            heavyChangedKeys.push(ek);
+                        }
                     }
                 }
             }
@@ -318,9 +331,13 @@ function mirrorHeavySettingsBlobsAsync(userRoot, extSettings, heavyKeys) {
                 const val = extSettings[key];
                 if (!safe || val === undefined) continue;
                 const target = path.join(blobDir, `${safe}.json`);
-                const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-                await fs.promises.writeFile(tmp, JSON.stringify(val), 'utf8');
-                await fs.promises.rename(tmp, target);
+                const tmp = `${target}.${process.pid}.${Date.now()}.${++_settingsTmpSeq}.tmp`;
+                try {
+                    await fs.promises.writeFile(tmp, JSON.stringify(val), 'utf8');
+                    await fs.promises.rename(tmp, target);
+                } catch {
+                    try { await fs.promises.unlink(tmp); } catch {}
+                }
             }
         } catch {}
     });
@@ -336,7 +353,8 @@ export function registerV8SettingsPatchRoute(router, deps) {
             }
 
             const pathToSettings = path.join(request.user.directories.root, deps.SETTINGS_FILE);
-            const prevQueue = settingsPatchQueues.get(pathToSettings) || Promise.resolve();
+            const sharedQueues = getSharedSettingsQueues();
+            const prevQueue = sharedQueues.get(pathToSettings) || Promise.resolve();
             const runTask = prevQueue.then(async () => {
                 const entry = deps.readSettingsCached(pathToSettings);
                 let cached = parsedSettingsCache.get(pathToSettings);
@@ -347,6 +365,14 @@ export function registerV8SettingsPatchRoute(router, deps) {
                         size: entry.size,
                         serializer: createIncrementalSettingsSerializer(parsed),
                     };
+                    if (parsedSettingsCache.has(pathToSettings)) {
+                        parsedSettingsCache.delete(pathToSettings);
+                    } else if (parsedSettingsCache.size >= MAX_PARSED_SETTINGS_CACHE) {
+                        parsedSettingsCache.delete(parsedSettingsCache.keys().next().value);
+                    }
+                    parsedSettingsCache.set(pathToSettings, cached);
+                } else {
+                    parsedSettingsCache.delete(pathToSettings);
                     parsedSettingsCache.set(pathToSettings, cached);
                 }
 
@@ -376,11 +402,11 @@ export function registerV8SettingsPatchRoute(router, deps) {
                 };
             });
             const safeTail = runTask.catch(() => {}).finally(() => {
-                if (settingsPatchQueues.get(pathToSettings) === safeTail) {
-                    settingsPatchQueues.delete(pathToSettings);
+                if (sharedQueues.get(pathToSettings) === safeTail) {
+                    sharedQueues.delete(pathToSettings);
                 }
             });
-            settingsPatchQueues.set(pathToSettings, safeTail);
+            sharedQueues.set(pathToSettings, safeTail);
             const outcome = await runTask;
             return response.json(outcome);
         } catch (err) {

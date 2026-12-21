@@ -536,11 +536,20 @@ function _stReadSettingsCached(pathToSettings) {
         return hit;
     }
     const rawBuf = fs.readFileSync(pathToSettings);
+    let isValidJson = false;
+    try {
+        const cleanRaw = _stStripBomBuf(rawBuf).toString('utf8');
+        const parsedCheck = JSON.parse(cleanRaw);
+        isValidJson = Boolean(parsedCheck && typeof parsedCheck === 'object' && !Array.isArray(parsedCheck));
+    } catch {
+        isValidJson = false;
+    }
     const activeOpenAIName = _stExtractActiveOpenAINameFromBuf(rawBuf);
     const entry = {
         mtimeMs: st.mtimeMs,
         size: st.size,
         rawBuf,
+        isValidJson,
         _raw: null,
         _escapedBuf: null,
         _sha256: null,
@@ -574,6 +583,15 @@ function _stWriteSettingsCoalesced(pathToSettings, bodyOrRaw) {
                         const rawBuf = Buffer.isBuffer(curBody)
                             ? curBody
                             : Buffer.from(typeof curBody === 'string' ? curBody : JSON.stringify(curBody, null, 4), 'utf8');
+                        try {
+                            const checkObj = JSON.parse(_stStripBomBuf(rawBuf).toString('utf8'));
+                            if (!checkObj || typeof checkObj !== 'object' || Array.isArray(checkObj)) {
+                                throw new Error('Settings payload must be a JSON object');
+                            }
+                        } catch (parseErr) {
+                            for (let i = 0; i < curWaiters.length; i++) curWaiters[i].reject(parseErr);
+                            continue;
+                        }
                         const existingCached = _stSettingsRamCache.get(pathToSettings);
                         if (existingCached && existingCached.rawBuf && existingCached.rawBuf.equals(rawBuf)) {
                             for (let i = 0; i < curWaiters.length; i++) curWaiters[i].resolve();
@@ -594,6 +612,7 @@ function _stWriteSettingsCoalesced(pathToSettings, bodyOrRaw) {
                                 mtimeMs: fst.mtimeMs,
                                 size: fst.size,
                                 rawBuf,
+                                isValidJson: true,
                                 _raw: typeof curBody === 'string' ? curBody : null,
                                 _escapedBuf: null,
                                 _sha256: null,
@@ -633,7 +652,7 @@ function _stWriteSettingsCoalesced(pathToSettings, bodyOrRaw) {
                     didChange = true;
                 }
                 const oldSaveRoute = `router.post('/save', function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        writeFileAtomicSync(pathToSettings, JSON.stringify(request.body, null, 4), 'utf8');\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.send(err);\n    }\n});`;
-                const newSaveRoute = `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        await _stWriteSettingsCoalesced(pathToSettings, typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body);\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.send(err);\n    }\n});`;
+                const newSaveRoute = `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(() => _stWriteSettingsCoalesced(pathToSettings, typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body));\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`;
                 if (out.includes(oldSaveRoute)) {
                     out = out.replace(oldSaveRoute, newSaveRoute);
                     didChange = true;
@@ -699,7 +718,7 @@ function _stWriteSettingsCoalesced(pathToSettings, bodyOrRaw) {
                     const readEndMarker = `_stSettingsEntry = _stReadSettingsCached(_stPathToSettings);\n    } catch (e) {\n        return response.sendStatus(500);\n    }`;
                     const cacheCheckBlock = `${readEndMarker}
     const _stWantsLazyOai = request.body?.st_lazy_openai === true;
-    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.rawBuf?.length > 0;
+    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;
     const _stActiveOai = _stSettingsEntry?.activeOpenAIName || '';
     const _stDirsSig = _stBuildSettingsDirsSig(request.user.directories, _stWantsLazyOai, _stActiveOai);
     const _stRestKey = \`\${request.user?.profile?.handle || 'default'}|\${_stWantsLazyOai ? 1 : 0}|\${_stActiveOai}|\${_stDirsSig}|\${globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0}\`;

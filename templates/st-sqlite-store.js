@@ -119,11 +119,14 @@ function detectFts5HardwareDefault(dbDir, opts = {}) {
  */
 export function guardChatSizeDropFile(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, hooks = {}) {
     try {
-        if (!filePath || !backupDir || !Array.isArray(newChatArray) || newChatArray.length > 2) return null;
+        if (!filePath || !backupDir || !Array.isArray(newChatArray)) return null;
         if (!fs.existsSync(filePath)) return null;
         const prevStat = fs.statSync(filePath);
         if (prevStat.size < 4096) return null;
-        const newBytes = Buffer.byteLength(String(newJsonlData || ''), 'utf8');
+        const hasByteHint = typeof hooks.newBytes === 'number' && Number.isFinite(hooks.newBytes);
+        const hasJsonl = typeof newJsonlData === 'string' && newJsonlData.length > 0;
+        if (newChatArray.length > 2 && !hasByteHint && !hasJsonl) return null;
+        const newBytes = hasByteHint ? hooks.newBytes : Buffer.byteLength(String(newJsonlData || ''), 'utf8');
 
         let prevItems = typeof hooks.getLastKnownChatMeta === 'function'
             ? (hooks.getLastKnownChatMeta(filePath)?.chat_items ?? -1)
@@ -146,8 +149,9 @@ export function guardChatSizeDropFile(filePath, newJsonlData, newChatArray, back
             }
         }
         const newItems = Math.max(0, newChatArray.length - 1);
-        const catastrophicCountDrop = prevItems >= 3 && newItems <= 1;
-        if (!catastrophicCountDrop && newBytes >= prevStat.size * 0.4) return null;
+        const catastrophicCountDrop = newChatArray.length <= 2 && prevItems >= 3 && newItems <= 1;
+        const severeSizeDrop = newBytes < prevStat.size * 0.4;
+        if (!catastrophicCountDrop && !severeSizeDrop) return null;
         if (prevItems < 2) return null;
 
         fs.mkdirSync(backupDir, { recursive: true });

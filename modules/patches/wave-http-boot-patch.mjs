@@ -233,7 +233,7 @@ export async function applyWave8Patches(ctx) {
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV8SettingsPatchRoute } from '../st-v8-settings-engine.js';`);
                 const readFn = src.includes('_stReadSettingsCached') ? '_stReadSettingsCached' : '(p) => ({ mtimeMs: fs.statSync(p).mtimeMs, size: fs.statSync(p).size, raw: fs.readFileSync(p, "utf8") })';
-                const writeFn = src.includes('_stWriteSettingsCoalesced') ? '_stWriteSettingsCoalesced' : '(p, d) => fs.promises.writeFile(p, typeof d === "string" ? d : JSON.stringify(d, null, 4), "utf8")';
+                const writeFn = src.includes('_stWriteSettingsCoalesced') ? '_stWriteSettingsCoalesced' : 'async (p, d) => { const txt = typeof d === "string" ? d : JSON.stringify(d, null, 4); const tmp = p + ".sttmp." + process.pid + "." + Date.now(); try { await fs.promises.writeFile(tmp, txt, "utf8"); await fs.promises.rename(tmp, p); } catch (e) { try { await fs.promises.unlink(tmp); } catch {} throw e; } }';
                 out = out.replace(routerAnchor, () => `${routerAnchor}\nregisterV8SettingsPatchRoute(router, {\n    SETTINGS_FILE,\n    readSettingsCached: ${readFn},\n    writeSettingsCoalesced: ${writeFn},\n    triggerAutoSave,\n});`);
                 return { status: 'applied', content: out };
             });

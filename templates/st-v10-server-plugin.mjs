@@ -254,7 +254,9 @@ export async function init(router, deps = {}) {
     let cdnStore = null;
     if (cdnCacheMod && typeof cdnCacheMod.createCdnCacheStore === 'function') {
         const cacheDir = path.join(path.dirname(telemetryPath), 'v9_cdn');
-        cdnStore = cdnCacheMod.createCdnCacheStore({ cacheDir });
+        cdnStore = typeof cdnCacheMod.getSharedCdnCacheStore === 'function'
+            ? cdnCacheMod.getSharedCdnCacheStore({ cacheDir })
+            : cdnCacheMod.createCdnCacheStore({ cacheDir });
     }
 
     const wiBookCache = new Map();
@@ -403,7 +405,12 @@ export async function init(router, deps = {}) {
                 if (!out.ok) {
                     return res.status(out.status || 400).json({ error: out.error });
                 }
-                res.setHeader?.('Content-Type', out.contentType);
+                const safeMime = typeof cdnCacheMod?.sanitizeProxyContentType === 'function'
+                    ? cdnCacheMod.sanitizeProxyContentType(out.contentType)
+                    : 'application/octet-stream';
+                res.setHeader?.('Content-Type', safeMime);
+                res.setHeader?.('X-Content-Type-Options', 'nosniff');
+                res.setHeader?.('Content-Security-Policy', 'sandbox');
                 res.setHeader?.('Cache-Control', 'public, max-age=86400');
                 res.setHeader?.('X-ST-V10-Plugin-Cache', out.source);
                 return res.status(200).end(out.buf);

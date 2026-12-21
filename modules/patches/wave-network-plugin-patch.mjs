@@ -4,6 +4,7 @@ import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-p
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { updateConfigYamlText } from './config-and-settings.mjs';
 import { applyAnchorReplacements } from './wave-http-boot-patch.mjs';
+import { findFunctionBlock } from '../structural-patcher.mjs';
 
 export async function applyWave9And10Patches(ctx) {
     const { stPath, configPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;

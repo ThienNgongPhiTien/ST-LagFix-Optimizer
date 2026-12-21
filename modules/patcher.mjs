@@ -13,6 +13,7 @@ import {
     PATCH_INSPECTOR_STATUS_KEY,
     CORE_CLEAN_REINSTALL_IDS,
     resolvePatchOrder,
+    findMissingDependencies,
 } from './patch-registry.mjs';
 import { hasCoreHookPredicate, isCoreHookApplied } from './core-patch-specs.mjs';
 import { verifyCommittedPatchPostConditions } from './core-file-pipeline.mjs';
@@ -150,7 +151,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         worldsDir,
     } = ws;
 
-    const orderedRequested = resolvePatchOrder(selectedIds);
+    let orderedRequested = resolvePatchOrder(selectedIds);
     const forceCleanReinstall = options.forceCleanReinstall === true;
     const useCleanBase = options.cleanBaseUpgrade !== false;
     const sourceStPath = options.sourceStPath ? path.resolve(String(options.sourceStPath)) : stPath;
@@ -167,6 +168,42 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         return txt;
     };
     const preInspect = inspectCorePatches(stPath, isAndroid, platform, { fileCache: preFileCache });
+    const preStatusById = new Map();
+    for (const [id, statusKey] of Object.entries(PATCH_INSPECTOR_STATUS_KEY)) {
+        if (preInspect[statusKey]) preStatusById.set(id, preInspect[statusKey]);
+    }
+    let missingDependencies = findMissingDependencies(orderedRequested, preStatusById);
+    const autoIncludedDependencies = [];
+    const warnings = [];
+    if (options.includeDependencies === true && missingDependencies.length > 0) {
+        autoIncludedDependencies.push(...missingDependencies);
+        orderedRequested = resolvePatchOrder([...new Set([...orderedRequested, ...missingDependencies])]);
+        missingDependencies = [];
+    } else if (missingDependencies.length > 0) {
+        warnings.push(`Thiếu patch phụ thuộc bắt buộc chưa áp dụng: ${missingDependencies.join(', ')}.`);
+    }
+    const toPostConditionFailures = (report) => {
+        const mismatches = report?.meta?.mismatches;
+        if (!Array.isArray(mismatches) || mismatches.length === 0) return [];
+        const byId = new Map();
+        for (const m of mismatches) {
+            if (!byId.has(m.patchId)) byId.set(m.patchId, []);
+            const list = byId.get(m.patchId);
+            if (!list.includes(m.rel)) list.push(m.rel);
+        }
+        return [...byId.entries()].map(([id, missingHooks]) => ({ id, missingHooks }));
+    };
+    const runPostConditionCheck = (orderedIds, targetResults, targetIncompatible) => verifyCommittedPatchPostConditions({
+        stPath,
+        orderedPatchIds: orderedIds,
+        results: targetResults,
+        incompatibleFiles: targetIncompatible,
+        patchRegistryMap: PATCH_REGISTRY_MAP,
+        hasCoreHookPredicateFn: hasCoreHookPredicate,
+        isCoreHookAppliedFn: isCoreHookApplied,
+        isSafeCoreCodeRelPathFn: isSafeCoreCodeRelPath,
+        downgradeResults: options.strictPostConditions !== false,
+    });
     const preModifiedFiles = new Set();
     for (const id of orderedRequested) {
         for (const rel of collectCoreTargetsForPatch(id)) {
@@ -266,6 +303,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
     let results = [];
     let postConditionReport = null;
     let incompatibleFiles = [];
+    let postConditionFailures = [];
 
     if (forceCleanReinstall) {
         const filesToReset = new Set();
@@ -306,6 +344,8 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         });
         const cleanCommit = await backup.commitJsBatch();
         markBatchSyntaxFailures(cleanCommit.failedFiles, results);
+        postConditionReport = runPostConditionCheck(orderedEffective, results, incompatibleFiles);
+        postConditionFailures = toPostConditionFailures(postConditionReport);
         if (aborted) return aborted;
     } else {
         // Pre-capture untouched vanilla baselines before first-time patching so non-git .zip installs build their vault cleanly
@@ -349,12 +389,8 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         });
         const firstCommit = await backup.commitJsBatch();
         markBatchSyntaxFailures(firstCommit.failedFiles, results);
-        postConditionReport = verifyCommittedPatchPostConditions({
-            stPath, orderedPatchIds: orderedRequested, results, incompatibleFiles,
-            patchRegistryMap: PATCH_REGISTRY_MAP, hasCoreHookPredicateFn: hasCoreHookPredicate,
-            isCoreHookAppliedFn: isCoreHookApplied, isSafeCoreCodeRelPathFn: isSafeCoreCodeRelPath,
-            downgradeResults: Boolean(options.strictPostConditions),
-        });
+        postConditionReport = runPostConditionCheck(orderedRequested, results, incompatibleFiles);
+        postConditionFailures = toPostConditionFailures(postConditionReport);
         if (aborted) return aborted;
 
         // Clean-Base Recovery: only when an incremental pass hit incompatible OR silent skipped-loop on a previously LagFix-patched file
@@ -423,12 +459,8 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                 });
                 const recCommit = await backup.commitJsBatch();
                 markBatchSyntaxFailures(recCommit.failedFiles, recResults);
-                verifyCommittedPatchPostConditions({
-                    stPath, orderedPatchIds: orderedEffective, results: recResults, incompatibleFiles: recIncomp,
-                    patchRegistryMap: PATCH_REGISTRY_MAP, hasCoreHookPredicateFn: hasCoreHookPredicate,
-                    isCoreHookAppliedFn: isCoreHookApplied, isSafeCoreCodeRelPathFn: isSafeCoreCodeRelPath,
-                    downgradeResults: Boolean(options.strictPostConditions),
-                });
+                postConditionReport = runPostConditionCheck(orderedEffective, recResults, recIncomp);
+                postConditionFailures = toPostConditionFailures(postConditionReport);
                 if (recAborted) return recAborted;
 
                 const recById = new Map(recResults.map((r) => [r.id, r]));
@@ -503,6 +535,11 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         summary,
         results,
         postConditionReport,
+        ...(warnings.length > 0 ? { warnings } : {}),
+        ...(postConditionFailures.length > 0 ? { postConditionFailures } : {}),
+        ...(missingDependencies.length > 0 || autoIncludedDependencies.length > 0
+            ? { dependencyReport: { missing: missingDependencies, autoIncluded: autoIncludedDependencies } }
+            : {}),
         ...(permanentBackup ? { permanentBackup } : {}),
     };
 }

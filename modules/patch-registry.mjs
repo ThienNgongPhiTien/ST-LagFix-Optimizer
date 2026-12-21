@@ -325,7 +325,7 @@ export const PATCH_REGISTRY = [
         category: 'core',
         title: 'v8.0.0 Đợt 1: World Info LRU + Gom lô Token + AI Stream O(T)',
         targets: ['public/scripts/world-info.js', 'src/endpoints/tokenizers.js', 'public/scripts/tokenizers.js', 'public/script.js'],
-        dependsOn: ['patch_worldinfo_perf', 'patch_tokenizer_cache', 'patch_chats_buffer', 'patch_frontend_render_perf'],
+        dependsOn: ['patch_worldinfo_perf', 'patch_tokenizer_cache', 'patch_chats_buffer', 'patch_frontend_render_perf', 'patch_sqlite_index'],
         sidecars: sidecarsFor('patch_v8_wave1_pipeline'),
         safetyTier: 'core',
     },
@@ -335,7 +335,7 @@ export const PATCH_REGISTRY = [
         category: 'core',
         title: 'v8.0.0 Đợt 2: Delta-Save (tắt mặc định) + Settings Delta-Patch',
         targets: ['src/endpoints/chats.js', 'public/script.js', 'src/endpoints/settings.js'],
-        dependsOn: ['patch_chats_buffer', 'patch_ram_caches'],
+        dependsOn: ['patch_chats_buffer', 'patch_ram_caches', 'patch_v8_wave1_pipeline'],
         sidecars: sidecarsFor('patch_v8_wave2_storage'),
         safetyTier: 'critical_safety',
     },
@@ -345,7 +345,7 @@ export const PATCH_REGISTRY = [
         category: 'core',
         title: 'v8.0.0 Đợt 3: Boot Song Song + WI UI O(N) + Blob LRU + HTTP RAM Cache',
         targets: ['src/server-main.js', 'src/endpoints/extensions.js', 'public/scripts/extensions.js', 'public/scripts/filters.js', 'public/scripts/world-info.js', 'public/script.js'],
-        dependsOn: ['patch_server_misc', 'patch_worldinfo_perf', 'patch_frontend_render_perf'],
+        dependsOn: ['patch_server_misc', 'patch_worldinfo_perf', 'patch_frontend_render_perf', 'patch_v8_wave1_pipeline', 'patch_v8_wave2_storage'],
         sidecars: sidecarsFor('patch_v8_wave3_boot_ui'),
         safetyTier: 'core',
     },
@@ -375,7 +375,7 @@ export const PATCH_REGISTRY = [
         category: 'core',
         title: 'v9.0.0 Đợt 9.2: Iframe Stagger + WI Pager + Lazy DOM + Selection Guard',
         targets: ['src/endpoints/worldinfo.js', 'public/scripts/world-info.js', 'public/script.js'],
-        dependsOn: ['patch_v9_wave1_foundation'],
+        dependsOn: ['patch_v9_wave1_foundation', 'patch_sqlite_index'],
         sidecars: sidecarsFor('patch_v9_wave2_boot_dom'),
         safetyTier: 'core',
     },
@@ -385,7 +385,7 @@ export const PATCH_REGISTRY = [
         category: 'core',
         title: 'v9.0.0 Đợt 9.3: A1-v9 Settings + Virtual CharList + Prewarm Zstd + Prompt Memo + CompileCache + Preset Mirror',
         targets: ['server.js', 'src/endpoints/chats.js', 'src/endpoints/presets.js', 'public/script.js', 'public/scripts/openai.js'],
-        dependsOn: ['patch_v9_wave2_boot_dom'],
+        dependsOn: ['patch_v9_wave2_boot_dom', 'patch_openai_presets_lazy'],
         sidecars: sidecarsFor('patch_v9_wave3_final'),
         safetyTier: 'core',
     },
@@ -495,6 +495,42 @@ export function resolvePatchOrder(selectedIds = []) {
         visit(id);
     }
     return ordered;
+}
+
+export function findMissingDependencies(selectedIds = [], statusById = null) {
+    const requested = Array.isArray(selectedIds) ? selectedIds : [];
+    const selectedSet = new Set(requested);
+    const missing = [];
+    const visited = new Set();
+
+    const visit = (id) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        const desc = PATCH_REGISTRY_MAP.get(id);
+        if (!desc || !Array.isArray(desc.dependsOn)) return;
+        for (const dep of desc.dependsOn) {
+            if (!PATCH_REGISTRY_MAP.has(dep)) continue;
+            const depStatus = statusById ? statusById.get(dep) : null;
+            const isSatisfied = depStatus === 'already_applied' || depStatus === 'not_applicable';
+            if (selectedSet.has(dep)) {
+                visit(dep);
+            } else if (!isSatisfied) {
+                visit(dep);
+                if (!missing.includes(dep)) missing.push(dep);
+            }
+        }
+    };
+
+    for (const id of requested) {
+        visit(id);
+    }
+    return missing;
+}
+
+export function expandPatchDependencies(selectedIds = [], statusById = null) {
+    const requested = Array.isArray(selectedIds) ? [...selectedIds] : [];
+    const missing = findMissingDependencies(requested, statusById);
+    return resolvePatchOrder([...new Set([...requested, ...missing])]);
 }
 
 /**

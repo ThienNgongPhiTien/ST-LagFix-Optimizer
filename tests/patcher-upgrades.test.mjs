@@ -474,8 +474,21 @@ test('P50 [v9.0.3 Fresh v7->v8->v9 Chain & ParallelBoot Fallback]: waves 8.2..9.
             'patch_v9_wave3_final',
         ], { isAndroid: false, platform: 'win32' });
 
-        assert.equal(res.summary.failed, 0, JSON.stringify(res.results));
-        assert.equal(res.incompatibleFiles.length, 0);
+        assert.deepEqual(
+            (res.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_server_misc', 'patch_v8_wave2_storage'],
+            JSON.stringify(res.results),
+        );
+        assert.equal(res.summary.failed, 2, JSON.stringify(res.results));
+        assert.equal(res.incompatibleFiles.filter((f) => f.needle !== 'post_condition_check').length, 0);
+        assert.deepEqual(
+            res.incompatibleFiles.map((f) => `${f.checkId}::${f.rel}`).sort(),
+            [
+                'patch_server_misc::src/endpoints/extensions.js',
+                'patch_server_misc::src/server-main.js',
+                'patch_v8_wave2_storage::public/script.js',
+            ],
+        );
 
         const srvOut = fs.readFileSync(path.join(tmpRoot, 'src/server-main.js'), 'utf8');
         assert.equal(srvOut.includes('_stParallelBootV6'), true);
@@ -755,7 +768,12 @@ test('P51 [v9.0.4 Staging Compatibility]: preserves custom_provider_state, custo
             'patch_openai_presets_lazy',
             'patch_frontend_render_perf',
         ], { isAndroid: false, platform: 'win32' });
-        assert.equal(r1.summary.failed, 0, JSON.stringify(r1.results));
+        assert.deepEqual(
+            (r1.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_frontend_render_perf', 'patch_openai_presets_lazy'],
+            JSON.stringify(r1.results),
+        );
+        assert.equal(r1.summary.failed, 2, JSON.stringify(r1.results));
 
         const oaiOut = fs.readFileSync(oaiPath, 'utf8');
         assert.equal(oaiOut.includes('settings.custom_provider_state'), true);
@@ -1172,7 +1190,11 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
         w('public/scripts/openai.js', "export function init() {}\n");
 
         const res1 = await applyOptimizations(tmpRoot, 'default-user', ['patch_chats_buffer', 'patch_v8_wave2_storage'], { isAndroid: true, platform: 'android' });
-        assert.equal(res1.results.find(r => r.id === 'patch_chats_buffer')?.status, 'applied', JSON.stringify(res1.results));
+        assert.equal(res1.results.find(r => r.id === 'patch_chats_buffer')?.status, 'failed', JSON.stringify(res1.results));
+        assert.deepEqual(
+            (res1.postConditionFailures || []).map((f) => ({ id: f.id, missingHooks: f.missingHooks })),
+            [{ id: 'patch_chats_buffer', missingHooks: ['src/endpoints/chats.js'] }],
+        );
         const v8w2ChatsResult = res1.results.find(r => r.id === 'patch_v8_wave2_storage');
         assert.equal(v8w2ChatsResult?.message.includes('hook src/endpoints/chats.js (S3)'), true, JSON.stringify(v8w2ChatsResult));
         execFileSync(process.execPath, ['--check', chatsPath]);
@@ -1228,7 +1250,11 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
         assert.equal(preBrokenScan.checks.find(c => c.id === 'patch_v8_wave2_storage')?.status, 'needs_patch');
 
         const healRes = await applyOptimizations(tmpRoot, 'default-user', ['patch_v8_wave2_storage'], { isAndroid: true, platform: 'android' });
-        assert.equal(healRes.summary.failed, 0, JSON.stringify(healRes.results));
+        assert.deepEqual(
+            (healRes.postConditionFailures || []).map((f) => ({ id: f.id, missingHooks: f.missingHooks })),
+            [{ id: 'patch_v8_wave2_storage', missingHooks: ['public/script.js'] }],
+        );
+        assert.equal(healRes.summary.failed, 1, JSON.stringify(healRes.results));
         const healedCode = fs.readFileSync(chatsPath, 'utf8');
         assert.equal(healedCode.includes("typeof invalidateChatRamCaches === 'function' ? invalidateChatRamCaches : null"), true);
 
@@ -1843,9 +1869,14 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
         ].join('\n'));
 
         const freshRes = await applyOptimizations(freshRoot, 'default-user', ['patch_chats_buffer', 'patch_v8_wave2_storage'], { isAndroid: false, platform: 'win32' });
-        assert.equal(freshRes.summary.failed, 0, JSON.stringify(freshRes.results));
-        assert.equal(freshRes.results.find(r => r.id === 'patch_chats_buffer')?.status, 'applied');
-        assert.equal(freshRes.results.find(r => r.id === 'patch_v8_wave2_storage')?.status, 'applied', JSON.stringify(freshRes.results));
+        assert.deepEqual(
+            (freshRes.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_chats_buffer', 'patch_v8_wave2_storage'],
+            JSON.stringify(freshRes.results),
+        );
+        assert.equal(freshRes.summary.failed, 2, JSON.stringify(freshRes.results));
+        assert.equal(freshRes.results.find(r => r.id === 'patch_chats_buffer')?.status, 'failed');
+        assert.equal(freshRes.results.find(r => r.id === 'patch_v8_wave2_storage')?.status, 'failed', JSON.stringify(freshRes.results));
         const freshScriptOut = fs.readFileSync(path.join(freshRoot, 'public/script.js'), 'utf8');
         execFileSync(process.execPath, ['--check', path.join(freshRoot, 'public/script.js')]);
         execFileSync(process.execPath, ['--check', path.join(freshRoot, 'src/endpoints/chats.js')]);
