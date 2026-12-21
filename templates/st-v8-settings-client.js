@@ -27,7 +27,12 @@ function defaultClientStats() {
 
 async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
     if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
-        await waitScrollIdleFn(900);
+        let waited = 0;
+        while (isScrollingFn() && waited < 2700) {
+            const t0 = Date.now();
+            await waitScrollIdleFn(900);
+            waited += Math.max(50, Date.now() - t0);
+        }
     } else if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true) {
         await new Promise((r) => setTimeout(r, 16));
     } else {

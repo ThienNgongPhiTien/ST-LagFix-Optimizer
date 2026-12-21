@@ -388,6 +388,33 @@ export function createThIframeScheduler({
         getPendingSrcdoc(el) {
             return pendingMap.has(el) ? pendingMap.get(el).val : null;
         },
+        cancelQueued(el) {
+            if (!el || !pendingMap.has(el)) return false;
+            pendingMap.delete(el);
+            for (let i = queue.length - 1; i >= 0; i--) {
+                if (queue[i]?.el === el) queue.splice(i, 1);
+            }
+            emitUpdate();
+            return true;
+        },
+        writeImmediate(el, val) {
+            if (!el) return false;
+            const text = val == null ? '' : String(val);
+            if (pendingMap.has(el)) {
+                pendingMap.delete(el);
+                for (let i = queue.length - 1; i >= 0; i--) {
+                    if (queue[i]?.el === el) queue.splice(i, 1);
+                }
+            }
+            const meta = parseThMessageOrder(el);
+            if (meta.isMessage && text.length >= messageHeavyBytes) {
+                lastMountedByEl.set(el, { val: text, at: nowFn() });
+            }
+            stats.immediate++;
+            applySrcdoc(el, text);
+            emitUpdate();
+            return true;
+        },
         flushAll() {
             clearDelayTimer();
             purgeInvalidQueueEntries();
@@ -507,6 +534,7 @@ export function installV9IframeAndVibrantScheduler() {
         const origGet = srcdocDesc.get;
         const origSetAttr = elemProto?.setAttribute;
         const origGetAttr = elemProto?.getAttribute;
+        const origRemoveAttr = elemProto?.removeAttribute;
 
         const syncStats = (s = scheduler.getStats()) => {
             stats.immediate = s.immediate;
@@ -575,8 +603,18 @@ export function installV9IframeAndVibrantScheduler() {
                 }
                 return origGetAttr.call(this, attrName);
             };
+            if (origRemoveAttr) {
+                elemProto.removeAttribute = function (attrName) {
+                    if (typeof attrName === 'string' && attrName.toLowerCase() === 'srcdoc' && isHeavyTarget(this)) {
+                        scheduler.cancelQueued(this);
+                    }
+                    return origRemoveAttr.call(this, attrName);
+                };
+            }
         }
 
+        globalThis.__ST_V9_CANCEL_TH_IFRAME__ = (el) => scheduler.cancelQueued(el);
+        globalThis.__ST_V9_WRITE_TH_IFRAME_NOW__ = (el, html) => scheduler.writeImmediate(el, html);
         globalThis.__ST_V9_FLUSH_TH_IFRAMES__ = () => {
             scheduler.flushAll();
             syncStats();

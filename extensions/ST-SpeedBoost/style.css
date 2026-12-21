@@ -1,8 +1,6 @@
-/* ST-SpeedBoost & LagLog v7.0.0 — 120Hz+ Hyper-Performance Edition (Closed-Drawer Strict Isolation + True Regex Virtualizer Spacers + Offscreen In-Chat Iframe Hibernation + .last_mes Sub-Block CV-Auto + Open-Panel GPU Scroll + Worldbook Virtualizer v4.7) */
+/* ST-SpeedBoost & LagLog — Message-level CV-auto, Flat-Color Chrome (outside #chat), Safe Iframe Hibernation & Worldbook Virtualizer */
 
-/* 1. Sub-Block Virtualization for long & huge 80–150 KB messages (Chrome/Edge 85+)
- *    Uses .last_mes instead of :last-child so trailing extension wrappers (e.g. .acu-wrapper) cannot break the selector!
- */
+/* 1. Message-level virtualization for long chats (>12 messages) using exact idle-measured heights */
 html.st-cv-auto #chat > .mes {
     contain: layout style;
     flex-shrink: 0;
@@ -92,8 +90,103 @@ html.st-smooth-gpu #chat .mes:not(.flash):not(.animated) {
 
 html.st-smooth-gpu .prompt-manager-toggle-action,
 html.st-smooth-gpu .prompt-manager-edit-action,
-html.st-smooth-gpu .prompt-manager-detach-action {
+html.st-smooth-gpu .prompt-manager-detach-action,
+html.st-smooth-gpu #top-bar .menu_button,
+html.st-smooth-gpu #top-bar .menu_button_icon,
+html.st-smooth-gpu #top-settings-holder .menu_button,
+html.st-smooth-gpu #top-settings-holder .menu_button_icon,
+html.st-smooth-gpu #left-nav-panel .menu_button,
+html.st-smooth-gpu #left-nav-panel .menu_button_icon,
+html.st-smooth-gpu #right-nav-panel .menu_button,
+html.st-smooth-gpu #right-nav-panel .menu_button_icon,
+html.st-smooth-gpu #send_form .menu_button,
+html.st-smooth-gpu #send_form .menu_button_icon,
+html.st-smooth-gpu #form_sheld .menu_button,
+html.st-smooth-gpu #form_sheld .menu_button_icon,
+html.st-smooth-gpu #WorldInfo .menu_button,
+html.st-smooth-gpu #WorldInfo .menu_button_icon,
+html.st-smooth-gpu .drawer-content .menu_button,
+html.st-smooth-gpu .drawer-content .menu_button_icon,
+html.st-smooth-gpu #top-settings-holder .right_menu_button,
+html.st-smooth-gpu #left-nav-panel .right_menu_button,
+html.st-smooth-gpu #right-nav-panel .right_menu_button,
+html.st-smooth-gpu #top-settings-holder input[type="checkbox"],
+html.st-smooth-gpu #left-nav-panel input[type="checkbox"],
+html.st-smooth-gpu #right-nav-panel input[type="checkbox"],
+html.st-smooth-gpu #WorldInfo input[type="checkbox"],
+html.st-smooth-gpu .drawer-content input[type="checkbox"],
+html.st-smooth-gpu #top-settings-holder input[type="range"],
+html.st-smooth-gpu #left-nav-panel input[type="range"],
+html.st-smooth-gpu #right-nav-panel input[type="range"],
+html.st-smooth-gpu #WorldInfo input[type="range"],
+html.st-smooth-gpu .drawer-content input[type="range"],
+html.st-smooth-gpu .neo-range-slider,
+html.st-smooth-gpu .ch_fav_icon,
+html.st-smooth-gpu #left-nav-panelheader,
+html.st-smooth-gpu #right-nav-panelheader,
+html.st-smooth-gpu #lm_button_panel_pin,
+html.st-smooth-gpu #rm_button_panel_pin,
+html.st-smooth-gpu #WI_panel_pin,
+html.st-smooth-gpu #bind_preset_to_connection,
+html.st-smooth-gpu #top-settings-holder .drawer-icon,
+html.st-smooth-gpu #top-settings-holder .inline-drawer-icon,
+html.st-smooth-gpu #left-nav-panel .inline-drawer-icon,
+html.st-smooth-gpu #right-nav-panel .inline-drawer-icon,
+html.st-smooth-gpu #WorldInfo .inline-drawer-icon,
+html.st-smooth-gpu .drawer-content .inline-drawer-icon,
+html.st-smooth-gpu .inline-drawer-icon.fa-circle-chevron-down,
+html.st-smooth-gpu .inline-drawer-icon.fa-circle-chevron-up,
+html.st-smooth-gpu #right-nav-panel .tag,
+html.st-smooth-gpu #left-nav-panel .tag,
+html.st-smooth-gpu #top-settings-holder .tag,
+html.st-smooth-gpu .editor_maximize,
+html.st-smooth-gpu .checkbox_label,
+html.st-smooth-gpu .prompt_order .disabled,
+html.st-smooth-gpu .drag-grabber,
+html.st-smooth-gpu #top-settings-holder .fa-solid,
+html.st-smooth-gpu #left-nav-panel .fa-solid,
+html.st-smooth-gpu #right-nav-panel .fa-solid,
+html.st-smooth-gpu #WorldInfo .fa-solid {
     filter: none !important;
+}
+
+html.st-smooth-gpu .prompt_order .disabled,
+html.st-smooth-gpu #top-settings-holder .menu_button[disabled],
+html.st-smooth-gpu #top-settings-holder .menu_button.disabled,
+html.st-smooth-gpu #right-nav-panel .menu_button[disabled],
+html.st-smooth-gpu #right-nav-panel .menu_button.disabled,
+html.st-smooth-gpu #left-nav-panel .menu_button[disabled],
+html.st-smooth-gpu #left-nav-panel .menu_button.disabled {
+    opacity: 1 !important;
+    color: #8b949e !important;
+}
+
+html.st-smooth-gpu #top-bar .menu_button,
+html.st-smooth-gpu #top-bar .menu_button_icon,
+html.st-smooth-gpu #top-settings-holder .menu_button,
+html.st-smooth-gpu #top-settings-holder .menu_button_icon,
+html.st-smooth-gpu #left-nav-panel .menu_button,
+html.st-smooth-gpu #left-nav-panel .menu_button_icon,
+html.st-smooth-gpu #right-nav-panel .menu_button,
+html.st-smooth-gpu #right-nav-panel .menu_button_icon,
+html.st-smooth-gpu #WorldInfo .menu_button,
+html.st-smooth-gpu #WorldInfo .menu_button_icon,
+html.st-smooth-gpu .drawer-content .menu_button,
+html.st-smooth-gpu .drawer-content .menu_button_icon {
+    color: rgba(203, 213, 225, 0.84);
+}
+
+html.st-smooth-gpu.st-active-scroll #lhlv-fab,
+html.st-smooth-gpu.st-active-scroll #lhlv-fab *,
+html.st-smooth-gpu.st-active-scroll .acu-desk-pet__body,
+html.st-smooth-gpu.st-active-scroll .fab-art-img,
+html.st-smooth-gpu.st-active-scroll .fab-upd-dot,
+html.st-smooth-gpu.st-active-scroll .fab-upd-dot.show,
+html.st-smooth-gpu.st-active-scroll [id^="lhlv"] svg,
+html.st-smooth-gpu.st-active-scroll [id^="lhlv"] *,
+html.st-smooth-gpu.st-active-scroll [class*="lhf-"],
+html.st-smooth-gpu.st-active-scroll #st-steady-read-pill {
+    animation-play-state: paused !important;
 }
 
 html.st-smooth-gpu #chat {
@@ -406,19 +499,34 @@ html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_
     }
 }
 
-/* Eliminate 500+ mobile GPU filter:grayscale(1) compositor layers on disabled entries */
+/* Eliminate 500+ filter:grayscale(1) and opacity stacking-context surfaces on disabled World Info entries */
 html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry,
 html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry {
     filter: none !important;
-    opacity: 0.45 !important;
+    opacity: 1 !important;
+    color: #8b949e !important;
 }
 
-/* Restore stock behaviour: a disabled entry lights up to full opacity while it is hovered / being edited (focus inside) */
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry input,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry textarea,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry select,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry input,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry textarea,
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry select {
+    color: #8b949e !important;
+    border-color: rgba(148, 163, 184, 0.24) !important;
+}
+
+/* Restore full contrast while hovered / being edited (focus inside) */
 html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:hover,
 html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:focus-within,
 html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry:hover,
-html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry:focus-within {
-    opacity: 1 !important;
+html.st-mobile-lite #world_popup_entries_list .world_entry.disabledWIEntry:focus-within,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:hover input,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:focus-within input,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:hover textarea,
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.disabledWIEntry:focus-within textarea {
+    color: inherit !important;
 }
 
 /* Virtualizer v4.2: True Real-Template Pool spacers (keeps all real <select> options -> 0.00px layout shift across every language & theme!) */

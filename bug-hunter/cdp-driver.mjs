@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SCROLL_SPEED_PROFILES, runScrollSpeedProfile } from './scroll-benchmark.mjs';
 
 export const BENIGN_HTTP_RE = /(?:favicon\.ico|\/api\/sd\/comfy\/|\/chatu8_config\/|\/user\/images\/chatu8|\/user\/files\/|\/User%20Avatars\/|\/thumbnail\?type=persona|\/characters\/.*\.(?:png|webp|jpg)$|\/backgrounds\/|\/scripts\/extensions\/third-party\/[^/]+\/(?:assets\/)?locales\/[^/]+\.json)/i;
 
@@ -545,6 +546,57 @@ export async function launchHeadlessBrowser({ timeoutMs = 20000, headless = fals
                 await send('DOM.setFileInputFiles', { nodeId, files }, 8000);
                 return files.length;
             },
+            async measureScrollMultiSpeed(selector = '#chat', { profiles = SCROLL_SPEED_PROFILES, withTrace = false } = {}) {
+                const results = [];
+                for (const profile of profiles) {
+                    const traceCollector = withTrace ? {
+                        _events: [],
+                        async start() {
+                            this._events = [];
+                            await send('Tracing.start', {
+                                categories: 'devtools.timeline,blink.user_timing',
+                                transferMode: 'ReportEvents',
+                            }, 8000);
+                        },
+                        async end() {
+                            return await new Promise((resolve) => {
+                                const origHandler = ws.onmessage;
+                                const timer = setTimeout(() => { ws.onmessage = origHandler; resolve(this._events); }, 10000);
+                                ws.onmessage = (e) => {
+                                    try {
+                                        const m = JSON.parse(e.data);
+                                        if (m.method === 'Tracing.dataCollected' && m.params?.value) {
+                                            this._events.push(...m.params.value);
+                                            return;
+                                        }
+                                        if (m.method === 'Tracing.tracingComplete') {
+                                            clearTimeout(timer);
+                                            ws.onmessage = origHandler;
+                                            resolve(this._events);
+                                            return;
+                                        }
+                                    } catch {}
+                                    origHandler?.(e);
+                                };
+                                send('Tracing.end', {}, 8000).catch(() => {
+                                    clearTimeout(timer);
+                                    ws.onmessage = origHandler;
+                                    resolve(this._events);
+                                });
+                            });
+                        },
+                    } : null;
+                    const r = await runScrollSpeedProfile({
+                        send: (m, p) => send(m, p, 8000),
+                        evaluate: (expr, t) => this.evaluate(expr, t || 30000),
+                        selector,
+                        profile,
+                        traceCollector,
+                    });
+                    if (r) results.push(r);
+                }
+                return results;
+            },
             async measureScrollAndLongTasks(selector, { cycles = 6 } = {}) {
                 return await this.evaluate(`(async () => {
                     const el = document.querySelector(${JSON.stringify(String(selector || ''))});
@@ -563,10 +615,23 @@ export async function launchHeadlessBrowser({ timeoutMs = 20000, headless = fals
                     const deltas = [];
                     let scrollHeightJumps = 0;
                     let scrollHeightShiftPx = 0;
+                    let lastSH = el ? el.scrollHeight : 0;
+                    let ro = null;
+                    if (typeof ResizeObserver !== 'undefined' && el) {
+                        ro = new ResizeObserver(() => {
+                            const curSH = el.scrollHeight;
+                            const dsh = Math.abs(curSH - lastSH);
+                            if (dsh >= 2) {
+                                scrollHeightJumps++;
+                                scrollHeightShiftPx += dsh;
+                                lastSH = curSH;
+                            }
+                        });
+                        try { ro.observe(el); } catch {}
+                    }
                     try {
                         await new Promise((resolve) => requestAnimationFrame(resolve));
                         let lastTs = performance.now();
-                        let lastSH = el ? el.scrollHeight : 0;
                         const maxScroll = el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
                         const initTop = el ? el.scrollTop : 0;
                         const phases = Math.max(1, Math.min(8, Number(${Number(cycles) || 6})));
@@ -583,20 +648,22 @@ export async function launchHeadlessBrowser({ timeoutMs = 20000, headless = fals
                                     lastTs = now;
                                     if (el && maxScroll > 10) {
                                         el.scrollTop = Math.round(maxScroll * frac);
-                                        const curSH = el.scrollHeight;
-                                        const dsh = Math.abs(curSH - lastSH);
-                                        if (dsh >= 2) {
-                                            scrollHeightJumps++;
-                                            scrollHeightShiftPx += dsh;
-                                            lastSH = curSH;
-                                        }
                                     }
                                     resolve();
                                 }));
                             }
                             prevFrac = tf;
                         }
+                        if (el) {
+                            const endSH = el.scrollHeight;
+                            const dsh = Math.abs(endSH - lastSH);
+                            if (dsh >= 2) {
+                                scrollHeightJumps++;
+                                scrollHeightShiftPx += dsh;
+                            }
+                        }
                     } finally {
+                        if (ro) { try { ro.disconnect(); } catch {} }
                         if (ltObs) { try { ltObs.disconnect(); } catch {} }
                     }
                     deltas.sort((a, b) => a - b);
