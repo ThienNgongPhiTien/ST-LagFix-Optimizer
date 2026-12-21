@@ -468,6 +468,14 @@ function applyHtml(dom, html, streamFadeIn, applyFadeInFn) {
     } else {
         dom.innerHTML = html;
     }
+    if (
+        typeof html === 'string' &&
+        html.includes('<pre') &&
+        typeof globalThis !== 'undefined' &&
+        typeof globalThis.__ST_SHIELD_HEAVY_PRE__ === 'function'
+    ) {
+        try { globalThis.__ST_SHIELD_HEAVY_PRE__(dom); } catch {}
+    }
 }
 
 function buildStreamHoldPlaceholder(tag) {

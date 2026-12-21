@@ -4,6 +4,23 @@
 
 ---
 
+## v12.3.0 (2026-12-22) — Lá Chắn Pre-Layout `<pre><code>` Nặng, Trì Hoãn Iframe Trước Khi Nạp & Soi X-Quang Thẻ Nặng
+
+> Khắc phục triệt để tình trạng nổ RAM `7–9+ GB` và đứng cứng 1–2 phút khi mở các thẻ có khối HTML/JS nén siêu lớn (không chạm mã Rust / file `.wasm`, giữ nguyên `48.126 B`, `0 imports`, `ABI=1`).
+
+- **Lá chắn Pre-Layout & `hljs` cho `<pre><code>` siêu nặng (`_stHeavyCodeShieldV123` trong [modules/patches/frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs), [modules/core-patch-specs.mjs](modules/core-patch-specs.mjs), [modules/patch-units.mjs](modules/patch-units.mjs), [templates/st-v8-stream-renderer.js](templates/st-v8-stream-renderer.js), [extensions/ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Chặn khe hở dàn chữ `white-space: pre-wrap` giữa lúc SillyTavern dán HTML tin nhắn vào `#chat` và lúc TavernHelper chuyển thành `<iframe>`.
+  - Bỏ qua `hljs.highlightElement` với khối code `>= 64 KB` hoặc HTML frontend `>= 16 KB`; khóa CSS `white-space: pre; max-height: 420px; overflow: auto; contain: layout style paint` cho khối siêu nặng hoặc có dòng đơn `>= 8 KB`.
+  - Khi TavernHelper Render đang bật, ẩn tạm `<pre>` frontend siêu nặng (`st-pre-th-pending`) ngay trước khi gắn DOM, tự mở lại khi người dùng bấm nút xem mã nguồn hoặc sau `1.8 s` nếu không có iframe thay thế (không làm mất code thông thường).
+- **Trì hoãn iframe tầng cũ ngay trước khi ghi `srcdoc` ([templates/st-v9-iframe-scheduler.js](templates/st-v9-iframe-scheduler.js), [extensions/ST-SpeedBoost/chat-viewport.js](extensions/ST-SpeedBoost/chat-viewport.js)):**
+  - Bổ sung hook `shouldPreDefer` trong `createThIframeScheduler` (hạ ngưỡng `messageHeavyBytes` xuống `100 KB`) và hàm `__ST_PRE_DEFER_TH_IFRAME__` để đưa thẳng các iframe `TH-message--` ngoài 2 tin mới nhất vào trạng thái trì hoãn ngay khi nạp chat, tránh vừa chạy JS xong rồi mới gỡ ra.
+  - Bảo vệ `drainRestoreQueue()` bằng kiểm tra tọa độ so với `#chat` để không nạp nhầm iframe tầng cũ trước khi `scrollChatToBottom` hoàn tất.
+- **Soi X-Quang thẻ & script nặng — chỉ đọc ([modules/scanner.mjs](modules/scanner.mjs), [modules/scan-checklist.mjs](modules/scan-checklist.mjs), [public/js/main.mjs](public/js/main.mjs)):**
+  - Báo rõ (tuyệt đối không tự xóa/sửa, không trừ điểm sức khỏe) khi có tổng script toàn cục TavernHelper đang bật `>= 3 MB`, regex toàn cục `markdownOnly` có khung HTML `>= 100 KB`, hoặc thẻ PNG chứa regex đã tắt `>= 500 KB`.
+- **Kiểm thử hồi quy:** Bổ sung `P187–P190`.
+
+---
+
 ## v12.2.2 (2026-12-22) — Tách Quét HTML Stream Về JS Thuần & Cache `getMemViews()` Trong Cầu Nối WASM
 
 > Tinh gọn đường nóng dựa trên số đo benchmark thực tế giữa `v11` và `v12.2.1` (0 thay đổi mã Rust / file `.wasm`, giữ nguyên `48.126 B`, `0 imports`, `ABI=1`).

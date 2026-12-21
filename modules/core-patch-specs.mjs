@@ -422,7 +422,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stCharFragV6')
         && src.includes('_stProgressivePrintV7')
         && src.includes('_stHyperV7')
-        && src.includes('_stSlicedShowMoreV114'),
+        && src.includes('_stSlicedShowMoreV114')
+        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes('_stHeavyCodeShieldV123')),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes('_stFastPromptToggleV51')
         && src.includes('_stLazyDragV7')

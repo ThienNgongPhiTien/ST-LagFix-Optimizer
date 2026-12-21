@@ -117,8 +117,9 @@ const FE_RENDER_SPECS = [
             || !(s.includes('_stChatScrollRafHandler') && s.includes('_stBaseStreamInterval') && s.includes('_stSvgTextCache') && !s.includes('Math.min(250, Math.round(_stRenderDt * 1.8))'))
             || !(s.includes('_stInstantDrawerSwitch') && s.includes('_stInstantExtraBtns') && s.includes('_stChatFrag'))
             || !(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
-            || !s.includes('_stSlicedShowMoreV114'),
-        appliedDetail: 'public/script.js: Đã bật lát render showMoreMessages 4ms, chống kẹt đổi thẻ & Fragment (v11.4.0)',
+            || !s.includes('_stSlicedShowMoreV114')
+            || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123')),
+        appliedDetail: 'public/script.js: Đã bật lát render showMoreMessages 4ms, chống kẹt đổi thẻ, Fragment & lá chắn <pre><code> nặng (v12.3.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
             : (!(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
@@ -129,7 +130,9 @@ const FE_RENDER_SPECS = [
                         ? 'public/script.js: Nâng cấp Ultra-FPS v4.9.0 (cuộn rAF, điều tốc stream thích ứng, cache SVG icon)'
                         : (!s.includes('_stSlicedShowMoreV114')
                             ? 'public/script.js: Nâng cấp showMoreMessages chia lát 4ms tránh đơ UI khi bấm Xem thêm tin nhắn (v11.4.0)'
-                            : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))),
+                            : (!s.includes('_stHeavyCodeShieldV123')
+                                ? 'public/script.js: Bổ sung lá chắn pre-layout & hljs cho khối <pre><code> siêu nặng chống nổ RAM (v12.3.0)'
+                                : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))),
     },
     {
         file: 'public/scripts/PromptManager.js',

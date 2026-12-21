@@ -178,6 +178,7 @@ export function createThIframeScheduler({
     isChatSwitching = () => Boolean(typeof globalThis !== 'undefined' && globalThis.__ST_V9_CHAT_SWITCHING__),
     onUpdate,
     shouldBypass = shouldBypassThIframeStagger,
+    shouldPreDefer = null,
 } = {}) {
     const queue = [];
     const pendingMap = new Map();
@@ -193,6 +194,7 @@ export function createThIframeScheduler({
         coalesced: 0,
         dedupedSameSrcdoc: 0,
         messageStaggered: 0,
+        preDeferred: 0,
     };
 
     const emitUpdate = () => {
@@ -289,6 +291,16 @@ export function createThIframeScheduler({
             stats.skippedDisconnected++;
             return false;
         }
+        if (
+            entry.isMessage &&
+            entry.val.length > 200 &&
+            typeof shouldPreDefer === 'function' &&
+            shouldPreDefer(entry.el, entry.val, { isMessage: true, mesId: entry.mesId, slot: entry.slot }) === true
+        ) {
+            stats.preDeferred++;
+            emitUpdate();
+            return false;
+        }
         if (entry.el && entry.isMessage && entry.val.length >= messageHeavyBytes) {
             lastMountedByEl.set(entry.el, { val: entry.val, at: nowFn() });
         }
@@ -349,6 +361,25 @@ export function createThIframeScheduler({
             const meta = parseThMessageOrder(el);
             const threshold = meta.isMessage ? messageHeavyBytes : heavyBytes;
             const bypass = typeof shouldBypass === 'function' && shouldBypass(el, text);
+
+            if (
+                meta.isMessage &&
+                !bypass &&
+                el &&
+                text.length > 200 &&
+                typeof shouldPreDefer === 'function' &&
+                shouldPreDefer(el, text, meta) === true
+            ) {
+                if (pendingMap.has(el)) {
+                    pendingMap.delete(el);
+                    for (let i = queue.length - 1; i >= 0; i--) {
+                        if (queue[i]?.el === el) queue.splice(i, 1);
+                    }
+                }
+                stats.preDeferred++;
+                emitUpdate();
+                return 'pre_deferred';
+            }
 
             if (meta.isMessage && text.length >= threshold && el && el.isConnected !== false && !pendingMap.has(el)) {
                 const prevMounted = lastMountedByEl.get(el);
@@ -461,6 +492,7 @@ export function installV9IframeAndVibrantScheduler() {
         coalesced: 0,
         dedupedSameSrcdoc: 0,
         messageStaggered: 0,
+        preDeferred: 0,
     };
 
     let storage = null;
@@ -557,11 +589,12 @@ export function installV9IframeAndVibrantScheduler() {
             stats.coalesced = s.coalesced;
             stats.dedupedSameSrcdoc = s.dedupedSameSrcdoc;
             stats.messageStaggered = s.messageStaggered;
+            stats.preDeferred = s.preDeferred;
         };
 
         const scheduler = createThIframeScheduler({
             heavyBytes: 120000,
-            messageHeavyBytes: 200000,
+            messageHeavyBytes: 100000,
             messageSettleMs: 220,
             chatSwitchMaxHoldMs: 450,
             sameElDedupMs: 4000,
@@ -571,6 +604,11 @@ export function installV9IframeAndVibrantScheduler() {
                 requestAnimationFrame(() => setTimeout(fn, 0));
             },
             onUpdate: syncStats,
+            shouldPreDefer: (el, text, meta) => (
+                typeof globalThis !== 'undefined' &&
+                typeof globalThis.__ST_PRE_DEFER_TH_IFRAME__ === 'function' &&
+                globalThis.__ST_PRE_DEFER_TH_IFRAME__(el, text, meta) === true
+            ),
         });
 
         const isHeavyTarget = (el) => {

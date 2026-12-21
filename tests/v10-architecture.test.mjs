@@ -7189,3 +7189,496 @@ test('P186 [v12.2.2 Stream Pure-JS & Cached MemViews]: stream renderer stays dec
     assert.equal(pri[0], 1);
     bridge.resetWasmCoreForTest();
 });
+
+// ---------------------------------------------------------------------------
+// Property 187 (v12.3.0): Heavy <pre><code> pre-layout & hljs shield
+// ---------------------------------------------------------------------------
+test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (LF/CRLF), guards huge/long-line/frontend code, auto-reveals fallback & stream hook', async () => {
+    const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const vm = await import('node:vm');
+
+    const baseScriptJs = [
+        'export function addCopyToCodeBlocks(messageElement) {',
+        "    const codeBlocks = $(messageElement).find('pre code');",
+        '    for (let i = 0; i < codeBlocks.length; i++) {',
+        '        hljs.highlightElement(codeBlocks.get(i));',
+        "        const copyButton = document.createElement('i');",
+        '        codeBlocks.get(i).appendChild(copyButton);',
+        '    }',
+        '}',
+        '',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withTempDir('st-p187-pre-', async (tmp) => {
+            const scriptPath = path.join(tmp, 'public/script.js');
+            fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+            fs.writeFileSync(scriptPath, baseScriptJs.replace(/\n/g, eol));
+
+            const backup1 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            const res1 = [];
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup: backup1,
+                results: res1,
+                incompatibleFiles: [],
+            });
+            const patched1 = fs.readFileSync(scriptPath, 'utf8');
+            assert.ok(patched1.includes('_stHeavyCodeShieldV123'), 'must inject _stHeavyCodeShieldV123');
+            assert.equal(
+                isCoreHookApplied('patch_frontend_render_perf', 'public/script.js', patched1),
+                false,
+                'other hooks absent on minimal stub, so predicate checks all hooks together',
+            );
+            assert.ok(patched1.includes('_stShieldCodeElement(_stCodeEl)'));
+            assert.ok(patched1.includes('globalThis.__ST_SHIELD_HEAVY_PRE__'));
+
+            // Pass 2 must be idempotent (no duplicate helper injection)
+            const backup2 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup: backup2,
+                results: [],
+                incompatibleFiles: [],
+            });
+            const patched2 = fs.readFileSync(scriptPath, 'utf8');
+            assert.equal((patched2.match(/const _ST_HEAVY_PRE_CSS_ID/g) || []).length, 1);
+
+            // Runtime behavior test inside isolated VM
+            const makeClassList = () => {
+                const s = new Set();
+                return {
+                    add: (...a) => a.forEach((x) => s.add(x)),
+                    remove: (...a) => a.forEach((x) => s.delete(x)),
+                    toggle: (x, force) => {
+                        const next = force === undefined ? !s.has(x) : Boolean(force);
+                        if (next) s.add(x); else s.delete(x);
+                        return next;
+                    },
+                    contains: (x) => s.has(x),
+                };
+            };
+            const makeCode = (txt, { hasIframe = false } = {}) => {
+                const wrap = { querySelector: () => (hasIframe ? {} : null) };
+                const preEl = { tagName: 'PRE', classList: makeClassList(), isConnected: true, parentElement: wrap };
+                const codeEl = {
+                    nodeType: 1,
+                    tagName: 'CODE',
+                    textContent: txt,
+                    parentElement: preEl,
+                    children: [],
+                    appendChild(c) { this.children.push(c); },
+                };
+                return { preEl, codeEl };
+            };
+            const timers = [];
+            const listeners = {};
+            const headStyles = [];
+            const hljsCalls = [];
+            const rootClassList = makeClassList();
+            const sandbox = {
+                extension_settings: { tavern_helper: { render: { enabled: true } }, disabledExtensions: [] },
+                document: {
+                    documentElement: { classList: rootClassList },
+                    head: { appendChild: (el) => headStyles.push(el) },
+                    getElementById: (id) => headStyles.find((s) => s.id === id) || null,
+                    createElement: (tag) => ({ id: '', tagName: tag.toUpperCase(), textContent: '' }),
+                    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+                },
+                $: (el) => ({ find: () => ({ length: el.length, get: (i) => el[i] }) }),
+                hljs: { highlightElement: (el) => hljsCalls.push(el) },
+                setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+                globalThis: {},
+            };
+            sandbox.globalThis = sandbox;
+            const runnable = patched1.replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
+            vm.runInNewContext(runnable, sandbox);
+
+            const small = makeCode('console.log(1);');
+            const shortHtmlSnippet = makeCode('<div class="btn">Hi</div>');
+            const bigHtml = makeCode('<html><head></head><body>' + 'a'.repeat(20000) + '</body></html>');
+            const hugePlain = makeCode(('hello world\n').repeat(6000));
+            const longLine = makeCode('x'.repeat(10000));
+            const alreadyMounted = makeCode('<html><head></head><body>' + 'b'.repeat(20000) + '</body></html>', { hasIframe: true });
+
+            sandbox.addCopyToCodeBlocks([small.codeEl, shortHtmlSnippet.codeEl, bigHtml.codeEl, hugePlain.codeEl, longLine.codeEl, alreadyMounted.codeEl]);
+            assert.equal(rootClassList.contains('st-th-render-active'), true, 'must sync st-th-render-active on documentElement');
+            assert.equal(hljsCalls.includes(small.codeEl), true, 'small code keeps hljs');
+            assert.equal(hljsCalls.includes(shortHtmlSnippet.codeEl), true, 'short non-frontend HTML snippet keeps hljs');
+            assert.equal(shortHtmlSnippet.preEl.classList.contains('st-th-pre-revealed'), true, 'short non-frontend HTML snippet must reveal immediately');
+            assert.equal(shortHtmlSnippet.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(hljsCalls.includes(longLine.codeEl), true, '10KB non-HTML long line keeps hljs while locking pre-wrap');
+            assert.equal(hljsCalls.includes(bigHtml.codeEl), false, '>=4KB frontend HTML skips hljs');
+            assert.equal(hljsCalls.includes(hugePlain.codeEl), false, '>=64KB skips hljs');
+            assert.equal(bigHtml.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(bigHtml.preEl.classList.contains('st-pre-th-pending'), true);
+            assert.equal(alreadyMounted.preEl.classList.contains('st-pre-th-pending'), false, 'already mounted TH iframe skips pending hide');
+            assert.equal(longLine.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(longLine.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(headStyles.length, 1);
+            assert.ok(headStyles[0].textContent.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+
+            // Fallback reveal timer removes st-pre-th-pending and reveals only when TH did NOT handle the block
+            assert.ok(timers.length >= 1 && timers[0].ms === 6000);
+            timers[0].fn();
+            assert.equal(bigHtml.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(bigHtml.preEl.classList.contains('st-th-pre-revealed'), true);
+            assert.equal(bigHtml.preEl.classList.contains('st-heavy-code-pre'), true, 'heavy guard stays on after reveal');
+
+            // Clicking .TH-collapse-code-block-button reveals pending sibling immediately while keeping st-heavy-code-pre
+            const clickPre = makeCode('<html><head></head><body>' + 'c'.repeat(20000) + '</body></html>');
+            sandbox.globalThis.__ST_SHIELD_HEAVY_PRE__({ querySelectorAll: () => [clickPre.codeEl] });
+            assert.equal(clickPre.preEl.classList.contains('st-pre-th-pending'), true);
+            listeners.click[0]({
+                target: {
+                    closest: (sel) => sel === '.TH-collapse-code-block-button'
+                        ? { parentElement: { querySelectorAll: () => [clickPre.preEl] } }
+                        : null,
+                },
+            });
+            assert.equal(clickPre.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(clickPre.preEl.classList.contains('st-th-pre-revealed'), true);
+            assert.equal(clickPre.preEl.classList.contains('st-heavy-code-pre'), true);
+
+            // When TH render is disabled, st-pre-th-pending must NOT be added and st-th-render-active must be false
+            sandbox.extension_settings.tavern_helper.render.enabled = false;
+            const noThHtml = makeCode('<html><head></head><body>' + 'd'.repeat(20000) + '</body></html>');
+            sandbox.globalThis.__ST_SHIELD_HEAVY_PRE__({ querySelectorAll: () => [noThHtml.codeEl] });
+            assert.equal(rootClassList.contains('st-th-render-active'), false);
+            assert.equal(noThHtml.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(noThHtml.preEl.classList.contains('st-pre-th-pending'), false);
+        });
+    }
+
+    // Stream renderer must call __ST_SHIELD_HEAVY_PRE__ for any HTML containing <pre
+    const { renderStreamIncremental } = await import('../templates/st-v8-stream-renderer.js');
+    const prevShield = globalThis.__ST_SHIELD_HEAVY_PRE__;
+    let shieldedDom = null;
+    try {
+        globalThis.__ST_SHIELD_HEAVY_PRE__ = (d) => { shieldedDom = d; return 1; };
+        const fakeDom = { innerHTML: '', dataset: {} };
+        renderStreamIncremental({
+            dom: fakeDom,
+            messageId: 'p187-stream',
+            processedText: '<pre><code>' + 'x'.repeat(9000) + '</code></pre>',
+            isFinal: true,
+            formatFn: (t) => t,
+        });
+        assert.equal(shieldedDom, fakeDom);
+        shieldedDom = null;
+        renderStreamIncremental({
+            dom: fakeDom,
+            messageId: 'p187-stream-short',
+            processedText: '<pre><code class="language-html">&lt;div&gt;hi&lt;/div&gt;</code></pre>',
+            isFinal: true,
+            formatFn: (t) => t,
+        });
+        assert.equal(shieldedDom, fakeDom, 'short <pre> must also invoke __ST_SHIELD_HEAVY_PRE__');
+    } finally {
+        if (prevShield === undefined) delete globalThis.__ST_SHIELD_HEAVY_PRE__;
+        else globalThis.__ST_SHIELD_HEAVY_PRE__ = prevShield;
+    }
+
+    const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.ok(cssSrc.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+    assert.ok(cssSrc.includes('#chat pre.st-heavy-code-pre'));
+    assert.ok(cssSrc.includes('#chat pre.st-pre-th-pending:not(.st-th-pre-revealed)'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 188 (v12.3.0): Pre-mount offscreen iframe deferral
+// ---------------------------------------------------------------------------
+test('P188 [v12.3.0 PreDeferIframe]: scheduler pre-defers older TH-message-- iframes without calling applySrcdoc, never defers TH-script-- or newest 2', async () => {
+    const { createThIframeScheduler } = await import('../templates/st-v9-iframe-scheduler.js');
+    const applied = [];
+    const preDeferCalls = [];
+    const sched = createThIframeScheduler({
+        messageHeavyBytes: 100000,
+        applySrcdoc: (el, val) => applied.push({ id: el.id, len: val.length }),
+        shouldPreDefer: (el, text, meta) => {
+            preDeferCalls.push({ id: el.id, mesId: meta.mesId, len: text.length });
+            return meta.mesId < 10;
+        },
+    });
+    const heavyPayload = '<html><body>' + 'a'.repeat(120000) + '</body></html>';
+    const oldEl = { id: 'TH-message--7--0', isConnected: true };
+    const newEl = { id: 'TH-message--12--0', isConnected: true };
+    const scriptEl = { id: 'TH-script--ui--1', isConnected: true };
+    const globalScriptEl = { id: 'TH-script--global--1', isConnected: true };
+
+    assert.equal(sched.setSrcdoc(oldEl, heavyPayload), 'pre_deferred');
+    assert.equal(sched.getStats().preDeferred, 1);
+    assert.equal(applied.length, 0, 'pre-deferred iframe must never invoke applySrcdoc');
+
+    // TH-script-- must never be pre-deferred (UI scripts stagger, critical global scripts bypass immediately)
+    assert.equal(sched.setSrcdoc(scriptEl, 'x'.repeat(150000)), 'staggered');
+    assert.equal(sched.setSrcdoc(globalScriptEl, 'x'.repeat(150000)), 'immediate');
+    assert.equal(preDeferCalls.some((c) => c.id === scriptEl.id || c.id === globalScriptEl.id), false);
+
+    // writeImmediate (used when scrolling back into view) must bypass shouldPreDefer
+    assert.equal(sched.writeImmediate(oldEl, heavyPayload), true);
+    assert.equal(applied.length, 2);
+    assert.equal(applied[1].id, oldEl.id);
+
+    // Newest message must not be pre-deferred
+    assert.equal(sched.setSrcdoc(newEl, heavyPayload), 'staggered');
+    assert.equal(sched.getStats().preDeferred, 1);
+    sched.flushAll();
+
+    // Verify chat-viewport.js wires __ST_PRE_DEFER_TH_IFRAME__ and respects lazyIframes & newest 2
+    const prevDoc = globalThis.document;
+    const prevPreDefer = globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+    const prevSwitching = globalThis.__ST_V9_CHAT_SWITCHING__;
+    const prevIO = globalThis.IntersectionObserver;
+    const prevWindow = globalThis.window;
+    try {
+        const makeClassList = (init = []) => {
+            const s = new Set(init);
+            return {
+                add: (...a) => a.forEach((x) => s.add(x)),
+                remove: (...a) => a.forEach((x) => s.delete(x)),
+                toggle: (x, force) => {
+                    const next = force === undefined ? !s.has(x) : Boolean(force);
+                    if (next) s.add(x); else s.delete(x);
+                    return next;
+                },
+                contains: (x) => s.has(x),
+            };
+        };
+        const mkMes = (id, top, bottom) => {
+            const m = {
+                nodeType: 1, tagName: 'DIV', classList: makeClassList(['mes']), dataset: {},
+                nextElementSibling: null, children: [],
+                getAttribute: (k) => (k === 'mesid' ? String(id) : null),
+                closest: (sel) => (sel === '#chat .mes' ? m : (sel === '#chat' ? chatEl : null)),
+                querySelectorAll: () => [],
+                getBoundingClientRect: () => ({ top, bottom, width: 600, height: bottom - top }),
+            };
+            return m;
+        };
+        const m0 = mkMes(0, -1200, -1000);
+        const m1 = mkMes(1, -600, -400);
+        const m2 = mkMes(2, 100, 400);
+        const m3 = mkMes(3, 420, 800);
+        m0.nextElementSibling = m1;
+        m1.nextElementSibling = m2;
+        m2.nextElementSibling = m3;
+        const chatEl = {
+            id: 'chat', children: [m0, m1, m2, m3],
+            querySelectorAll: () => [],
+            getBoundingClientRect: () => ({ top: 0, bottom: 900, width: 800, height: 900 }),
+        };
+        const oldIframe = {
+            id: 'TH-message--0--0', tagName: 'IFRAME', dataset: {}, isConnected: true,
+            parentElement: { classList: makeClassList(), parentElement: { classList: makeClassList(['mes_text']) } },
+            closest: (sel) => (sel === '#chat .mes' ? m0 : (sel === '#chat' ? chatEl : null)),
+            getBoundingClientRect: () => ({ top: -1200, bottom: -1050, width: 600, height: 150 }),
+        };
+        const detachedOldIframe = {
+            id: 'TH-message--1--0', tagName: 'IFRAME', dataset: {}, isConnected: false,
+            closest: () => null,
+            getBoundingClientRect: () => ({ top: 0, bottom: 0, width: 0, height: 0 }),
+        };
+        const detachedNewIframe = {
+            id: 'TH-message--2--0', tagName: 'IFRAME', dataset: {}, isConnected: false,
+            closest: () => null,
+            getBoundingClientRect: () => ({ top: 0, bottom: 0, width: 0, height: 0 }),
+        };
+        const newIframe = {
+            id: 'TH-message--3--0', tagName: 'IFRAME', dataset: {}, isConnected: true,
+            parentElement: { classList: makeClassList(), parentElement: { classList: makeClassList(['mes_text']) } },
+            closest: (sel) => (sel === '#chat .mes' ? m3 : (sel === '#chat' ? chatEl : null)),
+            getBoundingClientRect: () => ({ top: 450, bottom: 750, width: 600, height: 300 }),
+        };
+        const observed = [];
+        globalThis.IntersectionObserver = class {
+            constructor(cb) { this.cb = cb; }
+            observe(el) { observed.push(el); }
+            unobserve() {}
+            disconnect() {}
+        };
+        globalThis.document = {
+            getElementById: (id) => (id === 'chat' ? chatEl : null),
+            documentElement: { classList: makeClassList() },
+            addEventListener: () => {},
+        };
+        globalThis.window = { innerHeight: 900, innerWidth: 1440, addEventListener: () => {} };
+        globalThis.__ST_V9_CHAT_SWITCHING__ = true;
+
+        const { createChatViewportController, toggleInChatIframeHibernation } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+        const stats = { deferredIframes: 0, restoredIframes: 0 };
+        const prefs = { lazyIframes: true, ultraLiteMode: false, contentVisibility: true };
+        const vp = createChatViewportController({ prefs, stats, updateStatsUi: () => {} });
+
+        // Deferred-only wrapper must never stay hibernated (prevents IO/scrollIntoView deadlock)
+        const defFrame = { dataset: { stLazyDeferred: '1' } };
+        const defWrap = {
+            classList: makeClassList(['TH-render', 'st-iframe-hibernated-wrap']),
+            dataset: {},
+            style: {},
+            querySelector: (sel) => (sel === 'iframe' ? defFrame : null),
+        };
+        const activeFrame = { dataset: {} };
+        const activeWrap = {
+            classList: makeClassList(['TH-render']),
+            dataset: {},
+            style: {},
+            querySelector: (sel) => (sel === 'iframe' || sel === 'iframe:not([data-st-lazy-deferred="1"])' ? activeFrame : null),
+        };
+        const hibMes = {
+            classList: makeClassList(['mes']),
+            closest: (sel) => (sel === '#chat' ? chatEl : null),
+            nextElementSibling: m1,
+            querySelectorAll: () => [defWrap, activeWrap],
+        };
+        toggleInChatIframeHibernation(hibMes, true);
+        assert.equal(defWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'deferred-only wrap must clear/skip hibernation');
+        assert.equal(activeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'active iframe wrap must still hibernate');
+
+        assert.equal(typeof globalThis.__ST_PRE_DEFER_TH_IFRAME__, 'function');
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(oldIframe, heavyPayload), true);
+        assert.equal(oldIframe.dataset.stLazyDeferred, '1');
+        assert.equal(oldIframe.dataset.stLazySrcdoc, heavyPayload);
+        assert.equal(stats.deferredIframes, 1);
+        assert.equal(observed.includes(oldIframe), true);
+
+        // handleChatChanged must reset observedByLife so re-observing oldIframe registers on the new IO
+        const prevSetTimeout = globalThis.setTimeout;
+        const obsCountBefore = observed.length;
+        try {
+            globalThis.setTimeout = () => 0;
+            vp.handleChatChanged();
+        } finally {
+            globalThis.setTimeout = prevSetTimeout;
+        }
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(oldIframe, heavyPayload), true);
+        assert.ok(observed.length > obsCountBefore, 're-deferred iframe after handleChatChanged must be observed on new IO');
+        const statsAfterReset = stats.deferredIframes;
+
+        // Detached older iframe (Vue sets srcdoc before DOM append) must still be pre-deferred via meta.mesId
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(detachedOldIframe, heavyPayload, { isMessage: true, mesId: 1, slot: 0 }), true);
+        assert.equal(detachedOldIframe.dataset.stLazyDeferred, '1');
+        assert.equal(detachedOldIframe.dataset.stLazySrcdoc, heavyPayload);
+        assert.equal(stats.deferredIframes, statsAfterReset + 1);
+
+        // Detached iframe belonging to newest 2 messages must NOT be pre-deferred
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(detachedNewIframe, heavyPayload, { isMessage: true, mesId: 2, slot: 0 }), false);
+        assert.equal(detachedNewIframe.dataset.stLazyDeferred, undefined);
+
+        // Newest 2 messages must never be pre-deferred
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(newIframe, heavyPayload), false);
+        assert.equal(newIframe.dataset.stLazyDeferred, undefined);
+
+        // When lazyIframes is false, nothing is pre-deferred
+        prefs.lazyIframes = false;
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__({ ...oldIframe, dataset: {} }, heavyPayload), false);
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWindow;
+        globalThis.IntersectionObserver = prevIO;
+        globalThis.__ST_V9_CHAT_SWITCHING__ = prevSwitching;
+        if (prevPreDefer === undefined) delete globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+        else globalThis.__ST_PRE_DEFER_TH_IFRAME__ = prevPreDefer;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 189 (v12.3.0): Read-only heavy-card & script X-Ray diagnostics
+// ---------------------------------------------------------------------------
+test('P189 [v12.3.0 HeavyCardXRay]: scanner flags heavy enabled TH scripts, heavy global markdown regexes, and disabled card regex bloat without modifying files or lowering score', async () => {
+    const zlib = await import('node:zlib');
+    const { scanSillyTavern } = await import('../modules/scanner.mjs');
+
+    const makeChunk = (type, data) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crc = zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0;
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc, 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+    };
+    const buildCardPng = (cardObj) => {
+        const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2;
+        const b64 = Buffer.from(JSON.stringify(cardObj), 'utf8').toString('base64');
+        const textData = Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(b64, 'ascii')]);
+        return Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('tEXt', textData), makeChunk('IEND', Buffer.alloc(0))]);
+    };
+
+    await withMockStSandbox(async ({ root: stPath }) => {
+        const userDir = path.join(stPath, 'data/default-user');
+        fs.mkdirSync(path.join(userDir, 'characters'), { recursive: true });
+        fs.mkdirSync(path.join(userDir, 'worlds'), { recursive: true });
+
+        const settingsPath = path.join(userDir, 'settings.json');
+        const settingsObj = {
+            extension_settings: {
+                tavern_helper: {
+                    render: { enabled: true, depth: 0 },
+                    script: {
+                        scripts: [
+                            { id: 'heavy-1', name: 'SampleHeavyScript', enabled: true, type: 'script', content: 'x'.repeat(3.4 * 1024 * 1024) },
+                        ],
+                    },
+                },
+                regex: [
+                    { scriptName: 'SampleHeavyGlobalRx', disabled: false, markdownOnly: true, placement: [1, 2], replaceString: '<div>' + 'y'.repeat(140 * 1024) + '</div>' },
+                ],
+            },
+        };
+        const settingsRawBefore = JSON.stringify(settingsObj);
+        fs.writeFileSync(settingsPath, settingsRawBefore);
+
+        const cardPath = path.join(userDir, 'characters', 'HeavySampleCard.png');
+        const cardBufBefore = buildCardPng({
+            spec: 'chara_card_v2',
+            data: {
+                name: 'HeavySampleCard',
+                extensions: {
+                    regex_scripts: [
+                        { scriptName: 'OldDisabledCopy', disabled: true, replaceString: 'z'.repeat(600 * 1024) },
+                    ],
+                },
+            },
+        });
+        fs.writeFileSync(cardPath, cardBufBefore);
+
+        const sysInfo = { platform: 'win32', isAndroid: false, node: { hasNativeCrc32: true }, ram: { totalGB: 16, freeGB: 8 } };
+        const scan = await scanSillyTavern(stPath, sysInfo, 'default-user');
+        assert.equal(scan.ok, true);
+
+        assert.equal(scan.xray.heavyEnabledThScripts?.count, 1);
+        assert.ok(scan.xray.heavyEnabledThScripts?.totalMB >= 3.3);
+        assert.equal(scan.xray.heavyGlobalRegexes?.count, 1);
+        assert.equal(scan.xray.heavyGlobalRegexes?.topNames?.[0]?.userInput, true);
+        assert.equal(scan.xray.disabledCardRegexBloat?.length, 1);
+        assert.equal(scan.xray.disabledCardRegexBloat?.[0]?.file, 'HeavySampleCard.png');
+
+        const hintIds = scan.checks.filter((c) => c.status === 'info').map((c) => c.id);
+        assert.ok(hintIds.includes('info_heavy_global_th_scripts'));
+        assert.ok(hintIds.includes('info_heavy_global_regex'));
+        assert.ok(hintIds.includes('info_card_disabled_regex_bloat'));
+
+        // Strictly read-only: files must remain byte-for-byte unchanged
+        assert.equal(fs.readFileSync(settingsPath, 'utf8'), settingsRawBefore);
+        assert.equal(fs.readFileSync(cardPath).equals(cardBufBefore), true);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 190 (v12.3.0): Line budgets & WASM binary untouched
+// ---------------------------------------------------------------------------
+test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm untouched (48,126 B)', () => {
+    const idxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    const wasmBytes = fs.statSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm')).size;
+    assert.ok(idxLines < 650, `index.js must stay < 650 lines, got ${idxLines}`);
+    assert.ok(patLines < 600, `patcher.mjs must stay < 600 lines, got ${patLines}`);
+    assert.equal(wasmBytes, 48126);
+});

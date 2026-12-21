@@ -237,6 +237,29 @@ html.st-smooth-gpu #chat .mes:hover .avatar img {
     display: none !important;
 }
 
+html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html),
+html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-html),
+html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-language-html) {
+    display: none !important;
+}
+
+#chat pre.st-heavy-code-pre {
+    max-height: 420px;
+    overflow: auto;
+    contain: layout style paint;
+}
+
+#chat pre.st-heavy-code-pre > code {
+    white-space: pre !important;
+    word-wrap: normal !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
+}
+
+#chat pre.st-pre-th-pending:not(.st-th-pre-revealed) {
+    display: none !important;
+}
+
 html.st-cv-auto .regex-script-container .regex-script-label:not(.ui-sortable-helper) {
     contain: layout style;
 }
