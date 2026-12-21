@@ -5830,3 +5830,102 @@ test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks tr
         }
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 172 (v12.0.1): Dual Send/Stop Icon Fix (CSS + ST 1.20.1 JS) & PreSendTracer Post-Send Split
+// ---------------------------------------------------------------------------
+test('P172 [v12.0.1 Dual Send/Stop Icon Fix & PreSendTracer Split]: CSS mutual exclusion, ST 1.20.1 LF/CRLF showStopButton + unblockGeneration upgrade & post-send token split', async () => {
+    const vm = (await import('node:vm')).default;
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Pure CSS3 mutual exclusion rule present & no :has() on #rightSendForm
+    const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.ok(sbCss.includes('#rightSendForm > #mes_stop[style*="flex"] ~ :is(#send_but, #mes_continue, #mes_impersonate)'));
+    assert.ok(sbCss.includes('body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes_impersonate)'));
+    assert.equal(/#rightSendForm[^{]*:has\(/i.test(sbCss), false);
+
+    // 2. Patch ST 1.20.1 public/script.js (LF & CRLF) with _stStopBtnSyncV1201 & _stKeepStopBtnForActiveExtGen
+    for (const eol of ['\n', '\r\n']) {
+        await withMockStSandbox({ prefix: 'st-p172-stop-' }, async ({ root: stPath, write, read }) => {
+            const sample = [
+                'function showStopButton() {',
+                "    $('#mes_stop').css({ 'display': 'flex' });",
+                '}',
+                'function createCharListVirtualController() {}',
+                'function memoizePromptRegexTurn() {}',
+                'const _v9CharVirt = { scrollToAvatar() {}, scrollToGroupId() {} };',
+                '_v9CharVirt.scrollToAvatar(); _v9CharVirt.scrollToGroupId();',
+                'function _stFastCharSearchV1149() {}',
+                'async function Generate(type, opts, dryRun) {',
+                '    if (!dryRun) {',
+                '        deactivateSendButtons();',
+                '    }',
+                '}',
+                'function unblockGeneration(type) {',
+                "    // Don't unblock if a parallel stream is still running, or if a tool of a reply generated this",
+                "    if (type === 'quiet' && (isRunningTools || (streamingProcessor && !streamingProcessor.isFinished))) {",
+                '        return;',
+                '    }',
+                '',
+                '    is_send_press = false;',
+                '    activateSendButtons();',
+                '    setGenerationProgress(0);',
+                '    flushEphemeralStoppingStrings();',
+                '    flushWIInjections();',
+                '}',
+                '',
+            ].join(eol);
+            write('server.js', 'enableV9CompileCache();\n');
+            write('public/script.js', sample);
+            assert.equal(isCoreHookApplied('patch_v9_wave3_final', 'public/script.js', sample), false);
+
+            const r1 = await applyOptimizations(stPath, 'default-user', ['patch_v9_wave3_final'], { skipPermanentBackup: true });
+            assert.equal(r1.ok, true);
+            const patched = read('public/script.js');
+            assert.ok(patched.includes('_stStopBtnSyncV1201'), `Missing _stStopBtnSyncV1201 for eol=${JSON.stringify(eol)}`);
+            assert.ok(patched.includes('_stKeepStopBtnForActiveExtGen'), `Missing _stKeepStopBtnForActiveExtGen for eol=${JSON.stringify(eol)}`);
+            assert.ok(patched.includes('|| is_send_press)'), 'unblockGeneration(quiet) must respect active is_send_press');
+            assert.equal(isCoreHookApplied('patch_v9_wave3_final', 'public/script.js', patched), true);
+
+            // Runtime check: showStopButton syncs body.dataset.generating = 'true' & quiet unblock keeps send locked
+            const ctx = {
+                is_send_press: true,
+                isRunningTools: false,
+                streamingProcessor: null,
+                document: { body: { dataset: {} } },
+                $: () => ({ css: () => {} }),
+                activateSendButtons: () => { ctx.is_send_press = false; delete ctx.document.body.dataset.generating; },
+                showStopButton: null,
+                setGenerationProgress: () => {},
+                flushEphemeralStoppingStrings: () => {},
+                flushWIInjections: () => {},
+            };
+            const showMatch = patched.match(/function showStopButton\(\) \{[\s\S]*?\r?\n\}/);
+            const unblockStart = patched.indexOf('let _stActiveQuietGens = 0;');
+            const unblockTail = patched.slice(unblockStart).match(/flushWIInjections\(\);\r?\n\}/);
+            assert.ok(showMatch && unblockStart >= 0 && unblockTail);
+            const unblockBody = patched.slice(unblockStart, unblockStart + unblockTail.index + unblockTail[0].length);
+            vm.runInNewContext(`${showMatch[0]}\n${unblockBody}\nthis.show = showStopButton;\nthis.unblock = unblockGeneration;`, ctx);
+            ctx.show();
+            assert.equal(ctx.document.body.dataset.generating, 'true');
+            ctx.unblock('quiet');
+            assert.equal(ctx.is_send_press, true, 'quiet unblock must NOT clear active main send');
+            assert.equal(ctx.document.body.dataset.generating, 'true');
+
+            // Pass 2 idempotency
+            const r2 = await applyOptimizations(stPath, 'default-user', ['patch_v9_wave3_final'], { skipPermanentBackup: true });
+            assert.equal(read('public/script.js'), patched);
+            assert.ok(r2.results.some((x) => x.id === 'patch_v9_wave3_final' && x.status === 'skipped'));
+        });
+    }
+
+    // 3. PreSendTracer sets backendSentAt synchronously and routes post-send tokenizers into postSendApis
+    const profSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/profiler.js'), 'utf8');
+    assert.ok(profSrc.includes('activePreSend.backendSentAt = t0;'));
+    assert.ok(profSrc.includes('postSendApis: {'));
+    assert.ok(profSrc.includes('(nền sau gửi)'));
+    assert.ok(profSrc.includes("p.includes('RecentRequestLog/index.js') && /hookedFetch\\b/.test(line)"));
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('Token chạy nền sau khi gửi (không chặn gửi)'));
+});

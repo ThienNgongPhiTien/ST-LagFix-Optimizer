@@ -4,6 +4,20 @@
 
 ---
 
+## v12.0.1 (2026-12-21) — Sửa Triệt Để Lỗi Hiện 2 Nút Gửi/Dừng Lúc Vừa Bấm Gửi & Tách Rõ Token Chạy Nền Trong `PreSendTracer`
+
+- **Sửa lỗi vừa bấm gửi hiện song song 2 nút (`#mes_stop` + `#send_but`) rồi vài giây sau mới còn 1 nút (2 lớp bảo vệ):**
+  - **Lớp CSS tức thì ([style.css](extensions/ST-SpeedBoost/style.css)):** Thêm quy tắc loại trừ lẫn nhau thuần CSS3 (`#rightSendForm > #mes_stop[style*="flex"] ~ :is(#send_but, #mes_continue, #mes_impersonate)` và `body[data-generating="true"] #rightSendForm > ...`) — không dùng `:has()`, **0 chi phí layout**, ẩn ngay nút Gửi/Tiếp tục/Giả lập ngay khi nút Dừng hiện.
+  - **Lớp JS cho ST `1.20.1` ([wave-network-plugin-patch.mjs](modules/patches/wave-network-plugin-patch.mjs), [core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+    - Bổ sung `_stStopBtnSyncV1201` vào `showStopButton()` để đồng bộ `document.body.dataset.generating = 'true'` ngay khoảnh khắc `#mes_stop` bật lên.
+    - Cập nhật neo `unblockGeneration(type)` khớp với ST `1.20.1` (`isRunningTools || (streamingProcessor && !streamingProcessor.isFinished)`), áp dụng lại lá chắn `_stKeepStopBtnForActiveExtGen` và chặn lệnh mở khóa `quiet` khi lượt gửi chính vẫn đang chạy (`is_send_press`).
+- **Sửa độ chính xác `PreSendTracer` ([profiler.js](extensions/ST-SpeedBoost/profiler.js), [drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Chốt mốc `backendSentAt` **ngay lúc bắt đầu gửi request AI** (thay vì chờ AI trả về xong 15s mới chốt).
+  - Tách riêng mọi lượt `/api/tokenizers/` chạy **nền sau khi gửi** (ví dụ `RecentRequestLog`) sang mục `Token chạy nền sau khi gửi (không chặn gửi)` thay vì cộng nhầm vào thời gian `Token` chặn trước khi gửi; đồng thời bỏ qua khung bọc `RecentRequestLog/index.js` (`hookedFetch`) / `st-v9-fetch-shield.js` / `st-v8-token-client.js` để hiện đúng tên script gọi gốc.
+- **Kiểm thử:** Thêm `P172`.
+
+---
+
 ## v12.0.0 (2026-12-21) — Kiến Trúc Sidecar Thực Thụ, Compute Worker Siêu Nhẹ & Đếm Token WASM Sẵn Của ST (`0` File `.wasm` Trong Repo)
 
 > Thiết kế tổng thể: [`docs/V12_DESIGN.md`](docs/V12_DESIGN.md) · Triển khai tuần tự 3 đợt (`PR #20` → `PR #21` → `PR #22`).

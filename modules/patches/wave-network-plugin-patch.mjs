@@ -440,14 +440,20 @@ installV9SelectionGuard();`);
             const scriptCliAbs = path.join(stPath, 'public/script.js');
             const rScriptV9W3 = await patchJsFile(backup, scriptCliAbs, (src) => {
                 const unblockAnchor = `function unblockGeneration(type) {\n    // Don't unblock if a parallel stream is still running\n    if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished) {\n        return;\n    }\n\n    is_send_press = false;\n    activateSendButtons();\n    setGenerationProgress(0);\n    flushEphemeralStoppingStrings();\n    flushWIInjections();\n}`;
-                const quietDeactAnchor = `    if (!dryRun) {\n        deactivateSendButtons();\n    }`;
+                const unblockAnchorV120 = /function unblockGeneration\(type\) \{\r?\n    \/\/ Don't unblock if a parallel stream is still running, or if a tool of a reply generated this\r?\n    if \(type === 'quiet' && \(isRunningTools \|\| \(streamingProcessor && !streamingProcessor\.isFinished\)\)\) \{\r?\n        return;\r?\n    \}\r?\n\r?\n    is_send_press = false;\r?\n    activateSendButtons\(\);\r?\n    setGenerationProgress\(0\);\r?\n    flushEphemeralStoppingStrings\(\);\r?\n    flushWIInjections\(\);\r?\n\}/;
+                const showStopAnchorRe = /function showStopButton\(\) \{\r?\n    \$\('#mes_stop'\)\.css\(\{ 'display': 'flex' \}\);\r?\n\}/;
+                const quietDeactAnchorRe = /    if \(!dryRun\) \{\r?\n        deactivateSendButtons\(\);\r?\n    \}/;
                 if (isCoreHookApplied('patch_v9_wave3_final', 'public/script.js', src)) {
                     return { status: 'already_applied' };
                 }
                 const hasCoreHooks = src.includes('createCharListVirtualController(') && src.includes('memoizePromptRegexTurn(');
                 const hasImportFocusHook = src.includes('_v9CharVirt.scrollToAvatar(') && src.includes('_v9CharVirt.scrollToGroupId(');
                 const hasMvuStopGuard = src.includes('_stKeepStopBtnForActiveExtGen');
-                const canPatchMvuStop = src.includes(unblockAnchor);
+                const matchedUnblock = src.includes(unblockAnchor)
+                    ? unblockAnchor
+                    : (unblockAnchorV120.test(src) ? unblockAnchorV120 : null);
+                const canPatchMvuStop = Boolean(matchedUnblock);
+                const hasStopBtnSync = src.includes('_stStopBtnSyncV1201');
                 const hasFastCharSearch = !src.includes('function initCharacterSearch()') || src.includes('_stFastCharSearchV1149');
 
                 const impAnchor = src.includes("import { installV9LazyDom } from './scripts/st-v9-closed-dom.js';")
@@ -638,15 +644,20 @@ installV9SelectionGuard();`);
     }, 140);`);
                     }
                 }
+                if (!hasStopBtnSync && showStopAnchorRe.test(out)) {
+                    out = out.replace(showStopAnchorRe, () => `function showStopButton() {\n    $('#mes_stop').css({ 'display': 'flex' });\n    /* _stStopBtnSyncV1201 */\n    if (typeof document !== 'undefined' && document.body?.dataset) {\n        document.body.dataset.generating = 'true';\n    }\n}`);
+                }
                 if (!hasMvuStopGuard && canPatchMvuStop) {
-                    if (out.includes(quietDeactAnchor) && !out.includes('_stActiveQuietGens++')) {
-                        out = out.replace(quietDeactAnchor, () => `    if (!dryRun) {\n        if (type === 'quiet') _stActiveQuietGens++;\n        deactivateSendButtons();\n    }`);
+                    if (quietDeactAnchorRe.test(out) && !out.includes('_stActiveQuietGens++')) {
+                        out = out.replace(quietDeactAnchorRe, () => `    if (!dryRun) {\n        if (type === 'quiet') _stActiveQuietGens++;\n        deactivateSendButtons();\n    }`);
                     }
-                    out = out.replace(unblockAnchor, () => `let _stActiveQuietGens = 0;
+                    out = out.replace(matchedUnblock, () => `let _stActiveQuietGens = 0;
 function unblockGeneration(type) {
     if (type === 'quiet') {
         _stActiveQuietGens = Math.max(0, _stActiveQuietGens - 1);
-        if (streamingProcessor && !streamingProcessor.isFinished) {
+        if ((typeof isRunningTools !== 'undefined' && isRunningTools)
+            || (streamingProcessor && !streamingProcessor.isFinished)
+            || is_send_press) {
             return;
         }
     }
