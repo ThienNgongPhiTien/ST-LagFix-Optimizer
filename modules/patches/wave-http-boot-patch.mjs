@@ -41,7 +41,7 @@ export async function applyWave8Patches(ctx) {
                 const autoAnchor = 'function _stGetWiAutomaton(sortedEntries) {\n    const defCs = !!world_info_case_sensitive;';
                 const scanRefAnchor = '        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        _stPassScanCache.clear();';
                 const scoreAnchor = '    getScore(entry, scanState) {\n        const bufferState = this.get(entry, scanState);';
-                const out = applyAnchorReplacements(src, [
+                let out = applyAnchorReplacements(src, [
                     [impAnchor, (t) => `${t}\nimport { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';`],
                     [autoAnchor, () => `function _stGetWiAutomaton(sortedEntries) {\n    if (!globalThis.__ST_V8_DISABLE_WI__) return getOrBuildWiIndex(sortedEntries, world_info_case_sensitive, world_info_match_whole_words, _wiGetCachedParsedRegex);\n    const defCs = !!world_info_case_sensitive;`],
                     [scanRefAnchor, () => `        const _stWiAuto = (count === 0 && sortedEntries.length === _stWiAutoInit.n) ? _stWiAutoInit : _stGetWiAutomaton(sortedEntries);\n        buffer._stWiAuto = _stWiAuto;\n        buffer._stScanCache = _stPassScanCache;\n        _stPassScanCache.clear();`],
@@ -69,15 +69,20 @@ export async function applyWave8Patches(ctx) {
             // C. Hook public/scripts/tokenizers.js (S2 Frontend)
             const tokCliAbs = path.join(stPath, 'public/scripts/tokenizers.js');
             const rTokCliHook = await patchJsFile(backup, tokCliAbs, (src) => {
-                if (isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/tokenizers.js', src)) {
+                const initAnchor = '    await loadTokenCache();\n    registerDebugFunction(\'resetTokenCache\'';
+                const saveTokOld = `export async function saveTokenCache() {\n    try {\n        console.debug('Chat Completions: saving token cache');\n        await objectStore.setItem('tokenCache', tokenCache);\n    } catch (e) {\n        console.log('Chat Completions: unable to save token cache', e);\n    }\n}`;
+                const saveTokNew = `// [ST-LagFix v11.9.0] _stDebounceTokCacheV119\nlet _stTokSaveTimer = null;\nlet _stTokSaveDirty = false;\nasync function _stFlushTokenCacheNow() {\n    if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }\n    if (!_stTokSaveDirty) return;\n    _stTokSaveDirty = false;\n    try {\n        console.debug('Chat Completions: saving token cache');\n        await objectStore.setItem('tokenCache', tokenCache);\n    } catch (e) {\n        console.log('Chat Completions: unable to save token cache', e);\n    }\n}\nif (typeof window !== 'undefined' && !window.__ST_TOK_FLUSH_BOUND__) {\n    window.__ST_TOK_FLUSH_BOUND__ = true;\n    window.addEventListener('pagehide', () => { void _stFlushTokenCacheNow(); });\n    window.addEventListener('beforeunload', () => { void _stFlushTokenCacheNow(); });\n}\nexport async function saveTokenCache() {\n    _stTokSaveDirty = true;\n    if (_stTokSaveTimer) return;\n    _stTokSaveTimer = setTimeout(() => {\n        _stTokSaveTimer = null;\n        void _stFlushTokenCacheNow();\n    }, 1500);\n}`;
+                if (src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')) {
+                    if (src.includes(saveTokOld) && !src.includes('_stDebounceTokCacheV119')) {
+                        return { status: 'applied', content: src.replace(saveTokOld, () => saveTokNew) };
+                    }
                     return { status: 'already_applied' };
                 }
                 const impAnchor = "import { characters, event_types, eventSource, main_api, nai_settings, online_status, this_chid } from '../script.js';";
                 const textCountAnchor = '    if (typeof cacheObject[cacheKey] === \'number\') {\n        return cacheObject[cacheKey];\n    }\n\n    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;';
                 const oaiSyncAnchor = '        const hash = getStringHash(JSON.stringify(message));\n        const cacheKey = `${model}-${hash}`;\n        const cachedCount = cacheObject[cacheKey];\n\n        if (typeof cachedCount === \'number\') {';
                 const oaiAsyncAnchor = 'export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${getTokenizerModel()}`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }';
-                const initAnchor = '    await loadTokenCache();\n    registerDebugFunction(\'resetTokenCache\'';
-                const out = applyAnchorReplacements(src, [
+                let out = applyAnchorReplacements(src, [
                     [impAnchor, () => `import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';\nimport { batchCountOpenAIMessages, coalescedCountText, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';`],
                     [textCountAnchor, () => `    if (typeof cacheObject[cacheKey] === 'number') {\n        return cacheObject[cacheKey];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__ && TOKENIZER_URLS[tokenizerType]?.count) {\n        const _tokSlug = extractTokenizerKeyFromUrl(TOKENIZER_URLS[tokenizerType].count);\n        if (_tokSlug) {\n            return await coalescedCountText({\n                tokenizerKey: _tokSlug,\n                text: str,\n                padding,\n                cacheObject,\n                stCacheKey: cacheKey,\n                getHeadersFn: getRequestHeaders,\n                fallbackSingleFn: (t) => callTokenizerAsync(tokenizerType, t),\n            });\n        }\n    }\n\n    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;`],
                     [oaiSyncAnchor, () => `        const _serMsg = JSON.stringify(message);\n        const hash = getStringHash(_serMsg);\n        const cacheKey = \`\${model}-\${hash}\`;\n        const cachedCount = typeof cacheObject[cacheKey] === 'number' ? cacheObject[cacheKey] : getCachedOpenAIMsg(model, _serMsg);\n\n        if (typeof cachedCount === 'number') {`],
@@ -85,6 +90,9 @@ export async function applyWave8Patches(ctx) {
                     [initAnchor, () => `    await loadTokenCache();\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        installTokenPrewarmer({\n            eventSource,\n            event_types,\n            getMainApi: () => main_api,\n            getModel: getTokenizerModel,\n            getTokenizerInfo: () => {\n                let t = power_user.tokenizer;\n                if (t === tokenizers.BEST_MATCH) t = getTokenizerBestMatch(main_api);\n                return extractTokenizerKeyFromUrl(TOKENIZER_URLS[t]?.count || '');\n            },\n            getHeadersFn: getRequestHeaders,\n        });\n    }\n    registerDebugFunction('resetTokenCache'`],
                 ]);
                 if (!out) return { status: 'incompatible' };
+                if (out.includes(saveTokOld) && !out.includes('_stDebounceTokCacheV119')) {
+                    out = out.replace(saveTokOld, () => saveTokNew);
+                }
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/scripts/tokenizers.js', rTokCliHook, 'hook public/scripts/tokenizers.js (S2)', appliedParts, failedParts);

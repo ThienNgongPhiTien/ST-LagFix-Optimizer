@@ -31,7 +31,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
         const regEngPath = path.join(stPath, 'public/scripts/extensions/regex/engine.js');
         if (fs.existsSync(regEngPath)) {
             const rReg = await patchJsFile(backup, regEngPath, (src) => {
-                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114')) return { status: 'already_applied' };
+                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119')) return { status: 'already_applied' };
                 let out = src;
                 let didChange = false;
 
@@ -71,7 +71,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "    });",
                 ].join('\n');
                 const newGetLoop = [
-                    "    // [ST-LagFix v6.0.0] _stFastRegexV6: fast loop + placement check before depth/edit guards",
+                    "    // [ST-LagFix v6.0.0 / v11.9.0] _stFastRegexV6 _stRegexQuietSkipV119: fast loop + placement check before depth/edit guards",
                     "    const allRegex = getRegexScripts({ allowedOnly: true });",
                     "    const _stHasDepth = typeof depth === 'number';",
                     "    for (let _ri = 0; _ri < allRegex.length; _ri++) {",
@@ -84,16 +84,16 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "        ) {",
                     "            if (!script.placement?.includes(placement)) continue;",
                     "            if (isEdit && !script.runOnEdit) {",
-                    "                console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
+                    "                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
                     "                continue;",
                     "            }",
                     "            if (_stHasDepth) {",
                     "                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {",
-                    "                    console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
+                    "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
                     "                    continue;",
                     "                }",
                     "                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {",
-                    "                    console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
+                    "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
                     "                    continue;",
                     "                }",
                     "            }",
@@ -105,6 +105,19 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                 if (matchedGetLoop) {
                     out = out.replace(matchedGetLoop, () => newGetLoop);
                     didChange = true;
+                }
+                if (!out.includes('_stRegexQuietSkipV119')) {
+                    const q1 = 'console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);';
+                    const q2 = 'console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);';
+                    const q3 = 'console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);';
+                    if (out.includes(q1) || out.includes(q2) || out.includes(q3)) {
+                        out = out
+                            .replace(q1, () => `if (globalThis.__ST_REGEX_VERBOSE_LOG__) ${q1}`)
+                            .replace(q2, () => `if (globalThis.__ST_REGEX_VERBOSE_LOG__) ${q2}`)
+                            .replace(q3, () => `if (globalThis.__ST_REGEX_VERBOSE_LOG__) ${q3}`)
+                            .replace('// [ST-LagFix v6.0.0] _stFastRegexV6:', '// [ST-LagFix v6.0.0 / v11.9.0] _stFastRegexV6 _stRegexQuietSkipV119:');
+                        didChange = true;
+                    }
                 }
 
                 const planHelpersAnchor = "export function runRegexScript(regexScript, rawString, { characterOverride } = {}) {";

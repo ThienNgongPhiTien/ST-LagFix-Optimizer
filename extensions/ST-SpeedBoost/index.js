@@ -67,7 +67,7 @@ import { createDrawerUi } from './drawer-ui.js';
         lazyIframes: true,
         gpuLiteMode: isMobileUa, pauseAnimOnScroll: false,
         streamSteadyRead: false,
-        lagProfilerEnabled: false,
+        lagProfilerEnabled: false, preSendTracer: false,
         perfHud: false,
         v9CompatMode: false,
         consoleLogGuard: true,
@@ -99,7 +99,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const prefs = loadPrefs();
     globalThis.__ST_V9_COMPAT_MODE__ = Boolean(prefs.v9CompatMode);
-    try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false }); } catch {}
+    try { initLagProfiler({ enabled: prefs.lagProfilerEnabled !== false, preSendTracer: prefs.preSendTracer === true }); } catch {}
     installThirdPartyRuntimeGuards(prefs);
     installTabRamWarning({ targetWindow: window, targetDocument: document, prefs });
 
@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.8.0' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.9.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
