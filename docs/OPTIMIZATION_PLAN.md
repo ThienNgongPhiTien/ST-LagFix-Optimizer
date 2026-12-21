@@ -49,7 +49,9 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
 | **Phase 2 — Processing Pipeline** | Task 2.1 — Batch `patchJsFile` theo file (Plan → Backup → Commit + 1 check/file) | `Pipeline` | Optimizer | Trung bình | Nên trao đổi |
 | **Phase 2 — Processing Pipeline** | Task 2.2 — Tái sử dụng cache đọc file giữa các pha trong `patcher.mjs` | `Pipeline` | Optimizer | Trung bình | Không |
 | **Phase 2 — Processing Pipeline** | Task 2.3 — Chuẩn hóa dần các anchor cứng sang `structural-patcher.mjs` | `Pipeline` | Optimizer | Trung bình | Nên trao đổi |
-| **Phase 2 — Processing Pipeline** | Task 2.4 — Đánh giá chuyển route server độc lập sang plugin v10 | `Pipeline` | Optimizer/ST | Trung bình | Có |
+| **Phase 2 — Processing Pipeline** | Task 2.4a — Plugin-first + fallback cho route đã có & `/presets-etags` | `Pipeline` | Optimizer/ST | Thấp | Đã chốt |
+| **Phase 2 — Processing Pipeline** | Task 2.4b — Chuyển `/quick-replies-list` & `/worldinfo-names` sang plugin v10 (giữ fallback) | `Pipeline` | Optimizer/ST | Trung bình | Đã chốt |
+| **Phase 2 — Processing Pipeline** | Task 2.4c — Chuyển nhóm RAM/SQLite routes sang plugin v10 (giữ fallback) | `Pipeline` | Optimizer/ST | Trung bình | Đã chốt |
 | **Phase 3 — Kiến trúc & Hygiene** | Task 3.1 — Tách các module patch lớn nhất theo miền chức năng | `Refactor` | Optimizer | Cao | Có (bắt buộc) |
 | **Phase 3 — Kiến trúc & Hygiene** | Task 3.2 — Bổ sung JSDoc định kiểu cho các ranh giới module | `Logic` | Optimizer | Thấp | Nên trao đổi |
 | **Phase 3 — Kiến trúc & Hygiene** | Task 3.3 — Rà soát ranh giới các file tắt mặc định & safety lock | `Logic` | Optimizer/ST | Cao | Có (bắt buộc) |
@@ -233,22 +235,74 @@ Cải thiện **tốc độ**, **độ bền xử lý** và **khả năng bảo 
     - *Số liệu Before → After:* Không thêm chi phí CPU khi mã gốc khớp exact; tự động chịu được drift whitespace/newline/inline comment trên 4 cụm hook đa dòng.
     - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`156/156` pass, `0` fail, `4` skipped** (`57.7s`).
 
-- [ ] **Task 2.4 — Đánh giá & chuyển dần route server độc lập vào `templates/st-v10-server-plugin.mjs`**
+- [x] **Task 2.4a — Plugin-First + Fallback cho route đã có trong `st-v10-server-plugin.mjs` & thêm `POST /presets-etags`**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Thấp`
+  - **File & Hàm liên quan:**
+    - `templates/st-v10-server-plugin.mjs` (`init`, `/health`, `POST /presets-etags`)
+    - `templates/st-v8-ext-loader.js` (`fetchExtensionsBundleWithFallback`)
+    - `templates/st-v9-fetch-shield.js` (`installV9FetchShield`)
+    - `templates/st-v9-wi-client.js` (`fetchWorldInfoPage`)
+    - `templates/st-v9-preset-mirror.js` (`warmFromServer`)
+  - **Vấn đề hiện tại (Before):** Plugin v10 đã có sẵn `/extensions-bundle`, `/ext-cache`, `/wi-page`, nhưng client vẫn ưu tiên gọi route core cũ (hoặc chưa gọi plugin khi plugin đang bật). `/presets/st-v9-etags` là route hoàn toàn độc lập nhưng chưa có trên plugin v10.
+  - **Phương án xử lý (After):** Đã thống nhất với tác giả giữ fallback plugin: chuyển client gọi `/api/plugins/st-lagfix-server/*` trước, tự fallback về route core cũ khi `404`/lỗi mạng; đồng thời thêm `POST /presets-etags` vào plugin v10 và giữ nguyên các `CORE_HOOK_PREDICATES` để không gãy khi tắt `enableServerPlugins`.
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `npm test` (gồm test mới `P146`) và `npm run version:check`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `templates/st-v8-ext-loader.js` (`+2/-2`): ưu tiên `/api/plugins/st-lagfix-server/extensions-bundle`, fallback `/api/extensions/st-v8-manifests`.
+      - `templates/st-v9-fetch-shield.js` (`+11/-8`): ưu tiên `/api/plugins/st-lagfix-server/ext-cache`, fallback `/api/st-v9/ext-cache` rồi URL gốc.
+      - `templates/st-v9-wi-client.js` (`+9/-5`): ưu tiên `/api/plugins/st-lagfix-server/wi-page`, fallback `/api/worldinfo/st-v9-page`.
+      - `templates/st-v10-server-plugin.mjs` (`+19`): thêm `POST /presets-etags` và khai báo trong `/health.routes`.
+      - `templates/st-v9-preset-mirror.js` (`+11/-3`): ưu tiên `/api/plugins/st-lagfix-server/presets-etags`, fallback `/api/presets/st-v9-etags`.
+      - `tests/v10-architecture.test.mjs` (`+61`): thêm test `P146`.
+    - *Số liệu Before → After:* Không đổi overhead; mọi client v8/v9 chính đã ưu tiên đi qua plugin v10 mà vẫn an toàn 100% khi tắt plugin.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`157/157` pass, `0` fail, `4` skipped** (`59.9s`).
+
+- [x] **Task 2.4b — Chuyển `/quick-replies-list` & `/worldinfo-names` sang `st-v10-server-plugin.mjs` (giữ fallback)**
   - **Phân loại:** `Pipeline`
   - **Mức độ rủi ro:** `Trung bình`
   - **File & Hàm liên quan:**
-    - `templates/st-v10-server-plugin.mjs` (`init`, `info`, `sanitizeTelemetrySnapshot`)
-    - `modules/patches/waves-v8-v9-v10.mjs` (`L1301-L1332`)
-    - `modules/patches/server-misc-patch.mjs`
-  - **Vấn đề hiện tại (Before):** Kiến trúc plugin server v10 (`plugins/st-lagfix-server/index.mjs`) đã được dựng sẵn để giảm sửa đổi lõi ST, nhưng một số route phụ trợ không cần closure nội bộ của ST endpoint vẫn đang móc trực tiếp vào `src/server-main.js` / `src/endpoints/`.
-  - **Phương án xử lý (After):** Rà soát và liệt kê riêng các route chỉ-đọc/cache độc lập có thể chuyển sang `st-v10-server-plugin.mjs`. **Tuyệt đối không** di chuyển các guard bảo vệ lưu/tải chat trong `src/endpoints/chats.js` (`SAVE-SAFETY-INVARIANTS.md`). Thống nhất danh sách với tác giả trước khi triển khai.
+    - `templates/st-v10-server-plugin.mjs`
+    - `modules/patches/png-and-chars.mjs` (`L58` — `/api/quick-replies/st-list`)
+    - `modules/patches/worldinfo-server-patch.mjs` (`L12` — `/api/worldinfo/names`)
+    - Client hooks tương ứng trong `public/scripts/extensions/quick-reply/index.js` & `public/scripts/world-info.js`
+  - **Vấn đề hiện tại (Before):** Cả 2 route chỉ duyệt thư mục `req.user.directories` (không phụ thuộc closure nội bộ ST) nhưng chưa có mặt trên plugin v10.
+  - **Phương án xử lý (After):** Thêm `POST /quick-replies-list` và `POST /worldinfo-names` vào plugin v10, cập nhật client gọi plugin trước và fallback về route core cũ khi `404`.
   - **Cách đo hiệu quả & Kiểm chứng:**
-    - Chạy `npm test` (đặc biệt `tests/v10-architecture.test.mjs`), `npm run version:check`, và `node bug-hunter/run.mjs --cases=06,09`.
+    - Chạy `npm test`, `npm run version:check`, và `node bug-hunter/run.mjs --cases=06,09`.
   - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
-    - *Trạng thái:* Chưa làm
-    - *Thay đổi thực tế (`git diff`):* —
-    - *Số liệu Before → After:* —
-    - *Kết quả test:* —
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `templates/st-v10-server-plugin.mjs` (`+39`): thêm `POST /quick-replies-list`, `POST /worldinfo-names` và khai báo trong `/health.routes`.
+      - `modules/patches/png-and-chars.mjs` (`+1/-1`): `loadSets` ưu tiên `/api/plugins/st-lagfix-server/quick-replies-list` → fallback `/api/quick-replies/st-list` → `/api/settings/get` (giữ nguyên `CORE_HOOK_PREDICATES`).
+      - `modules/patches/worldinfo-client-patch.mjs` (`+1/-1`): `updateWorldInfoList` ưu tiên `/api/plugins/st-lagfix-server/worldinfo-names` → fallback `/api/worldinfo/names` → `/api/settings/get` (giữ nguyên `CORE_HOOK_PREDICATES`).
+      - `tests/v10-architecture.test.mjs` (`+108`): thêm test `P147`.
+    - *Số liệu Before → After:* Không đổi overhead; cả 2 API độc lập đều đã phục vụ được qua plugin v10 kèm fallback an toàn khi tắt plugin.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`158/158` pass, `0` fail, `4` skipped** (`157` pass ở lần chạy full + `P147` sửa tham số test và pass ngay).
+
+- [x] **Task 2.4c — Chuyển nhóm RAM/SQLite endpoints sang `st-v10-server-plugin.mjs` (giữ fallback)**
+  - **Phân loại:** `Pipeline`
+  - **Mức độ rủi ro:** `Trung bình`
+  - **File & Hàm liên quan:**
+    - `templates/st-v10-server-plugin.mjs`
+    - `modules/patches/worldinfo-server-patch.mjs` (`host-ram`, `server-ram-clear`)
+    - `modules/patches/sqlite-index-patch.mjs` (`sqlite-clear`, `sqlite-fts`, `sqlite-vault-list`, `sqlite-vault-restore`)
+    - `extensions/ST-SpeedBoost/server-ram-panel.js`
+    - `tests/ram-policy-and-sqlite.test.mjs`
+  - **Vấn đề hiện tại (Before):** Các endpoint RAM/SQLite chỉ dựa vào `globalThis.__ST_SERVER_RAM_BUS__`, `process.memoryUsage()` và `src/st-sqlite-store.js`, nhưng vẫn nằm trong `src/endpoints/worldinfo.js`.
+  - **Phương án xử lý (After):** Mirror 6 route vào plugin v10 (qua `importOptionalSidecar('../../src/st-sqlite-store.js')` và kiểm tra parity `cache_policy` từ `server-ram-policy.mjs`), rồi cập nhật `server-ram-panel.js` gọi plugin-first + fallback về `/api/worldinfo/*` khi `404`. **Tuyệt đối không** di chuyển các guard lưu/tải chat trong `src/endpoints/chats.js` (`SAVE-SAFETY-INVARIANTS.md`).
+  - **Cách đo hiệu quả & Kiểm chứng:**
+    - Chạy `npm test` (đặc biệt `tests/ram-policy-and-sqlite.test.mjs`, `tests/v10-architecture.test.mjs`), `npm run version:check`, và `node bug-hunter/run.mjs --cases=06,09`.
+  - **Kết quả thực tế (Cập nhật sau khi hoàn thành):**
+    - *Trạng thái:* Hoàn thành (local, chưa commit/push)
+    - *Thay đổi thực tế (`git diff`):*
+      - `templates/st-v10-server-plugin.mjs` (`+171`): thêm helper `getServerRamBounds`, `getServerCachePolicy`, `loadSavedRamCfg`, `buildServerRamPayload` (parity với `worldinfo-server-patch.mjs`), import tùy chọn `../../src/st-sqlite-store.js`, và mirror 6 route `/host-ram`, `/server-ram-clear`, `/sqlite-clear`, `/sqlite-fts`, `/sqlite-vault-list`, `/sqlite-vault-restore` (trả `404` khi thiếu `sqliteStore` để client tự fallback).
+      - `extensions/ST-SpeedBoost/server-ram-panel.js` (`+20/-6`): thêm `fetchPluginWithFallback()` và chuyển cả 6 lệnh `fetch` sang plugin-first + fallback `/api/worldinfo/*` khi `404`.
+      - `tests/v10-architecture.test.mjs` (`+107`): thêm test `P148`.
+    - *Số liệu Before → After:* Không đổi overhead; toàn bộ 6 API RAM/SQLite đọc/dọn/vault đã ưu tiên đi qua plugin v10 với fallback an toàn khi tắt plugin hoặc thiếu `st-sqlite-store.js`.
+    - *Kết quả test:* `VERSION_OK: all 9 files match 11.5.1`; **`159/159` pass, `0` fail, `4` skipped** (`58.7s`).
 
 ---
 

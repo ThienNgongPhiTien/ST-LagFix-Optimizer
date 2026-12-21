@@ -292,11 +292,15 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
             body: payload,
             cache: 'no-cache',
         };
-        let res = await fetch('/api/worldinfo/st-v9-page', reqInit);
-        if (res.status === 404) {
-            res = await fetch('/api/plugins/st-lagfix-server/wi-page', reqInit);
+        let res = null;
+        for (const endpoint of ['/api/plugins/st-lagfix-server/wi-page', '/api/worldinfo/st-v9-page']) {
+            try {
+                const candidate = await fetch(endpoint, reqInit);
+                res = candidate;
+                if (candidate && candidate.status !== 404) break;
+            } catch {}
         }
-        if (!res.ok) return { ok: false };
+        if (!res || !res.ok) return { ok: false };
         const text = await res.text();
         const json = JSON.parse(text);
         if (!json?.ok || !Array.isArray(json.entries)) return { ok: false };

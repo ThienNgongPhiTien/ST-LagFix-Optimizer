@@ -4384,3 +4384,279 @@ test('P145 [Task 2.3 Structural Drift Fallback]: waves-v8-v9-v10 matches reforma
         assert.equal((await syntaxCheckJs(srvPath)).ok, true);
     });
 });
+
+test('P146 [Task 2.4a Plugin-First + Fallback]: ext-loader prefers v10 plugin and v10 plugin serves /presets-etags', async () => {
+    const { fetchExtensionsBundleWithFallback } = await import('../templates/st-v8-ext-loader.js');
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+
+    // 1. Plugin-first order & 404 fallback
+    const calls1 = [];
+    const okRes = await fetchExtensionsBundleWithFallback(async (url) => {
+        calls1.push(url);
+        return { ok: true, status: 200, json: async () => ({ extensions: [], manifests: {} }) };
+    });
+    assert.ok(okRes);
+    assert.deepEqual(calls1, ['/api/plugins/st-lagfix-server/extensions-bundle']);
+
+    const calls2 = [];
+    const fbRes = await fetchExtensionsBundleWithFallback(async (url) => {
+        calls2.push(url);
+        if (url.includes('/api/plugins/')) return { ok: false, status: 404, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ extensions: ['x'], manifests: {} }) };
+    });
+    assert.deepEqual(fbRes, { extensions: ['x'], manifests: {} });
+    assert.deepEqual(calls2, [
+        '/api/plugins/st-lagfix-server/extensions-bundle',
+        '/api/extensions/st-v8-manifests',
+    ]);
+
+    // 2. /presets-etags mounted in v10 plugin & listed in /health
+    await withMockStSandbox({ prefix: 'st-p146-plugin-' }, async (sb) => {
+        const oaiDir = path.join(sb.root, 'OpenAI Settings');
+        fs.mkdirSync(oaiDir, { recursive: true });
+        fs.writeFileSync(path.join(oaiDir, 'MyPreset.json'), '{"temp":1}', 'utf8');
+
+        const routes = { get: new Map(), post: new Map() };
+        const fakeRouter = {
+            get: (p, h) => routes.get.set(p, h),
+            post: (p, h) => routes.post.set(p, h),
+        };
+        await plugin.init(fakeRouter, { serverDirectory: sb.root, openAiSettingsDir: oaiDir });
+        assert.ok(routes.post.has('/presets-etags'));
+
+        const callJson = async (method, routePath, req = {}) => {
+            let status = 200;
+            let body = null;
+            const res = {
+                status(code) { status = code; return this; },
+                json(d) { body = d; return this; },
+                setHeader() {},
+            };
+            await routes[method].get(routePath)(req, res);
+            return { status, body };
+        };
+        const health = await callJson('get', '/health');
+        assert.equal(health.status, 200);
+        assert.ok(health.body.routes.includes('/presets-etags'));
+
+        const etagsRes = await callJson('post', '/presets-etags');
+        assert.equal(etagsRes.status, 200);
+        assert.equal(etagsRes.body.ok, true);
+        assert.match(etagsRes.body.etags.MyPreset, /^\d+-\d+$/);
+    });
+});
+
+test('P147 [Task 2.4b Plugin-First QR & WI Names]: v10 plugin serves /quick-replies-list & /worldinfo-names and patchers emit plugin-first fallback', async () => {
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { applyPngAndCharsPatches } = await import('../modules/patches/png-and-chars.mjs');
+    const { patchWorldInfoClient } = await import('../modules/patches/worldinfo-client-patch.mjs');
+    const { BackupSession, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p147-plugin-' }, async (sb) => {
+        const qrDir = path.join(sb.root, 'quickreplies');
+        const worldsDir = path.join(sb.root, 'worlds');
+        fs.mkdirSync(qrDir, { recursive: true });
+        fs.mkdirSync(worldsDir, { recursive: true });
+        fs.writeFileSync(path.join(qrDir, 'a.json'), '{"name":"A"}', 'utf8');
+        fs.writeFileSync(path.join(qrDir, 'bad.json'), '{not-json', 'utf8');
+        fs.writeFileSync(path.join(worldsDir, 'Beta.json'), '{}', 'utf8');
+        fs.writeFileSync(path.join(worldsDir, 'Alpha.json'), '{}', 'utf8');
+        fs.writeFileSync(path.join(worldsDir, 'ignore.txt'), 'x', 'utf8');
+
+        const routes = { get: new Map(), post: new Map() };
+        const fakeRouter = {
+            get: (p, h) => routes.get.set(p, h),
+            post: (p, h) => routes.post.set(p, h),
+        };
+        await plugin.init(fakeRouter, { serverDirectory: sb.root, quickRepliesDir: qrDir, worldsDir });
+
+        const callJson = async (method, routePath, req = {}) => {
+            let status = 200;
+            let body = null;
+            const res = {
+                status(code) { status = code; return this; },
+                json(d) { body = d; return this; },
+                setHeader() {},
+            };
+            await routes[method].get(routePath)(req, res);
+            return { status, body };
+        };
+
+        const health = await callJson('get', '/health');
+        assert.ok(health.body.routes.includes('/quick-replies-list'));
+        assert.ok(health.body.routes.includes('/worldinfo-names'));
+
+        const qrRes = await callJson('post', '/quick-replies-list');
+        assert.equal(qrRes.status, 200);
+        assert.deepEqual(qrRes.body.quickReplyPresets, [{ name: 'A' }]);
+
+        const wiRes = await callJson('post', '/worldinfo-names');
+        assert.equal(wiRes.status, 200);
+        assert.deepEqual(wiRes.body.world_names, ['Alpha', 'Beta']);
+
+        // Verify patchers emit plugin-first + core fallback + settings/get fallback
+        sb.write('src/endpoints/quick-replies.js', 'export const router = express.Router();\n');
+        const qrCliPath = sb.write('public/scripts/extensions/quick-reply/index.js', [
+            'const loadSets = async () => {',
+            "    const response = await fetch('/api/settings/get', {",
+            "        method: 'POST',",
+            '        headers: getRequestHeaders(),',
+            '        body: JSON.stringify({}),',
+            '    });',
+            '',
+            '    if (response.ok) {',
+            '        const setList = (await response.json()).quickReplyPresets ?? [];',
+            '        return setList;',
+            '    }',
+            '};',
+        ].join('\n'));
+        const bk1 = new BackupSession(sb.root, 'default-user', ['patch_quickreply_list']);
+        await applyPngAndCharsPatches({
+            stPath: sb.root,
+            selected: new Set(['patch_quickreply_list']),
+            backup: bk1,
+            results: [],
+            incompatibleFiles: [],
+            options: {},
+        });
+        const qrCliOut = fs.readFileSync(qrCliPath, 'utf8');
+        assert.ok(qrCliOut.indexOf('/api/plugins/st-lagfix-server/quick-replies-list') < qrCliOut.indexOf('/api/quick-replies/st-list'));
+        assert.ok(qrCliOut.includes('/api/settings/get'));
+        assert.equal(isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', qrCliOut), true);
+        assert.equal((await syntaxCheckJs(qrCliPath)).ok, true);
+
+        const wiCliPath = sb.write('public/scripts/world-info.js', [
+            'export async function updateWorldInfoList() {',
+            "    const result = await fetch('/api/settings/get', {",
+            "        method: 'POST',",
+            '        headers: getRequestHeaders(),',
+            '        body: JSON.stringify({}),',
+            '    });',
+            '',
+            '    if (result.ok) {',
+            '        const data = await result.json();',
+            '        return data;',
+            '    }',
+            '}',
+        ].join('\n'));
+        const bk2 = new BackupSession(sb.root, 'default-user', ['patch_worldinfo_perf']);
+        await patchWorldInfoClient({
+            stPath: sb.root,
+            backup: bk2,
+            results: [],
+            incompatibleFiles: [],
+        }, true);
+        const wiCliOut = fs.readFileSync(wiCliPath, 'utf8');
+        assert.ok(wiCliOut.indexOf('/api/plugins/st-lagfix-server/worldinfo-names') < wiCliOut.indexOf('/api/worldinfo/names'));
+        assert.ok(wiCliOut.includes('/api/settings/get'));
+        assert.equal((await syntaxCheckJs(wiCliPath)).ok, true);
+    });
+});
+
+test('P148 [Task 2.4c Plugin-First RAM & SQLite]: v10 plugin mirrors 6 RAM/SQLite routes and returns 404 when sqliteStore unavailable', async () => {
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const { syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+
+    const prevBus = globalThis.__ST_SERVER_RAM_BUS__;
+    const prevCfg = globalThis.__ST_SERVER_RAM_CFG__;
+    let cacheCleared = 0;
+    let sqliteCleared = 0;
+    let ftsMode = '';
+    try {
+        globalThis.__ST_SERVER_RAM_CFG__ = null;
+        globalThis.__ST_SERVER_RAM_BUS__ = {
+            caches: {
+                chats: {
+                    getStats: () => ({ usedBytes: 123, maxBytes: 456 }),
+                    clear: () => { cacheCleared++; },
+                },
+            },
+            sqlite: {
+                getStats: () => ({ entries: 7, vault: { count: 2 } }),
+                clear: () => { sqliteCleared++; },
+                setFts5Mode: (m) => { ftsMode = m; },
+            },
+        };
+
+        await withMockStSandbox({ prefix: 'st-p148-plugin-' }, async (sb) => {
+            const fakeSqlite = {
+                getStats: () => ({ entries: 7, vault: { count: 2 } }),
+                clear: () => { sqliteCleared++; },
+                setFts5Mode: (m) => { ftsMode = m; },
+                listVaultSnapshots: (lim) => [{ id: 1, limit: lim }],
+                restoreVaultSnapshotToBackupDir: (id, dir) => ({ ok: true, id, dir }),
+            };
+            const routes = { get: new Map(), post: new Map() };
+            const fakeRouter = {
+                get: (p, h) => routes.get.set(p, h),
+                post: (p, h) => routes.post.set(p, h),
+            };
+            await plugin.init(fakeRouter, { serverDirectory: sb.root, backupsDir: path.join(sb.root, 'backups'), sqliteStore: fakeSqlite });
+
+            const callJson = async (method, routePath, body = {}) => {
+                let status = 200;
+                let respBody = null;
+                const res = {
+                    status(code) { status = code; return this; },
+                    json(d) { respBody = d; return this; },
+                    setHeader() {},
+                };
+                await routes[method].get(routePath)({ body }, res);
+                return { status, body: respBody };
+            };
+
+            const health = await callJson('get', '/health');
+            for (const r of ['/host-ram', '/server-ram-clear', '/sqlite-clear', '/sqlite-fts', '/sqlite-vault-list', '/sqlite-vault-restore']) {
+                assert.ok(health.body.routes.includes(r), `missing ${r}`);
+            }
+
+            const host = await callJson('get', '/host-ram');
+            assert.equal(host.status, 200);
+            assert.ok(host.body.cache_policy && host.body.caches.chats.usedBytes === 123);
+            assert.equal(host.body.sqlite.entries, 7);
+
+            const clr = await callJson('post', '/server-ram-clear');
+            assert.equal(clr.body.ok, true);
+            assert.equal(cacheCleared, 1);
+
+            const sqClr = await callJson('post', '/sqlite-clear');
+            assert.equal(sqClr.body.ok, true);
+            assert.equal(sqliteCleared, 1);
+
+            const sqFts = await callJson('post', '/sqlite-fts', { mode: 'on' });
+            assert.equal(sqFts.body.ok, true);
+            assert.equal(ftsMode, 'on');
+
+            const vList = await callJson('post', '/sqlite-vault-list', { limit: 15 });
+            assert.equal(vList.status, 200);
+            assert.equal(vList.body.snapshots[0].limit, 15);
+
+            const badRestore = await callJson('post', '/sqlite-vault-restore', { id: 0 });
+            assert.equal(badRestore.status, 400);
+
+            const okRestore = await callJson('post', '/sqlite-vault-restore', { id: 42 });
+            assert.equal(okRestore.status, 200);
+            assert.equal(okRestore.body.id, 42);
+
+            // Absent sqliteStore yields 404 so client falls back to /api/worldinfo/*
+            const routes2 = { get: new Map(), post: new Map() };
+            await plugin.init(
+                { get: (p, h) => routes2.get.set(p, h), post: (p, h) => routes2.post.set(p, h) },
+                { serverDirectory: sb.root, sqliteStore: null, sqliteMod: {} },
+            );
+            let st404 = 200;
+            await routes2.post.get('/sqlite-vault-list')({ body: {} }, {
+                status(c) { st404 = c; return this; },
+                json() { return this; },
+            });
+            assert.equal(st404, 404);
+        });
+
+        assert.equal((await syntaxCheckJs(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/server-ram-panel.js'))).ok, true);
+        assert.equal((await syntaxCheckJs(path.join(ROOT_DIR, 'templates/st-v10-server-plugin.mjs'))).ok, true);
+    } finally {
+        globalThis.__ST_SERVER_RAM_BUS__ = prevBus;
+        globalThis.__ST_SERVER_RAM_CFG__ = prevCfg;
+    }
+});

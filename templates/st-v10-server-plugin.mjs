@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
 import { fileURLToPath } from 'node:url';
 
 export const info = {
@@ -192,6 +194,110 @@ export async function init(router, deps = {}) {
     const httpEngine = deps.httpEngine || await importOptionalSidecar('../../src/st-v8-http-engine.js');
     const cdnCacheMod = deps.cdnCacheMod || await importOptionalSidecar('../../src/st-v9-cdn-cache.js');
     const wiPagerMod = deps.wiPagerMod || await importOptionalSidecar('../../src/st-v9-wi-pager.js');
+    const sqliteMod = deps.sqliteMod || await importOptionalSidecar('../../src/st-sqlite-store.js');
+    const sqliteStore = deps.sqliteStore || sqliteMod?.stSqliteStore || null;
+
+    const getServerRamBounds = () => {
+        const isAndroid = process.platform === 'android';
+        const totalRamGB = Math.max(1, Math.round(os.totalmem() / 1073741824));
+        const freeRamGB = +(os.freemem() / 1073741824).toFixed(1);
+        const minMB = isAndroid ? 512 : 1024;
+        let recMB = 4096;
+        let maxSafeMB = 8192;
+        if (isAndroid) {
+            maxSafeMB = Math.max(512, Math.min(2048, Math.floor((totalRamGB * 1024 * 0.35) / 128) * 128));
+            recMB = totalRamGB < 6 ? 512 : (totalRamGB < 8 ? 768 : (totalRamGB < 11 ? 1024 : 1536));
+        } else if (totalRamGB < 8) {
+            recMB = 1536; maxSafeMB = 2048;
+        } else if (totalRamGB < 12) {
+            recMB = 2048; maxSafeMB = 3584;
+        } else if (totalRamGB < 24) {
+            recMB = 4096; maxSafeMB = 8192;
+        } else if (totalRamGB < 48) {
+            recMB = 6144; maxSafeMB = 16384;
+        } else {
+            recMB = 8192; maxSafeMB = 24576;
+        }
+        recMB = Math.min(maxSafeMB, Math.max(minMB, recMB));
+        return { isAndroid, totalRamGB, freeRamGB, minMB, recMB, maxSafeMB };
+    };
+
+    const getServerCachePolicy = (isAndroid = false) => (isAndroid ? {
+        isAndroid: true,
+        ratios: { chats: 0.12, worldinfo: 0.06, thumbnails: 0.03, presets: 0.04, tokenizers: 4 },
+        minCaps: { chatsMB: 16, worldinfoBooks: 30, thumbnailsMB: 12, presetsMB: 16, tokenizersMax: 3000 },
+        maxCaps: { chatsMB: 256, worldinfoBooks: 300, thumbnailsMB: 96, presetsMB: 128, tokenizersMax: 20000 },
+        autoMaxCaps: { chatsMB: 256, worldinfoBooks: 200, thumbnailsMB: 64, presetsMB: 96, tokenizersMax: 16000 },
+        steps: { chatsMB: 16, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 1000 },
+        chatsBudgetRatio: 0.35,
+        chatsBudgetMinMB: 32,
+        customHeadroomDivisor: 0.55,
+    } : {
+        isAndroid: false,
+        ratios: { chats: 0.25, worldinfo: 0.08, thumbnails: 0.04, presets: 0.06, tokenizers: 6 },
+        minCaps: { chatsMB: 64, worldinfoBooks: 60, thumbnailsMB: 16, presetsMB: 32, tokenizersMax: 4000 },
+        maxCaps: { chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 },
+        autoMaxCaps: { chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 },
+        steps: { chatsMB: 64, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 2000 },
+        chatsBudgetRatio: 0.65,
+        chatsBudgetMinMB: 128,
+        customHeadroomDivisor: 0.72,
+    });
+
+    const loadSavedRamCfg = () => {
+        if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
+        try {
+            const p = path.join(serverDirectory, 'st-server-ram.json');
+            globalThis.__ST_SERVER_RAM_CFG__ = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
+        } catch {
+            globalThis.__ST_SERVER_RAM_CFG__ = null;
+        }
+        return globalThis.__ST_SERVER_RAM_CFG__;
+    };
+
+    const buildServerRamPayload = () => {
+        const mem = process.memoryUsage();
+        const isBun = typeof process.versions?.bun === 'string';
+        const serverRuntime = isBun ? `Bun v${process.versions.bun}` : `Node ${process.version}`;
+        const bounds = getServerRamBounds();
+        const envBudget = Number(process.env.ST_SERVER_RAM_BUDGET_MB);
+        let heapLimitMB = bounds.recMB;
+        if (!isBun) {
+            try {
+                const hs = v8.getHeapStatistics();
+                if (hs?.heap_size_limit > 0) heapLimitMB = Math.round(hs.heap_size_limit / 1048576);
+            } catch {}
+        }
+        const startupCeilingMB = (Number.isFinite(envBudget) && envBudget > 0) ? Math.round(envBudget) : heapLimitMB;
+        const saved = loadSavedRamCfg();
+        const bus = (globalThis.__ST_SERVER_RAM_BUS__ ||= { caches: {} });
+        const budgetMB = (Number.isFinite(bus.budgetMB) && bus.budgetMB > 0) ? bus.budgetMB : startupCeilingMB;
+        const cacheMode = bus.mode || (saved?.mode === 'custom' ? 'custom' : 'auto');
+        const caches = {};
+        if (bus && bus.caches) {
+            for (const [k, ctrl] of Object.entries(bus.caches)) {
+                try { if (typeof ctrl?.getStats === 'function') caches[k] = ctrl.getStats(); } catch {}
+            }
+        }
+        return {
+            host_ram_gb: bounds.totalRamGB,
+            host_free_gb: bounds.freeRamGB,
+            server_is_android: bounds.isAndroid,
+            server_runtime: serverRuntime,
+            server_rss_mb: Math.round(mem.rss / 1048576),
+            server_heap_mb: Math.round(mem.heapUsed / 1048576),
+            server_heap_limit_mb: isBun ? startupCeilingMB : heapLimitMB,
+            server_startup_ceiling_mb: startupCeilingMB,
+            server_budget_mb: budgetMB,
+            server_min_mb: bounds.minMB,
+            server_rec_mb: bounds.recMB,
+            server_max_safe_mb: bounds.maxSafeMB,
+            cache_mode: cacheMode,
+            cache_policy: getServerCachePolicy(bounds.isAndroid),
+            caches,
+            sqlite: bus.sqlite?.getStats?.() || sqliteStore?.getStats?.() || null,
+        };
+    };
 
     let cdnStore = null;
     if (cdnCacheMod && typeof cdnCacheMod.createCdnCacheStore === 'function') {
@@ -241,6 +347,15 @@ export async function init(router, deps = {}) {
                 '/ext-cache',
                 '/wi-page',
                 '/wi-keys',
+                '/presets-etags',
+                '/quick-replies-list',
+                '/worldinfo-names',
+                '/host-ram',
+                '/server-ram-clear',
+                '/sqlite-clear',
+                '/sqlite-fts',
+                '/sqlite-vault-list',
+                '/sqlite-vault-restore',
                 '/telemetry',
             ],
         });
@@ -365,6 +480,120 @@ export async function init(router, deps = {}) {
             return res.json({ ok: true, name, ...keysRes });
         } catch (err) {
             return res.status(500).json({ ok: false, error: err?.message || 'World info keys failed' });
+        }
+    });
+
+    router.post('/presets-etags', (req, res) => {
+        try {
+            const oaiDir = deps.openAiSettingsDir || req.user?.directories?.openAI_Settings;
+            if (!oaiDir || !fs.existsSync(oaiDir)) return res.json({ ok: true, etags: {} });
+            const etags = {};
+            for (const e of fs.readdirSync(oaiDir, { withFileTypes: true })) {
+                if (!e.isFile() || !e.name.toLowerCase().endsWith('.json')) continue;
+                try {
+                    const st = fs.statSync(path.join(oaiDir, e.name));
+                    etags[path.parse(e.name).name] = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+                } catch {}
+            }
+            return res.json({ ok: true, etags });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'ETag scan failed' });
+        }
+    });
+
+    router.post('/quick-replies-list', (req, res) => {
+        try {
+            const dir = deps.quickRepliesDir || req.user?.directories?.quickreplies;
+            if (!dir || !fs.existsSync(dir)) return res.json({ quickReplyPresets: [] });
+            const files = fs
+                .readdirSync(dir)
+                .filter((x) => path.parse(x).ext === '.json')
+                .sort();
+            const quickReplyPresets = [];
+            for (const item of files) {
+                try {
+                    quickReplyPresets.push(JSON.parse(fs.readFileSync(path.join(dir, item), 'utf8')));
+                } catch {
+                    // skip invalid files
+                }
+            }
+            return res.json({ quickReplyPresets });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Quick reply list failed' });
+        }
+    });
+
+    router.post('/worldinfo-names', (req, res) => {
+        try {
+            const dir = deps.worldsDir || req.user?.directories?.worlds;
+            if (!dir || !fs.existsSync(dir)) return res.json({ world_names: [] });
+            const worldFiles = fs
+                .readdirSync(dir)
+                .filter((file) => path.extname(file).toLowerCase() === '.json')
+                .sort((a, b) => a.localeCompare(b));
+            const world_names = worldFiles.map((item) => path.parse(item).name);
+            return res.json({ world_names });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'World info names failed' });
+        }
+    });
+
+    router.get('/host-ram', (_req, res) => {
+        return res.json(buildServerRamPayload());
+    });
+
+    router.post('/server-ram-clear', (_req, res) => {
+        const bus = globalThis.__ST_SERVER_RAM_BUS__;
+        if (bus && bus.caches) {
+            for (const ctrl of Object.values(bus.caches)) {
+                try { if (typeof ctrl?.clear === 'function') ctrl.clear(); } catch {}
+            }
+        }
+        return res.json({ ok: true, ...buildServerRamPayload() });
+    });
+
+    router.post('/sqlite-clear', (_req, res) => {
+        const bus = globalThis.__ST_SERVER_RAM_BUS__;
+        try { (bus?.sqlite || sqliteStore)?.clear?.(); } catch {}
+        return res.json({ ok: true, ...buildServerRamPayload() });
+    });
+
+    router.post('/sqlite-fts', async (req, res) => {
+        const body = await ensureBodyParsed(req);
+        const mode = String(body?.mode || 'auto');
+        const bus = globalThis.__ST_SERVER_RAM_BUS__;
+        try { (bus?.sqlite || sqliteStore)?.setFts5Mode?.(mode); } catch {}
+        return res.json({ ok: true, ...buildServerRamPayload() });
+    });
+
+    router.post('/sqlite-vault-list', async (req, res) => {
+        if (!sqliteStore || typeof sqliteStore.listVaultSnapshots !== 'function') {
+            return res.status(404).json({ ok: false, error: 'SQLite vault unavailable', snapshots: [] });
+        }
+        try {
+            const body = await ensureBodyParsed(req);
+            const limit = Number(body?.limit) || 30;
+            return res.json({ ok: true, snapshots: sqliteStore.listVaultSnapshots(limit), vault: sqliteStore.getStats?.()?.vault });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Vault list failed', snapshots: [] });
+        }
+    });
+
+    router.post('/sqlite-vault-restore', async (req, res) => {
+        if (!sqliteStore || typeof sqliteStore.restoreVaultSnapshotToBackupDir !== 'function') {
+            return res.status(404).json({ ok: false, error: 'SQLite vault unavailable' });
+        }
+        try {
+            const body = await ensureBodyParsed(req);
+            const id = Number(body?.id);
+            if (!Number.isFinite(id) || id <= 0) {
+                return res.status(400).json({ ok: false, error: 'ID mốc backup không hợp lệ.' });
+            }
+            const backupsDir = deps.backupsDir || req.user?.directories?.backups;
+            const out = sqliteStore.restoreVaultSnapshotToBackupDir(id, backupsDir);
+            return res.status(out.ok ? 200 : 400).json(out);
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Vault restore failed' });
         }
     });
 
