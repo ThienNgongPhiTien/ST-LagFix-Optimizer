@@ -13,6 +13,21 @@ const AUTO_BASELINE_MAX_BOOT_MS = 30000;
 const WI_INDEX_CACHE_MAX = 8;
 let _atomicSeq = 0;
 
+const TOKENIZER_ASSET_MAP = new Map([
+    ['tiktoken_bg.wasm', { rel: ['node_modules', 'tiktoken', 'lite', 'tiktoken_bg.wasm'], contentType: 'application/wasm' }],
+    ['tiktoken_bg.js', { rel: ['node_modules', 'tiktoken', 'lite', 'tiktoken_bg.js'], contentType: 'application/javascript; charset=utf-8' }],
+    ['cl100k_base.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'cl100k_base.json'], contentType: 'application/json; charset=utf-8' }],
+    ['o200k_base.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'o200k_base.json'], contentType: 'application/json; charset=utf-8' }],
+    ['p50k_base.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'p50k_base.json'], contentType: 'application/json; charset=utf-8' }],
+    ['p50k_edit.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'p50k_edit.json'], contentType: 'application/json; charset=utf-8' }],
+    ['r50k_base.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'r50k_base.json'], contentType: 'application/json; charset=utf-8' }],
+    ['gpt2.json', { rel: ['node_modules', 'tiktoken', 'encoders', 'gpt2.json'], contentType: 'application/json; charset=utf-8' }],
+    ['model_to_encoding.json', { rel: ['node_modules', 'tiktoken', 'model_to_encoding.json'], contentType: 'application/json; charset=utf-8' }],
+    ['web-tokenizers.js', { rel: ['node_modules', '@agnai', 'web-tokenizers', 'lib', 'index.js'], contentType: 'application/javascript; charset=utf-8' }],
+    ['claude.json', { rel: ['src', 'tokenizers', 'claude.json'], contentType: 'application/json; charset=utf-8' }],
+    ['llama3.json', { rel: ['src', 'tokenizers', 'llama3.json'], contentType: 'application/json; charset=utf-8' }],
+]);
+
 const NUMERIC_FIELDS = [
     'bootMs',
     'appReadyMs',
@@ -241,7 +256,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '11.9.1',
+            version: '12.0.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -264,9 +279,31 @@ export async function init(router, deps = {}) {
                 '/sqlite-fts',
                 '/sqlite-vault-list',
                 '/sqlite-vault-restore',
+                '/tokenizer-asset/:assetId',
                 '/telemetry',
             ],
         });
+    });
+
+    router.get('/tokenizer-asset/:assetId', (req, res) => {
+        const assetId = typeof req.params?.assetId === 'string' ? req.params.assetId : '';
+        const spec = TOKENIZER_ASSET_MAP.get(assetId);
+        if (!spec) {
+            return res.status(404).json({ ok: false, error: 'Tokenizer asset not found' });
+        }
+        const absPath = path.resolve(serverDirectory, ...spec.rel);
+        if (!fs.existsSync(absPath)) {
+            return res.status(404).json({ ok: false, error: 'Tokenizer asset unavailable on server' });
+        }
+        try {
+            const buf = fs.readFileSync(absPath);
+            res.setHeader?.('Content-Type', spec.contentType);
+            res.setHeader?.('Cache-Control', 'public, max-age=31536000, immutable');
+            res.setHeader?.('X-Content-Type-Options', 'nosniff');
+            return res.status(200).end(buf);
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Tokenizer asset read failed' });
+        }
     });
 
     router.get('/extensions-bundle', (req, res) => {

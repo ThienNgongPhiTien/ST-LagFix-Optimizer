@@ -161,6 +161,14 @@ export function createDrawerUi(handle = {}) {
                 </label>
 
                 <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_worker_tokenizer" ${(prefs.workerTokenizer !== false && !prefs.ultraLiteMode) ? 'checked' : ''} />
+                  <span>
+                    <b>⚡ Đếm Token tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
+                    <span class="st-speedboost-hint">Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite, 0 MB WASM nạp). Tái dùng đúng <code>tiktoken_bg.wasm</code> sẵn trong ST, sai số 0 token.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
                   <span>
                     <b>🛡️ Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
@@ -414,6 +422,9 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
         bind('st_sb_compute_worker', 'computeWorker', () => {
             globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false;
+        });
+        bind('st_sb_worker_tokenizer', 'workerTokenizer', () => {
+            globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode);
         });
         bind('st_sb_console_guard', 'consoleLogGuard');
         bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {
@@ -866,6 +877,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
             syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
             syncCb('st_sb_compute_worker', prefs.computeWorker !== false);
+            syncCb('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);
             syncCb('st_sb_console_guard', prefs.consoleLogGuard !== false);
             syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);

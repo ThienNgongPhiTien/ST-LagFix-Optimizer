@@ -5641,3 +5641,192 @@ test('P170 [v12.0.0 Wave 2 Compute Worker]: verifies wi_scan Vietnamese/CJK/ASCI
     assert.equal(getReadyCharIndex('missing-sig'), null);
     assert.equal(typeof getComputeWorkerStats().enabled, 'boolean');
 });
+
+// ---------------------------------------------------------------------------
+// Property 171 (v12.0.0 Wave 3): Browser Worker Tokenizer (Static Allowlist + 100/100 Parity + Policy)
+// ---------------------------------------------------------------------------
+test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks traversal, 0 .wasm in repo, policy gates PC>=8GB & 100/100 exact parity vs ST tiktoken', async () => {
+    const { createRequire } = await import('node:module');
+    const { pathToFileURL } = await import('node:url');
+    const { createRng, pick, resolveRealStDir } = await import('./helpers/mock-st-sandbox.mjs');
+    const { init: initPlugin } = await import('../templates/st-v10-server-plugin.mjs');
+    const {
+        resolveStTokenizerModel,
+        resolveTiktokenEncoding,
+        countOpenAIMessageWithEncoder,
+        countTextWithEncoder,
+        createFieldTokenCache,
+    } = await import('../templates/st-v12-token-worker.js');
+    const { shouldEnableTokenWorker, getTokenWorkerStats } = await import('../templates/st-v8-token-client.js');
+    const { CORE_PATCH_SIDECARS } = await import('../modules/core-patch-specs.mjs');
+
+    // 1. Registered under single owner patch_v8_wave1_pipeline
+    assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline.some(([tpl]) => tpl === 'templates/st-v12-token-worker.js'));
+
+    // 2. Zero .wasm files anywhere in shipped repo directories
+    const scanDirs = ['modules', 'templates', 'public', 'extensions', 'scripts'];
+    const walkFindWasm = (dir) => {
+        const hits = [];
+        if (!fs.existsSync(dir)) return hits;
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, ent.name);
+            if (ent.isDirectory()) hits.push(...walkFindWasm(full));
+            else if (ent.name.toLowerCase().endsWith('.wasm')) hits.push(full);
+        }
+        return hits;
+    };
+    const repoWasms = scanDirs.flatMap((d) => walkFindWasm(path.join(ROOT_DIR, d)));
+    assert.deepEqual(repoWasms, [], `Repository must contain 0 .wasm binaries, found: ${repoWasms.join(', ')}`);
+
+    // 3. Encoding resolution & non-tiktoken / multimodal guards
+    assert.equal(resolveStTokenizerModel('gpt-4o-2024-11-20'), 'gpt-4o');
+    assert.equal(resolveStTokenizerModel('gpt-4.1-mini'), 'gpt-4o');
+    assert.equal(resolveStTokenizerModel('o3-mini'), 'o1');
+    assert.equal(resolveTiktokenEncoding('gpt-4o'), 'o200k_base');
+    assert.equal(resolveTiktokenEncoding('gpt-4'), 'cl100k_base');
+    assert.equal(resolveTiktokenEncoding('gpt-3.5-turbo-0301'), 'cl100k_base');
+    assert.equal(resolveTiktokenEncoding('claude-3-7-sonnet'), null);
+    assert.equal(resolveTiktokenEncoding('llama-3.1-70b'), null);
+    assert.equal(resolveTiktokenEncoding('deepseek-chat'), null);
+    assert.equal(resolveTiktokenEncoding('gemini-2.5-pro'), null);
+    assert.equal(resolveTiktokenEncoding('o200k_base', 'text'), 'o200k_base');
+    assert.equal(resolveTiktokenEncoding('llama3', 'text'), null);
+    assert.deepEqual(countOpenAIMessageWithEncoder({ role: 'user', content: [{ type: 'text', text: 'hi' }] }, { encode: () => [] }), { unsupported: true });
+    assert.deepEqual(countTextWithEncoder(123, { encode: () => [] }), { unsupported: true });
+    assert.deepEqual(countTextWithEncoder('', { encode: () => { throw new Error('unused'); } }), { count: 0 });
+    assert.deepEqual(countTextWithEncoder('bad', { encode: () => { throw new Error('disallowed'); } }), { unsupported: true });
+
+    // 4. Auto-enable policy matrix (PC >= 8 GB ON; Android / low-RAM / Ultra-Lite / disabled OFF)
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', deviceMemory: 8 }, document: null }), true);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, document: null }), true);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Mobile)', deviceMemory: 12 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 4 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_HOST_RAM_GB__: 6 }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)' }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_ULTRA_LITE_ACTIVE__: true }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: { __ST_V12_DISABLE_TOKEN_WORKER__: true }, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: null }), false);
+    assert.equal(shouldEnableTokenWorker({ global: {}, navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', deviceMemory: 16 }, document: { documentElement: { classList: { contains: (c) => c === 'st-ultra-lite' } } } }), false);
+    assert.equal(typeof getTokenWorkerStats().workerHits, 'number');
+
+    // 5. Static allowlist route tests on st-v10-server-plugin.mjs
+    await withTempDir('v12-tok-allow-', async (tmpRoot) => {
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'lite'), { recursive: true });
+        fs.mkdirSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'encoders'), { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'lite', 'tiktoken_bg.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+        fs.writeFileSync(path.join(tmpRoot, 'node_modules', 'tiktoken', 'encoders', 'cl100k_base.json'), '{"pat_str":"","special_tokens":{},"bpe_ranks":""}');
+        fs.writeFileSync(path.join(tmpRoot, 'secrets.json'), '{"api_key":"TOP_SECRET"}');
+
+        const gets = new Map();
+        const mockRouter = { get: (p, fn) => gets.set(p, fn), post: () => {} };
+        const okInit = await initPlugin(mockRouter, { serverDirectory: tmpRoot, telemetryPath: path.join(tmpRoot, 'tel.json') });
+        assert.equal(okInit, true);
+
+        const callGet = (route, params = {}) => {
+            const headers = {};
+            let statusCode = 200;
+            let payload = null;
+            const res = {
+                setHeader: (k, v) => { headers[k.toLowerCase()] = v; },
+                status: (c) => { statusCode = c; return res; },
+                json: (obj) => { payload = obj; return res; },
+                end: (buf) => { payload = buf; return res; },
+            };
+            gets.get(route)({ params }, res);
+            return { statusCode, headers, payload };
+        };
+
+        const health = callGet('/health');
+        assert.equal(health.statusCode, 200);
+        assert.ok(health.payload.routes.includes('/tokenizer-asset/:assetId'));
+
+        const wasmRes = callGet('/tokenizer-asset/:assetId', { assetId: 'tiktoken_bg.wasm' });
+        assert.equal(wasmRes.statusCode, 200);
+        assert.equal(wasmRes.headers['content-type'], 'application/wasm');
+        assert.ok(String(wasmRes.headers['cache-control']).includes('immutable'));
+        assert.equal(wasmRes.payload.length, 4);
+
+        const encRes = callGet('/tokenizer-asset/:assetId', { assetId: 'cl100k_base.json' });
+        assert.equal(encRes.statusCode, 200);
+
+        for (const badId of ['../secrets.json', 'secrets.json', '../../package.json', '__proto__', 'constructor', 'toString', 'unknown.bin', '']) {
+            const blocked = callGet('/tokenizer-asset/:assetId', { assetId: badId });
+            assert.equal(blocked.statusCode, 404, `Allowlist failed to block: ${badId}`);
+        }
+    });
+
+    // 6. 100/100 exact token parity vs real ST tiktoken (skipped cleanly when ST_TEST_DIR absent)
+    const realStDir = resolveRealStDir();
+    const tikDir = realStDir ? path.join(realStDir, 'node_modules', 'tiktoken') : '';
+    if (tikDir && fs.existsSync(path.join(tikDir, 'lite', 'tiktoken_bg.wasm'))) {
+        const req = createRequire(import.meta.url);
+        const stTiktoken = req(path.join(tikDir, 'tiktoken.cjs'));
+        const bgMod = await import(pathToFileURL(path.join(tikDir, 'lite', 'tiktoken_bg.js')).href);
+        const wasmBytes = fs.readFileSync(path.join(tikDir, 'lite', 'tiktoken_bg.wasm'));
+        const inst = await WebAssembly.instantiate(wasmBytes, { './tiktoken_bg.js': bgMod });
+        bgMod.__wbg_set_wasm(inst.instance.exports);
+
+        const loadWorkerEnc = (name) => {
+            const spec = JSON.parse(fs.readFileSync(path.join(tikDir, 'encoders', `${name}.json`), 'utf8'));
+            return new bgMod.Tiktoken(spec.bpe_ranks, spec.special_tokens, spec.pat_str);
+        };
+        const workerEncoders = {
+            o200k_base: loadWorkerEnc('o200k_base'),
+            cl100k_base: loadWorkerEnc('cl100k_base'),
+        };
+        const stEncoders = {
+            'gpt-4o': stTiktoken.encoding_for_model('gpt-4o'),
+            'gpt-4': stTiktoken.encoding_for_model('gpt-4'),
+            'gpt-3.5-turbo': stTiktoken.encoding_for_model('gpt-3.5-turbo'),
+            'gpt-3.5-turbo-0301': stTiktoken.encoding_for_model('gpt-3.5-turbo-0301'),
+        };
+        const fieldCache = createFieldTokenCache();
+
+        const samples = [
+            'Xin chào SillyTavern! Đây là tiếng Việt có dấu đầy đủ: ă â đ ê ô ơ ư Ắ Ằ Ẳ Ẵ Ặ.',
+            'Luân Hồi Lạc Viên: [HP: 100/100] • Trí tuệ +26 • May mắn 20 (Bạo kích 15%).',
+            '日本語のテスト文章：魔法と剣の世界で冒険が始まる。',
+            '中文测试：系统提示「检测到隐藏任务」— 奖励：金币 × 500。',
+            'Emoji stress: 😀🚀🔥🐉⚔️🛡️✨🇻🇳👩‍💻❤️‍🔥',
+            '{"role":"assistant","stats":{"str":-12,"int":26},"tags":["rpg","vn"]}',
+            '```js\nfunction sum(a, b) { return a + b; }\nconsole.log(sum(1, 2));\n```',
+            'Plain ASCII line with numbers 1234567890 and symbols !@#$%^&*()_+-=[]{}|;:\'",.<>?/',
+            '',
+            '   leading and trailing   \n\n\twhitespace\r\nlines  ',
+        ];
+        const models = ['gpt-4o', 'gpt-4', 'gpt-3.5-turbo', 'gpt-3.5-turbo-0301'];
+        const rng = createRng(120003);
+        let checked = 0;
+        try {
+            for (let i = 0; i < 100; i++) {
+                const model = models[i % models.length];
+                const is0301 = model === 'gpt-3.5-turbo-0301';
+                const encName = resolveTiktokenEncoding(model);
+                const msg = {
+                    role: i % 3 === 0 ? 'system' : (i % 3 === 1 ? 'user' : 'assistant'),
+                    content: `${pick(rng, samples)} ${pick(rng, samples)}`.slice(0, 600),
+                };
+                if (i % 4 === 0) msg.name = `Char_${i % 10}`;
+
+                const stEnc = stEncoders[model];
+                let expected = is0301 ? 4 : 3;
+                for (const [k, v] of Object.entries(msg)) {
+                    if (v.length > 0) expected += stEnc.encode(v).length;
+                    if (k === 'name') expected += is0301 ? -1 : 1;
+                }
+                expected += 3 + (is0301 ? 9 : 0);
+
+                const got = countOpenAIMessageWithEncoder(msg, workerEncoders[encName], {
+                    is0301,
+                    fieldCache,
+                    cachePrefix: encName,
+                });
+                assert.equal(got.unsupported, undefined, `Sample ${i} unexpectedly unsupported`);
+                assert.equal(got.count, expected, `Token mismatch on sample ${i} (${model}): got ${got.count}, expected ${expected}`);
+                checked++;
+            }
+            assert.equal(checked, 100);
+        } finally {
+            for (const e of Object.values(workerEncoders)) { try { e.free(); } catch {} }
+            for (const e of Object.values(stEncoders)) { try { e.free(); } catch {} }
+        }
+    }
+});

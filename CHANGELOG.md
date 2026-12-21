@@ -4,6 +4,41 @@
 
 ---
 
+## v12.0.0 (2026-12-21) — Kiến Trúc Sidecar Thực Thụ, Compute Worker Siêu Nhẹ & Đếm Token WASM Sẵn Của ST (`0` File `.wasm` Trong Repo)
+
+> Thiết kế tổng thể: [`docs/V12_DESIGN.md`](docs/V12_DESIGN.md) · Triển khai tuần tự 3 đợt (`PR #20` → `PR #21` → `PR #22`).
+
+### Đợt 1 (`PR #20`) — Trụ C: `CoreFilePatchPipeline` & Sidecar Thực Thụ
+- **`CoreFilePatchPipeline` ([modules/core-file-pipeline.mjs](modules/core-file-pipeline.mjs), [modules/patcher.mjs](modules/patcher.mjs)):**
+  - Bổ sung kiểu `Result<Ok, Err>` (`ok`, `err`), bản đồ sở hữu file lõi (`buildFileOwnershipPlan`), và hậu kiểm sau ghi (`verifyCommittedPatchPostConditions`) dùng chính `isCoreHookApplied`, tự động hạ trạng thái nếu vá dở thay vì báo xanh giả.
+- **Tách sidecar `.js` thực thụ khỏi chuỗi inline:**
+  - `templates/st-v12-wi-virtualizer.js` (thuộc sở hữu duy nhất `patch_worldinfo_perf`).
+  - `templates/st-v12-regex-virtualizer.js` (thuộc sở hữu duy nhất `patch_frontend_render_perf`).
+  - Giữ nguyên toàn bộ ID bản vá cũ để nâng cấp 1-Click mượt từ `v11.x → v12.0.0`.
+- **Kiểm thử:** Thêm `P169`.
+
+### Đợt 2 (`PR #21`) — Trụ B: `Compute Worker` Siêu Nhẹ (`< 3 MB` RAM, PC & Android)
+- **Tạo `templates/st-v12-compute-worker.js` và `templates/st-v12-worker-client.js`** (thuộc sở hữu duy nhất `patch_v8_wave3_boot_ui`):
+  - `wi_scan`: Quét Aho-Corasick trả `Uint32Array` Transferable (zero-copy).
+  - `char_index_build`: Dựng chỉ mục tìm kiếm không dấu tiếng Việt chạy ngầm để `fastSearchEntitiesUI` vẫn **100% đồng bộ** (`< 1 ms`/phím).
+  - `save_hash`: Băm 2 làn FNV không mất dữ liệu (phát hiện thay đổi dù chỉ 1 ký tự hoặc 1 biến MVU).
+  - Khởi tạo lười, timeout `2500 ms`, tự lùi an toàn về luồng chính khi Worker bị chặn.
+- **Công tắc trong ST-SpeedBoost:** Thêm `#st_sb_compute_worker` (`drawer-ui.js`, `index.js` `< 650` dòng).
+- **Kiểm thử:** Thêm `P170` (200 lượt đối chiếu Việt/CJK/ASCII).
+
+### Đợt 3 (`PR #22`) — Trụ A: `Browser Worker Tokenizer` (Dùng WASM Sẵn Của ST)
+- **Route danh sách trắng tĩnh trên plugin `st-lagfix-server` (`GET /api/plugins/st-lagfix-server/tokenizer-asset/:assetId`):**
+  - Phục vụ lại `tiktoken/lite/tiktoken_bg.wasm` (`~1.07 MB`), `tiktoken_bg.js`, bảng mã (`o200k_base`, `cl100k_base`, `p50k_base`, `p50k_edit`, `r50k_base`, `gpt2`, `model_to_encoding.json`), và `@agnai/web-tokenizers` **đã cài sẵn trong `node_modules` của SillyTavern** kèm header `immutable`.
+  - Mọi đường dẫn ngoài danh sách trắng (`../secrets.json`, `secrets.json`, `__proto__`, ...) đều trả `404`. **Repo và file `.zip` chứa `0` file `.wasm`.**
+- **`templates/st-v12-token-worker.js` + tích hợp vào `templates/st-v8-token-client.js`:**
+  - Cache tài nguyên vào Cache Storage `st-lagfix-tok-v12`.
+  - Đếm token cục bộ trong Web Worker (`0` vòng mạng HTTP trên PC `>= 8 GB RAM`, sai số **`0` token** so với `tiktoken` của ST); tự lùi về server batch `/api/tokenizers/st-v8-batch-count` cho model không phải `tiktoken` hoặc nội dung multimodal.
+  - Chính sách tự bật: **Tự bật trên PC `>= 8 GB RAM`**, **tự tắt trên Android/RAM thấp/Ultra-Lite** (`0 MB` WASM nạp).
+  - Thêm công tắc `#st_sb_worker_tokenizer` trong **ST-SpeedBoost**.
+- **Kiểm thử:** Thêm `P171` (chặn traversal, xác nhận `0` `.wasm` trong repo, ma trận tự bật, đối chiếu **100/100 mẫu đa ngôn ngữ** với `tiktoken` thật của ST sai số `0` token).
+
+---
+
 ## v11.9.1 (2026-12-21) — Gom Đủ Lô Token Preset/World Info (An Toàn 100% Macro Động) & Tách Rõ Frontend/Backend Trong `PreSendTracer`
 
 - **Gom trước token cho toàn bộ prompt trong `openai.js` (`_stPreWarmAllPromptsV1191`):**
