@@ -30,6 +30,7 @@ export const CORE_PATCH_SIDECARS = {
     patch_v8_wave3_boot_ui: [
         ['templates/st-v8-boot-engine.js', 'src/st-v8-boot-engine.js', 'S5 Backend Extension Manifest Indexer'],
         ['templates/st-v8-http-engine.js', 'src/st-v8-http-engine.js', 'B6 HTTP Static RAM/ETag + Early Hints'],
+        ['templates/st-v10-plugin-client.js', 'public/scripts/st-v10-plugin-client.js', 'V10 Plugin-First Transport Adapter'],
         ['templates/st-v9-wi-shared.js', 'public/scripts/st-v9-wi-shared.js', 'A4+S4 World Info Shared Engine'],
         ['templates/st-v9-wi-client.js', 'public/scripts/st-v9-wi-client.js', 'A4+S4 World Info Client Engine'],
         ['templates/st-v8-media-lru.js', 'public/scripts/st-v8-media-lru.js', 'A6 Chat Media Blob LRU'],

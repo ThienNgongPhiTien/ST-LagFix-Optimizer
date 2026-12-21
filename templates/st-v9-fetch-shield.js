@@ -1,3 +1,5 @@
+import { fetchPluginFirst } from './st-v10-plugin-client.js';
+
 const PROXY_RULES = [
     /^https:\/\/huggingface\.co\/Xenova\//i,
     /^https:\/\/(?:cdn|fastly|testingcf)\.jsdelivr\.net\/npm\//i,
@@ -69,16 +71,18 @@ export function installV9FetchShield() {
 
         const job = (async () => {
             const encodedUrl = encodeURIComponent(canonicalUrl);
-            for (const proxyBase of ['/api/plugins/st-lagfix-server/ext-cache', '/api/st-v9/ext-cache']) {
-                try {
-                    const res = await origFetch(`${proxyBase}?url=${encodedUrl}`, { method: 'GET' });
-                    if (res && res.ok) {
-                        telemetry.cdnHits++;
-                        return res;
-                    }
-                    if (res && res.status !== 404) break;
-                } catch {}
-            }
+            try {
+                const res = await fetchPluginFirst(
+                    `/api/plugins/st-lagfix-server/ext-cache?url=${encodedUrl}`,
+                    `/api/st-v9/ext-cache?url=${encodedUrl}`,
+                    { method: 'GET' },
+                    { fetchFn: origFetch, checkOk: (r) => Boolean(r && r.ok) },
+                );
+                if (res && res.ok) {
+                    telemetry.cdnHits++;
+                    return res;
+                }
+            } catch {}
             telemetry.cdnFallbacks++;
             return origFetch(input, init);
         })().finally(() => {

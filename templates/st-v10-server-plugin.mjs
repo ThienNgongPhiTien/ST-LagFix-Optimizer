@@ -257,6 +257,8 @@ export async function init(router, deps = {}) {
                 '/quick-replies-list',
                 '/worldinfo-names',
                 '/host-ram',
+                '/server-ram',
+                '/server-ram-scan',
                 '/server-ram-clear',
                 '/sqlite-clear',
                 '/sqlite-fts',
@@ -446,6 +448,32 @@ export async function init(router, deps = {}) {
 
     router.get('/host-ram', (_req, res) => {
         return res.json(buildServerRamPayload());
+    });
+
+    router.post('/server-ram', async (req, res) => {
+        if (!ramCoreMod || typeof ramCoreMod.applyServerRamUpdate !== 'function') {
+            return res.status(404).json({ ok: false, error: 'Server RAM core module unavailable' });
+        }
+        try {
+            const body = await ensureBodyParsed(req);
+            const out = ramCoreMod.applyServerRamUpdate(body, { stRoot: serverDirectory, sqliteStore });
+            return res.status(out.status).json(out.body);
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Server RAM update failed' });
+        }
+    });
+
+    router.post('/server-ram-scan', async (req, res) => {
+        if (!ramCoreMod || typeof ramCoreMod.scanServerRamDirs !== 'function') {
+            return res.status(404).json({ ok: false, error: 'Server RAM core module unavailable' });
+        }
+        try {
+            const dirs = deps.userDirs || req.user?.directories || {};
+            const out = await ramCoreMod.scanServerRamDirs(dirs);
+            return res.json(out);
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || 'Scan failed' });
+        }
     });
 
     router.post('/server-ram-clear', (_req, res) => {

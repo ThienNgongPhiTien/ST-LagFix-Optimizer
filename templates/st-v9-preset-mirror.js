@@ -1,3 +1,5 @@
+import { fetchPluginFirst } from './st-v10-plugin-client.js';
+
 const IDB_NAME = 'st_v9_preset_mirror_v1';
 const IDB_STORE = 'presets';
 
@@ -207,14 +209,11 @@ export function installV9PresetMirror() {
                     headers: { ...headers, 'Content-Type': 'application/json' },
                     body: '{}',
                 };
-                let res = null;
-                for (const endpoint of ['/api/plugins/st-lagfix-server/presets-etags', '/api/presets/st-v9-etags']) {
-                    try {
-                        const candidate = await fetch(endpoint, reqInit);
-                        res = candidate;
-                        if (candidate && candidate.status !== 404) break;
-                    } catch {}
-                }
+                const res = await fetchPluginFirst(
+                    '/api/plugins/st-lagfix-server/presets-etags',
+                    '/api/presets/st-v9-etags',
+                    reqInit,
+                );
                 if (!res || !res.ok) return 0;
                 const payload = await res.json();
                 if (!payload?.ok || !payload.etags) return 0;
