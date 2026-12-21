@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.6.1' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.7.0' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -147,8 +147,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const viewport = createChatViewportController({ prefs, stats, updateStatsUi });
     const streamSteadyRead = createStreamSteadyReadController({
-        prefs,
-        savePrefs,
+        prefs, savePrefs, subscribeChatMutations: viewport.onChatMutations,
         onToggleSync: (next) => {
             const cb = document.getElementById('st_sb_stream_steady_read');
             if (cb) cb.checked = Boolean(next);
@@ -587,7 +586,7 @@ import { createDrawerUi } from './drawer-ui.js';
     const runPostBootPass = (late) => {
         if (!late) { installHiddenPopperGuard(); syncToastrPerfMode(); }
         applyCharListLazyImages();
-        viewport.applyLazyChatMedia(document);
+        viewport.applyLazyChatMedia(document.getElementById('chat'));
         syncUltraLiteFromStSettings();
         if (!late) window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended));
         syncMobileWorldSelect2();

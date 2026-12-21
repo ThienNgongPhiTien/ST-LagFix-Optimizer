@@ -15,6 +15,7 @@ export function createStreamSteadyReadController({
     prefs,
     savePrefs,
     onToggleSync = null,
+    subscribeChatMutations = null,
     targetWindow = typeof window !== 'undefined' ? window : null,
     targetDocument = typeof document !== 'undefined' ? document : null,
 } = {}) {
@@ -37,6 +38,7 @@ export function createStreamSteadyReadController({
     let pillTimer = null;
     let pillWatchTimer = null;
     let mo = null;
+    let unsubChatMutations = null;
     let observedChatEl = null;
     let origInnerHTMLDesc = null;
     let nativeScrollTopDesc = null;
@@ -530,17 +532,30 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
     function ensureObserver() {
         const chatEl = D?.getElementById?.('chat');
         if (!chatEl) return;
+        const onChatMut = () => {
+            if (installed && isActivelyStreaming()) {
+                lastStreamActivityAt = Date.now();
+                ensureChatScrollHook();
+                updatePillUi();
+            }
+        };
+        if (typeof subscribeChatMutations === 'function') {
+            if (!unsubChatMutations) {
+                unsubChatMutations = subscribeChatMutations((records) => {
+                    if (!records || records.length === 0) return onChatMut();
+                    for (let i = 0; i < records.length; i++) {
+                        if (records[i]?.target === chatEl) return onChatMut();
+                    }
+                });
+            }
+            observedChatEl = chatEl;
+            return;
+        }
         if (mo && observedChatEl === chatEl) return;
         if (mo) { try { mo.disconnect(); } catch {} mo = null; }
         const MO = W?.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
         if (MO) {
-            mo = new MO(() => {
-                if (installed && isActivelyStreaming()) {
-                    lastStreamActivityAt = Date.now();
-                    ensureChatScrollHook();
-                    updatePillUi();
-                }
-            });
+            mo = new MO(onChatMut);
             mo.observe(chatEl, { childList: true });
             observedChatEl = chatEl;
         }
@@ -625,6 +640,7 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         installed = false;
         if (pillTimer) { clearTimeout(pillTimer); pillTimer = null; }
         if (pillWatchTimer) { clearInterval(pillWatchTimer); pillWatchTimer = null; }
+        if (unsubChatMutations) { try { unsubChatMutations(); } catch {} unsubChatMutations = null; }
         if (mo) { try { mo.disconnect(); } catch {} mo = null; }
         observedChatEl = null;
         if (hookedChatEl) {

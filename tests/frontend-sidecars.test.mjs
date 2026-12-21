@@ -5054,13 +5054,16 @@ test('P156 [v11.6.0 Heavy-Card Scroll Smoothness]: short-chat layout containment
         vpCb([{ target: longRows[1], isIntersecting: false }]);
         assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must NOT hibernate mid-scroll');
 
-        // Wait past scroll idle (140ms) + drain grace (380ms) + drain rAF
-        await new Promise((r) => setTimeout(r, 200));
-        while (rafQueue.length > 0) rafQueue.shift()();
-        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must wait drain grace between mouse-wheel flicks');
+        // Wait past UI scroll lock (140ms) and verify heavy idle grace (950ms) prevents mid-scroll hibernation
         await new Promise((r) => setTimeout(r, 420));
         while (rafQueue.length > 0) rafQueue.shift()();
-        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'must hibernate after full scroll idle grace');
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must NOT hibernate after 420ms (slow wheel ticks)');
+        await new Promise((r) => setTimeout(r, 400));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must wait full ~950ms heavy-idle grace');
+        await new Promise((r) => setTimeout(r, 320));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'must hibernate after full heavy-idle grace');
 
         const sbIdx = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
         assert.equal((sbIdx.match(/\bapplyCssModes\(\);/g) || []).length >= 2, true, 'index.js must invoke applyCssModes() at boot as well as Ultra-Lite toggle');
@@ -5075,4 +5078,72 @@ test('P156 [v11.6.0 Heavy-Card Scroll Smoothness]: short-chat layout containment
         globalThis.ResizeObserver = prevRO;
         globalThis.requestAnimationFrame = prevRAF;
     }
+});
+
+test('P157 [v11.7.0 Scroll Overhaul]: ScrollActivityScheduler, iframe cancel/immediate adapters, dirty re-measure, flat-color outside #chat & ScrollBenchmarkHarness', async () => {
+    const { createScrollActivityScheduler, HEAVY_IDLE_SETTLE_MS } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const { createThIframeScheduler } = await import('../templates/st-v9-iframe-scheduler.js');
+    const { summarizeTraceEvents, summarizeFrameDeltas } = await import('../bug-hunter/scroll-benchmark.mjs');
+
+    assert.ok(HEAVY_IDLE_SETTLE_MS >= 900, 'heavy idle settle must protect slow spaced wheel ticks (~1s)');
+    const fakeWin = {};
+    const fakeCls = new Set();
+    const fakeDoc = { documentElement: { classList: { add: (c) => fakeCls.add(c), remove: (c) => fakeCls.delete(c), contains: (c) => fakeCls.has(c) } } };
+    const sched = createScrollActivityScheduler({ uiLockMs: 25, heavySettleMs: 90, targetWindow: fakeWin, targetDocument: fakeDoc });
+
+    let ranCount = 0;
+    sched.markChatScroll();
+    assert.equal(fakeWin.__ST_IS_SCROLLING__, true);
+    assert.equal(fakeCls.has('st-active-scroll'), true);
+    sched.scheduleWhenIdle('heavy-job', () => { ranCount++; }, { settleMs: 0, cancelOnScroll: true });
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(ranCount, 0, 'job must NOT run during active heavy scroll');
+    sched.markChatScroll();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(ranCount, 0, 'resuming scroll must reset generation & keep job waiting');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(ranCount, 1, 'job must run exactly once after full idle settle');
+    assert.equal(fakeCls.has('st-active-scroll'), false);
+
+    const applied = [];
+    const th = createThIframeScheduler({
+        heavyBytes: 100,
+        messageHeavyBytes: 100,
+        messageSettleMs: 500,
+        applySrcdoc: (el, v) => applied.push({ id: el.id, v }),
+        scheduleTick: (fn) => setTimeout(fn, 10),
+    });
+    const ifrEl = { id: 'TH-message--2--0', isConnected: true };
+    assert.equal(th.setSrcdoc(ifrEl, 'x'.repeat(250)), 'staggered');
+    assert.equal(th.getPendingSrcdoc(ifrEl)?.length, 250);
+    assert.equal(th.cancelQueued(ifrEl), true);
+    assert.equal(th.getPendingSrcdoc(ifrEl), null, 'cancelQueued must clear pending srcdoc so removeAttribute cannot be overwritten');
+    assert.equal(th.writeImmediate(ifrEl, 'y'.repeat(260)), true);
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0].v.length, 260, 'writeImmediate must bypass stagger queue for lazy iframe restore');
+
+    const fd = summarizeFrameDeltas([10, 10, 10, 22]);
+    assert.equal(fd.frames, 4);
+    assert.equal(fd.gt20, 1);
+    assert.equal(fd.maxMs, 22);
+    const tr = summarizeTraceEvents([
+        { ph: 'X', name: 'UpdateLayoutTree', dur: 1200 },
+        { ph: 'X', name: 'Paint', dur: 800 },
+        { ph: 'X', name: 'RasterTask', dur: 5000 },
+    ], 2);
+    assert.equal(tr.cpuMsPerFrame, 1);
+    assert.equal(tr.headroomFps, 1000);
+    assert.equal(tr.updateLayoutTreeCount, 1);
+    assert.equal(tr.paintCount, 1);
+
+    const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.equal(/will-change\s*:\s*scroll-position/i.test(sbCss), false);
+    assert.equal(/disabledWIEntry[\s\S]{0,180}opacity\s*:\s*0\.45/i.test(sbCss), false, 'disabledWIEntry must use flat color instead of opacity: 0.45');
+    assert.equal(sbCss.includes('html.st-smooth-gpu.st-active-scroll'), true);
+    assert.equal(/html\.st-smooth-gpu\.st-active-scroll\s+#chat\s+\.mes/i.test(sbCss), false, 'must never pause/alter animations inside #chat .mes');
+    const sbIdx = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    assert.equal(sbIdx.includes("viewport.applyLazyChatMedia(document.getElementById('chat'))"), true);
+    assert.equal(sbIdx.includes('subscribeChatMutations: viewport.onChatMutations'), true);
+    const ssr = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/stream-steady-read.js'), 'utf8');
+    assert.equal(ssr.includes('subscribeChatMutations'), true);
 });

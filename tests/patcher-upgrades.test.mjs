@@ -1909,7 +1909,8 @@ test('P58 [v9.0.10 Scroll-Jump Fix & MVU Hardening]: recent 4 turns unvirtualize
     assert.ok(sbIdx.includes('CV_VIRT_MIN_MES_COUNT'));
     assert.ok(sbIdx.includes('syncMessageLevelVirtualization'));
     assert.ok(sbIdx.includes('syncRecentChatMessages'));
-    assert.ok(sbIdx.includes("mesEl.classList?.contains('st-mes-recent') || isInNewestMessages(mesEl, RECENT_UNVIRTUALIZED_MES_COUNT)"));
+    assert.ok(sbIdx.includes("mesEl.classList?.contains('st-mes-recent') || isInNewestMessages(mesEl, keepCount)"));
+    assert.ok(sbIdx.includes('keepCount = RECENT_UNVIRTUALIZED_MES_COUNT'));
     assert.equal(sbIdx.includes('w.getBoundingClientRect()'), false, 'toggleInChatIframeHibernation must not force synchronous layout reflow');
     assert.ok(sbIdx.includes('!/^(?:javascript|vbscript|data|blob):/i.test(src.trim())'));
     assert.ok(sbIdx.includes("startsWith('TH-script--')"));
