@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.6.0' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '11.6.1' });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -558,7 +558,7 @@ import { createDrawerUi } from './drawer-ui.js';
     });
 
     let bootDone = false, bootAppEventBound = false, bootFallbackTimer = null, bootAttempt = 0;
-    const bootBackoffDelays = [300, 1000, 2500];
+    const bootBackoffDelays = [300, 600, 1200, 2000, 3000, 4000, 4000];
     const getCtx = () => { try { return window.SillyTavern?.getContext?.() || null; } catch { return null; } };
     const attachBootEvents = () => {
         if (bootAppEventBound) return;
@@ -642,6 +642,7 @@ import { createDrawerUi } from './drawer-ui.js';
             setTimeout(syncMobileWorldSelect2, 500);
         }
     }
+    applyCssModes();
     attachBootEvents();
     runBootMount('fallback');
 })();

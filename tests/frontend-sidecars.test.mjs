@@ -5054,11 +5054,16 @@ test('P156 [v11.6.0 Heavy-Card Scroll Smoothness]: short-chat layout containment
         vpCb([{ target: longRows[1], isIntersecting: false }]);
         assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must NOT hibernate mid-scroll');
 
-        // Wait for scroll idle (140ms) + drain rAF
-        await new Promise((r) => setTimeout(r, 180));
+        // Wait past scroll idle (140ms) + drain grace (380ms) + drain rAF
+        await new Promise((r) => setTimeout(r, 200));
         while (rafQueue.length > 0) rafQueue.shift()();
-        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'must hibernate after scroll idle');
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'must wait drain grace between mouse-wheel flicks');
+        await new Promise((r) => setTimeout(r, 420));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        assert.equal(longRows[1]._iframeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'must hibernate after full scroll idle grace');
 
+        const sbIdx = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+        assert.equal((sbIdx.match(/\bapplyCssModes\(\);/g) || []).length >= 2, true, 'index.js must invoke applyCssModes() at boot as well as Ultra-Lite toggle');
         const sbCss = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
         assert.equal(sbCss.includes('#chat .TH-render > pre.hidden\\!'), true, 'must hide TH pre.hidden! before Tailwind loads');
         assert.equal(sbCss.includes('#chat .mes_button'), true);
