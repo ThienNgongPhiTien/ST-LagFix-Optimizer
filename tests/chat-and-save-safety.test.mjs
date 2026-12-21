@@ -1030,7 +1030,7 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
         ].join('\n');
         const wiOld = [
             "export const router = express.Router();",
-            "// router.post('/names' server_is_android cache_policy: router.post('/edit-entry' _stWiParsedCache __ST_INVALIDATE_SETTINGS_RESP_CACHE__",
+            "// router.post('/names' ../st-server-ram-core.js router.post('/server-ram' router.post('/edit-entry' _stWiParsedCache __ST_INVALIDATE_SETTINGS_RESP_CACHE__",
             "const _stWiWriteQueues = new Map();",
             "function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {",
             "    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();",
@@ -1053,7 +1053,7 @@ test('P85 [v10.1.0 Write-Queue Safety]: chat/preset/worldinfo write queues attac
         const ctx = {
             stPath: sb.root,
             selected: new Set(['patch_chats_buffer', 'patch_openai_presets_lazy', 'patch_worldinfo_perf']),
-            backup: { backupFile: () => {} },
+            backup: { backupFile: () => {}, recordCreated: () => {}, restoreSingleFile: () => {} },
             results: [],
             incompatibleFiles: [],
         };
@@ -1092,7 +1092,7 @@ test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB
             const ctx = {
                 stPath: sb.root,
                 selected: new Set(['patch_chats_buffer', 'patch_server_misc']),
-                backup: { backupFile: () => {} },
+                backup: { backupFile: () => {}, recordCreated: () => {}, restoreSingleFile: () => {} },
                 results: [],
                 incompatibleFiles: [],
             };

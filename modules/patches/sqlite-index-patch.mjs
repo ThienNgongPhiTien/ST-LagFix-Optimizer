@@ -173,7 +173,9 @@ export async function applySqliteIndexPatch(ctx) {
                 }
 
                 // Add POST /api/worldinfo/sqlite-clear right after /server-ram-clear
-                const clearAnchor = `router.post('/server-ram-clear', (_request, response) => {\n    const bus = globalThis.__ST_SERVER_RAM_BUS__;\n    if (bus && bus.caches) {\n        for (const ctrl of Object.values(bus.caches)) {\n            try { if (typeof ctrl?.clear === 'function') ctrl.clear(); } catch {}\n        }\n    }\n    return response.send({ ok: true, ..._stBuildServerRamPayload() });\n});`;
+                const clearAnchorLegacy = `router.post('/server-ram-clear', (_request, response) => {\n    const bus = globalThis.__ST_SERVER_RAM_BUS__;\n    if (bus && bus.caches) {\n        for (const ctrl of Object.values(bus.caches)) {\n            try { if (typeof ctrl?.clear === 'function') ctrl.clear(); } catch {}\n        }\n    }\n    return response.send({ ok: true, ..._stBuildServerRamPayload() });\n});`;
+                const clearAnchorCore = `router.post('/server-ram-clear', (_request, response) => {\n    return response.send(clearServerRamCaches({ stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== 'undefined' ? stSqliteStore : null }));\n});`;
+                const clearAnchor = out.includes(clearAnchorCore) ? clearAnchorCore : clearAnchorLegacy;
                 const sqliteClearRoute = `router.post('/sqlite-clear', (_request, response) => {\n    const bus = globalThis.__ST_SERVER_RAM_BUS__;\n    try { bus?.sqlite?.clear?.(); } catch {}\n    return response.send({ ok: true, ..._stBuildServerRamPayload() });\n});`;
                 if (out.includes(clearAnchor) && !out.includes("router.post('/sqlite-clear'")) {
                     out = out.replace(clearAnchor, `${clearAnchor}\n\n${sqliteClearRoute}`);

@@ -60,6 +60,9 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v9-compile-cache.js', 'src/st-v9-compile-cache.js', 'B3-v9 Node Compile Cache'],
         ['templates/st-v9-preset-mirror.js', 'public/scripts/st-v9-preset-mirror.js', 'B4-v9 IndexedDB Preset Mirror'],
     ],
+    patch_worldinfo_perf: [
+        ['templates/st-server-ram-core.js', 'src/st-server-ram-core.js', 'Server RAM Core Policy Engine'],
+    ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
     ],
@@ -192,8 +195,7 @@ export const CORE_HOOK_PREDICATES = {
     'patch_worldinfo_perf::src/endpoints/worldinfo.js': (src) =>
         src.includes("router.post('/names'")
         && src.includes("router.post('/server-ram'")
-        && src.includes('server_is_android')
-        && src.includes('cache_policy:')
+        && src.includes('../st-server-ram-core.js')
         && src.includes("router.post('/edit-entry'")
         && src.includes('_stWiParsedCache')
         && !src.includes('raw: jsonText, buf: null')
