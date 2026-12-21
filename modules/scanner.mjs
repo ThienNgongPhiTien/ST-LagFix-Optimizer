@@ -12,7 +12,7 @@ export { parseConfigYaml, listUserHandles, sidecarUpToDate, parseCapacityToMB, s
 
 const MB = 1024 * 1024;
 const KB = 1024;
-const SCAN_CACHE_VERSION = 'v7.0.0';
+const SCAN_CACHE_VERSION = 'v12.3.0';
 const SCAN_CACHE_MAX_FILES = 4000;
 const SCAN_STAT_CONCURRENCY = 10;
 const _memScanCaches = new Map();
@@ -362,6 +362,8 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         bloatedDisabledScripts: [],
         bloatedDisabledMB: 0,
         disabledThScriptsBloat: null,
+        heavyEnabledThScripts: null,
+        heavyGlobalRegexes: null,
         cotRedosCount: 0,
         cotPatchedCount: 0,
         ejsPresent: false,
@@ -437,6 +439,9 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 let disabledThBytes = 0;
                 let disabledThCount = 0;
                 const disabledThItems = [];
+                let enabledThBytes = 0;
+                let enabledThCount = 0;
+                const enabledThItems = [];
                 walkTavernHelperScripts(globalScripts, (item) => {
                     const isDisabledTh = item.enabled === false || (item.id && thEnabledMap && typeof thEnabledMap === 'object' && thEnabledMap[item.id] === false);
                     if (isDisabledTh) {
@@ -444,6 +449,11 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         disabledThBytes += itemBytes;
                         disabledThCount++;
                         disabledThItems.push({ name: item.name || '(không tên)', mb: +(itemBytes / MB).toFixed(2), bytes: itemBytes });
+                    } else if (item.enabled && item.type !== 'folder') {
+                        const itemBytes = Buffer.byteLength(String(item.content || ''), 'utf8');
+                        enabledThBytes += itemBytes;
+                        enabledThCount++;
+                        enabledThItems.push({ name: item.name || '(không tên)', mb: +(itemBytes / MB).toFixed(2), bytes: itemBytes });
                     }
                     if (!isDisabledTh && item.enabled && item.name) {
                         enabledGlobalScriptNames.add(String(item.name).trim());
@@ -475,6 +485,40 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         totalMB: +(disabledThBytes / MB).toFixed(2),
                         topNames: disabledThItems.slice(0, 3).map((x) => ({ name: x.name, mb: x.mb })),
                     };
+                }
+                if (enabledThBytes >= 3 * MB) {
+                    enabledThItems.sort((a, b) => b.bytes - a.bytes);
+                    settingsStats.heavyEnabledThScripts = {
+                        count: enabledThCount,
+                        totalMB: +(enabledThBytes / MB).toFixed(2),
+                        topNames: enabledThItems.slice(0, 3).map((x) => ({ name: x.name, mb: x.mb })),
+                    };
+                }
+                const globalRegexList = settingsObj?.extension_settings?.regex;
+                if (Array.isArray(globalRegexList)) {
+                    const heavyRx = [];
+                    let heavyRxBytes = 0;
+                    for (const rx of globalRegexList) {
+                        if (!rx || rx.disabled || !rx.markdownOnly) continue;
+                        const replLen = Buffer.byteLength(String(rx.replaceString || ''), 'utf8');
+                        if (replLen >= 100 * KB) {
+                            heavyRxBytes += replLen;
+                            heavyRx.push({
+                                name: rx.scriptName || '(không tên)',
+                                kb: Math.round(replLen / KB),
+                                bytes: replLen,
+                                userInput: Array.isArray(rx.placement) && rx.placement.includes(1),
+                            });
+                        }
+                    }
+                    if (heavyRx.length > 0) {
+                        heavyRx.sort((a, b) => b.bytes - a.bytes);
+                        settingsStats.heavyGlobalRegexes = {
+                            count: heavyRx.length,
+                            totalKB: Math.round(heavyRxBytes / KB),
+                            topNames: heavyRx.slice(0, 3).map(({ name, kb, userInput }) => ({ name, kb, userInput })),
+                        };
+                    }
                 }
 
                 const oaiScripts = settingsObj?.oai_settings?.extensions?.tavern_helper?.scripts;
@@ -726,6 +770,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             largeCards: [],
             duplicateCardScripts: [],
             cotRedosCards: [],
+            disabledRegexBloatCards: [],
         };
         if (!fs.existsSync(charsDir)) return stats;
         try {
@@ -745,7 +790,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
 
                     const card = readCardJsonFastFromFile(fp);
                     if (!card) {
-                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false };
+                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, disabledRegexBloat: null };
                         setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, emptyRes);
                         return emptyRes;
                     }
@@ -764,6 +809,21 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                             if (normName) extractedScripts.push({ name: normName, id: normId });
                         });
                     }
+                    let disabledRegexBloat = null;
+                    const cardRegexList = card.parsed?.data?.extensions?.regex_scripts;
+                    if (Array.isArray(cardRegexList)) {
+                        let disCount = 0;
+                        let disBytes = 0;
+                        for (const rx of cardRegexList) {
+                            if (rx && rx.disabled === true) {
+                                disCount++;
+                                disBytes += Buffer.byteLength(String(rx.replaceString || ''), 'utf8');
+                            }
+                        }
+                        if (disBytes >= 500 * KB) {
+                            disabledRegexBloat = { count: disCount, totalMB: +(disBytes / MB).toFixed(2) };
+                        }
+                    }
                     const res = {
                         pngBytes: st.size,
                         jsonBytes,
@@ -773,6 +833,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         jsonMB: +(jsonBytes / MB).toFixed(2),
                         scripts: extractedScripts,
                         hasCot,
+                        disabledRegexBloat,
                     };
                     setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, res);
                     return res;
@@ -806,11 +867,20 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         stats.duplicateCardScripts.push({ file: files[i], duplicates: dupEntries });
                     }
                 }
+                if (r.disabledRegexBloat) {
+                    stats.disabledRegexBloatCards.push({
+                        file: files[i],
+                        count: r.disabledRegexBloat.count,
+                        totalMB: r.disabledRegexBloat.totalMB,
+                    });
+                }
             }
             stats.totalPngMB = +(totalPngBytes / MB).toFixed(2);
             stats.totalJsonMB = +(totalJsonBytes / MB).toFixed(2);
             stats.totalCardUtf16MB = +((totalJsonChars * 2) / MB).toFixed(2);
             stats.largeCards.sort((a, b) => b.pngMB - a.pngMB);
+            stats.disabledRegexBloatCards.sort((a, b) => b.totalMB - a.totalMB);
+            stats.disabledRegexBloatCards = stats.disabledRegexBloatCards.slice(0, 8);
         } catch {}
         return stats;
     };
@@ -854,6 +924,9 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             settingsMB: settingsStats.sizeMB,
             orphanedSettingsKeys: (settingsStats.heavyKeys || []).filter(k => k.isDisabled),
             disabledThScriptsBloat: settingsStats.disabledThScriptsBloat || null,
+            heavyEnabledThScripts: settingsStats.heavyEnabledThScripts || null,
+            heavyGlobalRegexes: settingsStats.heavyGlobalRegexes || null,
+            disabledCardRegexBloat: [],
             heavySettingsKeys: (settingsStats.heavyKeys || []).slice(0, 6),
             bloatedChats: [],
             noManifestExtFolders: [],
@@ -993,6 +1066,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         getDirSizeStats(charCacheDir),
         getDirSizeStats(backupsDir),
     ]);
+    xray.disabledCardRegexBloat = cardStats.disabledRegexBloatCards || [];
     await savePersistentScanCache(scanCachePath, scanCache);
 
     // --- Compute Hardware-Aware Recommendations ---

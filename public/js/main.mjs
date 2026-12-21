@@ -191,7 +191,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '12.2.2';
+    const latestVer = state.toolVersion || '12.3.0';
     if (prof.installed && prof.unified && !(prof.legacyFolders && prof.legacyFolders.length)) {
         $('profilerBadge').className = 'pill pill-green';
         $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer} ✅`;
@@ -299,6 +299,24 @@ function renderScanReport(scan) {
                 : '';
             xrLines.push(`• <strong>Script TavernHelper đang TẮT chiếm dung lượng lớn trong <code>settings.json</code>:</strong> ${b.count} script đang tắt nặng tổng cộng <strong>${b.totalMB} MB</strong>${topDesc}. Tool chỉ báo để bạn biết và <strong>tuyệt đối không tự xóa</strong> — nếu không còn dùng tới, bạn có thể xuất sao lưu rồi tự xóa bớt trong TavernHelper để nhẹ file <code>settings.json</code>.`);
         }
+        if (xr.heavyEnabledThScripts && xr.heavyEnabledThScripts.totalMB >= 3) {
+            const h = xr.heavyEnabledThScripts;
+            const topDesc = Array.isArray(h.topNames) && h.topNames.length
+                ? ` (${h.topNames.map((t) => `${esc(t.name)}: ${t.mb} MB`).join(', ')})`
+                : '';
+            xrLines.push(`• <strong>Script TavernHelper toàn cục đang BẬT nặng (chỉ báo, tuyệt đối không tự tắt/xóa):</strong> ${h.count} script tổng cộng <strong>${h.totalMB} MB</strong>${topDesc} — luôn chiếm RAM nền trình duyệt trên mọi thẻ.`);
+        }
+        if (xr.heavyGlobalRegexes && xr.heavyGlobalRegexes.count > 0) {
+            const g = xr.heavyGlobalRegexes;
+            const topDesc = Array.isArray(g.topNames) && g.topNames.length
+                ? ` (${g.topNames.map((t) => `${esc(t.name)}: ${t.kb} KB${t.userInput ? ' • tin nhắn người dùng' : ''}`).join(', ')})`
+                : '';
+            xrLines.push(`• <strong>Regex toàn cục có khung HTML lớn (chỉ báo, tuyệt đối không tự sửa):</strong> ${g.count} regex &ge; 100 KB (tổng <strong>${g.totalKB} KB</strong>)${topDesc}.`);
+        }
+        if (Array.isArray(xr.disabledCardRegexBloat) && xr.disabledCardRegexBloat.length > 0) {
+            const cardDesc = xr.disabledCardRegexBloat.slice(0, 4).map((c) => `<code>${esc(c.file)}</code> (${c.count} regex tắt: ${c.totalMB} MB)`).join('; ');
+            xrLines.push(`• <strong>Thẻ nhân vật chứa regex ĐÃ TẮT nặng (chỉ báo, tuyệt đối không tự sửa file thẻ):</strong> ${cardDesc}.`);
+        }
         if (xr.bloatedChats?.length) {
             xrLines.push(`• <strong>Chat có header <code>chat_metadata</code> phình lớn (chỉ báo, không đụng vào):</strong> ${xr.bloatedChats.slice(0, 4).map(c => `<code>${esc(c.char)}</code> (${c.fileMB} MB — riêng <code>${esc(c.topKey)}</code>: ${c.topKeyMB} MB)`).join('; ')}`);
         }
@@ -306,7 +324,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '12.2.2')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '12.3.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);
