@@ -9,10 +9,12 @@ description: Quy chuẩn viết và tối ưu JavaScript/ESM cho ST-LagFix-Optim
 ## 1. Bất biến nền tảng & Static Verification
 - Giữ nguyên `0 npm install` trong `package.json` (chỉ dùng Node.js built-in modules `>= 22.13.0`).
 - Mọi biến, tham số và import đều phải khai báo rõ ràng; tuyệt đối không dùng biến chưa khai báo hoặc quên destructure từ `ctx`.
-- Sau mỗi lần sửa file `.js`/`.mjs`, bắt buộc chạy đủ cổng kiểm tra:
-  1. `npx --yes oxlint` (0 error ở mọi file đã chạm; không tạo thêm cảnh báo `correctness`/`perf` mới).
-  2. `node --check <file>` cho mọi file ESM đã sửa.
-  3. `npm test` và `npm run version:check`.
+- Áp dụng **cổng kiểm tra 2 tầng** để tránh tốn tài nguyên/output lặp lại:
+  - **Trong lúc đang lặp sửa code (mỗi lượt chỉnh nhỏ):** Chỉ chạy `node scripts/test-fast.mjs <files đã sửa>` (tự `node --check` + chạy đúng các `tests/*.test.mjs` liên quan với output tóm tắt gọn, chỉ in chi tiết khi lỗi). Với file test lớn (`v10-architecture.test.mjs`, `frontend-sidecars.test.mjs`), lọc thêm bằng `--pattern "<regex>"`. **Không** chạy full `npm test`, `npx --yes oxlint`, hay `bug-hunter` sau mỗi lần sửa nhỏ.
+  - **Bước chốt cuối (sau khi xong cả cụm/batch, trước PR hoặc release):**
+    1. `npx --yes oxlint <files đã sửa>` (0 error ở mọi file đã chạm; không tạo thêm cảnh báo `correctness`/`perf` mới).
+    2. `npm run test:dot` (hoặc `npm test` khi cần xem đầy đủ) và `npm run version:check`.
+    3. Với thay đổi chạm patcher/inspector/SW/DOM/CSS/scroll, chạy `node bug-hunter/run.mjs --cases <danh sách liên quan>` đúng **1 lần** ở cuối đợt (chỉ chạy full 42 cases khi chuẩn bị release).
 
 ## 2. An toàn Node.js, I/O & Khóa File trên Windows
 - Cấm vòng lặp busy-wait / spin-wait (`while (Date.now() < ...)`) trên luồng chính Node.js.

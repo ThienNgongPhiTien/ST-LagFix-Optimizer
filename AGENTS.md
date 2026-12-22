@@ -43,21 +43,39 @@
 ## 3. Common Commands
 
 ```powershell
-# Version consistency check across manifests, package.json, and runtime constants
-npm run version:check
+# Fast edit-loop check: node --check + only matched tests/*.test.mjs (compact output + bug-hunter hint)
+node scripts/test-fast.mjs modules/patches/worldinfo-client-patch.mjs
 
-# Run full unit test suite (uses ST_TEST_DIR if set, or D:\ST\SillyTavern if present, else compact fixtures)
+# Filter inside large test files (v10-architecture, frontend-sidecars)
+node scripts/test-fast.mjs tests/v10-architecture.test.mjs --pattern "regex"
+
+# Inspect matched tests & bug-hunter --cases without executing
+node scripts/test-fast.mjs --dry-run templates/st-v8-sw.js
+
+# Auto-detect modified files when git is available
+node scripts/test-fast.mjs --changed
+
+# Compact full unit suite (run once at batch end / before PR, not every edit)
+npm run test:dot
+
+# Full verbose unit test suite (CI equivalent; uses ST_TEST_DIR if set, or D:\ST\SillyTavern if present)
 npm test
 
 # Simulate GitHub Actions CI (no local SillyTavern install; must still pass 0 fail, 0 skip)
-$env:ST_TEST_DIR='C:\nonexistent-st'; npm test; $c=$LASTEXITCODE; Remove-Item Env:ST_TEST_DIR; exit $c
+node scripts/test-fast.mjs --all --ci-env
+
+# Version consistency check across manifests, package.json, and runtime constants
+npm run version:check
 
 # Bump version everywhere safely
 node scripts/bump-version.mjs 11.6.0
 
-# Run Bug Hunter scenarios against an isolated clone
+# Focused Bug Hunter smoke run (run once at end of batch, not per edit)
+npm run bug-hunter:smoke
 node bug-hunter/run.mjs --stPath "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
 ```
+
+> **Quota-saving verification loop**: During iterative edits, use `scripts/test-fast.mjs <touched files>` (and `--pattern` for large test files). Run `oxlint`, `npm run version:check`, `npm run test:dot` (or `npm test`), and targeted `bug-hunter --cases` **once** at the end of a batch.
 
 ## 4. Key References
 
