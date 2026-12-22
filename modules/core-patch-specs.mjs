@@ -21,11 +21,16 @@ const SETTINGS_ENGINE_SIDECAR = [
     ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings & Buffer Helper Engine'],
 ];
 
+const WI_ENGINE_SIDECAR = [
+    ['templates/st-v8-wi-engine.js', 'public/scripts/st-v8-wi-engine.js', 'S1 World Info LRU + Scan Memo'],
+];
+
 export const SHARED_SIDECAR_DEPS = Object.freeze({
     patch_chats_buffer: [...CHAT_IO_SIDECAR, ...STORAGE_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
     patch_tokenizer_cache: SETTINGS_ENGINE_SIDECAR,
     patch_ram_caches: SETTINGS_ENGINE_SIDECAR,
     patch_openai_presets_lazy: SETTINGS_ENGINE_SIDECAR,
+    patch_worldinfo_perf: [...WI_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
     patch_frontend_render_perf: WASM_CORE_SIDECARS,
     patch_v8_wave2_storage: WASM_CORE_SIDECARS,
     patch_v8_wave3_boot_ui: WASM_CORE_SIDECARS,
@@ -98,6 +103,7 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_frontend_render_perf: [
         ['templates/st-v12-regex-virtualizer.js', 'public/scripts/st-v12-regex-virtualizer.js', 'V12 Regex Virtualizer & Plan Sidecar'],
+        ['templates/st-v12-heavy-code-shield.js', 'public/scripts/st-v12-heavy-code-shield.js', 'V12.3 Heavy Code Shield & SVG Icon Cache Sidecar'],
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
@@ -252,11 +258,12 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('/api/worldinfo/names')
         && src.includes('window.__ST_WI_REGEX_CACHE__')
         && src.includes('async scanActiveKeywords()')
-        && src.includes('_stWiPosIdxMap')
-        && src.includes('__stWiVirtV47')
-        && src.includes('h <= 360')
-        && src.includes('fillDormantRow(el, entry, isExpanded)')
-        && src.includes("r.prob.style.width = 'calc(3em + 15px)';")
+        && (src.includes('_stCreateWiVirtualCtrlV12')
+            || (src.includes('_stWiPosIdxMap')
+                && src.includes('__stWiVirtV47')
+                && src.includes('h <= 360')
+                && src.includes('fillDormantRow(el, entry, isExpanded)')
+                && src.includes("r.prob.style.width = 'calc(3em + 15px)';")))
         && src.includes('_stMarkWiDirty(data, 0, true);')
         && src.includes('window.__ST_WI_LRU_STATS__')
         && src.includes('(now - ts) < 300000)')

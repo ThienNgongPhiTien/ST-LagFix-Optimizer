@@ -7138,6 +7138,7 @@ test('P186 [v12.2.2 Stream Pure-JS & Cached MemViews]: stream renderer stays dec
 // ---------------------------------------------------------------------------
 test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (LF/CRLF), guards huge/long-line/frontend code, auto-reveals fallback & stream hook', async () => {
     const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { installHeavyCodeShield } = await import('../templates/st-v12-heavy-code-shield.js');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const vm = await import('node:vm');
@@ -7178,6 +7179,8 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
             );
             assert.ok(patched1.includes('_stShieldCodeElement(_stCodeEl)'));
             assert.ok(patched1.includes('globalThis.__ST_SHIELD_HEAVY_PRE__'));
+            assert.ok(patched1.includes("from './scripts/st-v12-heavy-code-shield.js'"));
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-v12-heavy-code-shield.js')), true);
 
             // Pass 2 must be idempotent (no duplicate helper injection)
             const backup2 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
@@ -7238,7 +7241,10 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
                 globalThis: {},
             };
             sandbox.globalThis = sandbox;
-            const runnable = patched1.replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
+            sandbox._stInstallHeavyCodeShield = (opts) => installHeavyCodeShield({ ...opts, doc: sandbox.document, win: sandbox, setTimeoutFn: sandbox.setTimeout });
+            const runnable = patched1
+                .replace(/import\s*\{[\s\S]*?\}\s*from\s*'\.\/scripts\/st-v12-heavy-code-shield\.js';\r?\n/, '')
+                .replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
             vm.runInNewContext(runnable, sandbox);
 
             const small = makeCode('console.log(1);');

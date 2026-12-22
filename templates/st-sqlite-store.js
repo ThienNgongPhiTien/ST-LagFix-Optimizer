@@ -616,6 +616,7 @@ class StSqliteStore {
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     chat_key TEXT NOT NULL,
                     file_path TEXT NOT NULL,
+                    user_handle TEXT NOT NULL DEFAULT '',
                     content_hash TEXT NOT NULL,
                     codec TEXT NOT NULL,
                     raw_bytes INTEGER NOT NULL,
@@ -629,6 +630,11 @@ class StSqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_backup_vault_created ON backup_vault(created_at DESC);
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_vault_dedupe ON backup_vault(chat_key, content_hash);
             `);
+            const vaultCols = db.prepare('PRAGMA table_info(backup_vault)').all();
+            if (!vaultCols.some((c) => c.name === 'user_handle')) {
+                db.exec("ALTER TABLE backup_vault ADD COLUMN user_handle TEXT NOT NULL DEFAULT '';");
+            }
+            db.exec('CREATE INDEX IF NOT EXISTS idx_backup_vault_user ON backup_vault(user_handle, created_at DESC);');
 
             // Phase 3: Detect & initialize Contentless FTS5 tables (zero raw-text duplication!)
             this.fts5Available = false;
@@ -740,9 +746,10 @@ class StSqliteStore {
             putPreset: d.prepare('INSERT OR REPLACE INTO preset_meta (file_path, mtime_ms, size, name, valid_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)'),
             delPreset: d.prepare('DELETE FROM preset_meta WHERE file_path = ?'),
 
-            insVault: d.prepare('INSERT OR IGNORE INTO backup_vault (chat_key, file_path, content_hash, codec, raw_bytes, comp_bytes, msg_count, reason, created_at, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
-            listVault: d.prepare('SELECT id, chat_key, file_path, codec, raw_bytes, comp_bytes, msg_count, reason, created_at FROM backup_vault ORDER BY created_at DESC LIMIT ?'),
-            getVaultBlob: d.prepare('SELECT id, chat_key, codec, raw_bytes, comp_bytes, msg_count, created_at, blob FROM backup_vault WHERE id = ?'),
+            insVault: d.prepare('INSERT OR IGNORE INTO backup_vault (chat_key, file_path, user_handle, content_hash, codec, raw_bytes, comp_bytes, msg_count, reason, created_at, blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+            listVault: d.prepare('SELECT id, chat_key, file_path, user_handle, codec, raw_bytes, comp_bytes, msg_count, reason, created_at FROM backup_vault ORDER BY created_at DESC LIMIT ?'),
+            listVaultByUser: d.prepare('SELECT id, chat_key, file_path, user_handle, codec, raw_bytes, comp_bytes, msg_count, reason, created_at FROM backup_vault WHERE user_handle = ? ORDER BY created_at DESC LIMIT ?'),
+            getVaultBlob: d.prepare('SELECT id, chat_key, user_handle, codec, raw_bytes, comp_bytes, msg_count, created_at, blob FROM backup_vault WHERE id = ?'),
             vaultSummary: d.prepare('SELECT COUNT(*) AS c, COALESCE(SUM(raw_bytes), 0) AS raw_b, COALESCE(SUM(comp_bytes), 0) AS comp_b FROM backup_vault'),
             oldestAutoVault: d.prepare("SELECT id FROM backup_vault ORDER BY CASE WHEN reason = 'safety_guard' THEN 1 ELSE 0 END ASC, created_at ASC LIMIT ?"),
             delVaultById: d.prepare('DELETE FROM backup_vault WHERE id = ?'),
@@ -1177,10 +1184,19 @@ class StSqliteStore {
         }
     }
 
-    _commitVaultRecordAndPrune({ safeKey, filePath, hash, codec, rawBytes, compBuf, msgCount, reason, now }) {
+    _inferVaultUserHandle(filePath, explicitHandle = '') {
+        const direct = typeof explicitHandle === 'string' ? explicitHandle.trim() : '';
+        if (direct) return direct;
+        const m = String(filePath || '').replace(/\\/g, '/').match(/\/([^/]+)\/chats\//i);
+        return m ? m[1] : '';
+    }
+
+    _commitVaultRecordAndPrune({ safeKey, filePath, userHandle = '', hash, codec, rawBytes, compBuf, msgCount, reason, now }) {
+        const resolvedHandle = this._inferVaultUserHandle(filePath, userHandle);
         const info = this.stmts.insVault.run(
             safeKey,
             filePath,
+            resolvedHandle,
             hash,
             codec,
             rawBytes,
@@ -1212,7 +1228,7 @@ class StSqliteStore {
         return info;
     }
 
-    saveVaultSnapshot(filePath, chatKey, jsonlData, msgCount, reason = 'auto') {
+    saveVaultSnapshot(filePath, chatKey, jsonlData, msgCount, reason = 'auto', userHandle = '') {
         if (!this.available || !this.db || !filePath || !jsonlData) return { ok: false, skipped: 'unavailable' };
         try {
             const safeKey = String(chatKey || path.parse(filePath).name || 'chat').replace(/[^a-z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/gi, '_').slice(0, 80);
@@ -1240,6 +1256,7 @@ class StSqliteStore {
             const info = this._commitVaultRecordAndPrune({
                 safeKey,
                 filePath,
+                userHandle,
                 hash,
                 codec,
                 rawBytes: rawBuf.length,
@@ -1263,7 +1280,7 @@ class StSqliteStore {
         }
     }
 
-    saveVaultSnapshotAsync(filePath, chatKey, jsonlData, msgCount, reason = 'auto') {
+    saveVaultSnapshotAsync(filePath, chatKey, jsonlData, msgCount, reason = 'auto', userHandle = '') {
         if (!this.available || !this.db || !filePath || !jsonlData) return;
         try {
             const safeKey = String(chatKey || path.parse(filePath).name || 'chat').replace(/[^a-z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/gi, '_').slice(0, 80);
@@ -1291,6 +1308,7 @@ class StSqliteStore {
                             this._commitVaultRecordAndPrune({
                                 safeKey,
                                 filePath,
+                                userHandle,
                                 hash,
                                 codec,
                                 rawBytes: rawBuf.length,
@@ -1313,13 +1331,17 @@ class StSqliteStore {
         } catch {}
     }
 
-    listVaultSnapshots(limit = 30) {
+    listVaultSnapshots(limit = 30, userHandle = null) {
         if (!this.available || !this.db) return [];
         try {
             const cap = Math.max(1, Math.min(100, Number(limit) || 30));
-            return this.stmts.listVault.all(cap).map(r => ({
+            const rows = (typeof userHandle === 'string' && userHandle.length > 0)
+                ? this.stmts.listVaultByUser.all(userHandle, cap)
+                : this.stmts.listVault.all(cap);
+            return rows.map(r => ({
                 id: Number(r.id),
                 chat_key: r.chat_key,
+                user_handle: r.user_handle || '',
                 codec: r.codec,
                 raw_bytes: Number(r.raw_bytes),
                 comp_bytes: Number(r.comp_bytes),
@@ -1333,11 +1355,14 @@ class StSqliteStore {
         }
     }
 
-    restoreVaultSnapshotToBackupDir(id, backupDir) {
+    restoreVaultSnapshotToBackupDir(id, backupDir, userHandle = null) {
         if (!this.available || !this.db || !backupDir) return { ok: false, error: 'SQLite Vault không khả dụng.' };
         try {
             const row = this.stmts.getVaultBlob.get(Number(id));
             if (!row || !row.blob) return { ok: false, error: 'Không tìm thấy mốc backup này trong Vault.' };
+            if (typeof userHandle === 'string' && userHandle.length > 0 && String(row.user_handle || '') !== userHandle) {
+                return { ok: false, status: 403, error: 'Không có quyền khôi phục mốc backup của tài khoản khác.' };
+            }
             const compBuf = Buffer.isBuffer(row.blob) ? row.blob : Buffer.from(row.blob);
             const rawBuf = row.codec === 'zstd'
                 ? (HAS_ZSTD_SYNC ? zlib.zstdDecompressSync(compBuf) : null)

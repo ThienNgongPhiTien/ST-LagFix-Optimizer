@@ -235,6 +235,7 @@ test('V12-3: WI engine hashes full text (no sampled skips) and lazy-allocates JS
 
 test('V12-4: _stHeavyCodeShieldV123 ignores non-HTML code examples and respects v9CompatMode', async () => {
     const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { installHeavyCodeShield } = await import('../templates/st-v12-heavy-code-shield.js');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
 
     const baseScriptJs = [
@@ -261,6 +262,8 @@ test('V12-4: _stHeavyCodeShieldV123 ignores non-HTML code examples and respects 
             incompatibleFiles: [],
         });
         const patched = fs.readFileSync(scriptPath, 'utf8');
+        assert.ok(patched.includes("from './scripts/st-v12-heavy-code-shield.js'"));
+        assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-v12-heavy-code-shield.js')), true);
 
         const makeClassList = (init = []) => {
             const s = new Set(init);
@@ -297,7 +300,11 @@ test('V12-4: _stHeavyCodeShieldV123 ignores non-HTML code examples and respects 
             globalThis: {},
         };
         sandbox.globalThis = sandbox;
-        vm.runInNewContext(patched.replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks'), sandbox);
+        sandbox._stInstallHeavyCodeShield = (opts) => installHeavyCodeShield({ ...opts, doc: sandbox.document, win: sandbox, setTimeoutFn: sandbox.setTimeout });
+        const runnable = patched
+            .replace(/import\s*\{[\s\S]*?\}\s*from\s*'\.\/scripts\/st-v12-heavy-code-shield\.js';\r?\n/, '')
+            .replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
+        vm.runInNewContext(runnable, sandbox);
 
         // JS code mentioning "<head>" and "<body>" inside strings must NOT be hidden as frontend HTML
         const jsDoc = makeCode('const sample = "<html><head></head><body>hi</body></html>";\n' + '// comment\n'.repeat(300), 'language-js');

@@ -647,3 +647,273 @@ export function clearWiV8Caches() {
     activeWasmLowerId = -1;
     activeWasmExactId = -1;
 }
+
+export function hasWholeWordAscii(haystack, needle) {
+    const nLen = needle.length;
+    if (nLen === 0) return true;
+    const hLen = haystack.length;
+    let pos = haystack.indexOf(needle, 0);
+    while (pos !== -1) {
+        const end = pos + nLen;
+        if ((pos === 0 || !_isAsciiWord(haystack.charCodeAt(pos - 1))) &&
+            (end === hLen || !_isAsciiWord(haystack.charCodeAt(end)))) {
+            return true;
+        }
+        pos = haystack.indexOf(needle, pos + 1);
+    }
+    return false;
+}
+
+function computeRegexCacheHardware(hostRamGB = null) {
+    const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);
+    const cpuCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+    const heapLimitMB = (typeof performance !== 'undefined' && performance.memory?.jsHeapSizeLimit)
+        ? Math.round(performance.memory.jsHeapSizeLimit / 1048576)
+        : (isMob ? 1024 : 4096);
+    const effRamGB = (typeof hostRamGB === 'number' && Number.isFinite(hostRamGB) && hostRamGB > 0) ? Math.round(hostRamGB) : null;
+    if (isMob && ((effRamGB ? effRamGB <= 4 : devMemGB <= 4) || heapLimitMB <= 1200)) {
+        return { tier: effRamGB ? `Điện thoại ${effRamGB} GB RAM` : 'Điện thoại / RAM thấp (≤4 GB)', recommended: 2500, maxSafe: 6000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: true };
+    }
+    if (isMob || (effRamGB ? effRamGB <= 6 : devMemGB <= 6) || heapLimitMB <= 2200) {
+        return { tier: isMob ? (effRamGB ? `Điện thoại ${effRamGB} GB RAM` : 'Điện thoại tầm trung (6–8 GB)') : (effRamGB ? `Laptop / PC ${effRamGB} GB RAM` : 'Laptop / PC RAM vừa (≤6 GB)'), recommended: 4000, maxSafe: 12000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob };
+    }
+    if (effRamGB && effRamGB >= 24) {
+        return { tier: `PC ${effRamGB} GB RAM (64-bit)`, recommended: 10000, maxSafe: 80000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+    }
+    if ((effRamGB && effRamGB >= 12) || (!effRamGB && cpuCores >= 12 && heapLimitMB >= 3500)) {
+        return { tier: effRamGB ? `PC ${effRamGB} GB RAM (64-bit)` : 'PC 64-bit (Đa nhân • trình duyệt ẩn RAM >8 GB)', recommended: 5000, maxSafe: 50000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+    }
+    return { tier: effRamGB ? `PC / Laptop ${effRamGB} GB RAM (64-bit)` : 'PC / Laptop (≥8 GB RAM, 64-bit)', recommended: 5000, maxSafe: 25000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+}
+
+function readSavedHostRamGB() {
+    try {
+        const v = Number(sessionStorage.getItem('st_speedboost_host_ram_gb'));
+        return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+        return null;
+    }
+}
+
+function readSavedRegexCacheMax(maxSafe, fallback) {
+    try {
+        const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');
+        if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {
+            return Math.max(0, Math.min(maxSafe, Math.round(saved.wiRegexCacheMax)));
+        }
+    } catch {}
+    return fallback;
+}
+
+export function createWiRegexCacheController({ parseRegexFromString, escapeRegex, loadWorldInfo, getContext }) {
+    const cache = new Map();
+    let hw = computeRegexCacheHardware(readSavedHostRamGB());
+    let limit = readSavedRegexCacheMax(hw.maxSafe, hw.recommended);
+    let hits = 0;
+    let misses = 0;
+
+    const trim = () => {
+        if (limit <= 0) {
+            cache.clear();
+            return;
+        }
+        while (cache.size > limit) {
+            cache.delete(cache.keys().next().value);
+        }
+    };
+
+    const getCachedParsedRegex = (needle) => {
+        if (typeof needle !== 'string' || needle.length < 2 || needle.charCodeAt(0) !== 47) return null;
+        if (limit <= 0) return parseRegexFromString(needle);
+        const k = 'r:' + needle;
+        if (cache.has(k)) {
+            const re = cache.get(k);
+            if (cache.size >= limit * 0.9) {
+                cache.delete(k);
+                cache.set(k, re);
+            }
+            hits++;
+            if (re) re.lastIndex = 0;
+            return re;
+        }
+        misses++;
+        const re = parseRegexFromString(needle);
+        cache.set(k, re);
+        trim();
+        return re;
+    };
+
+    const getCachedWholeWordRegex = (transformed) => {
+        if (limit <= 0) {
+            return new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
+        }
+        const k = 'w:' + transformed;
+        if (cache.has(k)) {
+            const re = cache.get(k);
+            if (cache.size >= limit * 0.9) {
+                cache.delete(k);
+                cache.set(k, re);
+            }
+            hits++;
+            re.lastIndex = 0;
+            return re;
+        }
+        misses++;
+        const re = new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
+        cache.set(k, re);
+        trim();
+        return re;
+    };
+
+    const countKeysInList = (entries, isEmbedded) => {
+        let enabledEntries = 0;
+        let keys = 0;
+        let regexKeys = 0;
+        const uniqueSet = new Set();
+        for (const e of entries) {
+            if (!e) continue;
+            if (isEmbedded ? (e.enabled === false || e.disable === true) : e.disable) continue;
+            enabledEntries++;
+            const allKeys = isEmbedded
+                ? [
+                    ...(Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : [])),
+                    ...(Array.isArray(e.secondary_keys) ? e.secondary_keys : (Array.isArray(e.keysecondary) ? e.keysecondary : [])),
+                ]
+                : [
+                    ...(Array.isArray(e.key) ? e.key : []),
+                    ...(Array.isArray(e.keysecondary) ? e.keysecondary : []),
+                ];
+            for (const rawK of allKeys) {
+                if (typeof rawK !== 'string') continue;
+                const k = rawK.trim();
+                if (!k) continue;
+                keys++;
+                const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;
+                if (isRegex) regexKeys++;
+                uniqueSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));
+            }
+        }
+        return { enabledEntries, keys, regexKeys, uniqueSet };
+    };
+
+    const api = {
+        getHardwareProfile: () => ({ ...hw }),
+        setHostRamGB(gb) {
+            const n = Number(gb);
+            if (!Number.isFinite(n) || n <= 0) return { ...hw };
+            hw = computeRegexCacheHardware(n);
+            limit = readSavedRegexCacheMax(hw.maxSafe, Math.max(0, Math.min(hw.maxSafe, limit)));
+            trim();
+            return { ...hw };
+        },
+        getLimit: () => limit,
+        setLimit(val) {
+            const num = Number(val);
+            const raw = Number.isFinite(num) ? Math.round(num) : hw.recommended;
+            const clamped = raw > hw.maxSafe;
+            limit = Math.max(0, Math.min(hw.maxSafe, raw));
+            trim();
+            return { applied: limit, clamped, maxSafe: hw.maxSafe };
+        },
+        getStats() {
+            return {
+                size: cache.size,
+                limit,
+                hits,
+                misses,
+                maxSafe: hw.maxSafe,
+                recommended: hw.recommended,
+                tier: hw.tier,
+                hostRamGB: hw.hostRamGB,
+                heapLimitMB: hw.heapLimitMB,
+                estCurrentMB: +((cache.size * 0.9) / 1024).toFixed(2),
+                estLimitMB: +((limit * 0.9) / 1024).toFixed(2),
+            };
+        },
+        clear() {
+            cache.clear();
+            hits = 0;
+            misses = 0;
+        },
+        async scanActiveKeywords() {
+            const ctx = typeof getContext === 'function' ? getContext() : {};
+            const countBook = async (worldName) => {
+                const wi = await loadWorldInfo(worldName).catch(() => null);
+                if (!wi || !wi.entries) {
+                    return { name: worldName, enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };
+                }
+                return { name: worldName, ...countKeysInList(Object.values(wi.entries), false) };
+            };
+            const globalNames = Array.isArray(ctx.selectedWorldInfo) ? [...new Set(ctx.selectedWorldInfo.filter(Boolean))] : [];
+            const globalSeen = new Set(globalNames);
+            const character = (typeof ctx.thisChid !== 'undefined' && ctx.characters?.[ctx.thisChid]) ? ctx.characters[ctx.thisChid] : null;
+            const cardName = character?.name || '';
+            const cardWorldSet = new Set();
+            const baseWorld = character?.data?.extensions?.world;
+            if (baseWorld) cardWorldSet.add(baseWorld);
+            try {
+                if (character && typeof ctx.getCharaFilename === 'function') {
+                    const fileName = ctx.getCharaFilename(ctx.thisChid);
+                    const extraCharLore = ctx.worldInfo?.charLore?.find((e) => e.name === fileName);
+                    if (extraCharLore && Array.isArray(extraCharLore.extraBooks)) {
+                        for (const b of extraCharLore.extraBooks) if (b) cardWorldSet.add(b);
+                    }
+                }
+            } catch {}
+            const cardNames = [...cardWorldSet];
+            const extraNames = [];
+            const chatWorld = ctx.chatMetadata?.[ctx.metadataKey];
+            if (chatWorld && !globalSeen.has(chatWorld) && !cardWorldSet.has(chatWorld)) extraNames.push(chatWorld);
+            const personaWorld = ctx.powerUser?.persona_description_lorebook;
+            if (personaWorld && !globalSeen.has(personaWorld) && !cardWorldSet.has(personaWorld) && personaWorld !== chatWorld) extraNames.push(personaWorld);
+            const [globalRes, cardRes, extraRes] = await Promise.all([
+                Promise.all(globalNames.map(countBook)),
+                Promise.all(cardNames.map(countBook)),
+                Promise.all(extraNames.map(countBook)),
+            ]);
+            let emb = { enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };
+            if (cardNames.length === 0 && character?.data?.character_book?.entries) {
+                const embList = Array.isArray(character.data.character_book.entries)
+                    ? character.data.character_book.entries
+                    : Object.values(character.data.character_book.entries);
+                emb = countKeysInList(embList, true);
+            }
+            const summarize = (arr) => {
+                const u = new Set();
+                let enabledEntries = 0;
+                let keys = 0;
+                let regexKeys = 0;
+                const books = [];
+                for (const r of arr) {
+                    enabledEntries += r.enabledEntries;
+                    keys += r.keys;
+                    regexKeys += r.regexKeys;
+                    for (const x of r.uniqueSet) u.add(x);
+                    books.push({ name: r.name, enabledEntries: r.enabledEntries, keys: r.keys, uniqueKeys: r.uniqueSet.size, regexKeys: r.regexKeys });
+                }
+                return { books, enabledEntries, keys, uniqueKeys: u.size, regexKeys, uniqueSet: u };
+            };
+            const gSum = summarize(globalRes);
+            const cSum = summarize(cardRes);
+            const eSum = summarize(extraRes);
+            const allUnique = new Set([...gSum.uniqueSet, ...cSum.uniqueSet, ...eSum.uniqueSet, ...emb.uniqueSet]);
+            const cardOnlyBooks = cardRes.filter((r) => !globalSeen.has(r.name));
+            const totalEntries = gSum.enabledEntries + cardOnlyBooks.reduce((a, r) => a + r.enabledEntries, 0) + eSum.enabledEntries + emb.enabledEntries;
+            const totalKeys = gSum.keys + cardOnlyBooks.reduce((a, r) => a + r.keys, 0) + eSum.keys + emb.keys;
+            const totalRegexKeys = gSum.regexKeys + cardOnlyBooks.reduce((a, r) => a + r.regexKeys, 0) + eSum.regexKeys + emb.regexKeys;
+            const uniqueKeys = allUnique.size;
+            const estMB = +((uniqueKeys * 0.9) / 1024).toFixed(2);
+            const suggestedLimit = Math.min(hw.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));
+            return {
+                cardName,
+                global: { books: gSum.books, enabledEntries: gSum.enabledEntries, keys: gSum.keys, uniqueKeys: gSum.uniqueKeys, regexKeys: gSum.regexKeys },
+                card: { books: cSum.books, enabledEntries: cSum.enabledEntries + emb.enabledEntries, keys: cSum.keys + emb.keys, uniqueKeys: new Set([...cSum.uniqueSet, ...emb.uniqueSet]).size, regexKeys: cSum.regexKeys + emb.regexKeys, embeddedOnly: emb.enabledEntries > 0 },
+                extra: { books: eSum.books, enabledEntries: eSum.enabledEntries, keys: eSum.keys, uniqueKeys: eSum.uniqueKeys },
+                total: { enabledEntries: totalEntries, keys: totalKeys, uniqueKeys, regexKeys: totalRegexKeys, estMB, suggestedLimit },
+            };
+        },
+    };
+
+    return { getCachedParsedRegex, getCachedWholeWordRegex, api };
+}

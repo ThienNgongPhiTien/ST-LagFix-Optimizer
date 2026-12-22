@@ -49,7 +49,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
 - [x] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `242/242 pass, 0 fail, 0 skip`
 
-### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Đang triển khai — xong 20/25 sub-task)*
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Hoàn thành code — xong 25/25 sub-task; chờ GATE 5/6)*
 
 - [x] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
 - [x] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
@@ -74,12 +74,12 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `C3i [P2]` *(Patcher #2)* Rút gọn `ram-caches-and-tokens-patch.mjs` & hợp nhất `_stSend*BufFast` sang `templates/st-v8-settings-engine.js`
 - [x] `C3j [P2]` *(Patcher #3)* Rút gọn `frontend-regex-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v12-regex-virtualizer.js`
 - [x] `C3k [P2]` *(Patcher #4)* Rút gọn `chats-buffer-server-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-storage-engine.js`
-- [ ] `C3l [P2]` *(Patcher #5)* Tách `_stHeavyCodeShieldV123` & helper render lớn khỏi `frontend-render-patch.mjs` sang `templates/st-v12-heavy-code-shield.js`
-- [ ] `C3m [P2]` *(Patcher #6)* Rút gọn `worldinfo-client-patch.mjs` & gộp `StV8AhoCorasick` về `templates/st-v8-wi-engine.js`
+- [x] `C3l [P2]` *(Patcher #5)* Tách `_stHeavyCodeShieldV123` & helper render lớn khỏi `frontend-render-patch.mjs` sang `templates/st-v12-heavy-code-shield.js`
+- [x] `C3m [P2]` *(Patcher #6)* Rút gọn `worldinfo-client-patch.mjs` & gộp `StV8AhoCorasick` về `templates/st-v8-wi-engine.js`
 - [ ] **GATE 5** — Kết thúc `C3`: `npm run version:check`, `npm test` (thường + CI), `runDryRunPreflight` & `bug-hunter/run.mjs` sandbox `--dataRoot`
-- [ ] `A9a [P3]` *(Tùy chọn — Read-only Audit)* Rà soát quyền `req.user.profile.admin`, phiên `/ext-cache` & schema `backup_vault`
-- [ ] `A9b [P3]` *(Tùy chọn)* Kiểm tra `admin` cho `/server-ram*`, `/sqlite-clear`, `/sqlite-fts` & phiên đăng nhập `/ext-cache` khi `enableUserAccounts: true`
-- [ ] `A9c [P3]` *(Tùy chọn)* Thêm cột `user_handle` vào `backup_vault` & lọc snapshot theo tài khoản (`st-sqlite-store.js`)
+- [x] `A9a [P3]` *(Tùy chọn — Read-only Audit)* Rà soát quyền `req.user.profile.admin`, phiên `/ext-cache` & schema `backup_vault`
+- [x] `A9b [P3]` *(Tùy chọn)* Kiểm tra `admin` cho `/server-ram*`, `/sqlite-clear`, `/sqlite-fts` & phiên đăng nhập `/ext-cache` khi `enableUserAccounts: true`
+- [x] `A9c [P3]` *(Tùy chọn)* Thêm cột `user_handle` vào `backup_vault` & lọc snapshot theo tài khoản (`st-sqlite-store.js`)
 - [ ] **GATE 6** — `npm test` (thường + CI) xác nhận không ảnh hưởng chế độ 1 người chơi (`enableUserAccounts: false`)
 
 ---
