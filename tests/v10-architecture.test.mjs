@@ -3019,11 +3019,11 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
             assert.equal(res1.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
             const patched = fs.readFileSync(path.join(sb.root, 'src/endpoints/extensions.js'), 'utf8');
-            assert.ok(patched.includes('_stFastDiscoverV52') && patched.includes('_stSafeExtDeleteV111'));
+            assert.ok(patched.includes('_stSafeExtDeleteV111'));
+            assert.equal(patched.includes('_stFastDiscoverV52'), false);
             assert.equal(needsSafeExtDeletePatch(patched), false);
             assert.equal(isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', patched), true);
 
-            // Simulate v11.0.0 legacy: already has _stFastDiscoverV52 but still has bare rm(..., { recursive: true })
             const legacyV110 = [
                 "import fs from 'node:fs';",
                 "import path from 'node:path';",
@@ -3043,7 +3043,6 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
             assert.equal(res2.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
 
-            // Test actual read-only .git pack deletion logic extracted from patched extensions.js
             const extTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p115-ro-git-'));
             try {
                 const packDir = path.join(extTmp, '.git', 'objects', 'pack');
@@ -3063,9 +3062,10 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
                 if (fs.existsSync(extTmp)) fs.rmSync(extTmp, { recursive: true, force: true });
             }
 
-            // Minimal older fixture without /delete route once _stFastDiscoverV52 is applied must stay already_applied
-            sb.write('src/endpoints/extensions.js', "router.get('/discover', () => { /* _stFastDiscoverV52 */ });\n");
+            sb.write('src/endpoints/extensions.js', "router.post('/delete', async () => { /* _stSafeExtDeleteV111 */ });\n");
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
+            sb.write('src/endpoints/extensions.js', "router.get('/discover', () => { /* _stFastDiscoverV52 */ });\n");
+            assert.equal(isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', sb.read('src/endpoints/extensions.js')), false);
         });
     }
 
@@ -3143,7 +3143,6 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
 // Property 116 (v11.2.0): Fix HTTP 499 EOF Stream Save, Windows Rename EPERM, Sync readFirstLine & JSONL Format Repair
 // ---------------------------------------------------------------------------
 test('P116 [v11.2.0 Stream 499 Fix, Win Rename Resilience, Sync readFirstLine & Format Repair]: fixes all save paths & repairs corrupt .jsonl safely', async () => {
-    const http = await import('node:http');
     const readline = await import('node:readline');
     const { applyOptimizations } = await import('../modules/patcher.mjs');
     const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
@@ -3625,16 +3624,8 @@ test('P116 [v11.2.0 Stream 499 Fix, Win Rename Resilience, Sync readFirstLine & 
 // Property 117 (v11.2.1): Preset Regex Visibility Inside Card + Upgrade Parity + Bug Hunter CDP Resilience
 // ---------------------------------------------------------------------------
 test('P117 [v11.2.1 Preset Regex Windowing & Upgrade Parity]: off-screen Global/Scoped never starve Preset; upgrades LF/CRLF cleanly', async () => {
-    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
-    const fnMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
-    const fnStart = feSrc.indexOf(fnMarker);
-    assert.ok(fnStart >= 0, 'frontend-regex-patch.mjs must contain _stRenderRegexWindows');
-    const fnEndMarker = '\n}`;\n';
-    const fnEnd = feSrc.indexOf(fnEndMarker, fnStart);
-    assert.ok(fnEnd > fnStart, 'Could not locate end of REGEX_RENDER_WINDOWS_FN');
-    const extractedFnSrc = feSrc.slice(fnStart, fnEnd + 2);
+    const { renderRegexWindows } = await import('../templates/st-v12-regex-virtualizer.js');
 
-    // 1. Behavioral 3-section DOM windowing check across card open/close & scrolling
     const createRegexWindowHarness = () => {
         const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => ({ id: `${prefix}_${idx}`, scriptName: `${prefix} ${idx}` }));
         const lists = {
@@ -3695,34 +3686,28 @@ test('P117 [v11.2.1 Preset Regex Windowing & Upgrade Parity]: off-screen Global/
             el.end = end;
             el.childElementCount = el.mounted;
         };
-        const renderFn = (new Function(
-            'document',
-            '_stRegexTplEl',
-            '_stDragMaterializedSel',
-            '_stIsRegexDrawerVisible',
-            '_stRegexPendingRender',
-            '_stRegexSectionDefs',
-            '_stRegexLists',
-            '_stRegexRowH',
-            '_stRegexRowHMeasured',
-            '_stCachedVpH',
-            '_stCachedTopInRoot',
-            '_stSyncWindowRange',
-            `${extractedFnSrc}\nreturn _stRenderRegexWindows;`,
-        ))(
-            mockDocument,
-            {},
-            null,
-            () => true,
-            false,
-            defs,
-            lists,
+        const state = {
+            tplEl: {},
+            dragMaterializedSel: null,
+            isDrawerVisible: () => true,
+            pendingRender: false,
+            sectionDefs: defs,
+            listsByType: lists,
             rowH,
-            true,
-            vpH,
-            new Map(),
-            syncFn,
-        );
+            rowHMeasured: true,
+            cachedVpH: vpH,
+            cachedTopInRoot: new Map(),
+            syncWindowRange: syncFn,
+        };
+        const renderFn = (forceMeasure) => {
+            const prevDoc = globalThis.document;
+            globalThis.document = mockDocument;
+            try {
+                return renderRegexWindows(state, forceMeasure);
+            } finally {
+                globalThis.document = prevDoc;
+            }
+        };
         return { lists, secState, scrollRoot, getSectionTop, renderFn };
     };
 
@@ -3979,21 +3964,7 @@ test('P122 [v11.3.0 Telemetry & Bug Hunter Hygiene]: rejects >30s outlier auto-b
 // Property 144 (v11.4.6): Smooth Regex Tab Virtualizer (_stRegexSmoothVirtV1146)
 // ---------------------------------------------------------------------------
 test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap spacers across 43/59/10 sections & LF/CRLF upgrade parity', async () => {
-    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
-    const syncMarker = 'const REGEX_SYNC_WINDOW_FN = `function _stSyncWindowRange(';
-    const syncStart = feSrc.indexOf(syncMarker);
-    assert.ok(syncStart >= 0, 'frontend-regex-patch.mjs must extract REGEX_SYNC_WINDOW_FN');
-    const syncEnd = feSrc.indexOf('\n}`;\n', syncStart);
-    assert.ok(syncEnd > syncStart);
-    const syncCode = feSrc.slice(syncStart + 'const REGEX_SYNC_WINDOW_FN = `'.length, syncEnd + 2)
-        .replace(/\\`/g, '`')
-        .replace(/\\\$/g, '$');
-
-    const renderMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
-    const rStart = feSrc.indexOf(renderMarker);
-    const rEnd = feSrc.indexOf('\n}`;\n', rStart);
-    assert.ok(rStart >= 0 && rEnd > rStart);
-    const renderCode = feSrc.slice(rStart, rEnd + 2);
+    const { renderRegexWindows, syncRegexWindowRange } = await import('../templates/st-v12-regex-virtualizer.js');
 
     const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => {
         const h = idx % 3 === 0 ? 70 : (idx % 2 === 0 ? 52 : 34);
@@ -4132,38 +4103,26 @@ test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap 
         const buildRow = (script) => new MockNode(['regex-script-label'], script.id);
         const patchRow = (el, script) => { el.id = script.id; return el; };
 
-        const runRender = (new Function(
-            'document',
-            'window',
-            '_stRegexTplEl',
-            '_stDragMaterializedSel',
-            '_stIsRegexDrawerVisible',
-            '_stRegexPendingRender',
-            '_stRegexSectionDefs',
-            '_stRegexLists',
-            '_stRegexRowH',
-            '_stRegexRowHMeasured',
-            '_stCachedVpH',
-            '_stCachedTopInRoot',
-            '_stBuildRegexRow',
-            '_stPatchRegexRowInPlace',
-            `${syncCode}\n${renderCode}\nreturn _stRenderRegexWindows;`,
-        ))(
-            globalThis.document,
-            globalThis.window,
-            {},
-            null,
-            () => true,
-            false,
-            defs,
-            lists,
-            42,
-            false,
-            vpH,
-            new Map(),
+        const state = {
+            tplEl: {},
+            dragMaterializedSel: null,
+            isDrawerVisible: () => true,
+            pendingRender: false,
+            sectionDefs: defs,
+            listsByType: lists,
+            rowH: 42,
+            rowHMeasured: false,
+            cachedVpH: vpH,
+            cachedTopInRoot: new Map(),
             buildRow,
             patchRow,
-        );
+            syncWindowRange: (el, scripts, start, end, isFull, metrics) => syncRegexWindowRange(el, scripts, start, end, isFull, metrics, {
+                rowHeight: state.rowH,
+                buildRow,
+                patchRow,
+            }),
+        };
+        const runRender = (forceMeasure) => renderRegexWindows(state, forceMeasure);
 
         runRender(true);
         const totalMounted = () => defs.reduce(
@@ -4949,7 +4908,6 @@ test('P165 [v11.9.0 ST 1.20.1 Cross-Patch Parity]: patch_sqlite_index matches _s
 
 test('P166 [v11.9.0 SafeStUpdater & Git Conflict Seam]: detects <<< markers, blocks baseline poisoning, recovers core files without touching data/, generates Update-ST-Safe scripts, and fast-forwards cleanly', async () => {
     const { execFileSync } = await import('node:child_process');
-    const os = await import('node:os');
     const {
         hasGitConflictMarkers,
         captureVanillaBaseline,
@@ -5151,9 +5109,8 @@ test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash pari
     assert.ok(cbcSrc.includes('_stSkipOaiShadowTokV119'));
 
     // 4. Lossless full-chat saveChatConditional dedup + in-flight coalescing
-    const fpHelperMatch = cbcSrc.match(/const saveDedupHelper = \[\s*([\s\S]*?)\s*activeHelperAnchor,/);
-    assert.ok(fpHelperMatch, 'Missing saveDedupHelper in chats-buffer-client-patch.mjs');
-    const fpHelperCode = vm.runInNewContext(`[${fpHelperMatch[1]}].join('\\n')`);
+    assert.ok(cbcSrc.includes('_stRunCoalescedChatSaveV12'), 'Missing _stRunCoalescedChatSaveV12 wiring in chats-buffer-client-patch.mjs');
+    const { runCoalescedChatSave } = await import('../templates/st-v8-chat-io.js');
     const saveState = {
         chatId: 'chat-1',
         this_chid: 0,
@@ -5169,50 +5126,26 @@ test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash pari
         writes: 0,
         releaseSave: null,
     };
-    const wrappedSaveCode = `${fpHelperCode}
-async function _stSaveChatConditionalCore() {
-    writes++;
-    await new Promise((res) => { releaseSave = res; });
-}
-async function saveChatConditional() {
-    const _stFp = !isChatLoading && typeof getCurrentChatId === 'function'
-        ? _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group)
-        : null;
-    if (_stFp && _stInFlightSavePromise && _stInFlightSaveFingerprint === _stFp) {
-        await _stInFlightSavePromise;
-        const _stAfterCoalesce = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
-        if (_stAfterCoalesce === _stFp) return;
-    }
-    if (_stFp && _stLastSaveFingerprint === _stFp && (Date.now() - _stLastSaveCompletedAt) < 12000 && !isChatSaving) {
-        return;
-    }
-    const _runP = _stSaveChatConditionalCore();
-    if (_stFp) { _stInFlightSaveFingerprint = _stFp; _stInFlightSavePromise = _runP; }
-    let _res;
-    try { _res = await _runP; } finally {
-        if (_stInFlightSavePromise === _runP) { _stInFlightSavePromise = null; _stInFlightSaveFingerprint = null; }
-    }
-    if (_stFp && !chatLoadFailed) {
-        const _afterFp = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
-        if (_afterFp === _stFp) { _stLastSaveFingerprint = _stFp; _stLastSaveCompletedAt = Date.now(); }
-        else { _stLastSaveFingerprint = null; }
-    }
-    return _res;
-}
-({ saveChatConditional });`;
-    const saveApi = vm.runInNewContext(wrappedSaveCode, {
-        get chat() { return saveState.chat; },
-        get chat_metadata() { return saveState.chat_metadata; },
-        get this_chid() { return saveState.this_chid; },
-        get selected_group() { return saveState.selected_group; },
-        get isChatLoading() { return saveState.isChatLoading; },
-        get isChatSaving() { return saveState.isChatSaving; },
-        get chatLoadFailed() { return saveState.chatLoadFailed; },
-        getCurrentChatId: () => saveState.chatId,
-        get writes() { return saveState.writes; },
-        set writes(v) { saveState.writes = v; },
-        set releaseSave(fn) { saveState.releaseSave = fn; },
-    });
+    const saveApi = {
+        saveChatConditional: () => runCoalescedChatSave({
+            newChat: false,
+            isChatLoading: saveState.isChatLoading,
+            isChatSaving: saveState.isChatSaving,
+            getChatLoadFailed: () => saveState.chatLoadFailed,
+            getState: () => ({
+                hasChatId: true,
+                messages: saveState.chat,
+                chatMetadata: saveState.chat_metadata,
+                chatId: saveState.chatId,
+                characterId: saveState.this_chid,
+                groupId: saveState.selected_group,
+            }),
+            coreSaveFn: async () => {
+                saveState.writes++;
+                await new Promise((res) => { saveState.releaseSave = res; });
+            },
+        }),
+    };
     // Coalesce 2 identical in-flight saves -> 1 write
     const p1 = saveApi.saveChatConditional();
     const p2 = saveApi.saveChatConditional();
@@ -5249,7 +5182,7 @@ async function saveChatConditional() {
     const mockWin = {
         location: { origin: 'http://127.0.0.1:8000' },
         matchMedia: () => ({ matches: false }),
-        addEventListener: (ev, fn) => addedListeners.push(`win:${ev}`),
+        addEventListener: (ev, _fn) => addedListeners.push(`win:${ev}`),
         removeEventListener: () => {},
         dispatchEvent: () => {},
         fetch: async () => ({ ok: true, status: 200, headers: { get: () => '' } }),

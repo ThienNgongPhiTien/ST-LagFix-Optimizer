@@ -1,5 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PARSED_SETTINGS_CACHE = 8;
@@ -414,4 +417,726 @@ export function registerV8SettingsPatchRoute(router, deps) {
             return response.status(500).json({ error: err?.message || 'Settings patch error' });
         }
     });
+}
+
+export function sendJsonBufFast(req, res, buf) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const ip = req.socket?.remoteAddress || '';
+    const isLoopback = !req.headers['x-forwarded-for'] && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');
+    if (isLoopback) {
+        res.statusCode = 200;
+        res.setHeader('Content-Length', buf.length);
+        return res.end(buf);
+    }
+    return res.send(buf);
+}
+
+export function getSavedServerRamCfg() {
+    if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
+    try {
+        const cfgPath = path.join(process.cwd(), 'st-server-ram.json');
+        globalThis.__ST_SERVER_RAM_CFG__ = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, 'utf8')) : null;
+    } catch {
+        globalThis.__ST_SERVER_RAM_CFG__ = null;
+    }
+    return globalThis.__ST_SERVER_RAM_CFG__;
+}
+
+export function splitTextByParagraphChunks(str, minSplitLen = 8192, maxChunkLen = 3500) {
+    if (!str || str.length <= minSplitLen || !str.includes('\n\n')) return null;
+    const rawParts = str.split('\n\n');
+    if (rawParts.length <= 2) return null;
+    const chunks = [];
+    let cur = '';
+    for (let i = 0; i < rawParts.length; i++) {
+        const seg = rawParts[i];
+        if (!cur.length) {
+            cur = seg;
+        } else if (cur.length + 2 + seg.length <= maxChunkLen) {
+            cur += '\n\n' + seg;
+        } else {
+            chunks.push(cur);
+            cur = seg;
+        }
+    }
+    if (cur.length || chunks.length === 0) chunks.push(cur);
+    return chunks.length > 1 ? chunks : null;
+}
+
+export function compressColdLruEntries(cache, {
+    hasZstd,
+    zstdOpts,
+    currentBytes = 0,
+    thresholdBytes = 0,
+    keepHot = 3,
+    minEntryBytes = 524288,
+} = {}) {
+    let totalBytes = currentBytes;
+    let compressedCount = 0;
+    let savedBytes = 0;
+    if (!hasZstd || totalBytes <= thresholdBytes || cache.size <= keepHot) {
+        return { totalBytes, compressedCount, savedBytes };
+    }
+    const limitIdx = cache.size - keepHot;
+    let idx = 0;
+    for (const [, entry] of cache) {
+        if (totalBytes <= thresholdBytes || idx >= limitIdx) break;
+        idx++;
+        if (!entry || entry.zstd || entry.bytes < minEntryBytes) continue;
+        const srcBuf = entry.rawBuf || (typeof entry.raw === 'string' ? Buffer.from(entry.raw, 'utf8') : null);
+        if (!srcBuf) continue;
+        try {
+            const zBuf = zlib.zstdCompressSync(srcBuf, zstdOpts);
+            if (zBuf && zBuf.length > 0 && zBuf.length < entry.bytes * 0.72) {
+                const saved = entry.bytes - zBuf.length;
+                entry.rawBytes = entry.bytes;
+                entry.bytes = zBuf.length;
+                entry.zstd = true;
+                entry.zBuf = zBuf;
+                entry.buf = zBuf;
+                entry.rawBuf = null;
+                entry.raw = null;
+                totalBytes = Math.max(0, totalBytes - saved);
+                compressedCount++;
+                savedBytes += saved;
+            }
+        } catch {}
+    }
+    return { totalBytes, compressedCount, savedBytes };
+}
+
+export function stripBomBuf(buf) {
+    if (buf && buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
+        return buf.subarray(3);
+    }
+    return buf;
+}
+
+export function extractActiveOpenAINameFromBuf(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length === 0) return '';
+    try {
+        const s = stripBomBuf(buf).toString('utf8');
+        const len = s.length;
+        const skipWs = (i) => {
+            while (i < len) {
+                const c = s.charCodeAt(i);
+                if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+                else break;
+            }
+            return i;
+        };
+        const readStrEnd = (i) => {
+            if (s.charCodeAt(i) !== 34) return -1;
+            i++;
+            while (i < len) {
+                const c = s.charCodeAt(i);
+                if (c === 92) {
+                    i += 2;
+                    continue;
+                }
+                if (c === 34) return i + 1;
+                i++;
+            }
+            return -1;
+        };
+        const skipVal = (i) => {
+            i = skipWs(i);
+            if (i >= len) return -1;
+            const c = s.charCodeAt(i);
+            if (c === 34) return readStrEnd(i);
+            if (c === 123 || c === 91) {
+                let depth = 1;
+                i++;
+                while (i < len && depth > 0) {
+                    const ch = s.charCodeAt(i);
+                    if (ch === 34) {
+                        i = readStrEnd(i);
+                        if (i < 0) return -1;
+                    } else if (ch === 123 || ch === 91) {
+                        depth++;
+                        i++;
+                    } else if (ch === 125 || ch === 93) {
+                        depth--;
+                        i++;
+                    } else {
+                        i++;
+                    }
+                }
+                return depth === 0 ? i : -1;
+            }
+            while (i < len) {
+                const ch = s.charCodeAt(i);
+                if (ch === 44 || ch === 125 || ch === 93 || ch === 32 || ch === 9 || ch === 10 || ch === 13) break;
+                i++;
+            }
+            return i;
+        };
+        const findPropValStart = (objStart, targetKey) => {
+            const targetJson = JSON.stringify(targetKey);
+            let i = skipWs(objStart);
+            if (i >= len || s.charCodeAt(i) !== 123) return -1;
+            i = skipWs(i + 1);
+            while (i < len) {
+                if (s.charCodeAt(i) === 125) return -1;
+                if (s.charCodeAt(i) !== 34) return -1;
+                const keyEnd = readStrEnd(i);
+                if (keyEnd < 0) return -1;
+                const rawKey = s.slice(i, keyEnd);
+                const isMatch = rawKey === targetJson || (rawKey.includes('\\') && JSON.parse(rawKey) === targetKey);
+                i = skipWs(keyEnd);
+                if (s.charCodeAt(i) !== 58) return -1;
+                const valStart = skipWs(i + 1);
+                if (isMatch) return valStart;
+                i = skipVal(valStart);
+                if (i < 0) return -1;
+                i = skipWs(i);
+                const sep = s.charCodeAt(i);
+                if (sep === 44) {
+                    i = skipWs(i + 1);
+                    continue;
+                }
+                return -1;
+            }
+            return -1;
+        };
+        const oaiStart = findPropValStart(0, 'oai_settings');
+        if (oaiStart < 0) return '';
+        const presetStart = findPropValStart(oaiStart, 'preset_settings_openai');
+        if (presetStart < 0 || s.charCodeAt(presetStart) !== 34) return '';
+        const presetEnd = readStrEnd(presetStart);
+        if (presetEnd < 0) return '';
+        const parsed = JSON.parse(s.slice(presetStart, presetEnd));
+        return typeof parsed === 'string' ? parsed : '';
+    } catch {}
+    return '';
+}
+
+export function extractActiveOpenAIName(raw) {
+    if (typeof raw !== 'string' || !raw) return '';
+    return extractActiveOpenAINameFromBuf(Buffer.from(raw, 'utf8'));
+}
+
+function getSettingsEntryRawStr(entry) {
+    if (typeof entry._raw === 'string') return entry._raw;
+    entry._raw = entry.rawBuf.toString('utf8');
+    return entry._raw;
+}
+
+function getSettingsEntryEscapedBuf(entry) {
+    if (entry._escapedBuf) return entry._escapedBuf;
+    entry._escapedBuf = Buffer.from(JSON.stringify(getSettingsEntryRawStr(entry)), 'utf8');
+    return entry._escapedBuf;
+}
+
+function getSettingsEntrySha256(entry) {
+    if (entry._sha256) return entry._sha256;
+    entry._sha256 = typeof crypto.hash === 'function'
+        ? crypto.hash('sha256', entry.rawBuf, 'hex')
+        : crypto.createHash('sha256').update(entry.rawBuf).digest('hex');
+    return entry._sha256;
+}
+
+function buildSettingsDirsSig(dirs, isLazy, activeOpenAIName) {
+    const dirPaths = [
+        dirs.novelAI_Settings, dirs.openAI_Settings, dirs.textGen_Settings, dirs.koboldAI_Settings,
+        dirs.worlds, dirs.themes, dirs.movingUI, dirs.quickreplies,
+        dirs.instruct, dirs.context, dirs.sysprompt, dirs.reasoning,
+    ];
+    let sig = '';
+    for (let i = 0; i < dirPaths.length; i++) {
+        try { sig += '|' + fs.statSync(dirPaths[i]).mtimeMs; } catch { sig += '|0'; }
+    }
+    if (isLazy && activeOpenAIName) {
+        try {
+            const oaiFile = path.join(dirs.openAI_Settings, `${activeOpenAIName}.json`);
+            const ost = fs.statSync(oaiFile);
+            sig += `|oai:${ost.mtimeMs}:${ost.size}`;
+        } catch {
+            sig += '|oai:0';
+        }
+    }
+    return sig;
+}
+
+export function createSettingsBufferStore({
+    writeFileAtomicSync,
+    getUserDirectories,
+    getSettingsBackupFilePrefix,
+    generateTimestamp,
+    removeOldBackups,
+    settingsFile,
+} = {}) {
+    const ramCache = new Map();
+    const restBufCache = new Map();
+    const respBufCache = new Map();
+    const backupHashCache = new Map();
+    const writeState = new Map();
+
+    globalThis.__ST_SETTINGS_RESP_EPOCH__ = (globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0);
+    globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__ = () => {
+        globalThis.__ST_SETTINGS_RESP_EPOCH__ = (globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0) + 1;
+        restBufCache.clear();
+        respBufCache.clear();
+    };
+
+    const getRawStr = getSettingsEntryRawStr;
+    const getEscapedBuf = getSettingsEntryEscapedBuf;
+    const getSha256 = getSettingsEntrySha256;
+    const buildDirsSig = buildSettingsDirsSig;
+
+    const evictRespForPath = (filePath) => {
+        for (const k of respBufCache.keys()) {
+            if (k.startsWith(filePath + '|')) respBufCache.delete(k);
+        }
+    };
+
+    const readCached = (filePath) => {
+        const st = fs.statSync(filePath);
+        const hit = ramCache.get(filePath);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.rawBuf) {
+            return hit;
+        }
+        const rawBuf = fs.readFileSync(filePath);
+        let isValidJson = false;
+        let activeOpenAIName = '';
+        try {
+            const cleanRaw = stripBomBuf(rawBuf).toString('utf8');
+            const parsedCheck = JSON.parse(cleanRaw);
+            isValidJson = Boolean(parsedCheck && typeof parsedCheck === 'object' && !Array.isArray(parsedCheck));
+            if (isValidJson && typeof parsedCheck.oai_settings?.preset_settings_openai === 'string') {
+                activeOpenAIName = parsedCheck.oai_settings.preset_settings_openai;
+            }
+        } catch {
+            isValidJson = false;
+        }
+        const entry = {
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            rawBuf,
+            isValidJson,
+            _raw: null,
+            _escapedBuf: null,
+            _sha256: null,
+            activeOpenAIName,
+            get raw() { return getRawStr(this); },
+            get sha256() { return getSha256(this); },
+        };
+        ramCache.set(filePath, entry);
+        evictRespForPath(filePath);
+        return entry;
+    };
+
+    const writeCoalesced = (filePath, bodyOrRaw) => {
+        let state = writeState.get(filePath);
+        if (!state) {
+            state = { running: false, latestBody: null, waiters: [] };
+            writeState.set(filePath, state);
+        }
+        state.latestBody = bodyOrRaw;
+        return new Promise((resolve, reject) => {
+            state.waiters.push({ resolve, reject });
+            if (state.running) return;
+            state.running = true;
+            (async () => {
+                try {
+                    while (state.latestBody !== null) {
+                        const curBody = state.latestBody;
+                        state.latestBody = null;
+                        const curWaiters = state.waiters;
+                        state.waiters = [];
+                        try {
+                            const rawBuf = Buffer.isBuffer(curBody)
+                                ? curBody
+                                : Buffer.from(typeof curBody === 'string' ? curBody : JSON.stringify(curBody, null, 4), 'utf8');
+                            try {
+                                const checkObj = JSON.parse(stripBomBuf(rawBuf).toString('utf8'));
+                                if (!checkObj || typeof checkObj !== 'object' || Array.isArray(checkObj)) {
+                                    throw new Error('Settings payload must be a JSON object');
+                                }
+                            } catch (parseErr) {
+                                for (let i = 0; i < curWaiters.length; i++) curWaiters[i].reject(parseErr);
+                                continue;
+                            }
+                            const existingCached = ramCache.get(filePath);
+                            if (existingCached && existingCached.rawBuf && existingCached.rawBuf.equals(rawBuf)) {
+                                for (let i = 0; i < curWaiters.length; i++) curWaiters[i].resolve();
+                                continue;
+                            }
+                            const tmpPath = `${filePath}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+                            try {
+                                await fs.promises.writeFile(tmpPath, rawBuf);
+                                await fs.promises.rename(tmpPath, filePath);
+                            } catch {
+                                try { await fs.promises.unlink(tmpPath); } catch {}
+                                writeFileAtomicSync(filePath, rawBuf);
+                            }
+                            try {
+                                const fst = await fs.promises.stat(filePath);
+                                const activeOpenAIName = (typeof curBody === 'object' && !Buffer.isBuffer(curBody) && curBody ? curBody?.oai_settings?.preset_settings_openai : '') || extractActiveOpenAINameFromBuf(rawBuf);
+                                ramCache.set(filePath, {
+                                    mtimeMs: fst.mtimeMs,
+                                    size: fst.size,
+                                    rawBuf,
+                                    isValidJson: true,
+                                    _raw: typeof curBody === 'string' ? curBody : null,
+                                    _escapedBuf: null,
+                                    _sha256: null,
+                                    activeOpenAIName,
+                                    get raw() { return getRawStr(this); },
+                                    get sha256() { return getSha256(this); },
+                                });
+                                evictRespForPath(filePath);
+                            } catch {
+                                ramCache.delete(filePath);
+                                evictRespForPath(filePath);
+                            }
+                            for (let i = 0; i < curWaiters.length; i++) curWaiters[i].resolve();
+                        } catch (writeErr) {
+                            for (let i = 0; i < curWaiters.length; i++) curWaiters[i].reject(writeErr);
+                        }
+                    }
+                } finally {
+                    state.running = false;
+                    if (state.latestBody === null && state.waiters.length === 0) {
+                        writeState.delete(filePath);
+                    }
+                }
+            })();
+        });
+    };
+
+    const getFileSha256Cached = async (filePath, st) => {
+        const ramHit = ramCache.get(filePath);
+        if (ramHit && ramHit.mtimeMs === st.mtimeMs && ramHit.size === st.size) {
+            return ramHit.sha256;
+        }
+        const hit = backupHashCache.get(filePath);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+            return hit.sha256;
+        }
+        const sha256 = await new Promise((resolve, reject) => {
+            const h = crypto.createHash('sha256');
+            const rs = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+            rs.on('data', (chunk) => h.update(chunk));
+            rs.on('error', reject);
+            rs.on('end', () => resolve(h.digest('hex')));
+        });
+        if (backupHashCache.size >= 64) backupHashCache.delete(backupHashCache.keys().next().value);
+        backupHashCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, sha256 });
+        return sha256;
+    };
+
+    const backupUserSettingsAsync = async (handle, shouldPreventDuplicates) => {
+        const userDirectories = getUserDirectories(handle);
+        try { await fs.promises.access(userDirectories.root); } catch { return; }
+        const sourceFile = path.join(userDirectories.root, settingsFile);
+        let srcStat;
+        try { srcStat = await fs.promises.stat(sourceFile); } catch { return; }
+        if (shouldPreventDuplicates) {
+            try {
+                const prefix = getSettingsBackupFilePrefix(handle);
+                const entries = await fs.promises.readdir(userDirectories.backups);
+                let latestName = null;
+                for (let i = 0; i < entries.length; i++) {
+                    const name = entries[i];
+                    if (name.startsWith(prefix) && (latestName === null || name > latestName)) {
+                        latestName = name;
+                    }
+                }
+                if (latestName) {
+                    const latestFull = path.join(userDirectories.backups, latestName);
+                    const latestStat = await fs.promises.stat(latestFull);
+                    if (latestStat.size === srcStat.size) {
+                        const [h1, h2] = await Promise.all([
+                            getFileSha256Cached(latestFull, latestStat),
+                            getFileSha256Cached(sourceFile, srcStat),
+                        ]);
+                        if (h1 === h2) return;
+                    }
+                }
+            } catch {}
+        }
+        const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
+        await fs.promises.mkdir(userDirectories.backups, { recursive: true });
+        await fs.promises.copyFile(sourceFile, backupFile);
+        removeOldBackups(userDirectories.backups, `settings_${handle}`);
+    };
+
+    return {
+        ramCache,
+        restBufCache,
+        respBufCache,
+        getRawStr,
+        getEscapedBuf,
+        buildDirsSig,
+        evictRespForPath,
+        readCached,
+        writeCoalesced,
+        backupUserSettingsAsync,
+    };
+}
+
+function detectThumbContentType(buf) {
+    const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50;
+    const isWebp = buf.length >= 12 && buf[0] === 0x52 && buf[8] === 0x57;
+    return isPng ? 'image/png' : (isWebp ? 'image/webp' : 'image/jpeg');
+}
+
+export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
+    const missingCache = new Map();
+    const resolveMaxBytes = typeof calcMaxBytes === 'function'
+        ? calcMaxBytes
+        : (mb) => (process.platform === 'android'
+            ? Math.max(12, Math.min(64, Math.round(mb * 0.03)))
+            : Math.max(16, Math.min(512, Math.round(mb * 0.04)))) * 1024 * 1024;
+    const capMbLimit = process.platform === 'android' ? 96 : 512;
+
+    let usedBytes = 0;
+    let hits = 0;
+    let misses = 0;
+    let maxBytes = (() => {
+        const cfg = getSavedServerRamCfg();
+        if (cfg?.mode === 'custom' && Number.isFinite(Number(cfg.caches?.thumbnailsMB))) {
+            return Math.max(0, Math.min(capMbLimit, Math.round(Number(cfg.caches.thumbnailsMB)))) * 1024 * 1024;
+        }
+        const defaultBudget = Number(process.env.ST_SERVER_RAM_BUDGET_MB) || Math.round((os.totalmem() / 1048576) * 0.25);
+        return resolveMaxBytes(defaultBudget);
+    })();
+
+    const evictToCap = () => {
+        if (maxBytes <= 0) {
+            cache.clear();
+            usedBytes = 0;
+            return;
+        }
+        while (usedBytes > maxBytes && cache.size > 0) {
+            const k = cache.keys().next().value;
+            const prev = cache.get(k);
+            usedBytes = Math.max(0, usedBytes - (prev?.size || 0));
+            cache.delete(k);
+        }
+    };
+
+    const invalidate = (p) => {
+        missingCache.clear();
+        const prev = cache.get(p);
+        if (prev) {
+            usedBytes = Math.max(0, usedBytes - prev.size);
+            cache.delete(p);
+        }
+    };
+
+    const readEntry = (filePath) => {
+        const st = fs.statSync(filePath);
+        const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+        if (maxBytes <= 0) {
+            const buf = fs.readFileSync(filePath);
+            return { buf, etag, contentType: detectThumbContentType(buf) };
+        }
+        const hit = cache.get(filePath);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+            cache.delete(filePath);
+            cache.set(filePath, hit);
+            hits++;
+            return hit;
+        }
+        misses++;
+        const buf = fs.readFileSync(filePath);
+        const contentType = detectThumbContentType(buf);
+        const entry = { mtimeMs: st.mtimeMs, size: buf.length, buf, etag, contentType };
+        if (buf.length > 0 && buf.length <= Math.min(2 * 1024 * 1024, maxBytes)) {
+            if (hit) {
+                usedBytes = Math.max(0, usedBytes - hit.size);
+                cache.delete(filePath);
+            }
+            while (usedBytes + buf.length > maxBytes && cache.size > 0) {
+                const k = cache.keys().next().value;
+                const prev = cache.get(k);
+                usedBytes = Math.max(0, usedBytes - (prev?.size || 0));
+                cache.delete(k);
+            }
+            cache.set(filePath, entry);
+            usedBytes += buf.length;
+        }
+        return entry;
+    };
+
+    const readBuffer = (filePath) => readEntry(filePath).buf;
+
+    const bus = {
+        getStats: () => ({
+            usedBytes,
+            maxBytes,
+            entries: cache.size,
+            hits,
+            misses,
+        }),
+        setBudgetMB: (mb) => {
+            maxBytes = resolveMaxBytes(mb);
+            evictToCap();
+        },
+        setDirectCap: (mb) => {
+            maxBytes = Math.max(0, Math.min(capMbLimit, Math.round(Number(mb) || 0))) * 1024 * 1024;
+            evictToCap();
+        },
+        clear: () => {
+            cache.clear();
+            missingCache.clear();
+            usedBytes = 0;
+            hits = 0;
+            misses = 0;
+        },
+    };
+
+    return {
+        cache,
+        missingCache,
+        invalidate,
+        readEntry,
+        readBuffer,
+        bus,
+    };
+}
+
+export function createOaiPresetRamCache({ calcMaxBytes, writeFileAtomicSync } = {}) {
+    const cache = new Map();
+    const writeQueues = new Map();
+    const resolveMaxBytes = typeof calcMaxBytes === 'function'
+        ? calcMaxBytes
+        : (mb) => (process.platform === 'android'
+            ? Math.max(16, Math.min(96, Math.round(mb * 0.04)))
+            : Math.max(32, Math.min(1024, Math.round(mb * 0.06)))) * 1024 * 1024;
+    const capMbLimit = process.platform === 'android' ? 128 : 1024;
+
+    let usedBytes = 0;
+    let hits = 0;
+    let misses = 0;
+    let maxBytes = (() => {
+        const cfg = getSavedServerRamCfg();
+        if (cfg?.mode === 'custom' && Number.isFinite(Number(cfg.caches?.presetsMB))) {
+            return Math.max(0, Math.min(capMbLimit, Math.round(Number(cfg.caches.presetsMB)))) * 1024 * 1024;
+        }
+        const defaultBudget = Number(process.env.ST_SERVER_RAM_BUDGET_MB) || Math.round((os.totalmem() / 1048576) * 0.25);
+        return resolveMaxBytes(defaultBudget);
+    })();
+
+    const invalidate = (p) => {
+        const prev = cache.get(p);
+        if (prev) {
+            usedBytes = Math.max(0, usedBytes - prev.bytes);
+            cache.delete(p);
+        }
+        try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}
+    };
+
+    const readCached = (fullpath, st) => {
+        if (maxBytes <= 0) {
+            return fs.readFileSync(fullpath);
+        }
+        const stat = st || fs.statSync(fullpath);
+        const hit = cache.get(fullpath);
+        if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+            cache.delete(fullpath);
+            cache.set(fullpath, hit);
+            hits++;
+            return hit.rawBuf || Buffer.from(hit.raw, 'utf8');
+        }
+        misses++;
+        const rawBuf = fs.readFileSync(fullpath);
+        const bytes = rawBuf.length;
+        if (bytes > 0 && bytes <= maxBytes * 0.65) {
+            invalidate(fullpath);
+            while (usedBytes + bytes > maxBytes && cache.size > 0) {
+                invalidate(cache.keys().next().value);
+            }
+            cache.set(fullpath, { mtimeMs: stat.mtimeMs, size: stat.size, bytes, rawBuf });
+            usedBytes += bytes;
+        }
+        return rawBuf;
+    };
+
+    const writeAtomic = (fullpath, jsonStr) => {
+        const prev = writeQueues.get(fullpath) || Promise.resolve();
+        const next = prev.catch(() => {}).then(async () => {
+            const tmpPath = `${fullpath}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+            try {
+                await fs.promises.writeFile(tmpPath, jsonStr, 'utf-8');
+                await fs.promises.rename(tmpPath, fullpath);
+            } catch {
+                try { await fs.promises.unlink(tmpPath); } catch {}
+                writeFileAtomicSync(fullpath, jsonStr, 'utf-8');
+            }
+        });
+        writeQueues.set(fullpath, next);
+        next.finally(() => {
+            if (writeQueues.get(fullpath) === next) writeQueues.delete(fullpath);
+        }).catch(() => {});
+        return next;
+    };
+
+    const updateAfterSave = async (resolved, fullpath, isOpenAiDir, rawBuf) => {
+        if (isOpenAiDir && maxBytes > 0) {
+            try {
+                const st = await fs.promises.stat(fullpath);
+                const bytes = rawBuf.length;
+                if (bytes > 0 && bytes <= maxBytes * 0.65) {
+                    invalidate(resolved);
+                    while (usedBytes + bytes > maxBytes && cache.size > 0) {
+                        invalidate(cache.keys().next().value);
+                    }
+                    cache.set(resolved, { mtimeMs: st.mtimeMs, size: st.size, bytes, rawBuf });
+                    usedBytes += bytes;
+                } else {
+                    invalidate(resolved);
+                }
+            } catch {
+                invalidate(resolved);
+            }
+        } else {
+            invalidate(resolved);
+        }
+    };
+
+    const bus = {
+        getStats: () => ({
+            usedBytes,
+            maxBytes,
+            entries: cache.size,
+            hits,
+            misses,
+        }),
+        setBudgetMB: (mb) => {
+            maxBytes = resolveMaxBytes(mb);
+            while (usedBytes > maxBytes && cache.size > 0) {
+                invalidate(cache.keys().next().value);
+            }
+        },
+        setDirectCap: (mb) => {
+            maxBytes = Math.max(0, Math.min(capMbLimit, Math.round(Number(mb) || 0))) * 1024 * 1024;
+            if (maxBytes <= 0) {
+                cache.clear();
+                usedBytes = 0;
+                return;
+            }
+            while (usedBytes > maxBytes && cache.size > 0) {
+                invalidate(cache.keys().next().value);
+            }
+        },
+        clear: () => {
+            cache.clear();
+            usedBytes = 0;
+            hits = 0;
+            misses = 0;
+        },
+    };
+
+    return {
+        cache,
+        writeQueues,
+        bus,
+        invalidate,
+        readCached,
+        writeAtomic,
+        updateAfterSave,
+    };
 }

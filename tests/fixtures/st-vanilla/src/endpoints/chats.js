@@ -1,12 +1,85 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-
 import path from 'node:path';
+import readline from 'node:readline';
 
 import express from 'express';
 
 import { readFirstLine } from '../util.js';
 
 export const router = express.Router();
+
+export function getBackupKey(name) {
+    const sanitized = sanitize(name).replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    if (/[^\x20-\x7E]/.test(name)) {
+        const hash = crypto.createHash('sha256').update(name).digest('hex').slice(0, 8);
+        return `${sanitized}_${hash}`;
+    }
+    return sanitized;
+}
+
+const backupFunctions = new Map();
+
+function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
+    try {
+        if (!isBackupEnabled) { return; }
+        if (!fs.existsSync(directory)) {
+            console.error(`The chat couldn't be backed up because no directory exists at ${directory}!`);
+        }
+        name = getBackupKey(name);
+
+        const backupFile = path.join(directory, `${backupPrefix}${name}_${generateTimestamp()}.jsonl`);
+
+        tryWriteFileSync(backupFile, data);
+        removeOldBackups(directory, `${backupPrefix}${name}_`);
+        if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
+            return;
+        }
+        removeOldBackups(directory, backupPrefix, maxTotalChatBackups);
+    } catch (err) {
+        console.error(`Could not backup chat for ${name}`, err);
+    }
+}
+
+function getBackupFunction(handle, name) {
+    const key = `${handle} ${name}`;
+    if (!backupFunctions.has(key)) {
+        backupFunctions.set(key, _.throttle(backupChat, throttleInterval, { leading: true, trailing: true }));
+    }
+    return backupFunctions.get(key) || (() => { });
+}
+
+process.on('exit', () => {
+    for (const func of backupFunctions.values()) {
+        func.flush();
+    }
+});
+
+export function getChatData(chatFilePath) {
+    let chatData = [];
+    let chatJSON = '';
+    try {
+        chatJSON = fs.readFileSync(chatFilePath, 'utf8');
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+    if (chatJSON.length > 0) {
+        const lines = chatJSON.replace(/^\uFEFF/, '').split('\n').filter(line => line.trim());
+        chatData = lines.map(line => {
+            const data = tryParse(line);
+            if (!data) {
+                throw new Error(`A line of ${chatFilePath} could not be read`);
+            }
+            return data;
+        });
+    } else {
+        console.warn(`File not found: ${chatFilePath}. The chat does not exist or is empty.`);
+    }
+
+    return chatData;
+}
 
 export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory, isNewChat = false) {
     const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\n');
@@ -378,8 +451,6 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
 });
 
 
-function _stStub() {}
-
 async function checkChatIntegrity(filePath, integritySlug, before) {
     if (!before || before.size === 0n) {
         return true;
@@ -545,6 +616,157 @@ router.post('/import', validateAvatarUrlMiddleware, function (request, response)
     } catch (error) {
         console.error(error);
         return response.send({ error: true });
+    }
+});
+
+router.post('/export', validateAvatarUrlMiddleware, async function (request, response) {
+    if (!request.body.file || (!request.body.avatar_url && request.body.is_group === false)) {
+        return response.sendStatus(400);
+    }
+    const pathToFolder = request.body.is_group
+        ? request.user.directories.groupChats
+        : path.join(request.user.directories.chats, String(request.body.avatar_url).replace('.png', ''));
+    const filename = path.join(pathToFolder, sanitize(request.body.file));
+    if (!request.body.is_group && !isPathUnderParent(request.user.directories.chats, filename)) {
+        return response.sendStatus(400);
+    }
+    let exportfilename = request.body.exportfilename;
+    if (!fs.existsSync(filename)) {
+        const errorMessage = {
+            message: `Could not find JSONL file to export. Source chat file: ${filename}.`,
+        };
+        console.error(errorMessage.message);
+        return response.status(404).json(errorMessage);
+    }
+    try {
+        if (request.body.format === 'jsonl') {
+            try {
+                const rawFile = fs.readFileSync(filename, 'utf8');
+                const successMessage = {
+                    message: `Chat saved to ${exportfilename}`,
+                    result: rawFile,
+                };
+
+                console.info(`Chat exported as ${exportfilename}`);
+                return response.status(200).json(successMessage);
+            } catch (err) {
+                console.error(err);
+                const errorMessage = {
+                    message: `Could not read JSONL file to export. Source chat file: ${filename}.`,
+                };
+                console.error(errorMessage.message);
+                return response.status(500).json(errorMessage);
+            }
+        }
+
+        const readStream = fs.createReadStream(filename);
+        const rl = readline.createInterface({
+            input: readStream,
+        });
+        let buffer = '';
+        rl.on('line', (line) => {
+            const data = tryParse(line);
+            if (!data || data.is_system) {
+                return;
+            }
+            if (data.mes) {
+                const name = data.name;
+                const message = (data?.extra?.display_text || data?.mes || '').replace(/\r?\n/g, '\n');
+                buffer += (`${name}: ${message}\n\n`);
+            }
+        });
+        rl.on('close', () => {
+            const successMessage = {
+                message: `Chat saved to ${exportfilename}`,
+                result: buffer,
+            };
+            console.info(`Chat exported as ${exportfilename}`);
+            return response.status(200).json(successMessage);
+        });
+    } catch (err) {
+        console.error('chat export failed.', err);
+        return response.sendStatus(400);
+    }
+});
+
+router.post('/group/get', (request, response) => {
+    if (!request.body || !request.body.id) {
+        return response.sendStatus(400);
+    }
+
+    const id = request.body.id;
+    const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
+
+    try {
+        return response.send(getChatData(chatFilePath));
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/group/info', async (request, response) => {
+    try {
+        if (!request.body || !request.body.id) {
+            return response.sendStatus(400);
+        }
+
+        const id = request.body.id;
+        const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
+
+        const chatInfo = await getChatInfo(chatFilePath);
+        return response.send(chatInfo);
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/group/delete', (request, response) => {
+    try {
+        if (!request.body || !request.body.id) {
+            return response.sendStatus(400);
+        }
+
+        const id = request.body.id;
+        const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
+
+        if (tryDeleteFile(chatFilePath)) {
+            return response.send({ ok: true });
+        } else {
+            console.error('The group chat file was not deleted.');
+            return response.sendStatus(400);
+        }
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/group/save', async function (request, response) {
+    try {
+        if (!request.body || !request.body.id) {
+            return response.sendStatus(400);
+        }
+
+        const id = request.body.id;
+        const handle = request.user.profile.handle;
+        const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
+        const chatData = request.body.chat;
+
+        if (Array.isArray(chatData)) {
+            await trySaveChat(chatData, chatFilePath, request.body.force, handle, String(id), request.user.directories.backups, request.body.new_chat);
+            return response.send({ ok: true });
+        } else {
+            return response.status(400).send({ error: 'The request\'s body.chat is not an array.' });
+        }
+    } catch (error) {
+        if (error instanceof IntegrityMismatchError) {
+            console.error(error.message);
+            return response.status(400).send({ error: 'integrity' });
+        }
+        console.error(error);
+        return response.status(500).send({ error: 'An error has occurred, see the console logs for more information.' });
     }
 });
 

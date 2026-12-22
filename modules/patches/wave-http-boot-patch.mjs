@@ -189,17 +189,6 @@ export async function applyWave8Patches(ctx) {
                 if (src.includes('registerV8ChatDeltaRoute(')) {
                     let healed = src;
                     let didHeal = false;
-                    if (!healed.includes('function invalidateChatRamCaches(') && healed.includes('    invalidateChatRamCaches,\n')) {
-                        healed = healed.replace('    invalidateChatRamCaches,\n', () => '    invalidateChatRamCaches: typeof invalidateChatRamCaches === \'function\' ? invalidateChatRamCaches : null,\n');
-                        if (!healed.includes('typeof checkChatIntegrity ===')) {
-                            healed = healed
-                                .replace('    checkChatIntegrity,\n', () => '    checkChatIntegrity: typeof checkChatIntegrity === \'function\' ? checkChatIntegrity : null,\n')
-                                .replace('    getBackupKey,\n', () => '    getBackupKey: typeof getBackupKey === \'function\' ? getBackupKey : (x) => x,\n')
-                                .replace('    generateTimestamp,\n', () => '    generateTimestamp: typeof generateTimestamp === \'function\' ? generateTimestamp : () => new Date().toISOString().replace(/[:.]/g, \'-\'),\n')
-                                .replace('    throttleInterval,\n', () => '    throttleInterval: typeof throttleInterval !== \'undefined\' ? throttleInterval : 60000,\n');
-                        }
-                        didHeal = true;
-                    }
                     if (!healed.includes('enqueueFileOp:')) {
                         const eqAnchor = '    sanitize,\n';
                         if (healed.includes(eqAnchor)) {
@@ -402,10 +391,27 @@ export async function applyWave8Patches(ctx) {
             // C. Hook public/scripts/extensions.js (S5 Frontend single manifest bundle)
             const extCliAbs = path.join(stPath, 'public/scripts/extensions.js');
             const rExtCliHook = await patchJsFile(backup, extCliAbs, (src) => {
-                if (isCoreHookApplied('patch_v8_wave3_boot_ui', 'public/scripts/extensions.js', src)) return { status: 'already_applied' };
+                const legacyFetchBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetch('/api/extensions/st-v8-manifests');\n            if (_v8Res.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
+                const pluginFirstBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetchPluginFirst(\n                '/api/plugins/st-lagfix-server/extensions-bundle',\n                '/api/extensions/st-v8-manifests',\n                { method: 'GET', cache: 'no-cache' },\n                { checkOk: (r) => Boolean(r && r.ok) },\n            );\n            if (_v8Res?.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
+                const popperImp = "import { Popper } from '../lib.js';";
+                const pluginImp = "import { fetchPluginFirst } from './st-v10-plugin-client.js';";
+                const hasBundleLoader = src.includes('fetchExtensionsBundleWithFallback(');
+                const hasPluginFirst = src.includes('fetchPluginFirst(');
+                if (isCoreHookApplied('patch_v8_wave3_boot_ui', 'public/scripts/extensions.js', src)) {
+                    if (hasBundleLoader || hasPluginFirst) return { status: 'already_applied' };
+                    if (!src.includes(legacyFetchBlock)) return { status: 'already_applied' };
+                    let out = src.replace(legacyFetchBlock, () => pluginFirstBlock);
+                    if (out.includes(popperImp) && !out.includes(pluginImp)) {
+                        out = out.replace(popperImp, () => `${popperImp}\n${pluginImp}`);
+                    }
+                    return { status: 'applied', content: out };
+                }
                 const discAnchor = `    const extensions = await discoverExtensions();\n    extensionNames = extensions.map(x => x.name);\n    extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));\n    manifests = await getManifests(extensionNames);`;
                 if (!src.includes(discAnchor)) return { status: 'incompatible' };
-                const out = src.replace(discAnchor, () => `    let extensions = null;\n    let _v8Manifests = null;\n    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetch('/api/extensions/st-v8-manifests');\n            if (_v8Res.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }\n    if (!extensions) {\n        extensions = await discoverExtensions();\n    }\n    extensionNames = extensions.map(x => x.name);\n    extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));\n    manifests = _v8Manifests || await getManifests(extensionNames);`);
+                let out = src.replace(discAnchor, () => `    let extensions = null;\n    let _v8Manifests = null;\n${pluginFirstBlock}\n    if (!extensions) {\n        extensions = await discoverExtensions();\n    }\n    extensionNames = extensions.map(x => x.name);\n    extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));\n    manifests = _v8Manifests || await getManifests(extensionNames);`);
+                if (out.includes(popperImp) && !hasBundleLoader && !hasPluginFirst) {
+                    out = out.replace(popperImp, () => `${popperImp}\n${pluginImp}`);
+                }
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'public/scripts/extensions.js', rExtCliHook, 'hook public/scripts/extensions.js (S5)', appliedParts, failedParts);
@@ -487,19 +493,14 @@ export async function applyWave8Patches(ctx) {
                 }
                 const impAnchor = "import { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';";
                 const listAnchor = `        $('#world_info').find('option[value!=""]').remove();\n        $('#world_editor_select').find('option[value!=""]').remove();\n\n        world_names.forEach((item, i) => {\n            const globalListOption = new Option(item, i.toString());\n            globalListOption.selected = selected_world_info.includes(item);\n            const editorListOption = new Option(item, i.toString());\n            editorListOption.selected = editorSelected === item;\n            $('#world_info').append(globalListOption);\n            $('#world_editor_select').append(editorListOption);\n        });`;
-                const backfillAnchor = `function addMissingWorldInfoFields(data) {\n    data.forEach((entry) => {\n        // Add missing fields from the template\n        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {\n            if (!Object.hasOwn(entry, key)) {\n                entry[key] = structuredClone(value);\n            }\n        });\n\n        // Ensure that the key is always an array\n        if (!Array.isArray(entry.key)) {\n            console.debug('[WI] Fixing invalid "key" field for entry', entry);\n            entry.key = [];\n        }\n\n        // Ensure that the keysecondary is always an array\n        if (!Array.isArray(entry.keysecondary)) {\n            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);\n            entry.keysecondary = [];\n        }\n\n        // Ensure that the characterFilter is an object with the expected structure\n        if (!entry.characterFilter || typeof entry.characterFilter !== 'object' || Array.isArray(entry.characterFilter)) {\n            entry.characterFilter = {\n                isExclude: false,\n                names: [],\n                tags: [],\n            };\n        }\n    });\n\n    return data;\n}`;
                 const backfillAnchorV120 = `function addMissingWorldInfoFields(data) {\n    data.forEach((entry) => {\n        // Add missing fields from the template\n        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {\n            if (!Object.hasOwn(entry, key)) {\n                entry[key] = structuredClone(value);\n            }\n        });\n\n        // Ensure that the key is always an array\n        if (!Array.isArray(entry.key)) {\n            console.debug('[WI] Fixing invalid "key" field for entry', entry);\n            entry.key = [];\n        }\n\n        // Ensure that the keysecondary is always an array\n        if (!Array.isArray(entry.keysecondary)) {\n            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);\n            entry.keysecondary = [];\n        }\n\n        // Ensure that the characterFilter is a valid array (migrate old format if needed)\n        migrateCharacterFilter(entry);\n    });\n\n    return data;\n}`;
-                const useBackfillV120 = src.includes(backfillAnchorV120);
-                if (!src.includes(impAnchor) || !src.includes(listAnchor) || (!useBackfillV120 && !src.includes(backfillAnchor))) {
+                if (!src.includes(impAnchor) || !src.includes(listAnchor) || !src.includes(backfillAnchorV120)) {
                     return { status: 'incompatible' };
                 }
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields } from './st-v9-wi-client.js';`);
                 out = out.replace(listAnchor, () => `        batchPopulateWorldInfoSelects({\n            worldNames: world_names,\n            selectedWorldInfo: selected_world_info,\n            editorSelected,\n            worldInfoEl: document.getElementById('world_info'),\n            worldEditorEl: document.getElementById('world_editor_select'),\n        });`);
-                const backfillCall = useBackfillV120
-                    ? `fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate, migrateCharacterFilter)`
-                    : `fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate)`;
-                out = out.replace(useBackfillV120 ? backfillAnchorV120 : backfillAnchor, () => `function addMissingWorldInfoFields(data) {\n    return ${backfillCall};\n}`);
+                out = out.replace(backfillAnchorV120, () => `function addMissingWorldInfoFields(data) {\n    return fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate, migrateCharacterFilter);\n}`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'public/scripts/world-info.js', rWiUiHook, 'hook public/scripts/world-info.js (A4)', appliedParts, failedParts);
@@ -561,11 +562,9 @@ export async function applyWave8Patches(ctx) {
             const chatsEpAbs = path.join(stPath, 'src/endpoints/chats.js');
             const rChatsW4 = await patchJsFile(backup, chatsEpAbs, (src) => {
                 if (isCoreHookApplied('patch_v8_wave4_final', 'src/endpoints/chats.js', src)) return { status: 'already_applied' };
-                const anchorOld = '    throttleInterval,\n});';
                 const anchorGuarded = "    throttleInterval: typeof throttleInterval !== 'undefined' ? throttleInterval : 60000,\n});";
-                const anchor = src.includes(anchorGuarded) ? anchorGuarded : (src.includes(anchorOld) ? anchorOld : null);
-                if (!anchor) return { status: 'incompatible' };
-                const out = src.replace(anchor, () => `${anchor.slice(0, -3)}    getChatJsonBufCached: typeof getChatJsonBufCached === 'function' ? getChatJsonBufCached : null,\n});`);
+                if (!src.includes(anchorGuarded)) return { status: 'incompatible' };
+                const out = src.replace(anchorGuarded, () => `${anchorGuarded.slice(0, -3)}    getChatJsonBufCached: typeof getChatJsonBufCached === 'function' ? getChatJsonBufCached : null,\n});`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave4_final', 'src/endpoints/chats.js', rChatsW4, 'hook src/endpoints/chats.js (B3)', appliedParts, failedParts);
@@ -573,8 +572,38 @@ export async function applyWave8Patches(ctx) {
             // B. Hook public/scripts/extensions.js (A1 Parallel Extension Activation)
             const extCliAbs = path.join(stPath, 'public/scripts/extensions.js');
             const rExtA1Hook = await patchJsFile(backup, extCliAbs, (src) => {
-                if (isCoreHookApplied('patch_v8_wave4_final', 'public/scripts/extensions.js', src)) return { status: 'already_applied' };
                 const impAnchor = "import { Popper } from '../lib.js';";
+                const oldExtLoaderImp = "import { activateExtensionsParallel } from './st-v8-ext-loader.js';";
+                const newExtLoaderImp = "import { activateExtensionsParallel, fetchExtensionsBundleWithFallback } from './st-v8-ext-loader.js';";
+                const pluginImpLine = "import { fetchPluginFirst } from './st-v10-plugin-client.js';\n";
+                const legacyFetchBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetch('/api/extensions/st-v8-manifests');\n            if (_v8Res.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
+                const pluginFirstBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetchPluginFirst(\n                '/api/plugins/st-lagfix-server/extensions-bundle',\n                '/api/extensions/st-v8-manifests',\n                { method: 'GET', cache: 'no-cache' },\n                { checkOk: (r) => Boolean(r && r.ok) },\n            );\n            if (_v8Res?.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
+                const bundleLoaderBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        const _v8Json = await fetchExtensionsBundleWithFallback(globalThis.fetch, {}, '/api/extensions/st-v8-manifests');\n        if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n            extensions = _v8Json.extensions;\n            _v8Manifests = _v8Json.manifests;\n        }\n    }`;
+                const upgradeManifestFetch = (text) => {
+                    let next = text;
+                    let didUpgrade = false;
+                    if (next.includes(pluginFirstBlock)) {
+                        next = next.replace(pluginFirstBlock, () => bundleLoaderBlock);
+                        didUpgrade = true;
+                    } else if (next.includes(legacyFetchBlock)) {
+                        next = next.replace(legacyFetchBlock, () => bundleLoaderBlock);
+                        didUpgrade = true;
+                    }
+                    if (didUpgrade) {
+                        if (next.includes(oldExtLoaderImp)) {
+                            next = next.replace(oldExtLoaderImp, () => newExtLoaderImp);
+                        }
+                        if (next.includes(pluginImpLine)) {
+                            next = next.replace(pluginImpLine, () => '');
+                        }
+                    }
+                    return { next, didUpgrade };
+                };
+                if (isCoreHookApplied('patch_v8_wave4_final', 'public/scripts/extensions.js', src)) {
+                    if (src.includes('fetchExtensionsBundleWithFallback(')) return { status: 'already_applied' };
+                    const { next, didUpgrade } = upgradeManifestFetch(src);
+                    return didUpgrade ? { status: 'applied', content: next } : { status: 'already_applied' };
+                }
                 const promisesDecl = '    const extensionNames = extensions.map(x => x[0]);\n    const promises = [];';
                 const actBlock = `        if (meetsModuleRequirements && meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled) {
             try {
@@ -600,7 +629,10 @@ export async function applyWave8Patches(ctx) {
                     return { status: 'incompatible' };
                 }
                 let out = src;
-                out = out.replace(impAnchor, () => `${impAnchor}\nimport { activateExtensionsParallel } from './st-v8-ext-loader.js';`);
+                const { next, didUpgrade } = upgradeManifestFetch(out);
+                out = next;
+                const extImp = didUpgrade ? newExtLoaderImp : oldExtLoaderImp;
+                out = out.replace(impAnchor, () => `${impAnchor}\n${extImp}`);
                 out = out.replace(promisesDecl, () => '    const extensionNames = extensions.map(x => x[0]);\n    const _v8EligibleExtensions = [];');
                 out = out.replace(actBlock, () => '        if (meetsModuleRequirements && meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled) {\n            _v8EligibleExtensions.push({ name, manifest, displayName });');
                 out = out.replace(endAnchor, () => `    await activateExtensionsParallel(_v8EligibleExtensions, async ({ name, manifest, displayName }) => {\n        try {\n            console.debug('Activating extension', name);\n            await addExtensionLocale(name, manifest).finally(() =>\n                Promise.all([addExtensionScript(name, manifest), addExtensionStyle(name, manifest)]),\n            );\n            activeExtensions.add(name);\n            await callExtensionHook(name, 'activate');\n        } catch (error) {\n            console.error('Could not activate extension', name, error);\n            extensionLoadErrors.add(t\`Extension "\${displayName}" failed to load: \${error}\`);\n        }\n    }, { concurrency: 6 });\n    $('#extensions_details').toggleClass('warning', extensionLoadErrors.size > 0);`);
@@ -643,24 +675,21 @@ export async function applyWave8Patches(ctx) {
                     return { status: 'applied', content: src.replaceAll('./scripts/st-v8-dom-quarantine.js', './scripts/st-v9-closed-dom.js') };
                 }
                 const impAnchor = "import { installChatMediaBlobLru } from './scripts/st-v8-media-lru.js';";
-                const getChatDataAnchor = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            chat.length = 0;';
                 const getChatDataAnchorV120 = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            chat.splice(0, chat.length, ...data);';
                 const getChatDataAnchorV1151 = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;';
                 const readyHookAnchor = '    installChatMediaBlobLru({ eventSource, event_types });\n    await eventSource.emit(event_types.APP_READY);';
                 const useChatDataV1151 = src.includes(getChatDataAnchorV1151);
                 const useChatDataV120 = !useChatDataV1151 && src.includes(getChatDataAnchorV120);
-                if (!src.includes(impAnchor) || (!useChatDataV1151 && !useChatDataV120 && !src.includes(getChatDataAnchor)) || !src.includes(readyHookAnchor)) {
+                if (!src.includes(impAnchor) || (!useChatDataV1151 && !useChatDataV120) || !src.includes(readyHookAnchor)) {
                     return { status: 'incompatible' };
                 }
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { installDomQuarantine } from './scripts/st-v9-closed-dom.js';\nimport { internChatVariables } from './scripts/st-v8-vars-intern.js';\nimport { installHoverPrewarmer } from './scripts/st-v8-hover-prewarm.js';`);
                 out = out.replace(
-                    useChatDataV1151 ? getChatDataAnchorV1151 : (useChatDataV120 ? getChatDataAnchorV120 : getChatDataAnchor),
+                    useChatDataV1151 ? getChatDataAnchorV1151 : getChatDataAnchorV120,
                     () => useChatDataV1151
                         ? `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;`
-                        : (useChatDataV120
-                            ? `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            chat.splice(0, chat.length, ...data);`
-                            : `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            chat.length = 0;`),
+                        : `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            chat.splice(0, chat.length, ...data);`,
                 );
                 out = out.replace(readyHookAnchor, () => `    installChatMediaBlobLru({ eventSource, event_types });\n    installDomQuarantine();\n    installHoverPrewarmer({ getCharacters: () => characters, getCurrentChid: () => this_chid, getHeadersFn: getRequestHeaders });\n    if (!globalThis.__ST_V8_DISABLE_SW__ && typeof navigator !== 'undefined' && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {\n        globalThis.__stV8ClearSwCache = async () => {\n            const regs = await navigator.serviceWorker.getRegistrations();\n            for (const r of regs) r.active?.postMessage?.({ type: 'ST_V8_CLEAR_CACHE' });\n        };\n        navigator.serviceWorker.register('/st-v8-sw.js', { scope: '/' }).then(async (reg) => {\n            try {\n                const mRes = await fetch('/api/st-v8/asset-manifest');\n                if (!mRes.ok) return;\n                const m = await mRes.json();\n                if (m?.ok) {\n                    const payload = { type: 'ST_V8_SYNC_MANIFEST', versionHash: m.versionHash, files: m.files };\n                    (reg.active || navigator.serviceWorker.controller || reg.installing || reg.waiting)?.postMessage?.(payload);\n                }\n            } catch {}\n        }).catch(() => {});\n    }\n    await eventSource.emit(event_types.APP_READY);`);
                 return { status: 'applied', content: out };

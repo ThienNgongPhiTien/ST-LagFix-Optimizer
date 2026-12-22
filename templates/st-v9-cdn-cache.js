@@ -2,19 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const ALLOWED_CDN_HOSTS = new Set([
-    'huggingface.co',
-    'cdn.jsdelivr.net',
-    'fastly.jsdelivr.net',
-    'testingcf.jsdelivr.net',
-    'raw.githubusercontent.com',
-    'gitlab.com',
-    'auto-database.pages.dev',
-    'unpkg.com',
-    'cdnjs.cloudflare.com',
-]);
+const sharedCdnUrlMod = await (async () => {
+    for (const rel of ['../public/scripts/st-v9-fetch-shield.js', './st-v9-fetch-shield.js']) {
+        try {
+            const mod = await import(rel);
+            if (typeof mod?.normalizeCdnCacheUrl === 'function' && mod?.ALLOWED_CDN_HOSTS instanceof Set) {
+                return mod;
+            }
+        } catch {}
+    }
+    throw new Error('Missing shared st-v9-fetch-shield.js module');
+})();
 
-const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
+export const ALLOWED_CDN_HOSTS = sharedCdnUrlMod.ALLOWED_CDN_HOSTS;
+export const normalizeCdnCacheUrl = sharedCdnUrlMod.normalizeCdnCacheUrl;
+
 const MAX_REDIRECT_HOPS = 5;
 const SAFE_PROXY_MIME_SET = new Set([
     'application/javascript',
@@ -72,27 +74,6 @@ async function readResponseWithLimit(res, maxFileBytes) {
         throw new Error('Cached asset exceeds limit');
     }
     return buf;
-}
-
-export function normalizeCdnCacheUrl(rawUrl) {
-    if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
-    try {
-        const u = new URL(rawUrl);
-        if (!/(?:\/|^)(?:manifest|channels)\.json(?:\/raw)?$/i.test(u.pathname)) {
-            return rawUrl;
-        }
-        let changed = false;
-        for (const [k, v] of Array.from(u.searchParams.entries())) {
-            const lk = k.toLowerCase();
-            if (CACHE_BUSTER_PARAMS.has(lk) && (v === '' || /^[0-9a-f]{4,}$/i.test(v) || /^\d+$/.test(v))) {
-                u.searchParams.delete(k);
-                changed = true;
-            }
-        }
-        return changed ? u.toString() : rawUrl;
-    } catch {
-        return rawUrl;
-    }
 }
 
 export function validateCacheableUrl(rawUrl) {

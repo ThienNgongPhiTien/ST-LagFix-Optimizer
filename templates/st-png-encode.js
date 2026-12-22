@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 let _crcTable = null;
-function fallbackCrc32(buf) {
+export function fallbackCrc32(buf) {
     if (!_crcTable) {
         _crcTable = new Uint32Array(256);
         for (let n = 0; n < 256; n++) {

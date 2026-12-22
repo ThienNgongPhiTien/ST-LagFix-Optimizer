@@ -42,6 +42,8 @@
     "eslint/no-extra-boolean-cast": "warn",
     "eslint/no-useless-escape": "warn",
     "eslint/no-control-regex": "warn",
+    "eslint/no-underscore-dangle": "off",
+    "eslint/no-await-in-loop": "off",
     "unicorn/no-new-array": "off",
     "unicorn/no-useless-fallback-in-spread": "warn",
     "unicorn/no-useless-spread": "warn"

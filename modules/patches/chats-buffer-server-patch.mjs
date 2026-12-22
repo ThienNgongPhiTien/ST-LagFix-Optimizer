@@ -54,29 +54,10 @@ export async function patchChatsBufferServer(ctx) {
             let didChange = false;
 
             if (!hasBuf) {
-                // Variant A: ST v1.14
-                const oldBlockV14 = `        const fileStream = fs.createReadStream(pathToFile);\n        const rl = readline.createInterface({\n            input: fileStream,\n            crlfDelay: Infinity,\n        });\n\n        let lastLine;\n        let itemCounter = 0;\n        rl.on('line', (line) => {\n            if (withMetadata && itemCounter === 0) {\n                const jsonData = tryParse(line);\n                if (jsonData && _.isObject(jsonData.chat_metadata)) {\n                    chatData.chat_metadata = jsonData.chat_metadata;\n                }\n            }\n            itemCounter++;\n            lastLine = line;\n        });\n        rl.on('close', () => {\n            rl.close();\n\n            if (lastLine) {\n                const jsonData = tryParse(lastLine);\n                if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                    chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1);\n                    chatData.mes = jsonData['mes'] || '[The message is empty]';\n                    chatData.last_mes = jsonData['send_date'] || stats.mtimeMs;\n\n                    res(chatData);\n                } else {\n                    console.warn('Found an invalid or corrupted chat file:', pathToFile);\n                    res({});\n                }\n            }\n        });`;
-                const newBlockV14 = `        const buf = await fs.promises.readFile(pathToFile);\n        let end = buf.length;\n        while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n            end--;\n        }\n\n        if (end === 0) {\n            res({});\n            return;\n        }\n\n        let itemCounter = 1;\n        let firstNl = -1;\n        let lastNl = -1;\n        let pos = 0;\n        while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n            if (firstNl === -1) firstNl = pos;\n            lastNl = pos;\n            itemCounter++;\n            pos++;\n        }\n\n        if (withMetadata) {\n            let firstEnd = firstNl === -1 ? end : firstNl;\n            if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n            const firstLine = buf.toString('utf8', 0, firstEnd);\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObject(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }\n\n        const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n        const lastLine = buf.toString('utf8', lastStart, end);\n\n        if (lastLine) {\n            const jsonData = tryParse(lastLine);\n            if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                chatData.chat_items = isGroup ? itemCounter : (itemCounter - 1);\n                chatData.mes = jsonData['mes'] || '[The message is empty]';\n                chatData.last_mes = jsonData['send_date'] || stats.mtimeMs;\n\n                res(chatData);\n                return;\n            } else {\n                console.warn('Found an invalid or corrupted chat file:', pathToFile);\n                res({});\n                return;\n            }\n        }\n        res({});`;
-
-                // Variant B: ST v1.15–v1.19+
                 const v19Anchor = `    if (stats.size === 0) {\n        return chatData;\n    }\n\n    return new Promise((res, rej) => {`;
-                // Variant C: ST v1.16–v1.18 (outer Promise wrapper)
-                const v16Anchor = `        if (stats.size === 0) {\n            res(chatData);\n            return;\n        }\n\n        const fileStream = fs.createReadStream(pathToFile);`;
-                const v16AnchorNoBlank = `        if (stats.size === 0) {\n            res(chatData);\n            return;\n        }\n        const fileStream = fs.createReadStream(pathToFile);`;
-                const matchedV16Anchor = out.includes(v16Anchor) ? v16Anchor : (out.includes(v16AnchorNoBlank) ? v16AnchorNoBlank : null);
-                if (out.includes(oldBlockV14)) {
-                    out = out.replace(oldBlockV14, newBlockV14);
-                    didChange = true;
-                } else if (applyAnchorReplacements(out, [[oldBlockV14, () => newBlockV14]])) {
-                    out = applyAnchorReplacements(out, [[oldBlockV14, () => newBlockV14]]);
-                    didChange = true;
-                } else if (out.includes('const hasMatcher = (typeof matcher === \'function\');') && out.includes(v19Anchor)) {
+                if (out.includes('const hasMatcher = (typeof matcher === \'function\');') && out.includes(v19Anchor)) {
                     const v19Fast = `    if (stats.size === 0) {\n        return chatData;\n    }\n\n    if (!hasMatcher) {\n        let buf;\n        try {\n            buf = await fs.promises.readFile(pathToFile);\n        } catch (error) {\n            if (error.code === 'ENOENT') {\n                return chatVanished();\n            }\n            throw error;\n        }\n        let end = buf.length;\n        while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n            end--;\n        }\n        if (end === 0) {\n            return chatVanished();\n        }\n        let itemCounter = 1;\n        let firstNl = -1;\n        let lastNl = -1;\n        let pos = 0;\n        while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n            if (firstNl === -1) firstNl = pos;\n            lastNl = pos;\n            itemCounter++;\n            pos++;\n        }\n        if (withMetadata) {\n            let firstEnd = firstNl === -1 ? end : firstNl;\n            if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n            const firstLine = buf.toString('utf8', 0, firstEnd);\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }\n        const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n        const lastLine = buf.toString('utf8', lastStart, end);\n        if (lastLine) {\n            const jsonData = tryParse(lastLine);\n            if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                chatData.chat_items = (itemCounter - 1);\n                // [ST-LagFix v11.5.1] Preserve ST 1.20.0 PR #6484 is_empty semantics\n                chatData.is_empty = itemCounter === 1 && jsonData.mes === undefined;\n                chatData.mes = chatData.is_empty ? chatData.mes : (jsonData.mes || '[The message is empty]');\n                chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();\n                chatData.match = true;\n                return chatData;\n            } else {\n                console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);\n                chatData.chat_items = Math.max(itemCounter - 2, 0);\n                chatData.is_empty = false;\n                chatData.mes = '[The message is empty]';\n                chatData.match = true;\n                return chatData;\n            }\n        }\n        return chatVanished();\n    }\n\n    return new Promise((res, rej) => {`;
                     out = out.replace(v19Anchor, v19Fast);
-                    didChange = true;
-                } else if (out.includes('const hasMatcher = (typeof matcher === \'function\');') && matchedV16Anchor) {
-                    const v16Fast = `        if (stats.size === 0) {\n            res(chatData);\n            return;\n        }\n\n        if (!hasMatcher) {\n            let buf;\n            try {\n                buf = await fs.promises.readFile(pathToFile);\n            } catch (error) {\n                if (error.code === 'ENOENT') {\n                    res({});\n                    return;\n                }\n                throw error;\n            }\n            let end = buf.length;\n            while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n                end--;\n            }\n            if (end === 0) {\n                res({});\n                return;\n            }\n            let itemCounter = 1;\n            let firstNl = -1;\n            let lastNl = -1;\n            let pos = 0;\n            while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n                if (firstNl === -1) firstNl = pos;\n                lastNl = pos;\n                itemCounter++;\n                pos++;\n            }\n            if (withMetadata) {\n                let firstEnd = firstNl === -1 ? end : firstNl;\n                if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n                const firstLine = buf.toString('utf8', 0, firstEnd);\n                const jsonData = tryParse(firstLine);\n                if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                    chatData.chat_metadata = jsonData.chat_metadata;\n                }\n            }\n            const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n            const lastLine = buf.toString('utf8', lastStart, end);\n            if (lastLine) {\n                const jsonData = tryParse(lastLine);\n                if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {\n                    chatData.chat_items = (itemCounter - 1);\n                    chatData.mes = jsonData.mes || '[The message is empty]';\n                    chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();\n                    chatData.match = true;\n                    res(chatData);\n                    return;\n                } else {\n                    console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);\n                    chatData.chat_items = Math.max(itemCounter - 2, 0);\n                    chatData.mes = '[The message is empty]';\n                    chatData.match = true;\n                    res(chatData);\n                    return;\n                }\n            }\n            res({});\n            return;\n        }\n\n        const fileStream = fs.createReadStream(pathToFile);`;
-                    out = out.replace(matchedV16Anchor, () => v16Fast);
                     didChange = true;
                 } else {
                     return { status: 'incompatible' };
@@ -318,21 +299,18 @@ export async function patchChatsBufferServer(ctx) {
                 '        return disk.integrity;',
                 '    } catch { return null; }',
                 '}',
-                '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151: supports ST <=1.19 (2-arg) AND ST 1.20.0+ PR #6389 (3-arg BigIntStats race check)',
+                '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151',
                 'async function _stCheckChatIntegritySafe(filePath, integritySlug) {',
                 '    if (typeof checkChatIntegrity !== \'function\') return true;',
-                '    if (checkChatIntegrity.length >= 3) {',
-                '        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
-                '        const valid = await checkChatIntegrity(filePath, integritySlug, before);',
-                '        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
-                '        return Boolean(',
-                '            valid &&',
-                '            before?.ino === after?.ino &&',
-                '            before?.ctimeNs === after?.ctimeNs &&',
-                '            before?.size === after?.size,',
-                '        );',
-                '    }',
-                '    return Boolean(await checkChatIntegrity(filePath, integritySlug));',
+                '    const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                '    const valid = await checkChatIntegrity(filePath, integritySlug, before);',
+                '    const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                '    return Boolean(',
+                '        valid &&',
+                '        before?.ino === after?.ino &&',
+                '        before?.ctimeNs === after?.ctimeNs &&',
+                '        before?.size === after?.size,',
+                '    );',
                 '}',
                 'function _stWriteSafetyBackupCopy(filePath, backupDirectory, cardName) {',
                 '    try {',
@@ -889,50 +867,45 @@ export async function patchChatsBufferServer(ctx) {
             if (!out.includes('await _stScanLargeChatFile(pathToFile')) {
                 const readBufBlock = `        let buf;\n        try {\n            buf = await fs.promises.readFile(pathToFile);\n        } catch (error) {\n            if (error.code === 'ENOENT') {\n                return chatVanished();\n            }\n            throw error;\n        }\n        let end = buf.length;\n        while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n            end--;\n        }\n        if (end === 0) {\n            return chatVanished();\n        }\n        let itemCounter = 1;\n        let firstNl = -1;\n        let lastNl = -1;\n        let pos = 0;\n        while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n            if (firstNl === -1) firstNl = pos;\n            lastNl = pos;\n            itemCounter++;\n            pos++;\n        }\n        if (withMetadata) {\n            let firstEnd = firstNl === -1 ? end : firstNl;\n            if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n            const firstLine = buf.toString('utf8', 0, firstEnd);\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }\n        const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n        const lastLine = buf.toString('utf8', lastStart, end);`;
                 const readChunkedBlock = `        let firstLine = '';\n        let lastLine = '';\n        let itemCounter = 1;\n        if (stats.size > 8 * 1024 * 1024) {\n            const _big = await _stScanLargeChatFile(pathToFile, stats.size, withMetadata);\n            if (!_big) {\n                return chatVanished();\n            }\n            itemCounter = _big.itemCounter;\n            firstLine = _big.firstLine;\n            lastLine = _big.lastLine;\n        } else {\n            let buf;\n            try {\n                buf = await fs.promises.readFile(pathToFile);\n            } catch (error) {\n                if (error.code === 'ENOENT') {\n                    return chatVanished();\n                }\n                throw error;\n            }\n            let end = buf.length;\n            while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n                end--;\n            }\n            if (end === 0) {\n                return chatVanished();\n            }\n            let firstNl = -1;\n            let lastNl = -1;\n            let pos = 0;\n            while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n                if (firstNl === -1) firstNl = pos;\n                lastNl = pos;\n                itemCounter++;\n                pos++;\n            }\n            if (withMetadata) {\n                let firstEnd = firstNl === -1 ? end : firstNl;\n                if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n                firstLine = buf.toString('utf8', 0, firstEnd);\n            }\n            const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n            lastLine = buf.toString('utf8', lastStart, end);\n        }\n        if (withMetadata && firstLine) {\n            const jsonData = tryParse(firstLine);\n            if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                chatData.chat_metadata = jsonData.chat_metadata;\n            }\n        }`;
-                const readBufBlockV16 = `            let buf;\n            try {\n                buf = await fs.promises.readFile(pathToFile);\n            } catch (error) {\n                if (error.code === 'ENOENT') {\n                    res({});\n                    return;\n                }\n                throw error;\n            }\n            let end = buf.length;\n            while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n                end--;\n            }\n            if (end === 0) {\n                res({});\n                return;\n            }\n            let itemCounter = 1;\n            let firstNl = -1;\n            let lastNl = -1;\n            let pos = 0;\n            while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n                if (firstNl === -1) firstNl = pos;\n                lastNl = pos;\n                itemCounter++;\n                pos++;\n            }\n            if (withMetadata) {\n                let firstEnd = firstNl === -1 ? end : firstNl;\n                if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n                const firstLine = buf.toString('utf8', 0, firstEnd);\n                const jsonData = tryParse(firstLine);\n                if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                    chatData.chat_metadata = jsonData.chat_metadata;\n                }\n            }\n            const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n            const lastLine = buf.toString('utf8', lastStart, end);`;
-                const readChunkedBlockV16 = `            let firstLine = '';\n            let lastLine = '';\n            let itemCounter = 1;\n            if (stats.size > 8 * 1024 * 1024) {\n                const _big = await _stScanLargeChatFile(pathToFile, stats.size, withMetadata);\n                if (!_big) {\n                    res({});\n                    return;\n                }\n                itemCounter = _big.itemCounter;\n                firstLine = _big.firstLine;\n                lastLine = _big.lastLine;\n            } else {\n                let buf;\n                try {\n                    buf = await fs.promises.readFile(pathToFile);\n                } catch (error) {\n                    if (error.code === 'ENOENT') {\n                        res({});\n                        return;\n                    }\n                    throw error;\n                }\n                let end = buf.length;\n                while (end > 0 && (buf[end - 1] === 0x0A || buf[end - 1] === 0x0D)) {\n                    end--;\n                }\n                if (end === 0) {\n                    res({});\n                    return;\n                }\n                let firstNl = -1;\n                let lastNl = -1;\n                let pos = 0;\n                while ((pos = buf.indexOf(0x0A, pos)) !== -1 && pos < end) {\n                    if (firstNl === -1) firstNl = pos;\n                    lastNl = pos;\n                    itemCounter++;\n                    pos++;\n                }\n                if (withMetadata) {\n                    let firstEnd = firstNl === -1 ? end : firstNl;\n                    if (firstEnd > 0 && buf[firstEnd - 1] === 0x0D) firstEnd--;\n                    firstLine = buf.toString('utf8', 0, firstEnd);\n                }\n                const lastStart = lastNl === -1 ? 0 : lastNl + 1;\n                lastLine = buf.toString('utf8', lastStart, end);\n            }\n            if (withMetadata && firstLine) {\n                const jsonData = tryParse(firstLine);\n                if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {\n                    chatData.chat_metadata = jsonData.chat_metadata;\n                }\n            }`;
                 if (out.includes(readBufBlock)) {
                     out = out.replace(readBufBlock, () => readChunkedBlock);
                     didChange = true;
-                } else if (out.includes(readBufBlockV16)) {
-                    out = out.replace(readBufBlockV16, () => readChunkedBlockV16);
-                    didChange = true;
                 }
-            } else if (out.includes('if (stats.size > 32 * 1024 * 1024) {')) {
-                out = out.replace('if (stats.size > 32 * 1024 * 1024) {', 'if (stats.size > 8 * 1024 * 1024) {');
-                didChange = true;
             }
 
-            if (out.includes("router.post('/get', validateAvatarUrlMiddleware, function (request, response) {")) {
-                out = out.replace(
-                    "router.post('/get', validateAvatarUrlMiddleware, function (request, response) {",
-                    "router.post('/get', validateAvatarUrlMiddleware, async function (request, response) {",
-                );
-                didChange = true;
-            }
-            const getCachedBlock = `        const _cachedChatJson = getChatJsonArrayCached(chatFilePath);\n        response.setHeader('Content-Type', 'application/json; charset=utf-8');\n        return response.send(_cachedChatJson);`;
-            const getStockBlock = `        return response.send(getChatData(chatFilePath));`;
-            if (out.includes(getCachedBlock)) {
-                out = out.replace(getCachedBlock, () => '        return await _stStreamChatGetResponse(request, response, chatFilePath);');
-                didChange = true;
-            } else if (out.includes(getStockBlock)) {
-                out = out.replace(getStockBlock, () => '        return await _stStreamChatGetResponse(request, response, chatFilePath);');
-                didChange = true;
-            }
-
-            // Upgrade trySaveChat with full live compaction + non-blocking async huge backups
-            const oldAntiCloneBlock = `    // [ST-LagFix v4.7.0] _stStripMsgMqznClones: strip accidental MVU clones on message slots (keeps Line 0 chat_metadata.variables intact for Minh Nguyet Thu Thanh!)\n    if (Array.isArray(chatData)) {\n        for (let _i = 1; _i < chatData.length; _i++) {\n            const _vars = chatData[_i]?.variables;\n            if (Array.isArray(_vars)) {\n                for (let _j = 0; _j < _vars.length; _j++) {\n                    if (_vars[_j] && typeof _vars[_j] === 'object' && 'mqzn_chat_data' in _vars[_j]) {\n                        delete _vars[_j].mqzn_chat_data;\n                    }\n                }\n            }\n        }\n    }\n    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');`;
-            const compactCallLine = `    // [ST-LagFix v4.8.0] Live rolling compaction + anti-clone guard (keeps 100% story, multi-swipes, Msg #0, Line 0 TMN & newest 30 turns!)\n    _stCompactChatArrayInPlace(chatData, 30);\n    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');`;
-            if (!out.includes('_stCompactChatArrayInPlace(chatData, 30);')) {
-                if (out.includes(oldAntiCloneBlock)) {
-                    out = out.replace(oldAntiCloneBlock, () => compactCallLine);
-                    didChange = true;
-                } else {
-                    const trySaveAnchor = `    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');`;
-                    if (out.includes(trySaveAnchor)) {
-                        out = out.replace(trySaveAnchor, () => compactCallLine);
+            const getRouteIdx = out.indexOf("router.post('/get',");
+            if (getRouteIdx >= 0) {
+                const getRouteEnd = out.indexOf('\n});', getRouteIdx);
+                const sliceEnd = getRouteEnd >= 0 ? getRouteEnd + 4 : out.length;
+                const getRouteSeg = out.slice(getRouteIdx, sliceEnd);
+                if (!getRouteSeg.includes('_stStreamChatGetResponse(request, response, chatFilePath)')) {
+                    let nextSeg = getRouteSeg;
+                    if (nextSeg.includes("router.post('/get', validateAvatarUrlMiddleware, function (request, response) {")) {
+                        nextSeg = nextSeg.replace(
+                            "router.post('/get', validateAvatarUrlMiddleware, function (request, response) {",
+                            "router.post('/get', validateAvatarUrlMiddleware, async function (request, response) {",
+                        );
+                    }
+                    const getCachedBlock = `        const _cachedChatJson = getChatJsonArrayCached(chatFilePath);\n        response.setHeader('Content-Type', 'application/json; charset=utf-8');\n        return response.send(_cachedChatJson);`;
+                    const getStockBlock = `        return response.send(getChatData(chatFilePath));`;
+                    if (nextSeg.includes(getCachedBlock)) {
+                        nextSeg = nextSeg.replace(getCachedBlock, () => '        return await _stStreamChatGetResponse(request, response, chatFilePath);');
+                    } else if (nextSeg.includes(getStockBlock)) {
+                        nextSeg = nextSeg.replace(getStockBlock, () => '        return await _stStreamChatGetResponse(request, response, chatFilePath);');
+                    }
+                    if (nextSeg !== getRouteSeg) {
+                        out = out.slice(0, getRouteIdx) + nextSeg + out.slice(sliceEnd);
                         didChange = true;
                     }
+                }
+            }
+
+            const compactCallLine = `    // [ST-LagFix v4.8.0] Live rolling compaction + anti-clone guard (keeps 100% story, multi-swipes, Msg #0, Line 0 TMN & newest 30 turns!)\n    _stCompactChatArrayInPlace(chatData, 30);\n    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');`;
+            if (!out.includes('_stCompactChatArrayInPlace(chatData, 30);')) {
+                const trySaveAnchor = `    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');`;
+                if (out.includes(trySaveAnchor)) {
+                    out = out.replace(trySaveAnchor, () => compactCallLine);
+                    didChange = true;
                 }
             }
             if (!out.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData)')) {
@@ -946,17 +919,10 @@ export async function patchChatsBufferServer(ctx) {
                 didChange = true;
             }
             const syncBkAnchor = '    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);';
-            const syncBkAnchorV16 = '    getBackupFunction(handle)(backupDirectory, cardName, jsonlData);';
             if (out.includes(syncBkAnchor) && !out.includes('_stBackupLargeChatAsync(backupDirectory, cardName, filePath')) {
                 out = out.replace(
                     syncBkAnchor,
                     () => `    if (jsonlData && jsonlData.length > 48 * 1024 * 1024) {\n        _stBackupLargeChatAsync(backupDirectory, cardName, filePath, 30000);\n    } else {\n        getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);\n    }`,
-                );
-                didChange = true;
-            } else if (out.includes(syncBkAnchorV16) && !out.includes('_stBackupLargeChatAsync(backupDirectory, cardName, filePath')) {
-                out = out.replace(
-                    syncBkAnchorV16,
-                    () => `    if (jsonlData && jsonlData.length > 48 * 1024 * 1024) {\n        _stBackupLargeChatAsync(backupDirectory, cardName, filePath, 30000);\n    } else {\n        getBackupFunction(handle)(backupDirectory, cardName, jsonlData);\n    }`,
                 );
                 didChange = true;
             } else if (out.includes('    if (jsonlData && jsonlData.length > 24 * 1024 * 1024) {\n        _stBackupLargeChatAsync(backupDirectory, cardName, filePath, 180000);')) {
@@ -967,13 +933,6 @@ export async function patchChatsBufferServer(ctx) {
                 didChange = true;
             }
 
-            // Fix missing-integrity bypass, destructive overwrite block, & concurrent save integrity race in trySaveChat (v11.3.1 / v11.5.1 ST 1.20.0 compat)
-            const integrityOldBypass = '    if (chatIntegritySlug && !await checkChatIntegrity(filePath, chatIntegritySlug)) {';
-            const integrityFixedCheck = '    if (doIntegrityCheck && !await _stCheckChatIntegritySafe(filePath, chatIntegritySlug)) {';
-            if (out.includes(integrityOldBypass)) {
-                out = out.replace(integrityOldBypass, integrityFixedCheck);
-                didChange = true;
-            }
             if (!out.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);')) {
                 const trySaveCriticalRe = /    (?:const|let) chatIntegritySlug = doIntegrityCheck \? chatData\?\.\[0\]\?\.chat_metadata\?\.integrity : undefined;[\s\S]{0,2800}?    await _stWriteChatAtomic\(filePath, jsonlData\);/;
                 const hasNewChatParam = /export async function trySaveChat\([^)]*isNewChat/.test(out);
@@ -1797,21 +1756,18 @@ export async function patchChatsBufferServer(ctx) {
                 if (out.includes(healEndAnchor)) {
                     const safeCheckHelper = [
                         '',
-                        '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151: supports ST <=1.19 (2-arg) AND ST 1.20.0+ PR #6389 (3-arg BigIntStats race check)',
+                        '// [ST-LagFix v11.5.1] _stCheckChatIntegritySafeV1151',
                         'async function _stCheckChatIntegritySafe(filePath, integritySlug) {',
                         '    if (typeof checkChatIntegrity !== \'function\') return true;',
-                        '    if (checkChatIntegrity.length >= 3) {',
-                        '        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
-                        '        const valid = await checkChatIntegrity(filePath, integritySlug, before);',
-                        '        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
-                        '        return Boolean(',
-                        '            valid &&',
-                        '            before?.ino === after?.ino &&',
-                        '            before?.ctimeNs === after?.ctimeNs &&',
-                        '            before?.size === after?.size,',
-                        '        );',
-                        '    }',
-                        '    return Boolean(await checkChatIntegrity(filePath, integritySlug));',
+                        '    const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                        '    const valid = await checkChatIntegrity(filePath, integritySlug, before);',
+                        '    const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });',
+                        '    return Boolean(',
+                        '        valid &&',
+                        '        before?.ino === after?.ino &&',
+                        '        before?.ctimeNs === after?.ctimeNs &&',
+                        '        before?.size === after?.size,',
+                        '    );',
                         '}',
                     ].join('\n');
                     out = out.replace(healEndAnchor, () => healEndAnchor + safeCheckHelper);

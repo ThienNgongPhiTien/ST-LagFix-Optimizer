@@ -228,25 +228,14 @@ test('B4: preset mirror isolates clones, wave-boot avoids blocking await, no spi
     assert.ok(swSrc.includes('const fastHit = await fastCache.match(req);'));
 });
 
-test('B5: _stComputeLosslessSaveFingerprint detects mutations in arbitrary 3rd-party message fields', () => {
+test('B5: _stComputeLosslessSaveFingerprint detects mutations in arbitrary 3rd-party message fields', async () => {
     const cliSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/chats-buffer-client-patch.mjs'), 'utf8');
-    const marker = "'function _stComputeLosslessSaveFingerprint(chatId, characterId, groupId) {'";
-    const startIdx = cliSrc.indexOf(marker);
-    assert.ok(startIdx !== -1, 'expected _stComputeLosslessSaveFingerprint in chats-buffer-client-patch.mjs');
-    const fnHashStart = cliSrc.indexOf("'function _stHashStrUpdate(h, s) {'");
-    const endIdx = cliSrc.indexOf("activeHelperAnchor", startIdx);
-    const snippetLines = cliSrc.slice(fnHashStart, endIdx).trim().replace(/,$/, '');
-    const code = vm.runInNewContext(`[${snippetLines}].join('\\n')`);
-
-    const makeCtx = (chat) => {
-        const ctx = { chat, chat_metadata: { k: 'v' } };
-        vm.runInNewContext(code, ctx);
-        return ctx._stComputeLosslessSaveFingerprint('chat1', 0, null);
-    };
+    assert.ok(cliSrc.includes('_stRunCoalescedChatSaveV12'), 'expected chats-buffer-client-patch.mjs to wire _stRunCoalescedChatSaveV12');
+    const { computeLosslessSaveFingerprint } = await import('../templates/st-v8-chat-io.js');
 
     const mBase = { is_user: false, mes: 'Hi', name: 'A', swipe_info: [{ note: 'a' }], tableEditMatches: [1], mqzn_chat_data: { v: 1 } };
-    const fpBase = makeCtx([mBase]);
-    assert.notEqual(makeCtx([{ ...mBase, swipe_info: [{ note: 'b' }] }]), fpBase, 'must detect swipe_info mutation');
-    assert.notEqual(makeCtx([{ ...mBase, tableEditMatches: [2] }]), fpBase, 'must detect tableEditMatches mutation');
-    assert.notEqual(makeCtx([{ ...mBase, mqzn_chat_data: { v: 2 } }]), fpBase, 'must detect mqzn_chat_data mutation');
+    const fpBase = computeLosslessSaveFingerprint([mBase], { k: 'v' }, 'chat1', 0, null);
+    assert.notEqual(computeLosslessSaveFingerprint([{ ...mBase, swipe_info: [{ note: 'b' }] }], { k: 'v' }, 'chat1', 0, null), fpBase, 'must detect swipe_info mutation');
+    assert.notEqual(computeLosslessSaveFingerprint([{ ...mBase, tableEditMatches: [2] }], { k: 'v' }, 'chat1', 0, null), fpBase, 'must detect tableEditMatches mutation');
+    assert.notEqual(computeLosslessSaveFingerprint([{ ...mBase, mqzn_chat_data: { v: 2 } }], { k: 'v' }, 'chat1', 0, null), fpBase, 'must detect mqzn_chat_data mutation');
 });

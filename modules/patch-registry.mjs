@@ -283,7 +283,6 @@ export const PATCH_REGISTRY = [
             'src/server-main.js',
             'src/util.js',
             'src/middleware/webpack-serve.js',
-            'src/endpoints/settings.js',
             'src/endpoints/assets.js',
             'src/endpoints/sprites.js',
             'src/endpoints/extensions.js',

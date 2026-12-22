@@ -2,7 +2,44 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied, needsSafeExtDeletePatch } from '../core-patch-specs.mjs';
-import { replaceTokenSequence } from '../structural-patcher.mjs';
+import { replaceTokenSequence, tokenizeJs } from '../structural-patcher.mjs';
+
+function injectBeforeRouteReturn(src, method, routePath, returnStmt, injectLine) {
+    const tokens = tokenizeJs(src);
+    for (let i = 0; i + 4 < tokens.length; i++) {
+        if (
+            tokens[i].value !== 'router'
+            || tokens[i + 1].value !== '.'
+            || tokens[i + 2].value !== method
+            || tokens[i + 3].value !== '('
+            || tokens[i + 4].type !== 'string'
+        ) {
+            continue;
+        }
+        if (tokens[i + 4].value.slice(1, -1) !== routePath) continue;
+        let depth = 0;
+        let closeIdx = -1;
+        for (let j = i + 3; j < tokens.length; j++) {
+            if (tokens[j].value === '(') depth++;
+            else if (tokens[j].value === ')') {
+                depth--;
+                if (depth === 0) {
+                    closeIdx = j;
+                    break;
+                }
+            }
+        }
+        if (closeIdx === -1) return src;
+        const start = tokens[i].start;
+        const end = tokens[closeIdx].end;
+        const segment = src.slice(start, end);
+        if (!segment.includes('spritesPath') || segment.includes(injectLine) || !segment.includes(returnStmt)) {
+            return src;
+        }
+        return src.slice(0, start) + segment.replace(returnStmt, `${injectLine}\n${returnStmt}`) + src.slice(end);
+    }
+    return src;
+}
 
 export async function applyServerMiscPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
@@ -272,25 +309,12 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
         if (rMain.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/server-main.js', needle: 'app.use(compression())' });
         if (rMain.status === 'failed') failedParts.push(rMain.reason);
 
-        // 14b. endpoints/settings.js
-        const rSet = await patchJsFile(backup, path.join(stPath, 'src/endpoints/settings.js'), (src) => {
-            if (isCoreHookApplied('patch_server_misc', 'src/endpoints/settings.js', src)) return { status: 'already_applied' };
-            const oldBlock = `    const content1 = fs.readFileSync(file1);\n    const content2 = fs.readFileSync(file2);\n    return content1.toString() === content2.toString();`;
-            const newBlock = `    if (fs.statSync(file1).size !== fs.statSync(file2).size) {\n        return false;\n    }\n\n    const content1 = fs.readFileSync(file1);\n    const content2 = fs.readFileSync(file2);\n    return content1.equals(content2);`;
-            if (!src.includes(oldBlock)) return { status: 'incompatible' };
-            return { status: 'applied', content: src.replace(oldBlock, newBlock) };
-        });
-        if (rSet.changed) appliedParts.push('Buffer.equals cho areFilesEqual');
-        if (rSet.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/settings.js', needle: 'areFilesEqual' });
-        if (rSet.status === 'failed') failedParts.push(rSet.reason);
-
-        // 14c. middleware/webpack-serve.js (supports ST v1.14 and v1.15–v1.19+ + cached publicLibConfig in devMiddleware v5.2.0)
         const rWp = await patchJsFile(backup, path.join(stPath, 'src/middleware/webpack-serve.js'), (src) => {
             if (isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', src)) return { status: 'already_applied' };
             let out = src;
             let didChange = false;
-            if (out.includes('if (!forceDist && !pruneCache && outputPath && outputFile)')) {
-                out = out.replace('if (!forceDist && !pruneCache && outputPath && outputFile)', 'if (!forceDist && outputPath && outputFile)');
+            if (out.includes('pruneCache = false') && out.includes('if (!forceDist && outputPath && outputFile)')) {
+                out = out.replace('if (!forceDist && outputPath && outputFile)', 'if (!forceDist && !pruneCache && outputPath && outputFile)');
                 didChange = true;
             }
             const oldDevMw = `    function devMiddleware(req, res, next) {\n        const publicLibConfig = getPublicLibConfig();\n        const outputPath = publicLibConfig.output?.path;\n        const outputFile = publicLibConfig.output?.filename;\n        const parsedPath = path.parse(req.path);\n\n        if (req.method === 'GET' && parsedPath.dir === '/' && parsedPath.base === outputFile) {\n            return res.sendFile(outputFile, { root: outputPath });\n        }\n\n        next();\n    }`;
@@ -317,7 +341,7 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
                     out = out.replace(oldCompilerV14, newCompilerV14);
                     didChange = true;
                 } else if (isV19) {
-                    const newCompilerV19 = `    devMiddleware.runWebpackCompiler = ({ forceDist = false, pruneCache = false } = {}) => {\n        const publicLibConfig = getPublicLibConfig({ forceDist, pruneCache });\n        const outputPath = publicLibConfig.output?.path;\n        const outputFile = publicLibConfig.output?.filename;\n        const entryFile = typeof publicLibConfig.entry === 'string' ? publicLibConfig.entry : '';\n        const pkgFile = path.resolve(process.cwd(), 'package.json');\n\n        if (!forceDist && outputPath && outputFile) {\n            const builtPath = path.join(outputPath, outputFile);\n            try {\n                if (fs.existsSync(builtPath)) {\n                    const builtMtime = fs.statSync(builtPath).mtimeMs;\n                    const entryMtime = entryFile && fs.existsSync(entryFile) ? fs.statSync(entryFile).mtimeMs : 0;\n                    const pkgMtime = fs.existsSync(pkgFile) ? fs.statSync(pkgFile).mtimeMs : 0;\n                    if (builtMtime >= entryMtime && builtMtime >= pkgMtime) {\n                        console.log('Frontend libraries already compiled (using cached bundle).');\n                        return Promise.resolve();\n                    }\n                }\n            } catch {\n                // Fall back to compiling\n            }\n        }\n\n        console.log();\n        console.log('Compiling frontend libraries...');\n        const compiler = webpack(publicLibConfig);`;
+                    const newCompilerV19 = `    devMiddleware.runWebpackCompiler = ({ forceDist = false, pruneCache = false } = {}) => {\n        const publicLibConfig = getPublicLibConfig({ forceDist, pruneCache });\n        const outputPath = publicLibConfig.output?.path;\n        const outputFile = publicLibConfig.output?.filename;\n        const entryFile = typeof publicLibConfig.entry === 'string' ? publicLibConfig.entry : '';\n        const pkgFile = path.resolve(process.cwd(), 'package.json');\n\n        if (!forceDist && !pruneCache && outputPath && outputFile) {\n            const builtPath = path.join(outputPath, outputFile);\n            try {\n                if (fs.existsSync(builtPath)) {\n                    const builtMtime = fs.statSync(builtPath).mtimeMs;\n                    const entryMtime = entryFile && fs.existsSync(entryFile) ? fs.statSync(entryFile).mtimeMs : 0;\n                    const pkgMtime = fs.existsSync(pkgFile) ? fs.statSync(pkgFile).mtimeMs : 0;\n                    if (builtMtime >= entryMtime && builtMtime >= pkgMtime) {\n                        console.log('Frontend libraries already compiled (using cached bundle).');\n                        return Promise.resolve();\n                    }\n                }\n            } catch {\n                // Fall back to compiling\n            }\n        }\n\n        console.log();\n        console.log('Compiling frontend libraries...');\n        const compiler = webpack(publicLibConfig);`;
                     out = out.replace(oldCompilerV19, newCompilerV19);
                     didChange = true;
                 }
@@ -622,7 +646,6 @@ export async function getVersion() {
             if (isCoreHookApplied('patch_server_misc', 'src/endpoints/stats.js', src)) return { status: 'already_applied' };
             const oldCollect = `async function collectAndCreateStats(chatsPath, charactersPath) {\n    const files = await readdir(charactersPath);\n\n    const pngFiles = files.filter((file) => file.endsWith('.png'));\n\n    let processingPromises = pngFiles.map((file) =>\n        calculateStats(chatsPath, file),\n    );\n    const statsArr = await Promise.all(processingPromises);\n\n    let finalStats = {};\n    for (let stat of statsArr) {\n        finalStats = { ...finalStats, ...stat };\n    }\n    // tag with timestamp on when stats were generated\n    finalStats.timestamp = Date.now();\n    return finalStats;\n}`;
             const oldCalcStats = `const calculateStats = (chatsPath, item) => {\n    const chatDir = path.join(chatsPath, item.replace('.png', ''));`;
-            const oldCalcStatsTail = `                const chatStat = fs.statSync(path.join(chatDir, chat));`;
             const oldCalcTotal = `function calculateTotalGenTimeAndWordCount(\n    chatDir,\n    chat,\n    uniqueGenStartTimes,\n) {\n    let filepath = path.join(chatDir, chat);\n    let lines = readAndParseFile(filepath);`;
             const oldCalcLoopEnd = `    return {\n        totalGenTime,\n        userWordCount,\n        nonUserWordCount,\n        userMsgCount,\n        nonUserMsgCount,\n        totalSwipeCount,\n        firstChatTime,\n    };\n}`;
             if (!src.includes(oldCollect) || !src.includes(oldCalcStats) || !src.includes(oldCalcTotal) || !src.includes(oldCalcLoopEnd)) {
@@ -677,26 +700,11 @@ export async function getVersion() {
         if (rStats.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/stats.js', needle: 'collectAndCreateStats' });
         if (rStats.status === 'failed') failedParts.push(rStats.reason);
 
-        // 14g (v5.2.0 + v11.1.0): src/endpoints/extensions.js — withFileTypes + Set lookup in /discover & safe Windows .git delete
         const rExt = await patchJsFile(backup, path.join(stPath, 'src/endpoints/extensions.js'), (src) => {
             if (isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', src)) {
                 return { status: 'already_applied' };
             }
-            const oldDiscoverBody = `    // Get all folders in system extensions folder, excluding third-party\n    const builtInExtensions = fs\n        .readdirSync(PUBLIC_DIRECTORIES.extensions)\n        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.extensions, f)).isDirectory())\n        .filter(f => f !== 'third-party')\n        .filter(f => hasManifest(PUBLIC_DIRECTORIES.extensions, f))\n        .map(f => ({ type: 'system', name: f }));\n\n    // Get all folders in local extensions folder\n    const userExtensions = fs\n        .readdirSync(path.join(request.user.directories.extensions))\n        .filter(f => fs.statSync(path.join(request.user.directories.extensions, f)).isDirectory())\n        .filter(f => hasManifest(request.user.directories.extensions, f))\n        .map(f => ({ type: 'local', name: \`third-party/\${f}\` }));\n\n    // Get all folders in global extensions folder\n    // In case of a conflict, the extension will be loaded from the user folder\n    const globalExtensions = fs\n        .readdirSync(PUBLIC_DIRECTORIES.globalExtensions)\n        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.globalExtensions, f)).isDirectory())\n        .filter(f => hasManifest(PUBLIC_DIRECTORIES.globalExtensions, f))\n        .map(f => ({ type: 'global', name: \`third-party/\${f}\` }))\n        .filter(f => !userExtensions.some(e => e.name === f.name));`;
-            let out = src;
-            let didChange = false;
-            if (!out.includes('_stFastDiscoverV52')) {
-                if (!out.includes(oldDiscoverBody)) {
-                    if (out.includes("router.get('/discover'") && !needsSafeExtDeletePatch(out)) {
-                        return { status: 'incompatible' };
-                    }
-                } else {
-                    const newDiscoverBody = `    // [ST-LagFix v5.2.0] _stFastDiscoverV52\n    const isDirEnt = (parentDir, ent) => {\n        if (ent.isDirectory()) return true;\n        if (ent.isSymbolicLink()) {\n            try { return fs.statSync(path.join(parentDir, ent.name)).isDirectory(); } catch { return false; }\n        }\n        return false;\n    };\n    const builtInExtensions = fs\n        .readdirSync(PUBLIC_DIRECTORIES.extensions, { withFileTypes: true })\n        .filter(d => d.name !== 'third-party' && isDirEnt(PUBLIC_DIRECTORIES.extensions, d) && hasManifest(PUBLIC_DIRECTORIES.extensions, d.name))\n        .map(d => ({ type: 'system', name: d.name }));\n\n    const userExtDir = path.join(request.user.directories.extensions);\n    const userExtensions = fs\n        .readdirSync(userExtDir, { withFileTypes: true })\n        .filter(d => isDirEnt(userExtDir, d) && hasManifest(request.user.directories.extensions, d.name))\n        .map(d => ({ type: 'local', name: \`third-party/\${d.name}\` }));\n\n    const userExtSet = new Set(userExtensions.map(e => e.name));\n    const globalExtensions = fs\n        .readdirSync(PUBLIC_DIRECTORIES.globalExtensions, { withFileTypes: true })\n        .filter(d => isDirEnt(PUBLIC_DIRECTORIES.globalExtensions, d) && hasManifest(PUBLIC_DIRECTORIES.globalExtensions, d.name))\n        .map(d => ({ type: 'global', name: \`third-party/\${d.name}\` }))\n        .filter(f => !userExtSet.has(f.name));`;
-                    out = out.replace(oldDiscoverBody, newDiscoverBody);
-                    didChange = true;
-                }
-            }
-            if (needsSafeExtDeletePatch(out)) {
+            if (needsSafeExtDeletePatch(src)) {
                 const oldRmLine = '        await fs.promises.rm(extensionPath, { recursive: true });';
                 const safeRmBlock = [
                     '        // [ST-LagFix v11.1.0] _stSafeExtDeleteV111: Windows .git read-only & transient lock resilience',
@@ -726,16 +734,15 @@ export async function getVersion() {
                     '            }',
                     '        }',
                 ].join('\n');
-                out = out.replace(oldRmLine, () => safeRmBlock);
-                didChange = true;
+                return { status: 'applied', content: src.replace(oldRmLine, () => safeRmBlock) };
             }
-            return didChange ? { status: 'applied', content: out } : { status: 'incompatible' };
+            return { status: 'incompatible' };
         });
-        if (rExt.changed) appliedParts.push('quét extensions 1-pass + xóa an toàn khóa .git (extensions.js)');
+        if (rExt.changed) appliedParts.push('xóa an toàn khóa .git (extensions.js)');
         if (rExt.status === 'incompatible') {
             try {
-                if (fs.readFileSync(path.join(stPath, 'src/endpoints/extensions.js'), 'utf8').includes('/discover')) {
-                    incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/extensions.js', needle: '/discover' });
+                if (fs.readFileSync(path.join(stPath, 'src/endpoints/extensions.js'), 'utf8').includes("router.post('/delete'")) {
+                    incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/extensions.js', needle: "router.post('/delete'" });
                 }
             } catch {}
         }
@@ -786,10 +793,9 @@ export async function getVersion() {
                 const newGetRoute = `router.get('/get', async function (request, response) {\n    const name = String(request.query.name);\n    const isSubfolder = name.includes('/');\n    const spritesPath = getSpritesPath(request.user.directories, name, isSubfolder);\n    let sprites = [];\n\n    try {\n        if (spritesPath) {\n            let dirStat;\n            try { dirStat = await fs.promises.stat(spritesPath); } catch {}\n            if (dirStat && dirStat.isDirectory()) {\n                const cached = _stSpritesListCache.get(spritesPath);\n                if (cached && cached.mtimeMs === dirStat.mtimeMs) {\n                    return response.send(cached.sprites);\n                }\n                const entries = await fs.promises.readdir(spritesPath, { withFileTypes: true });\n                const imgFiles = entries\n                    .filter(e => !e.isDirectory())\n                    .map(e => e.name)\n                    .filter(file => {\n                        const mimeType = mime.lookup(file);\n                        return mimeType && mimeType.startsWith('image/');\n                    });\n                sprites = await Promise.all(imgFiles.map(async (file) => {\n                    const pathToSprite = path.join(spritesPath, file);\n                    let mtime = '';\n                    try {\n                        const st = await fs.promises.stat(pathToSprite);\n                        mtime = st.mtime?.toISOString().replace(/[^0-9]/g, '').slice(0, 14) || '';\n                    } catch {}\n                    const fileName = path.parse(pathToSprite).name.toLowerCase();\n                    const label = fileName.match(/^(.+?)(?:[-\\\\.].*?)?$/)?.[1] ?? fileName;\n                    return {\n                        label: label,\n                        path: ${spritePathExpr},\n                    };\n                }));\n                _stSetSpritesListCache(spritesPath, { mtimeMs: dirStat.mtimeMs, sprites });\n            }\n        }\n    } catch (err) {\n        console.error(err);\n    }\n    return response.send(sprites);\n});`;
                 let out = src.replace(routerAnchor, cacheHelper + routerAnchor);
                 out = out.replace(useSpritesV120 ? oldGetRouteV120 : oldGetRoute, newGetRoute);
-                out = out
-                    .replace(`        return response.sendStatus(200);`, `        _stSpritesListCache.delete(spritesPath);\n        return response.sendStatus(200);`)
-                    .replace(`        return response.send({ ok: true, count: sprites.length });`, `        _stSpritesListCache.delete(spritesPath);\n        return response.send({ ok: true, count: sprites.length });`)
-                    .replace(`        return response.send({ ok: true });`, `        _stSpritesListCache.delete(spritesPath);\n        return response.send({ ok: true });`);
+                out = injectBeforeRouteReturn(out, 'post', '/delete', '        return response.sendStatus(200);', '        _stSpritesListCache.delete(spritesPath);');
+                out = injectBeforeRouteReturn(out, 'post', '/upload-zip', '        return response.send({ ok: true, count: sprites.length });', '        _stSpritesListCache.delete(spritesPath);');
+                out = injectBeforeRouteReturn(out, 'post', '/upload', '        return response.send({ ok: true });', '        _stSpritesListCache.delete(spritesPath);');
                 return { status: 'applied', content: out };
             });
             if (rSprites.changed) appliedParts.push('cache mtime & async stat danh sách sprites (sprites.js)');

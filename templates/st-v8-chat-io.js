@@ -369,3 +369,409 @@ export async function tryDeltaSaveChat({
     invalidateDeltaChatState();
     return { handled: false };
 }
+
+const loadedChatBytesByFile = new Map();
+const clientSaveQueues = new Map();
+let lastSaveFingerprint = null;
+let lastSaveCompletedAt = 0;
+let inFlightSaveFingerprint = null;
+let inFlightSavePromise = null;
+
+export function recordLoadedChatBytes(fileKey, bytes) {
+    const key = String(fileKey || '');
+    const count = Number(bytes) || 0;
+    if (!key || count <= 0) return;
+    if (loadedChatBytesByFile.has(key)) loadedChatBytesByFile.delete(key);
+    else if (loadedChatBytesByFile.size >= 32) {
+        const oldest = loadedChatBytesByFile.keys().next().value;
+        if (oldest !== undefined) loadedChatBytesByFile.delete(oldest);
+    }
+    loadedChatBytesByFile.set(key, count);
+}
+
+export function getLoadedChatBytes(fileKey) {
+    return loadedChatBytesByFile.get(String(fileKey || '')) || 0;
+}
+
+export function estimateJsonBytes(root, limit = 12 * 1024 * 1024, maxNodes = 6000) {
+    if (root == null) return 4;
+    const rt = typeof root;
+    if (rt === 'string') return root.length + 2;
+    if (rt !== 'object') return 12;
+    const stack = [root];
+    let bytes = 0;
+    let nodes = 0;
+    while (stack.length > 0 && bytes < limit && nodes < maxNodes) {
+        const cur = stack.pop();
+        nodes++;
+        if (cur == null) {
+            bytes += 4;
+            continue;
+        }
+        const t = typeof cur;
+        if (t === 'string') {
+            bytes += cur.length + 2;
+            continue;
+        }
+        if (t !== 'object') {
+            bytes += 12;
+            continue;
+        }
+        if (Array.isArray(cur)) {
+            bytes += 2 + cur.length;
+            for (let i = cur.length - 1; i >= 0; i--) {
+                const el = cur[i];
+                if (el != null && typeof el === 'object') stack.push(el);
+                else if (typeof el === 'string') bytes += el.length + 3;
+                else bytes += 12;
+                if (bytes >= limit) return bytes;
+            }
+        } else {
+            const keys = Object.keys(cur);
+            bytes += 2;
+            for (let i = keys.length - 1; i >= 0; i--) {
+                const k = keys[i];
+                const v = cur[k];
+                if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+                bytes += k.length + 4;
+                if (v != null && typeof v === 'object') stack.push(v);
+                else if (typeof v === 'string') bytes += v.length + 2;
+                else bytes += 12;
+                if (bytes >= limit) return bytes;
+            }
+        }
+    }
+    return bytes;
+}
+
+export function estimateChatSaveBytes(fileName, chatHeader, trimmedChat) {
+    let approxBytes = getLoadedChatBytes(fileName);
+    if (approxBytes >= 12 * 1024 * 1024) return approxBytes;
+    const list = Array.isArray(trimmedChat) ? trimmedChat : [];
+    if (list.length >= 200) {
+        approxBytes = 16 * 1024 * 1024;
+    } else if (list.length > 0) {
+        const estimateMsg = (m) => {
+            if (!m) return 0;
+            let sz = m.mes?.length || 0;
+            if (Array.isArray(m.variables) && m.variables.length > 0) {
+                sz += estimateJsonBytes(m.variables, 4 * 1024 * 1024, 1500);
+            }
+            return sz;
+        };
+        const m0 = estimateMsg(list[0]);
+        const mm = estimateMsg(list[list.length >> 1]);
+        const ml = estimateMsg(list[list.length - 1]);
+        approxBytes = Math.round(((m0 + mm + ml) / 3) * list.length * 1.35);
+    }
+    if (approxBytes < 12 * 1024 * 1024 && chatHeader?.chat_metadata && typeof chatHeader.chat_metadata === 'object') {
+        approxBytes += estimateJsonBytes(chatHeader.chat_metadata, 12 * 1024 * 1024, 6000);
+    }
+    return approxBytes;
+}
+
+export function enqueueClientChatSave(key, taskFn) {
+    const prev = clientSaveQueues.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(taskFn);
+    clientSaveQueues.set(key, next);
+    next.finally(() => {
+        if (clientSaveQueues.get(key) === next) clientSaveQueues.delete(key);
+    }).catch(() => {});
+    return next;
+}
+
+export async function readNdjsonChatResponse(response, fileKey = '') {
+    const ct = (response.headers?.get?.('content-type') || '').toLowerCase();
+    if (!ct.includes('application/x-ndjson') || !response.body?.getReader) {
+        return await response.json();
+    }
+    const items = [];
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    const pendingParts = [];
+    let readBytes = 0;
+    let t0 = performance.now();
+    const pushLine = (rawLine) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return;
+        items.push(JSON.parse(trimmed));
+    };
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        readBytes += value?.byteLength || 0;
+        const chunkText = decoder.decode(value, { stream: true });
+        if (!chunkText) continue;
+        const firstNl = chunkText.indexOf('\n');
+        if (firstNl === -1) {
+            pendingParts.push(chunkText);
+            continue;
+        }
+        const firstLine = pendingParts.length ? (pendingParts.join('') + chunkText.slice(0, firstNl)) : chunkText.slice(0, firstNl);
+        pendingParts.length = 0;
+        if (firstLine) pushLine(firstLine);
+        let searchFrom = firstNl + 1;
+        let nlIdx = chunkText.indexOf('\n', searchFrom);
+        while (nlIdx !== -1) {
+            const line = chunkText.slice(searchFrom, nlIdx);
+            searchFrom = nlIdx + 1;
+            if (line) pushLine(line);
+            if (performance.now() - t0 > 12) {
+                await new Promise((r) => setTimeout(r, 0));
+                t0 = performance.now();
+            }
+            nlIdx = chunkText.indexOf('\n', searchFrom);
+        }
+        if (searchFrom < chunkText.length) pendingParts.push(chunkText.slice(searchFrom));
+        if (performance.now() - t0 > 12) {
+            await new Promise((r) => setTimeout(r, 0));
+            t0 = performance.now();
+        }
+    }
+    const tail = (pendingParts.length ? pendingParts.join('') : '') + decoder.decode();
+    pendingParts.length = 0;
+    if (tail.trim()) {
+        for (const ln of tail.trim().split('\n')) {
+            if (ln.trim()) pushLine(ln);
+        }
+    }
+    recordLoadedChatBytes(fileKey, readBytes);
+    return items;
+}
+
+export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.Blob } = {}) {
+    const allItems = Array.isArray(items) ? items : [];
+    const blobParts = [];
+    let chunkParts = [];
+    let chunkChars = 0;
+    let smallParts = [];
+    let smallChars = 0;
+    let t0 = performance.now();
+    let scrollWaitUsedMs = 0;
+
+    const flushSmall = () => {
+        if (smallParts.length > 0) {
+            const joined = smallParts.length === 1 ? smallParts[0] : smallParts.join('');
+            chunkParts.push(joined);
+            chunkChars += joined.length;
+            smallParts = [];
+            smallChars = 0;
+        }
+    };
+    const flushChunk = () => {
+        flushSmall();
+        if (chunkParts.length > 0) {
+            blobParts.push(new BlobCtor(chunkParts));
+            chunkParts = [];
+            chunkChars = 0;
+        }
+    };
+    const pushStr = (s) => {
+        if (!s) return;
+        if (s.length >= 65536) {
+            flushSmall();
+            chunkParts.push(s);
+            chunkChars += s.length;
+            if (chunkChars >= 1048576) flushChunk();
+            return;
+        }
+        smallParts.push(s);
+        smallChars += s.length;
+        if (smallChars >= 65536) flushSmall();
+        if (chunkChars + smallChars >= 1048576) flushChunk();
+    };
+    const yieldSlice = async () => {
+        if (chunkChars + smallChars >= 524288) flushChunk();
+        const win = typeof window !== 'undefined' ? window : null;
+        if (win?.__ST_IS_SCROLLING__ && typeof win.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 1500) {
+            const w0 = performance.now();
+            await win.__ST_WAIT_SCROLL_IDLE__(350);
+            scrollWaitUsedMs += Math.max(0, performance.now() - w0);
+        } else if (win?.__ST_STREAM_ACTIVE__ === true) {
+            await new Promise((r) => setTimeout(r, 12));
+        } else {
+            await new Promise((r) => setTimeout(r, 0));
+        }
+        t0 = performance.now();
+    };
+    const appendJson = async (val, depth) => {
+        if (val === null) {
+            pushStr('null');
+            return;
+        }
+        const t = typeof val;
+        if (t === 'string' || t === 'number' || t === 'boolean') {
+            pushStr(JSON.stringify(val));
+            return;
+        }
+        if (t !== 'object') {
+            pushStr('null');
+            return;
+        }
+        if (typeof val.toJSON === 'function' || depth >= 8) {
+            pushStr(JSON.stringify(val));
+            return;
+        }
+        if (Array.isArray(val)) {
+            pushStr('[');
+            for (let i = 0; i < val.length; i++) {
+                if (i > 0) pushStr(',');
+                const el = val[i];
+                if (el === undefined || typeof el === 'function' || typeof el === 'symbol') {
+                    pushStr('null');
+                } else if (el !== null && typeof el === 'object' && typeof el.toJSON === 'function') {
+                    const s = JSON.stringify(el);
+                    pushStr(s === undefined ? 'null' : s);
+                } else {
+                    await appendJson(el, depth + 1);
+                }
+                if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+                    await yieldSlice();
+                }
+            }
+            pushStr(']');
+            return;
+        }
+        const proto = Object.getPrototypeOf(val);
+        if (proto !== Object.prototype && proto !== null) {
+            pushStr(JSON.stringify(val));
+            return;
+        }
+        const keys = Object.keys(val);
+        pushStr('{');
+        let isFirst = true;
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const v = val[k];
+            if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+            if (v !== null && typeof v === 'object' && typeof v.toJSON === 'function') {
+                const s = JSON.stringify(v);
+                if (s === undefined) continue;
+                if (!isFirst) pushStr(',');
+                isFirst = false;
+                pushStr(JSON.stringify(k));
+                pushStr(':');
+                pushStr(s);
+            } else {
+                if (!isFirst) pushStr(',');
+                isFirst = false;
+                pushStr(JSON.stringify(k));
+                pushStr(':');
+                await appendJson(v, depth + 1);
+            }
+            if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+                await yieldSlice();
+            }
+        }
+        pushStr('}');
+    };
+
+    for (let i = 0; i < allItems.length; i++) {
+        if (i > 0) pushStr('\n');
+        const entry = allItems[i];
+        if (estimateJsonBytes(entry, 524288, 1200) >= 524288) {
+            flushChunk();
+            const savedBlobLen = blobParts.length;
+            try {
+                await appendJson(entry, 0);
+            } catch {
+                blobParts.length = savedBlobLen;
+                chunkParts = [];
+                chunkChars = 0;
+                smallParts = [];
+                smallChars = 0;
+                pushStr(JSON.stringify(entry));
+            }
+        } else {
+            pushStr(JSON.stringify(entry));
+        }
+        if (chunkChars + smallChars >= 1048576 || performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+            await yieldSlice();
+        }
+    }
+    if (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && typeof window.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 1500) {
+        await window.__ST_WAIT_SCROLL_IDLE__(350);
+    }
+    flushChunk();
+    return new BlobCtor(blobParts, { type: 'application/x-ndjson; charset=utf-8' });
+}
+
+function updateFingerprintHash(h, s) {
+    if (typeof s !== 'string') return h;
+    let a = h[0];
+    let b = h[1];
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        a = Math.imul(a ^ c, 16777619) >>> 0;
+        b = Math.imul(b ^ (c + (i & 255)), 2246822507) >>> 0;
+    }
+    h[0] = Math.imul(a ^ s.length, 2654435761) >>> 0;
+    h[1] = Math.imul(b ^ s.length, 3266489909) >>> 0;
+    return h;
+}
+
+export function computeLosslessSaveFingerprint(messages, chatMetadata, chatId, characterId, groupId) {
+    try {
+        const len = Array.isArray(messages) ? messages.length : 0;
+        const h = [2166136261, 0x9e3779b9];
+        for (let i = 0; i < len; i++) {
+            const msg = messages[i];
+            if (!msg) {
+                updateFingerprintHash(h, '\0');
+                continue;
+            }
+            const serialized = JSON.stringify(msg);
+            updateFingerprintHash(h, `|${i}:${typeof serialized === 'string' ? serialized.length : 0}:`);
+            updateFingerprintHash(h, typeof serialized === 'string' ? serialized : '');
+        }
+        return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${JSON.stringify(chatMetadata ?? null)}`;
+    } catch {
+        return null;
+    }
+}
+
+export async function runCoalescedChatSave({
+    newChat = false,
+    isChatLoading = false,
+    isChatSaving = false,
+    getChatLoadFailed = () => false,
+    getState,
+    coreSaveFn,
+}) {
+    const readFp = () => {
+        const cur = getState();
+        if (!cur || !cur.hasChatId) return null;
+        return computeLosslessSaveFingerprint(cur.messages, cur.chatMetadata, cur.chatId, cur.characterId, cur.groupId);
+    };
+    const fp = (!newChat && !isChatLoading) ? readFp() : null;
+    if (fp && inFlightSavePromise && inFlightSaveFingerprint === fp) {
+        await inFlightSavePromise;
+        if (readFp() === fp) return;
+    }
+    if (fp && lastSaveFingerprint === fp && (Date.now() - lastSaveCompletedAt) < 12000 && !isChatSaving) {
+        return;
+    }
+    const runPromise = coreSaveFn();
+    if (fp) {
+        inFlightSaveFingerprint = fp;
+        inFlightSavePromise = runPromise;
+    }
+    let res;
+    try {
+        res = await runPromise;
+    } finally {
+        if (inFlightSavePromise === runPromise) {
+            inFlightSavePromise = null;
+            inFlightSaveFingerprint = null;
+        }
+    }
+    if (fp && !getChatLoadFailed()) {
+        if (readFp() === fp) {
+            lastSaveFingerprint = fp;
+            lastSaveCompletedAt = Date.now();
+        } else {
+            lastSaveFingerprint = null;
+        }
+    }
+    return res;
+}

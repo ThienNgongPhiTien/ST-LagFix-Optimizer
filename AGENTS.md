@@ -32,7 +32,7 @@
    - Preserve `_stGuardDestructiveChatSave`, `_stEnqueueChatFileOp`, HTTP `503` on read I/O failure, and `await clearChat({ clearData: true })` before `setCharacterId(undefined)`.
    - Zero auto-deletion of user backups (`_safety_protected/`, permanent backups).
 4. **Real-ST + Real-Browser Verification Gate**: Any change to patchers, inspectors, service worker (`st-v8-sw.js`), DOM/CSS, or scroll/event handlers must be verified against real SillyTavern code (and live Chromium via Bug Hunter / CDP for UI/CSS/SW changes), never unit mocks alone.
-5. **Backward Compatibility & Plugin Fallback**: Every ST `1.20.0+` API/event (`isGenerating()`, `POPUP_OPENED`, `OAI_PRESET_SAVED`, `THEME_UPDATED`, array `characterFilter`) and every v10 plugin route must keep a clean fallback for ST `<= 1.19` and `enableServerPlugins: false`.
+5. **ST 1.20.1+ Target & Plugin Fallback**: Core patchers target SillyTavern `1.20.1+` (`release`) directly (no legacy `<= 1.19` patcher branches); every v10 server plugin route must keep a clean HTTP fallback when `enableServerPlugins: false`.
 6. **Repo & Tooling Hygiene**:
    - Keep `graphify-out/` in `.gitignore` (never commit it).
    - Never edit version numbers manually — always run `node scripts/bump-version.mjs <ver>`.

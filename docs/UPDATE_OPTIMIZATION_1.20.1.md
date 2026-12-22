@@ -10,6 +10,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 > Quy ước: `- [x]` Đã hoàn thành · `- [ ]` Chưa xong (hoặc mới xong một phần — ghi rõ trong ngoặc).
 
 ### Đợt 1 — `P0` An toàn, Crash, Bảo mật Local & Đồ thị phụ thuộc *(Hoàn thành — `149d749`)*
+
 - [x] `A1 [P0]` Sửa 2 lỗi `ReferenceError` (`userDir` trong `config-and-settings.mjs`, `findFunctionBlock` trong `wave-network-plugin-patch.mjs`) — `149d749`
 - [x] `A2 [P0]` Chốt chặn Drive-by CSRF / DNS Rebinding (`127.0.0.1:8787`), siết `postJson` & thoát chuỗi launcher — `149d749`
 - [x] `A3 [P0]` Khóa SSRF redirect, giới hạn bộ nhớ stream, chống Same-Origin XSS & hợp nhất CDN Cache Proxy — `149d749`
@@ -20,6 +21,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] **Đồng bộ `main` (`v12.0 → v12.3`) & dọn kiểm thử/lint:** Merge `origin/main` (`ef3e773`), sửa `P185` (`77f629c`), dọn 31 lỗi `oxlint` (`d8bf8ca`), rà soát `V12_DESIGN` & `V12.1_V12.2_DESIGN` (`3c19173`)
 
 ### Đợt 2 — `P0/P1` Khắc phục `v12.x`, Hiệu năng Cuộn/Streaming/Pre-Send & An toàn File Windows *(Hoàn thành)*
+
 - [x] `V12-1 [P0]` Đồng nhất chữ ký băm khi chuyển đổi WASM ↔ JS fallback (`st-v12-wasm-bridge.js`, `st-v8-settings-client.js`, `st-v8-chat-io.js`, `st-v8-media-lru.js`)
 - [x] `V12-2 [P1]` Nối public global bridge cho `Compute Worker` (`prewarmWorldInfoBundles`, `computeSaveHash`) & default client trong `prewarmBundlesInWorker`
 - [x] `V12-3 [P1]` Bỏ `_hashTextSampled` nhảy cóc & cấp phát lười JS trie trong `st-v8-wi-engine.js`
@@ -34,6 +36,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
 
 ### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Hoàn thành)*
+
 - [x] `D1a [P1]` Backend mutex `activeMutationOp` (HTTP `409`) & chốt chặn `isTcpPortBusy` trên các route ghi (`optimizer-controller.mjs`)
 - [x] `D1b [P1]` Đồng bộ khóa `isBusy` trên Web UI cho toàn bộ nút thao tác ghi & xử lý phản hồi `409` (`main.mjs`, `modals.mjs`)
 - [x] `D2a [P1]` Chuẩn hóa `api()` bắt lỗi mạng/non-JSON (`api-client.mjs`) & bổ sung `catch` cho handler của `main.mjs`
@@ -46,29 +49,30 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
 - [x] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `242/242 pass, 0 fail, 0 skip`
 
-### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Đang triển khai — xong 4/25 sub-task)*
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Đang triển khai — xong 19/25 sub-task)*
+
 - [x] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
 - [x] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
 - [x] `V12-7c [P2]` Gỡ 2 wrapper JS chết (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) khỏi `st-v12-wasm-bridge.js`
 - [x] `V12-7d [P2]` Gỡ `html_scanner.rs` & `STREAM_BLOCKS_BUF` trong Rust và rebuild `st-lagfix-core.wasm` *(đã gỡ mã Rust/test; cần rebuild .wasm trên CI/máy có Rust)*
-- [ ] `C2a [P2]` *(Read-only Audit)* Lập bản đồ nhánh legacy `<= 1.19`, vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm & test phụ thuộc
-- [ ] `C2b [P2]` Sửa 3 điểm vá chuỗi nguy hiểm (`!pruneCache`, route matcher `sprites.js`, parser `_stExtractActiveOpenAINameFromBuf`)
-- [ ] `C2c [P2]` Gỡ 4 bản vá trùng upstream ST `1.20.1` (`areFilesEqual`, `getLatestBackup`, `DiskCache.verify`, `hasManifest`)
-- [ ] `C2d [P2]` Gỡ nhánh `<= 1.19` trong `worldinfo-client-patch.mjs` & `chats-buffer-server-patch.mjs` (đồng bộ `core-patch-specs.mjs`)
-- [ ] `C2e [P2]` Gỡ nhánh `<= 1.19` trong `wave-http-boot-patch.mjs`, cập nhật `AGENTS.md` (Invariant #5) & `tests/patcher-upgrades.test.mjs`
-- [ ] **GATE 2** — `npm test` (thường + CI) + `runDryRunPreflight` (0 ghi đĩa thật): `0 failed, 0 incompatible, 0 parityFailures`
-- [ ] `C3a [P2]` Chốt baseline fixtures `1.20.1` nhóm server (`chats.js`, `characters.js`, `thumbnails.js`)
-- [ ] `C3b [P2]` Chốt baseline fixtures `1.20.1` nhóm client (`script.js`, `world-info.js`, `regex/engine.js`)
-- [ ] **GATE 3** — Baseline fixtures: `$env:ST_TEST_DIR='C:\nonexistent-st'; npm test` xanh 100% trước khi refactor patcher
-- [ ] `C3c [P2]` Khử trùng lặp `fallbackCrc32` trên 3 sidecar PNG (`st-png-encode.js`, `st-character-card-parser.js`, `st-card-worker.js`)
-- [ ] `C3d [P2]` Khử trùng lặp `normalizeCdnCacheUrl` giữa `st-v9-cdn-cache.js` & `st-v9-fetch-shield.js`
-- [ ] `C3e [P2]` Nối `wave-http-boot-patch.mjs` dùng `fetchExtensionsBundleWithFallback` (plugin-first)
-- [ ] `C3f [P2]` Khử trùng lặp `SERVER_CACHE_POLICY_TABLE` phía Optimizer (`server-ram-policy.mjs`, `dashboard-model.mjs`) & gộp script PowerShell (`system-info.mjs`)
-- [ ] `C3g [P2]` Loại bỏ bản sao cứng `FALLBACK_POLICY` trong `extensions/ST-SpeedBoost/server-ram-panel.js`
-- [ ] `C3h [P2]` *(Pilot Patcher #1)* Rút gọn `chats-buffer-client-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-chat-io.js`
-- [ ] **GATE 4** — Pilot review sau `C3h`: `npm test` + save-safety + preflight ổn định trước khi migrate 5 patcher còn lại
-- [ ] `C3i [P2]` *(Patcher #2)* Rút gọn `ram-caches-and-tokens-patch.mjs` & hợp nhất `_stSend*BufFast` sang `templates/st-v8-settings-engine.js`
-- [ ] `C3j [P2]` *(Patcher #3)* Rút gọn `frontend-regex-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v12-regex-virtualizer.js`
+- [x] `C2a [P2]` *(Read-only Audit)* Lập bản đồ nhánh legacy `<= 1.19`, vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm & test phụ thuộc
+- [x] `C2b [P2]` Sửa 3 điểm vá chuỗi nguy hiểm (`!pruneCache`, route matcher `sprites.js`, parser `_stExtractActiveOpenAINameFromBuf`)
+- [x] `C2c [P2]` Gỡ 4 bản vá trùng upstream ST `1.20.1` (`areFilesEqual`, `getLatestBackup`, `DiskCache.verify`, `hasManifest`)
+- [x] `C2d [P2]` Gỡ nhánh `<= 1.19` trong `worldinfo-client-patch.mjs` & `chats-buffer-server-patch.mjs` (đồng bộ `core-patch-specs.mjs`)
+- [x] `C2e [P2]` Gỡ nhánh `<= 1.19` trong `wave-http-boot-patch.mjs`, cập nhật `AGENTS.md` (Invariant #5) & `tests/patcher-upgrades.test.mjs`
+- [x] **GATE 2** — `npm test` (thường + CI) + `runDryRunPreflight` (0 ghi đĩa thật): `0 failed, 0 incompatible, 0 parityFailures`
+- [x] `C3a [P2]` Chốt baseline fixtures `1.20.1` nhóm server (`chats.js`, `characters.js`, `thumbnails.js`)
+- [x] `C3b [P2]` Chốt baseline fixtures `1.20.1` nhóm client (`script.js`, `world-info.js`, `regex/engine.js`)
+- [x] **GATE 3** — Baseline fixtures: `$env:ST_TEST_DIR='C:\nonexistent-st'; npm test` xanh 100% (`248/248 pass, 0 fail, 0 skip`; đối chiếu ST `1.20.1` thật `248/248 pass` & `17/17` core hooks OK)
+- [x] `C3c [P2]` Khử trùng lặp `fallbackCrc32` trên 3 sidecar PNG (`st-png-encode.js`, `st-character-card-parser.js`, `st-card-worker.js`)
+- [x] `C3d [P2]` Khử trùng lặp `normalizeCdnCacheUrl` giữa `st-v9-cdn-cache.js` & `st-v9-fetch-shield.js`
+- [x] `C3e [P2]` Nối `wave-http-boot-patch.mjs` dùng `fetchExtensionsBundleWithFallback` (plugin-first)
+- [x] `C3f [P2]` Khử trùng lặp `SERVER_CACHE_POLICY_TABLE` phía Optimizer (`server-ram-policy.mjs`, `dashboard-model.mjs`) & gộp script PowerShell (`system-info.mjs`)
+- [x] `C3g [P2]` Loại bỏ bản sao cứng `FALLBACK_POLICY` trong `extensions/ST-SpeedBoost/server-ram-panel.js`
+- [x] `C3h [P2]` *(Pilot Patcher #1)* Rút gọn `chats-buffer-client-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-chat-io.js`
+- [x] **GATE 4** — Pilot review sau `C3h`: `248/248` pass (CI + ST `1.20.1` thật), `runSaveSafetyAudit` `8/8` (live + fresh), `runDryRunPreflight` full & standalone green (`0` lỗi/incompatible/parityFailures/missingImports), `wave2Ok: true`
+- [x] `C3i [P2]` *(Patcher #2)* Rút gọn `ram-caches-and-tokens-patch.mjs` & hợp nhất `_stSend*BufFast` sang `templates/st-v8-settings-engine.js`
+- [x] `C3j [P2]` *(Patcher #3)* Rút gọn `frontend-regex-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v12-regex-virtualizer.js`
 - [ ] `C3k [P2]` *(Patcher #4)* Rút gọn `chats-buffer-server-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-storage-engine.js`
 - [ ] `C3l [P2]` *(Patcher #5)* Tách `_stHeavyCodeShieldV123` & helper render lớn khỏi `frontend-render-patch.mjs` sang `templates/st-v12-heavy-code-shield.js`
 - [ ] `C3m [P2]` *(Patcher #6)* Rút gọn `worldinfo-client-patch.mjs` & gộp `StV8AhoCorasick` về `templates/st-v8-wi-engine.js`
@@ -429,6 +433,7 @@ Kết quả rà soát mã nguồn vừa merge từ `main` (`53db962..80fe5a8`, c
 ### 7.2 Danh sách hạng mục kỹ thuật cần xử lý (`V12-1 → V12-7`)
 
 #### `V12-1 [P0]` Đồng nhất chữ ký băm khi chuyển đổi WASM ↔ JS fallback
+
 - **Vị trí:** `templates/st-v12-wasm-bridge.js`, `templates/st-v8-settings-client.js`, `templates/st-v8-chat-io.js`, `templates/st-v8-media-lru.js`
 - **Vấn đề:** `st-v12-wasm-bridge.js` khởi tạo WASM bất đồng bộ ở nền (`void initWasmCore()`), khiến `hashStrPair` / `hashStr128` đổi định dạng đầu ra ngay giữa phiên chạy (`<len>:...` / `h128:...` → `x3:<len>:...`). Khi WASM nạp xong hoặc người dùng gạt `#st_sb_wasm_core`:
   - `SettingsSaveCoordinator` (`st-v8-settings-client.js`) và delta-tracker (`st-v8-chat-io.js`) bị *false-dirty* baseline toàn bộ khóa/tin nhắn đã băm trước đó.
@@ -436,16 +441,19 @@ Kết quả rà soát mã nguồn vừa merge từ `main` (`53db962..80fe5a8`, c
 - **Hướng xử lý:** Theo dõi `backendEpoch` trong bridge để re-sync baseline mượt (không gửi patch giả) ở `SettingsSaveCoordinator` và `st-v8-chat-io.js` khi backend đổi giữa JS ↔ WASM; hoặc dùng 1 khóa ổn định tách riêng theo backend cho cache key ở `st-v8-media-lru.js`.
 
 #### `V12-2 [P1]` Nối thực tế hoặc thu gọn 2 op chưa dùng của `Compute Worker`
+
 - **Vị trí:** `templates/st-v8-wi-engine.js:622`, `templates/st-v12-worker-client.js:135`, `templates/st-v12-compute-worker.js`
 - **Vấn đề:** `prewarmBundlesInWorker` (`wi_scan`) và `computeSaveHashWorker` (`save_hash`) chưa được gọi ở bất kỳ đường runtime nào ngoài test.
 - **Hướng xử lý:** Đo thực tế trên chat/Lorebook nặng rồi chọn rõ 1 hướng: nối `wi_scan`/`save_hash` vào đường prewarm WI và kiểm tra lưu trùng ở `public/script.js`, hoặc thu gọn 2 op khỏi `st-v12-compute-worker.js` để giảm bề mặt bảo trì và bộ nhớ worker.
 
 #### `V12-3 [P1]` Bỏ `_hashTextSampled` nhảy cóc & cấp phát lười JS trie trong `st-v8-wi-engine.js`
+
 - **Vị trí:** `templates/st-v8-wi-engine.js:24-44, 46-60, 560-575`
 - **Vấn đề:** Dù file đã import `st-v12-wasm-bridge.js`, `scanTextWithCache` vẫn gọi `_hashTextSampled` nhảy bước `step = len >>> 10` khi chuỗi `> 4096` ký tự (có nguy cơ stale cache trượt từ khóa Lorebook nằm giữa văn bản dài). Ngoài ra `StV8AhoCorasick` vẫn cấp phát sẵn `new Int32Array(65536)` (256–512 KB/index) ngay cả khi WASM xử lý toàn bộ `acLower`/`acExact`.
 - **Hướng xử lý:** Thay `_hashTextSampled` bằng băm toàn văn qua `hashStrPair` (WASM XXH3-128), và cấp phát/dựng JS trie theo kiểu lười chỉ khi rơi về nhánh JS fallback.
 
 #### `V12-4 [P1]` Siết điều kiện nhận diện HTML & tương thích `v9CompatMode` cho `_stHeavyCodeShieldV123`
+
 - **Vị trí:** `modules/patches/frontend-render-patch.mjs` (`_stHeavyCodeShieldV123`)
 - **Vấn đề:**
   - Điều kiện `isFrontendHtml` dùng `txt.includes('html>') || txt.includes('<head>') || txt.includes('<body')` trên toàn bộ nội dung block dễ nhận nhầm ví dụ Markdown/JS/text thường là trang HTML frontend → bị ẩn oan tối đa 6 giây (`st-pre-th-pending`) khi bật TavernHelper.
@@ -454,6 +462,7 @@ Kết quả rà soát mã nguồn vừa merge từ `main` (`53db962..80fe5a8`, c
 - **Hướng xử lý:** Siết `isFrontendHtml` dựa trên cấu trúc thẻ HTML thực ở phần đầu khối hoặc kết hợp class `language-html`/`custom-html`; thêm guard `v9CompatMode` cho rule `:has(...)`; ở Đợt 4 (`C3`) tách helper `_stHeavyCodeShieldV123` ra sidecar `.js` trong `templates/`.
 
 #### `V12-5 [P1]` Đồng bộ `WASM_ASSET_VERSION` & đặt trần bộ nhớ AC trong Rust WASM
+
 - **Vị trí:** `templates/st-v12-wasm-bridge.js:7`, `scripts/bump-version.mjs`, `rust/st-lagfix-core/src/aho_corasick.rs`
 - **Vấn đề:**
   - `WASM_ASSET_VERSION` vẫn kẹt ở `'12.2.1'` trong khi repo đã lên `12.3.0`; nếu rebuild `.wasm` mà quên sửa tay chuỗi này, trình duyệt có thể tiếp tục dùng bản cache cũ (`cache: 'default'`).
@@ -461,11 +470,13 @@ Kết quả rà soát mã nguồn vừa merge từ `main` (`53db962..80fe5a8`, c
 - **Hướng xử lý:** Đưa `WASM_ASSET_VERSION` vào `scripts/bump-version.mjs` (hoặc gắn hash nội dung `.wasm`); bổ sung trần `MAX_AC_NODES` (vượt trần tự trả `0` để lùi về JS) và `shrink_to` hợp lý trong `AcSlot::reset()`.
 
 #### `V12-6 [P1]` Hoàn tất dọn timer & bảo vệ pre-defer trong `chat-viewport.js`
+
 - **Vị trí:** `extensions/ST-SpeedBoost/chat-viewport.js` (`waiterFlushTimers`, `handleChatChanged`, `iframeRestoreTimers`, `tryPreDeferThIframe`)
 - **Vấn đề:** ID trong `waiterFlushTimers` không được gỡ sau khi callback chạy xong; 2 `setTimeout` (`450ms`, `650ms`) trong `handleChatChanged()` chưa bị hủy khi người dùng đổi chat liên tiếp; `iframeRestoreTimers` không còn lịch đặt thực tế (`_chatMediaTimer` cần kiểm tra cùng test `P2`). Ngoài ra cần rà kỹ đường `tryPreDeferThIframe` khi `!iframe.isConnected` lúc gán `srcdoc` để đảm bảo không bỏ sót đăng ký `observeWithLifecycle` khi `MutationObserver` chưa kịp bắt.
 - **Hướng xử lý:** Xóa ID timer ngay khi callback chạy; thêm `chatChangeEpoch` hủy timeout đổi chat cũ; dọn `iframeRestoreTimers` (cập nhật test `P2` nếu gỡ `_chatMediaTimer`); kiểm chứng trường hợp detached iframe bằng test thực tế.
 
 #### `V12-7 [P2]` Sửa race đổi model trong `st-v12-token-worker.js` & dọn mã chết/trùng lặp v12
+
 - **Vị trí:** `templates/st-v12-token-worker.js`, `rust/st-lagfix-core/src/html_scanner.rs`, `rust/st-lagfix-core/src/lib.rs`, `modules/patches/frontend-regex-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`, `docs/V12_DESIGN.md`
 - **Vấn đề:**
   - Trong `createActiveWebTokenizerSlot().acquire()`: hàm `disposeInstance(prev)` bị gọi **trước** khi model mới nạp xong (nếu model mới trả `404` sẽ làm mất tokenizer cũ đang dùng tốt), đồng thời thiếu kiểm tra `loadingKey === spec.modelKey` trước khi gán `active = entry` (nguy cơ ghi đè ngược khi đổi model liên tiếp). `CACHE_NAME = 'st-lagfix-tok-v12'` cũng chưa có cơ chế làm mới khi ST cập nhật bảng mã.
@@ -612,6 +623,7 @@ Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback
 #### Nhóm C2 — Thanh lọc mã legacy tiền-1.20.1 & bản vá trùng upstream ST 1.20.1
 
 > **Kế hoạch gộp phiên tối ưu context (`C2a–C2e` — 2 phiên / 2 commit):**
+>
 > - **Phiên 1 — `C2a` (audit nhanh inline) + `C2b` + `C2c`:** Gộp vì `C2b` và `C2c` sửa trùng 2 file lớn (`server-misc-patch.mjs` 868 LOC, `ram-caches-and-tokens-patch.mjs` 1.612 LOC) cùng `png-and-chars.mjs` (360 LOC) và `core-patch-specs.mjs` (lưu ý dòng `486` đang kiểm ngược `!pruneCache`). Chạy grep + đọc lát cắt `C2a` ngay đầu phiên giúp giữ bản đồ dòng nóng trong context, tránh đọc lại file lớn và chưa đụng luồng lưu chat.
 > - **Phiên 2 — `C2d` + `C2e` + `GATE 2`:** Gộp vì `C2d` và `C2e` phụ thuộc chéo qua `tests/patcher-upgrades.test.mjs` (các dòng test nhánh legacy `checkChatIntegrity` của cả `chats-buffer-server-patch.mjs` và `wave-http-boot-patch.mjs`) và `core-patch-specs.mjs`. Đọc theo lát cắt (không đọc trọn 3 file >1.800 dòng), giữ nguyên 100% chốt chặn `SAVE-SAFETY-INVARIANTS.md` (`_stCheckChatIntegritySafe` 3 tham số ST `1.20.1`, `_stEnqueueChatFileOp`, `_stGuardDestructiveChatSave`, fallback `enableServerPlugins: false`), và kết thúc bằng **`GATE 2`**.
 > - **Kiểm tra giữa phiên:** Dùng `node scripts/test-fast.mjs <file đã sửa>`; chỉ chạy `oxlint`, `npm run version:check`, full test (thường + `--ci-env`) và `runDryRunPreflight` 1 lần ở cuối mỗi phiên.

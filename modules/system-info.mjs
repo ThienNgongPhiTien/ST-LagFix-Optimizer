@@ -4,7 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { computeServerRamBounds } from './server-ram-policy.mjs';
+import { computeServerRamBounds, getServerCachePolicy } from './server-ram-policy.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -123,6 +123,82 @@ async function detectUnixStorage(isAndroid) {
     return results;
 }
 
+function normalizePsArray(value) {
+    if (!value) return [];
+    return Array.isArray(value) ? value : [value];
+}
+
+function buildWindowsHardwarePsScript({ includeGpus = true, includeDisks = true } = {}) {
+    const parts = [];
+    if (includeGpus) {
+        parts.push(`
+$regVram = @{}
+Get-ItemProperty "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" -ErrorAction SilentlyContinue | ForEach-Object {
+    $desc = $_.'DriverDesc'
+    $qw = $_.'HardwareInformation.qwMemorySize'
+    if ($desc -and $qw) {
+        try {
+            $bytes = [uint64]$qw
+            if ($bytes -gt 0) { $regVram[$desc] = [math]::Round($bytes / 1GB, 1) }
+        } catch {}
+    }
+}
+$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+    $name = $_.Name
+    $vram = $null
+    if ($regVram.ContainsKey($name)) {
+        $vram = $regVram[$name]
+    } elseif ($_.AdapterRAM -and $_.AdapterRAM -gt 0) {
+        $vram = [math]::Round($_.AdapterRAM / 1GB, 1)
+    }
+    $drvDate = $null
+    if ($_.DriverDate) { try { $drvDate = $_.DriverDate.ToString('yyyy-MM-dd') } catch {} }
+    [PSCustomObject]@{ name = $name; vramGB = $vram; driverVersion = $_.DriverVersion; driverDate = $drvDate; status = $_.Status; pnpDeviceId = $_.PNPDeviceID }
+})`);
+    }
+    if (includeDisks) {
+        parts.push(`
+$phys = @{}
+Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+    $phys[[string]$_.DeviceId] = $_
+}
+$vols = @{}
+Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
+    $vols[[string]$_.DriveLetter] = $_
+}
+$diskByNum = @{}
+Get-Disk -ErrorAction SilentlyContinue | ForEach-Object {
+    $diskByNum[[string]$_.Number] = $_
+}
+$disks = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
+    $dl = [string]$_.DriveLetter
+    $disk = $diskByNum[[string]$_.DiskNumber]
+    $pd = if ($disk) { $phys[[string]$disk.Number] } else { $null }
+    $vol = $vols[$dl]
+    $media = if ($pd) { [string]$pd.MediaType } else { "Unknown" }
+    $bus = if ($pd) { [string]$pd.BusType } else { "Unknown" }
+    [PSCustomObject]@{
+        drive = ($dl + ":")
+        model = if ($pd) { $pd.FriendlyName } else { "Unknown" }
+        mediaType = $media
+        busType = $bus
+        isSSD = ($media -eq "SSD" -or $bus -eq "NVMe")
+        isNVMe = ($bus -eq "NVMe")
+        sizeGB = if ($vol) { [math]::Round($vol.Size / 1GB, 1) } else { 0 }
+        freeGB = if ($vol) { [math]::Round($vol.SizeRemaining / 1GB, 1) } else { 0 }
+    }
+} | Sort-Object drive)`);
+    }
+    if (includeGpus && includeDisks) {
+        parts.push('[PSCustomObject]@{ gpus = $gpus; disks = $disks } | ConvertTo-Json -Depth 4 -Compress');
+    } else if (includeGpus) {
+        parts.push('$gpus | ConvertTo-Json -Compress');
+    } else if (includeDisks) {
+        parts.push('$disks | ConvertTo-Json -Compress');
+    }
+    return parts.join('\n');
+}
+
 function enrichGpuInfo(gpus) {
     const DISCRETE_RE = /(?:NVIDIA|GeForce\s+(?:RTX|GTX|GT|MX|Quadro)|Radeon\s+(?:RX|PRO|R9|R7|R5|HD\s*[6-8]\d{3}|Vega)|Intel\(R\)\s*Arc\b)/i;
     return (Array.isArray(gpus) ? gpus : []).map((g) => ({
@@ -171,35 +247,9 @@ async function detectGpus(isAndroid) {
     if (process.platform !== 'win32') {
         return [{ name: 'Linux / Unix GPU', vramGB: null, isDiscrete: false }];
     }
-    const ps = `
-$regVram = @{}
-Get-ItemProperty "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" -ErrorAction SilentlyContinue | ForEach-Object {
-    $desc = $_.'DriverDesc'
-    $qw = $_.'HardwareInformation.qwMemorySize'
-    if ($desc -and $qw) {
-        try {
-            $bytes = [uint64]$qw
-            if ($bytes -gt 0) { $regVram[$desc] = [math]::Round($bytes / 1GB, 1) }
-        } catch {}
-    }
-}
-$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-    $name = $_.Name
-    $vram = $null
-    if ($regVram.ContainsKey($name)) {
-        $vram = $regVram[$name]
-    } elseif ($_.AdapterRAM -and $_.AdapterRAM -gt 0) {
-        $vram = [math]::Round($_.AdapterRAM / 1GB, 1)
-    }
-    $drvDate = $null
-    if ($_.DriverDate) { try { $drvDate = $_.DriverDate.ToString('yyyy-MM-dd') } catch {} }
-    [PSCustomObject]@{ name = $name; vramGB = $vram; driverVersion = $_.DriverVersion; driverDate = $drvDate; status = $_.Status; pnpDeviceId = $_.PNPDeviceID }
-})
-$gpus | ConvertTo-Json -Compress
-`;
-    const res = await runPsJson(ps);
+    const res = await runPsJson(buildWindowsHardwarePsScript({ includeGpus: true, includeDisks: false }));
     if (!res) return [];
-    return enrichGpuInfo(Array.isArray(res) ? res : [res]);
+    return enrichGpuInfo(normalizePsArray(res));
 }
 
 /**
@@ -209,38 +259,9 @@ async function detectDisks(isAndroid) {
     if (process.platform !== 'win32') {
         return detectUnixStorage(isAndroid);
     }
-    const ps = `
-$phys = @{}
-Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
-    $phys[[string]$_.DeviceId] = $_
-}
-$vols = @{}
-Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
-    $vols[[string]$_.DriveLetter] = $_
-}
-$out = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
-    $dl = [string]$_.DriveLetter
-    $disk = Get-Disk -Number $_.DiskNumber -ErrorAction SilentlyContinue
-    $pd = if ($disk) { $phys[[string]$disk.Number] } else { $null }
-    $vol = $vols[$dl]
-    $media = if ($pd) { [string]$pd.MediaType } else { "Unknown" }
-    $bus = if ($pd) { [string]$pd.BusType } else { "Unknown" }
-    [PSCustomObject]@{
-        drive = ($dl + ":")
-        model = if ($pd) { $pd.FriendlyName } else { "Unknown" }
-        mediaType = $media
-        busType = $bus
-        isSSD = ($media -eq "SSD" -or $bus -eq "NVMe")
-        isNVMe = ($bus -eq "NVMe")
-        sizeGB = if ($vol) { [math]::Round($vol.Size / 1GB, 1) } else { 0 }
-        freeGB = if ($vol) { [math]::Round($vol.SizeRemaining / 1GB, 1) } else { 0 }
-    }
-} | Sort-Object drive)
-$out | ConvertTo-Json -Compress
-`;
-    const res = await runPsJson(ps);
+    const res = await runPsJson(buildWindowsHardwarePsScript({ includeGpus: false, includeDisks: true }));
     if (!res) return [];
-    return Array.isArray(res) ? res : [res];
+    return normalizePsArray(res);
 }
 
 /**
@@ -369,67 +390,12 @@ export async function installBun() {
 
 async function detectWindowsHardwareBatch() {
     if (process.platform !== 'win32') return null;
-    const ps = `
-$regVram = @{}
-Get-ItemProperty "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" -ErrorAction SilentlyContinue | ForEach-Object {
-    $desc = $_.'DriverDesc'
-    $qw = $_.'HardwareInformation.qwMemorySize'
-    if ($desc -and $qw) {
-        try {
-            $bytes = [uint64]$qw
-            if ($bytes -gt 0) { $regVram[$desc] = [math]::Round($bytes / 1GB, 1) }
-        } catch {}
-    }
-}
-$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-    $name = $_.Name
-    $vram = $null
-    if ($regVram.ContainsKey($name)) {
-        $vram = $regVram[$name]
-    } elseif ($_.AdapterRAM -and $_.AdapterRAM -gt 0) {
-        $vram = [math]::Round($_.AdapterRAM / 1GB, 1)
-    }
-    $drvDate = $null
-    if ($_.DriverDate) { try { $drvDate = $_.DriverDate.ToString('yyyy-MM-dd') } catch {} }
-    [PSCustomObject]@{ name = $name; vramGB = $vram; driverVersion = $_.DriverVersion; driverDate = $drvDate; status = $_.Status; pnpDeviceId = $_.PNPDeviceID }
-})
-$phys = @{}
-Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
-    $phys[[string]$_.DeviceId] = $_
-}
-$vols = @{}
-Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
-    $vols[[string]$_.DriveLetter] = $_
-}
-$diskByNum = @{}
-Get-Disk -ErrorAction SilentlyContinue | ForEach-Object {
-    $diskByNum[[string]$_.Number] = $_
-}
-$disks = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
-    $dl = [string]$_.DriveLetter
-    $disk = $diskByNum[[string]$_.DiskNumber]
-    $pd = if ($disk) { $phys[[string]$disk.Number] } else { $null }
-    $vol = $vols[$dl]
-    $media = if ($pd) { [string]$pd.MediaType } else { "Unknown" }
-    $bus = if ($pd) { [string]$pd.BusType } else { "Unknown" }
-    [PSCustomObject]@{
-        drive = ($dl + ":")
-        model = if ($pd) { $pd.FriendlyName } else { "Unknown" }
-        mediaType = $media
-        busType = $bus
-        isSSD = ($media -eq "SSD" -or $bus -eq "NVMe")
-        isNVMe = ($bus -eq "NVMe")
-        sizeGB = if ($vol) { [math]::Round($vol.Size / 1GB, 1) } else { 0 }
-        freeGB = if ($vol) { [math]::Round($vol.SizeRemaining / 1GB, 1) } else { 0 }
-    }
-} | Sort-Object drive)
-[PSCustomObject]@{ gpus = $gpus; disks = $disks } | ConvertTo-Json -Depth 4 -Compress
-`;
-    const res = await runPsJson(ps);
+    const res = await runPsJson(buildWindowsHardwarePsScript({ includeGpus: true, includeDisks: true }));
     if (!res) return null;
-    const gpus = enrichGpuInfo(Array.isArray(res.gpus) ? res.gpus : (res.gpus ? [res.gpus] : []));
-    const disks = Array.isArray(res.disks) ? res.disks : (res.disks ? [res.disks] : []);
-    return { gpus, disks };
+    return {
+        gpus: enrichGpuInfo(normalizePsArray(res.gpus)),
+        disks: normalizePsArray(res.disks),
+    };
 }
 
 /**
@@ -653,6 +619,7 @@ export function computeRecommendations(sysInfo = {}, scanStats = {}) {
         v8MaxOldSpaceMB,
         serverMaxRamSafeMB,
         serverMaxRamMinMB,
+        cachePolicy: getServerCachePolicy(isAndroid),
         uvThreadpoolSize,
         isWeakMachine,
         weakMachineReason,

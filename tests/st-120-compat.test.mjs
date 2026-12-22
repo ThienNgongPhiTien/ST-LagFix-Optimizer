@@ -546,7 +546,6 @@ export async function saveChatConditional() {
 
 test('ST 1.20.1 parseConfigYaml reads whitelist/proxy/upload keys and fastBackfillWorldInfoFields runs migrateCfFn', async () => {
     const { parseConfigYaml } = await import('../modules/st-workspace.mjs');
-    const { fastBackfillWorldInfoFields } = await import('../templates/st-v9-wi-client.js');
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st1201-cfg-'));
     try {
@@ -770,6 +769,572 @@ export default getContext;
         for (const sym of ['isGenerating', 'chatInput:', 'characterCards:', 'actions:', 'swipe:']) {
             assert.ok(patched.includes(sym), `getContext() must preserve ${sym}`);
         }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('C2b-1: webpack-serve.js preserves !pruneCache and repairs previously stripped condition', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const dir = makeTmpDir('st-c2b-wp-');
+    try {
+        const wpPath = path.join(dir, 'src/middleware/webpack-serve.js');
+        fs.mkdirSync(path.dirname(wpPath), { recursive: true });
+        const stockV120 = [
+            "import path from 'node:path';",
+            "import webpack from 'webpack';",
+            "export default function getWebpackServeMiddleware() {",
+            "    function devMiddleware(req, res, next) {",
+            "        const publicLibConfig = getPublicLibConfig();",
+            "        const outputPath = publicLibConfig.output?.path;",
+            "        const outputFile = publicLibConfig.output?.filename;",
+            "        const parsedPath = path.parse(req.path);",
+            "",
+            "        if (req.method === 'GET' && parsedPath.dir === '/' && parsedPath.base === outputFile) {",
+            "            return res.sendFile(outputFile, { root: outputPath });",
+            "        }",
+            "",
+            "        next();",
+            "    }",
+            "    devMiddleware.runWebpackCompiler = ({ forceDist = false, pruneCache = false } = {}) => {",
+            "        console.log();",
+            "        console.log('Compiling frontend libraries...');",
+            "",
+            "        const publicLibConfig = getPublicLibConfig({ forceDist, pruneCache });",
+            "        const compiler = webpack(publicLibConfig);",
+            "        return Promise.resolve(compiler);",
+            "    };",
+            "    return devMiddleware;",
+            "}",
+        ].join('\n');
+        fs.writeFileSync(wpPath, stockV120, 'utf8');
+        await applyServerMiscPatch(makeCtx(dir));
+        const patched = fs.readFileSync(wpPath, 'utf8');
+        assert.ok(patched.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'));
+        assert.equal(isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', patched), true);
+        execFileSync(process.execPath, ['--check', wpPath]);
+
+        const stripped = patched.replace('if (!forceDist && !pruneCache && outputPath && outputFile)', 'if (!forceDist && outputPath && outputFile)');
+        assert.equal(isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', stripped), false);
+        fs.writeFileSync(wpPath, stripped, 'utf8');
+        await applyServerMiscPatch(makeCtx(dir));
+        const repaired = fs.readFileSync(wpPath, 'utf8');
+        assert.ok(repaired.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'));
+        assert.equal(isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', repaired), true);
+        execFileSync(process.execPath, ['--check', wpPath]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('C2b-2: sprites.js injects cache invalidation strictly inside target routes', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const dir = makeTmpDir('st-c2b-sprites-');
+    try {
+        const spritesPath = path.join(dir, 'src/endpoints/sprites.js');
+        fs.mkdirSync(path.dirname(spritesPath), { recursive: true });
+        const stockSprites = [
+            "import fs from 'node:fs';",
+            "import path from 'node:path';",
+            "import express from 'express';",
+            "export const router = express.Router();",
+            "router.post('/decoy', (request, response) => {",
+            "        const ok = true;",
+            "        if (!ok) {",
+            "        return response.sendStatus(200);",
+            "        }",
+            "        return response.send({ ok: true });",
+            "});",
+            "router.get('/get', function (request, response) {",
+            "    const name = String(request.query.name);",
+            "    const isSubfolder = name.includes('/');",
+            "    const spritesPath = getSpritesPath(request.user.directories, name, isSubfolder);",
+            "    let sprites = [];",
+            "",
+            "    try {",
+            "        if (spritesPath && fs.existsSync(spritesPath) && fs.statSync(spritesPath).isDirectory()) {",
+            "            sprites = fs.readdirSync(spritesPath)",
+            "                .filter(file => {",
+            "                    const mimeType = mime.lookup(file);",
+            "                    return mimeType && mimeType.startsWith('image/');",
+            "                })",
+            "                .map((file) => {",
+            "                    const pathToSprite = path.join(spritesPath, file);",
+            "                    const mtime = fs.statSync(pathToSprite).mtime?.toISOString().replace(/[^0-9]/g, '').slice(0, 14);",
+            "",
+            "                    const fileName = path.parse(pathToSprite).name.toLowerCase();",
+            "                    // Extract the label from the filename via regex, which can be suffixed with a sub-name, either connected with a dash or a dot.",
+            "                    // Examples: joy.png, joy-1.png, joy.expressive.png",
+            "                    const label = fileName.match(/^(.+?)(?:[-\\\\.].*?)?$/)?.[1] ?? fileName;",
+            "",
+            "                    return {",
+            "                        label: label,",
+            "                        path: clientRelativeUrl(request.user.directories.root, pathToSprite) + (mtime ? `?t=${mtime}` : ''),",
+            "                    };",
+            "                });",
+            "        }",
+            "    } catch (err) {",
+            "        console.error(err);",
+            "    }",
+            "    return response.send(sprites);",
+            "});",
+            "router.post('/delete', async (request, response) => {",
+            "    const spritesPath = getSpritesPath(request.user.directories, 'a', false);",
+            "        return response.sendStatus(200);",
+            "});",
+            "router.post('/upload-zip', async (request, response) => {",
+            "    const spritesPath = getSpritesPath(request.user.directories, 'a', false);",
+            "        return response.send({ ok: true, count: sprites.length });",
+            "});",
+            "router.post('/upload', async (request, response) => {",
+            "    const spritesPath = getSpritesPath(request.user.directories, 'a', false);",
+            "        return response.send({ ok: true });",
+            "});",
+        ].join('\n');
+        fs.writeFileSync(spritesPath, stockSprites, 'utf8');
+        await applyServerMiscPatch(makeCtx(dir));
+        const patched = fs.readFileSync(spritesPath, 'utf8');
+        execFileSync(process.execPath, ['--check', spritesPath]);
+        const decoySection = patched.slice(patched.indexOf("router.post('/decoy'"), patched.indexOf("router.get('/get'"));
+        assert.equal(decoySection.includes('_stSpritesListCache.delete'), false);
+        for (const route of ["router.post('/delete'", "router.post('/upload-zip'", "router.post('/upload'"]) {
+            const start = patched.indexOf(route);
+            const end = patched.indexOf('});', start);
+            const section = patched.slice(start, end);
+            assert.equal(section.includes('_stSpritesListCache.delete(spritesPath);'), true, `missing invalidation in ${route}`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('C2b-3 & C2c: context-aware _stExtractActiveOpenAINameFromBuf, backup scan upgrade, and upstream patches skipped', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+    const { applyPngAndCharsPatches } = await import('../modules/patches/png-and-chars.mjs');
+    const dir = makeTmpDir('st-c2b-settings-');
+    try {
+        const setPath = path.join(dir, 'src/endpoints/settings.js');
+        const extPath = path.join(dir, 'src/endpoints/extensions.js');
+        const charsPath = path.join(dir, 'src/endpoints/characters.js');
+        fs.mkdirSync(path.dirname(setPath), { recursive: true });
+        const stockSettings = [
+            "import fs from 'node:fs';",
+            "import path from 'node:path';",
+            "function readAndParseFromDirectory(directoryPath, fileExtension = '.json') {",
+            "    const files = fs",
+            "        .readdirSync(directoryPath)",
+            "        .filter(x => path.parse(x).ext == fileExtension)",
+            "        .sort();",
+            "",
+            "    const parsedFiles = [];",
+            "",
+            "    files.forEach(item => {",
+            "        try {",
+            "            const file = fs.readFileSync(path.join(directoryPath, item), 'utf-8');",
+            "            parsedFiles.push(fileExtension == '.json' ? JSON.parse(file) : file);",
+            "        } catch {",
+            "            // skip",
+            "        }",
+            "    });",
+            "",
+            "    return parsedFiles;",
+            "}",
+            "function readPresetsFromDirectory(directoryPath, options = {}) {",
+            "    const {",
+            "        sortFunction,",
+            "        removeFileExtension = false,",
+            "        fileExtension = '.json',",
+            "    } = options;",
+            "",
+            "    const files = fs.readdirSync(directoryPath).sort(sortFunction).filter(x => path.parse(x).ext == fileExtension);",
+            "    const fileContents = [];",
+            "    const fileNames = [];",
+            "",
+            "    files.forEach(item => {",
+            "        try {",
+            "            const file = fs.readFileSync(path.join(directoryPath, item), 'utf8');",
+            "            JSON.parse(file);",
+            "            fileContents.push(file);",
+            "            fileNames.push(removeFileExtension ? item.replace(/\\.[^/.]+$/, '') : item);",
+            "        } catch {",
+            "            // skip",
+            "            console.warn(`${item} is not a valid JSON`);",
+            "        }",
+            "    });",
+            "",
+            "    return { fileContents, fileNames };",
+            "}",
+            "function areFilesEqual(file1, file2) {",
+            "    const content1 = fs.readFileSync(file1);",
+            "    const content2 = fs.readFileSync(file2);",
+            "    return content1.toString() === content2.toString();",
+            "}",
+            "export const router = express.Router();",
+            "router.post('/get', (request, response) => {",
+            "    let settings;",
+            "    try {",
+            "        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);",
+            "        settings = fs.readFileSync(pathToSettings, 'utf8');",
+            "    } catch (e) {",
+            "        return response.sendStatus(500);",
+            "    }",
+            "    response.send({",
+            "        settings,",
+            "    });",
+            "});",
+            "router.post('/get-snapshots', () => {});",
+        ].join('\n');
+        fs.writeFileSync(setPath, stockSettings, 'utf8');
+
+        const stockExt = [
+            "router.post('/delete', async (request, response) => {",
+            "        await fs.promises.rm(extensionPath, { recursive: true });",
+            "});",
+            "router.get('/discover', function (request, response) {",
+            "    const hasManifest = (p, f) => fs.existsSync(path.join(p, f, 'manifest.json'));",
+            "    return response.send([]);",
+            "});",
+        ].join('\n');
+        fs.writeFileSync(extPath, stockExt, 'utf8');
+
+        const stockChars = [
+            "const memoryCache = new MemoryLimitedMap(memoryCacheCapacity);",
+            "async function readCharacterData(inputFile) {",
+            "            if (cachedData) {",
+            "                return cachedData;",
+            "            }",
+            "}",
+            "const processCharacter = async (item, directories, { shallow }) => {};",
+            "class DiskCache {",
+            "    async verify() {",
+            "            for (const key of this.hashedKeys) {",
+            "                if (!validKeys.has(key)) {",
+            "                    await cache.removeItem(key);",
+            "                }",
+            "            }",
+            "    }",
+            "}",
+        ].join('\n');
+        fs.writeFileSync(charsPath, stockChars, 'utf8');
+
+        const ctx = makeCtx(dir);
+        ctx.selected.add('patch_ram_caches');
+        ctx.selected.add('patch_characters_cache');
+        await applyServerMiscPatch(ctx);
+        await applyRamCachesPatch(ctx);
+        await applyPngAndCharsPatches(ctx);
+
+        const patchedSet = fs.readFileSync(setPath, 'utf8');
+        execFileSync(process.execPath, ['--check', setPath]);
+        assert.ok(patchedSet.includes('return content1.toString() === content2.toString();'));
+        assert.equal(patchedSet.includes('buf.indexOf(\'"preset_settings_openai"\')'), false);
+        assert.equal(patchedSet.includes('const withTime = await Promise.all(entries.map('), false);
+        assert.ok(patchedSet.includes("from '../st-v8-settings-engine.js'"));
+        assert.ok(patchedSet.includes('createSettingsBufferStore('));
+        assert.ok(patchedSet.includes('sendJsonBufFast as _stSendJsonBufFast'));
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', patchedSet), true);
+
+        const {
+            extractActiveOpenAINameFromBuf: extractActive,
+            sendJsonBufFast,
+            splitTextByParagraphChunks,
+            createThumbRamCache,
+            createOaiPresetRamCache,
+        } = await import('../templates/st-v8-settings-engine.js');
+
+        const longName = `Preset-${'x'.repeat(600)}-end`;
+        assert.equal(extractActive(Buffer.from(JSON.stringify({
+            extension_settings: { preset_settings_openai: 'DECOY_EXT' },
+            note: '"preset_settings_openai": "DECOY_STR"',
+            oai_settings: {
+                nested: { preset_settings_openai: 'DECOY_NESTED' },
+                preset_settings_openai: 'Real "Quoted" Preset',
+            },
+        }), 'utf8')), 'Real "Quoted" Preset');
+        assert.equal(extractActive(Buffer.from(`\uFEFF${JSON.stringify({
+            extension_settings: { fake: 1 },
+            oai_settings: { preset_settings_openai: longName },
+        })}`, 'utf8')), longName);
+        assert.equal(extractActive(Buffer.from(JSON.stringify({
+            extension_settings: { preset_settings_openai: 'DECOY_ONLY' },
+        }), 'utf8')), '');
+        assert.equal(extractActive(Buffer.from(JSON.stringify({
+            oai_settings: { preset_settings_openai: 123 },
+        }), 'utf8')), '');
+        assert.equal(extractActive(Buffer.from('{invalid', 'utf8')), '');
+
+        const sampleBuf = Buffer.from('{"ok":true}', 'utf8');
+        let endedBuf = null;
+        let sentBuf = null;
+        const loopbackHeaders = new Map();
+        const loopbackRes = {
+            statusCode: 0,
+            setHeader: (k, v) => loopbackHeaders.set(k, v),
+            end: (b) => { endedBuf = b; return 'ended'; },
+            send: (b) => { sentBuf = b; return 'sent'; },
+        };
+        assert.equal(sendJsonBufFast({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }, loopbackRes, sampleBuf), 'ended');
+        assert.equal(loopbackRes.statusCode, 200);
+        assert.equal(loopbackHeaders.get('Content-Length'), sampleBuf.length);
+        assert.equal(endedBuf, sampleBuf);
+        assert.equal(sentBuf, null);
+
+        const remoteRes = {
+            statusCode: 0,
+            setHeader: () => {},
+            end: () => 'ended',
+            send: (b) => { sentBuf = b; return 'sent'; },
+        };
+        assert.equal(sendJsonBufFast({ socket: { remoteAddress: '10.0.0.5' }, headers: {} }, remoteRes, sampleBuf), 'sent');
+        assert.equal(sentBuf, sampleBuf);
+
+        assert.equal(splitTextByParagraphChunks('short\n\ntext'), null);
+        const bigParagraphs = Array.from({ length: 6 }, (_, i) => `p${i}-${'a'.repeat(1600)}`).join('\n\n');
+        const chunks = splitTextByParagraphChunks(bigParagraphs, 8192, 3500);
+        assert.ok(Array.isArray(chunks) && chunks.length > 1);
+        assert.equal(chunks.join('\n\n'), bigParagraphs);
+
+        const thumbStore = createThumbRamCache();
+        thumbStore.bus.setDirectCap(4);
+        assert.equal(thumbStore.bus.getStats().maxBytes, 4 * 1024 * 1024);
+        thumbStore.bus.clear();
+        assert.equal(thumbStore.bus.getStats().entries, 0);
+
+        const presetStore = createOaiPresetRamCache({ writeFileAtomicSync: () => {} });
+        presetStore.bus.setDirectCap(8);
+        assert.equal(presetStore.bus.getStats().maxBytes, 8 * 1024 * 1024);
+        presetStore.bus.clear();
+        assert.equal(presetStore.bus.getStats().entries, 0);
+
+        const legacyBlock = [
+            'const _stSettingsRamCache = new Map();',
+            'function _stExtractActiveOpenAINameFromBuf(buf) {',
+            '    const idx = buf.indexOf(\'"preset_settings_openai"\');',
+            '    return idx >= 0 ? \'bad\' : \'\';',
+            '}',
+            'async function _stBackupUserSettingsAsync(handle, preventDuplicates) {',
+            '    const withTime = await Promise.all(entries.map(async (name) => name));',
+            '    return withTime;',
+            '}',
+            '',
+            'export const router = express.Router();',
+        ].join('\n');
+        const legacyPatchedSet = patchedSet.replace(
+            /\/\/ \[ST-LagFix v6\.0\.0\] _stSettingsHyperV6[\s\S]*?export const router = express\.Router\(\);/,
+            () => legacyBlock,
+        );
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', legacyPatchedSet), false);
+        fs.writeFileSync(setPath, legacyPatchedSet, 'utf8');
+        await applyRamCachesPatch({ ...makeCtx(dir), selected: new Set(['patch_ram_caches']) });
+        const upgradedSet = fs.readFileSync(setPath, 'utf8');
+        assert.equal(upgradedSet.includes('buf.indexOf(\'"preset_settings_openai"\')'), false);
+        assert.equal(upgradedSet.includes('const withTime = await Promise.all(entries.map('), false);
+        assert.ok(upgradedSet.includes('createSettingsBufferStore('));
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', upgradedSet), true);
+        execFileSync(process.execPath, ['--check', setPath]);
+
+        const patchedExt = fs.readFileSync(extPath, 'utf8');
+        assert.ok(patchedExt.includes('_stSafeExtDeleteV111'));
+        assert.equal(patchedExt.includes('_stFastDiscoverV52'), false);
+        assert.ok(patchedExt.includes('const hasManifest ='));
+
+        const patchedChars = fs.readFileSync(charsPath, 'utf8');
+        assert.ok(patchedChars.includes('await cache.removeItem(key);'));
+        assert.equal(patchedChars.includes('fs.promises.unlink(path.join(this.cachePath, key))'), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('C2d & C2e: ST 1.20.1+ direct 3-arg checkChatIntegrity, no legacy fillCharacterAndTagOptionsHelper, and Wave3 rejects <=1.19 backfill', async () => {
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const wiPatcherSrc = fs.readFileSync(path.join(process.cwd(), 'modules/patches/worldinfo-client-patch.mjs'), 'utf8');
+    assert.equal(wiPatcherSrc.includes('fillCharacterAndTagOptionsHelper'), false);
+    assert.equal(wiPatcherSrc.includes('oldPatchedListFetch'), false);
+    assert.equal(wiPatcherSrc.includes('v180LazySelect2Block'), false);
+
+    const dir = makeTmpDir('st-c2de-');
+    try {
+        const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+        const wiPath = path.join(dir, 'public/scripts/world-info.js');
+        const tokPath = path.join(dir, 'src/endpoints/tokenizers.js');
+        const extSrvPath = path.join(dir, 'src/endpoints/extensions.js');
+        const srvMainPath = path.join(dir, 'src/server-main.js');
+        const extCliPath = path.join(dir, 'public/scripts/extensions.js');
+        const filtersPath = path.join(dir, 'public/scripts/filters.js');
+        const scriptPath = path.join(dir, 'public/script.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.mkdirSync(path.dirname(wiPath), { recursive: true });
+
+        fs.writeFileSync(chatsPath, [
+            "import fs from 'node:fs';",
+            "export async function getChatInfo(pathToFile, additionalData = {}, withMetadata = false, matcher = null) {",
+            "    const hasMatcher = (typeof matcher === 'function');",
+            "    if (stats.size === 0) {",
+            "        return chatData;",
+            "    }",
+            "",
+            "    return new Promise((res, rej) => {});",
+            "}",
+            "export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory, isNewChat = false) {",
+            "    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');",
+            "    const doIntegrityCheck = (checkIntegrity && !skipIntegrityCheck);",
+            "    const chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;",
+            "    if (doIntegrityCheck) {",
+            "        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        const valid = await checkChatIntegrity(filePath, chatIntegritySlug, before);",
+            "        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        if (!valid || before?.ino !== after?.ino || before?.ctimeNs !== after?.ctimeNs || before?.size !== after?.size) {",
+            "            throw new IntegrityMismatchError('mismatch');",
+            "        }",
+            "    }",
+            "    tryWriteFileSync(filePath, jsonlData);",
+            "    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);",
+            "}",
+            "router.post('/get', validateAvatarUrlMiddleware, function (request, response) {",
+            "        return response.send(getChatData(chatFilePath));",
+            "});",
+            "router.post('/group/get', (request, response) => {",
+            "        return response.send(getChatData(chatFilePath));",
+            "});",
+            "router.post('/import', validateAvatarUrlMiddleware, function (request, response) {});",
+        ].join('\n'), 'utf8');
+
+        await patchChatsBufferServer(makeCtx(dir));
+        const patchedChats = fs.readFileSync(chatsPath, 'utf8');
+        const groupGetStart = patchedChats.indexOf("router.post('/group/get'");
+        const groupGetEnd = patchedChats.indexOf('});', groupGetStart);
+        assert.equal(patchedChats.slice(groupGetStart, groupGetEnd).includes('await _stStreamChatGetResponse'), false);
+        assert.equal(patchedChats.includes('checkChatIntegrity.length >= 3'), false);
+        assert.equal(patchedChats.includes('return Boolean(await checkChatIntegrity(filePath, integritySlug));'), false);
+
+        const fnMatch = patchedChats.match(/async function _stCheckChatIntegritySafe\(filePath, integritySlug\) \{[\s\S]*?\n\}/);
+        assert.ok(fnMatch);
+        const testChat = path.join(dir, 'chat.jsonl');
+        fs.writeFileSync(testChat, '{"chat_metadata":{"integrity":"abc"}}\n', 'utf8');
+        let receivedBefore = null;
+        const makeChecker = (checkImpl) => new Function('fs', 'checkChatIntegrity', `${fnMatch[0]}\nreturn _stCheckChatIntegritySafe;`)(fs, checkImpl);
+        const okFn = makeChecker(async (_fp, _slug, before) => {
+            receivedBefore = before;
+            return true;
+        });
+        assert.equal(await okFn(testChat, 'abc'), true);
+        assert.equal(typeof receivedBefore?.size, 'bigint');
+        const raceFn = makeChecker(async (fp) => {
+            fs.writeFileSync(fp, '{"chat_metadata":{"integrity":"abc"}}\n{"mes":"changed"}\n', 'utf8');
+            return true;
+        });
+        assert.equal(await raceFn(testChat, 'abc'), false);
+
+        fs.writeFileSync(tokPath, '', 'utf8');
+        fs.writeFileSync(extSrvPath, '', 'utf8');
+        fs.writeFileSync(srvMainPath, '', 'utf8');
+        fs.writeFileSync(extCliPath, '', 'utf8');
+        fs.writeFileSync(filtersPath, '', 'utf8');
+        fs.writeFileSync(scriptPath, '', 'utf8');
+        const wiBase = [
+            "import { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';",
+            "function refreshList() {",
+            "        $('#world_info').find('option[value!=\"\"]').remove();",
+            "        $('#world_editor_select').find('option[value!=\"\"]').remove();",
+            "",
+            "        world_names.forEach((item, i) => {",
+            "            const globalListOption = new Option(item, i.toString());",
+            "            globalListOption.selected = selected_world_info.includes(item);",
+            "            const editorListOption = new Option(item, i.toString());",
+            "            editorListOption.selected = editorSelected === item;",
+            "            $('#world_info').append(globalListOption);",
+            "            $('#world_editor_select').append(editorListOption);",
+            "        });",
+            "}",
+        ].join('\n');
+        const legacyBackfill = `${wiBase}
+function addMissingWorldInfoFields(data) {
+    data.forEach((entry) => {
+        // Add missing fields from the template
+        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {
+            if (!Object.hasOwn(entry, key)) {
+                entry[key] = structuredClone(value);
+            }
+        });
+
+        // Ensure that the key is always an array
+        if (!Array.isArray(entry.key)) {
+            console.debug('[WI] Fixing invalid "key" field for entry', entry);
+            entry.key = [];
+        }
+
+        // Ensure that the keysecondary is always an array
+        if (!Array.isArray(entry.keysecondary)) {
+            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);
+            entry.keysecondary = [];
+        }
+
+        // Ensure that the characterFilter is an object with the expected structure
+        if (!entry.characterFilter || typeof entry.characterFilter !== 'object' || Array.isArray(entry.characterFilter)) {
+            entry.characterFilter = {
+                isExclude: false,
+                names: [],
+                tags: [],
+            };
+        }
+    });
+
+    return data;
+}`;
+        const v120Backfill = `${wiBase}
+function addMissingWorldInfoFields(data) {
+    data.forEach((entry) => {
+        // Add missing fields from the template
+        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {
+            if (!Object.hasOwn(entry, key)) {
+                entry[key] = structuredClone(value);
+            }
+        });
+
+        // Ensure that the key is always an array
+        if (!Array.isArray(entry.key)) {
+            console.debug('[WI] Fixing invalid "key" field for entry', entry);
+            entry.key = [];
+        }
+
+        // Ensure that the keysecondary is always an array
+        if (!Array.isArray(entry.keysecondary)) {
+            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);
+            entry.keysecondary = [];
+        }
+
+        // Ensure that the characterFilter is a valid array (migrate old format if needed)
+        migrateCharacterFilter(entry);
+    });
+
+    return data;
+}`;
+        const runWave3Wi = async () => {
+            const incompatibleFiles = [];
+            const results = [];
+            await applyWave8Patches({
+                stPath: dir,
+                backup: new BackupSession(dir),
+                selected: new Set(['patch_v8_wave3_boot_ui']),
+                results,
+                incompatibleFiles,
+                recordHookOutcome(checkId, rel, res) {
+                    if (res.status === 'incompatible') incompatibleFiles.push({ checkId, rel });
+                },
+            });
+            return incompatibleFiles;
+        };
+
+        fs.writeFileSync(wiPath, legacyBackfill, 'utf8');
+        const legacyInc = await runWave3Wi();
+        assert.ok(legacyInc.some((f) => f.checkId === 'patch_v8_wave3_boot_ui' && f.rel === 'public/scripts/world-info.js'));
+
+        fs.writeFileSync(wiPath, v120Backfill, 'utf8');
+        const v120Inc = await runWave3Wi();
+        assert.equal(v120Inc.some((f) => f.checkId === 'patch_v8_wave3_boot_ui' && f.rel === 'public/scripts/world-info.js'), false);
+        assert.ok(fs.readFileSync(wiPath, 'utf8').includes('fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate, migrateCharacterFilter)'));
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

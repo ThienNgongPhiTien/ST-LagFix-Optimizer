@@ -133,12 +133,12 @@ export async function activateExtensionsParallel(candidates, activateOneFn, { co
 /**
  * Fetches bundled extension manifests from v10 server plugin first with core route fallback.
  */
-export async function fetchExtensionsBundleWithFallback(fetchFn = globalThis.fetch, headers = {}) {
+export async function fetchExtensionsBundleWithFallback(fetchFn = globalThis.fetch, headers = {}, fallbackUrl = '/api/extensions/st-v8-manifests') {
     if (typeof fetchFn !== 'function') return null;
     try {
         const res = await fetchPluginFirst(
             '/api/plugins/st-lagfix-server/extensions-bundle',
-            '/api/extensions/st-v8-manifests',
+            fallbackUrl,
             { method: 'GET', headers, cache: 'no-cache' },
             { fetchFn, checkOk: (r) => Boolean(r && r.ok) },
         );

@@ -2,24 +2,10 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
 
-import encode from './png/encode.js';
+import encode, { fallbackCrc32 } from './png/encode.js';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-let _crcTable = null;
-function fallbackCrc32(buf) {
-    if (!_crcTable) {
-        _crcTable = new Uint32Array(256);
-        for (let n = 0; n < 256; n++) {
-            let c = n;
-            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-            _crcTable[n] = c >>> 0;
-        }
-    }
-    let c = 0xFFFFFFFF;
-    for (let i = 0; i < buf.length; i++) c = _crcTable[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
-    return (c ^ 0xFFFFFFFF) >>> 0;
-}
 
 /**
  * Extracts PNG chunks with zero-copy Buffer slices and native SIMD CRC32 verification.

@@ -59,17 +59,17 @@ test('P63 [Wave 3 #7]: ServerRamBudgetPolicy eliminates 7.8 GB drift, enforces A
         assert.ok(clamped.tokenizersMax <= 20000, `Android tokenizersMax overflow: ${clamped.tokenizersMax}`);
     }
 
-    // Verify all 5 server cache templates in modules/patches/* contain Android custom-cap bounds
     const patchesDir = path.join(ROOT_DIR, 'modules/patches');
     const patcherSrc = fs.readdirSync(patchesDir)
         .filter(f => f.endsWith('.mjs'))
         .map(f => fs.readFileSync(path.join(patchesDir, f), 'utf8'))
         .join('\n');
+    const settingsEngineSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-settings-engine.js'), 'utf8');
     assert.ok(patcherSrc.includes("const _chatMax = process.platform === 'android' ? 256 : 4096;"));
     assert.ok(patcherSrc.includes("const _tokMax = process.platform === 'android' ? 20000 : 100000;"));
     assert.ok(patcherSrc.includes("const _wiMax = process.platform === 'android' ? 300 : 1500;"));
-    assert.ok(patcherSrc.includes("const _thumbMax = process.platform === 'android' ? 96 : 512;"));
-    assert.ok(patcherSrc.includes("const _preMax = process.platform === 'android' ? 128 : 1024;"));
+    assert.ok(settingsEngineSrc.includes("const capMbLimit = process.platform === 'android' ? 96 : 512;"));
+    assert.ok(settingsEngineSrc.includes("const capMbLimit = process.platform === 'android' ? 128 : 1024;"));
 
     // 3. CLI launchers and runtime enableV9CompileCache share exact v8_compile_cache directory name
     const bat = buildStartFastNodeBat(8, 4096);

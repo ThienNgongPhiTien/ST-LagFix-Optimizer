@@ -9,7 +9,19 @@ export const WASM_CORE_SIDECARS = [
     ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
 ];
 
+const CHAT_IO_SIDECAR = [
+    ['templates/st-v8-chat-io.js', 'public/scripts/st-v8-chat-io.js', 'S3 Frontend Chat IO & Delta Tracker'],
+];
+
+const SETTINGS_ENGINE_SIDECAR = [
+    ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings & Buffer Helper Engine'],
+];
+
 export const SHARED_SIDECAR_DEPS = Object.freeze({
+    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...WASM_CORE_SIDECARS],
+    patch_tokenizer_cache: SETTINGS_ENGINE_SIDECAR,
+    patch_ram_caches: SETTINGS_ENGINE_SIDECAR,
+    patch_openai_presets_lazy: SETTINGS_ENGINE_SIDECAR,
     patch_frontend_render_perf: WASM_CORE_SIDECARS,
     patch_v8_wave2_storage: WASM_CORE_SIDECARS,
     patch_v8_wave3_boot_ui: WASM_CORE_SIDECARS,
@@ -166,15 +178,12 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWriteCharAllInvV1122')
         && src.includes('_stWriteCharAllInvV113')
         && src.includes('_stInvalidateCharCachesV114')
-        && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src)
-        && (src.includes('fs.promises.unlink(path.join(this.cachePath, key))')
-            || src.includes('cache.deleteFile(path.join(this.cachePath, key))')),
+        && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src),
     'patch_png_workers::src/endpoints/characters.js': (src) =>
         src.includes('prewarmCharactersMultiCore'),
 
-    // Server misc extensions endpoint
     'patch_server_misc::src/endpoints/extensions.js': (src) =>
-        src.includes('_stFastDiscoverV52') && !needsSafeExtDeletePatch(src),
+        src.includes('_stSafeExtDeleteV111') && !needsSafeExtDeletePatch(src),
 
     // SQLite L2 hooks
     'patch_sqlite_index::src/endpoints/chats.js': (src) =>
@@ -217,8 +226,7 @@ export const CORE_HOOK_PREDICATES = {
     // Wave 2
     'patch_v8_wave2_storage::src/endpoints/chats.js': (src) =>
         src.includes('registerV8ChatDeltaRoute(')
-        && src.includes('enqueueFileOp:')
-        && !(src.includes('    invalidateChatRamCaches,\n') && !src.includes('function invalidateChatRamCaches(')),
+        && src.includes('enqueueFileOp:'),
     'patch_v8_wave2_storage::src/endpoints/settings.js': (src) =>
         src.includes('registerV8SettingsPatchRoute('),
     'patch_v8_wave2_storage::public/script.js': (src) =>
@@ -246,7 +254,6 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('fillDormantRow(el, entry, isExpanded)')
         && src.includes("r.prob.style.width = 'calc(3em + 15px)';")
         && src.includes('_stMarkWiDirty(data, 0, true);')
-        && !src.includes('_stHasCharFilterSel')
         && src.includes('window.__ST_WI_LRU_STATS__')
         && src.includes('(now - ts) < 300000)')
         && src.includes('_stParseDecoratorsRaw')
@@ -370,6 +377,7 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stSettingsHyperV6')
         && src.includes('_stSettingsRespBufCache.get(')
         && !src.includes('sanitize(activeOpenAIName)')
+        && !src.includes('buf.indexOf(\'"preset_settings_openai"\')')
         && src.includes('let _stSettingsEntry = null;'),
     'patch_ram_caches::public/script.js': (src) =>
         src.includes('_stSettingsNoopGuardV53')
@@ -479,11 +487,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stRawSettingsSaveV53')
         && src.includes('_stStaticCacheV53')
         && src.includes('_stParallelBootV6'),
-    'patch_server_misc::src/endpoints/settings.js': (src) =>
-        src.includes('content1.equals(content2)'),
     'patch_server_misc::src/middleware/webpack-serve.js': (src) =>
         src.includes('using cached bundle')
-        && !src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)')
+        && (!src.includes('pruneCache = false') || src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'))
         && src.includes('_stCachedWpConfigV52'),
     'patch_server_misc::src/users.js': (src) =>
         src.includes("maxAge: '7d'") && src.includes('_stFastStaticSendV52'),

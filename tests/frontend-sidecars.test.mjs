@@ -2615,7 +2615,8 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
         globalThis.window = prevWin;
     }
 
-    // 2. Patcher produces valid syntax, upgrades vanilla -> v11.3.2 AND executes _stEstJsonBytes & _appendJson 100% losslessly across 100 fuzz objects
+    // 2. Patcher produces valid syntax, deploys sidecar helpers & executes estimateJsonBytes & buildCooperativeNdjsonBlob 100% losslessly across 100 fuzz objects
+    const { estimateJsonBytes, buildCooperativeNdjsonBlob } = await import('../templates/st-v8-chat-io.js');
     const fxScript = resolveVanillaFixture('public/script.js');
     const fxChats = resolveVanillaFixture('src/endpoints/chats.js');
     assert.ok(fxScript, 'Missing public/script.js fixture for P124');
@@ -2642,47 +2643,23 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
         assert.equal(patched.includes('_stMvuSaveEstV113'), true);
         assert.equal(patched.includes('_stMvuSaveEstV1132'), true);
         assert.equal(patched.includes('_stChunkedBlobSaveV1132'), true);
-        assert.equal(patched.includes('let _stReadBytes = 0;'), true);
+        assert.equal(patched.includes('_stReadNdjsonChatV12'), true);
+        assert.equal(patched.includes('_stEstimateChatSaveBytesV12'), true);
+        assert.equal(patched.includes('_stBuildCooperativeNdjsonBlobV12'), true);
+        assert.equal(patched.includes('_stRunCoalescedChatSaveV12'), true);
 
         const insp = inspectCorePatches(sb.root, false, 'win32');
         assert.equal(insp.chatsStatus, 'already_applied');
 
-        // Extract _stEstJsonBytes & verify it catches 147MB-style LWB_SNAP quickly without JSON.stringify
-        const estStart = patched.indexOf('function _stEstJsonBytes(');
-        const estEnd = patched.indexOf('function _stEnqueueClientChatSave(', estStart);
-        assert.ok(estStart > 0 && estEnd > estStart);
-        const estBox = { Map };
-        vm.runInNewContext(`${patched.slice(estStart, estEnd)}\nthis._stEstJsonBytes = _stEstJsonBytes;`, estBox);
+        // Verify estimateJsonBytes catches 147MB-style LWB_SNAP quickly without JSON.stringify
         const hugeSnap = { slots: Array.from({ length: 60 }, (_, i) => ({ id: i, blob: 'x'.repeat(250000) })) };
         const tEst0 = performance.now();
-        const estBytes = boxSize(estBox._stEstJsonBytes, { chat_metadata: { LWB_SNAP: hugeSnap } });
+        const estBytes = boxSize(estimateJsonBytes, { chat_metadata: { LWB_SNAP: hugeSnap } });
         const estElapsedMs = performance.now() - tEst0;
         assert.ok(estBytes >= 12 * 1024 * 1024, `Expected >=12MB estimate, got ${estBytes}`);
         assert.ok(estElapsedMs < 25, `Expected <25ms bounded estimation, took ${estElapsedMs.toFixed(2)}ms`);
 
-        // Extract _appendJson from _stSendStreamSave and verify 100-trial byte-for-byte parity with JSON.stringify!
-        const ssStart = patched.indexOf('const _stSendStreamSave = async () => {');
-        const ssBlobIdx = patched.indexOf('const blob = new Blob(blobParts', ssStart);
-        assert.ok(ssStart > 0 && ssBlobIdx > ssStart);
-        const ssBody = patched.slice(ssStart + 'const _stSendStreamSave = async () => {'.length, ssBlobIdx);
-        const runnerSrc = `
-            let chatHeader = {}, trimmedChat = [];
-            const Blob = class { constructor(parts) { this.parts = parts; } };
-            const performance = globalThis.performance;
-            const window = undefined;
-            async function runAppend(obj) {
-                chatHeader = obj;
-                trimmedChat = [];
-                ${ssBody.slice(0, ssBody.indexOf('for (let idx = 0; idx < allItems.length; idx++)'))}
-                await _appendJson(obj, 0);
-                _flushChunk();
-                return blobParts.flatMap(b => b.parts).join('');
-            }
-            this.runAppend = runAppend;
-        `;
-        const appendBox = { performance, setTimeout, Blob };
-        vm.runInNewContext(runnerSrc, appendBox);
-
+        // Verify buildCooperativeNdjsonBlob matches JSON.stringify byte-for-byte across 100 fuzz trials
         const rng = createRng(0x1132F022);
         for (let trial = 0; trial < 100; trial++) {
             const sample = {
@@ -2699,7 +2676,8 @@ test('P124 [v11.3.2 Zero-Jump Scroll & Lossless Sliced Save]: exact message virt
                 deep: { a: { b: { c: { d: { e: { f: { g: { h: { leaf: 'v11.3.2', empty: {}, emptyArr: [] } } } } } } } } },
             };
             if (trial === 0) sample.deep.nulProto = Object.assign(Object.create(null), { k: 'v' });
-            const actual = await appendBox.runAppend(sample);
+            const blob = await buildCooperativeNdjsonBlob([sample]);
+            const actual = await blob.text();
             const expected = JSON.stringify(sample);
             assert.equal(actual, expected, `Lossless JSON mismatch on trial ${trial}`);
         }
@@ -2807,16 +2785,10 @@ test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions 
             sb.checkSyntax(rel);
         }
 
-        // Extract _stGetReplPlan + _stFastRegexV114 into VM and verify 100% parity across tricky patterns
-        const startIdx = patchedRegex.indexOf('const _ST_REPL_PLAN_CACHE = new Map();');
-        const endIdx = patchedRegex.indexOf('export function runRegexScript(regexScript');
-        assert.ok(startIdx > 0 && endIdx > startIdx, 'Cannot locate _stFastRegexV114 helper block');
-        const accelCode = patchedRegex.slice(startIdx, endIdx);
-        const vmBox = {
-            substituteParams: (s) => s,
-            filterString: (s) => s,
-        };
-        vm.runInNewContext(`${accelCode}\nthis._stGetReplPlan = _stGetReplPlan;\nthis._stRunFastReplace = _stRunFastReplace;`, vmBox);
+        const { compileRegexReplacePlan, runFastRegexReplace } = await import('../templates/st-v12-regex-virtualizer.js');
+        assert.ok(patchedRegex.includes('../../st-v12-regex-virtualizer.js'), 'regex/engine.js must import regex virtualizer sidecar');
+        assert.ok(patchedRegex.includes('_stCompileReplPlanV12'), 'regex/engine.js must call _stCompileReplPlanV12');
+        assert.ok(patchedRegex.includes('_stRunFastReplaceV12'), 'regex/engine.js must call _stRunFastReplaceV12');
 
         const cases = [
             {
@@ -2847,8 +2819,8 @@ test('P125 [v11.4.0 Frontend Render Perf]: regex accel 100% parity, expressions 
         ];
         for (const c of cases) {
             const expected = c.str.replace(c.re, c.rep.replace(/{{match}}/gi, '$$&'));
-            const plan = vmBox._stGetReplPlan(c.rep);
-            const actual = vmBox._stRunFastReplace(c.str, c.re, plan, false, [], null);
+            const plan = compileRegexReplacePlan(c.rep);
+            const actual = runFastRegexReplace(c.str, c.re, plan, false, [], null, (s) => s, (s) => s);
             assert.equal(actual, expected, `Fast regex parity mismatch on ${c.re}`);
         }
     });
@@ -3972,28 +3944,38 @@ test('P147 [v11.4.8 Regex Layout Lock, PermBackup Toggle & Auto-Log]: locks colu
         assert.equal(incomp.length, 0);
 
         const freshOut = fs.readFileSync(regAbs, 'utf8');
+        const sidecarSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-regex-virtualizer.js'), 'utf8');
         assert.ok(isCoreHookApplied('patch_frontend_render_perf', regRel, freshOut));
         assert.ok(freshOut.includes('_stRegexLayoutLockV1148'));
         assert.ok(freshOut.includes('function _stEnsureRegexLayoutLockCss()'));
-        assert.ok(freshOut.includes('new ResizeObserver(() => scheduleWindow())'));
-        assert.ok(freshOut.includes('setTimeout(syncIfOpen, 260)'));
-        assert.ok(freshOut.includes('min-width:0;max-width:100%'));
+        assert.ok(freshOut.includes('_stEnsureRegexLayoutLockCssV12'));
+        assert.ok(freshOut.includes('_stBindRegexDrawerObserversV12'));
+        assert.ok(sidecarSrc.includes('new ResizeObserver(() => onSchedule())'));
+        assert.ok(sidecarSrc.includes('setTimeout(syncIfOpen, 260)'));
+        assert.ok(sidecarSrc.includes('min-width:0;max-width:100%'));
 
-        // Simulate a v11.4.7 install (without V1148 markers) with CRLF line endings and verify clean upgrade
         const v1147LikeCrlf = freshOut
             .replace(/\/\* _stRegexLayoutLockV1148 \*\/\r?\n\s*/g, '')
             .replace(/function _stEnsureRegexLayoutLockCss\(\) \{[\s\S]*?\r?\n\}\r?\n\r?\n/, '')
             .replace(/if \(typeof _stEnsureRegexLayoutLockCss === 'function'\) _stEnsureRegexLayoutLockCss\(\);\r?\n\s*/g, '')
             .replace(
-                /drawerEl\.addEventListener\('click', \(ev\) => \{[\s\S]*?\}, \{ passive: true \}\);\r?\n\s*if \(typeof ResizeObserver === 'function'\) \{[\s\S]*?\r?\n {8}\}/,
+                /_stBindRegexDrawerObserversV12\(\{[\s\S]*?\}\);/,
                 [
-                    "drawerEl.addEventListener('click', (ev) => {",
+                    "const drawerEl = document.getElementById('rm_extensions_block');",
+                    '    if (drawerEl) {',
+                    "        drawerEl.addEventListener('click', (ev) => {",
                     "            if (ev.target && ev.target.nodeType === 1 && ev.target.closest('.inline-drawer-toggle')) {",
                     '                setTimeout(() => {',
                     '                    if (_stIsRegexDrawerVisible()) _stRenderRegexWindows(true);',
                     '                }, 0);',
                     '            }',
                     '        }, { passive: true });',
+                    '    }',
+                    "    document.getElementById('extensions-settings-button')?.addEventListener('click', () => {",
+                    '        setTimeout(() => {',
+                    '            if (_stIsRegexDrawerVisible()) _stRenderRegexWindows(true);',
+                    '        }, 0);',
+                    '    }, { passive: true });',
                 ].join('\n'),
             )
             .replace(/\n/g, '\r\n');
@@ -4009,8 +3991,8 @@ test('P147 [v11.4.8 Regex Layout Lock, PermBackup Toggle & Auto-Log]: locks colu
         assert.equal(upIncomp.length, 0);
         const upOut = fs.readFileSync(regAbs, 'utf8');
         assert.ok(isCoreHookApplied('patch_frontend_render_perf', regRel, upOut), 'Upgrade from v11.4.7 CRLF must satisfy v11.4.8 spec');
-        assert.ok(upOut.includes('new ResizeObserver(() => scheduleWindow())'));
-        assert.ok(upOut.includes('setTimeout(syncIfOpen, 260)'));
+        assert.ok(upOut.includes('_stEnsureRegexLayoutLockCssV12'));
+        assert.ok(upOut.includes('_stBindRegexDrawerObserversV12'));
     });
 
     // 2. Verify ST-SpeedBoost/style.css includes the regex column lock rules
@@ -4545,7 +4527,8 @@ test('P151 [v11.4.9 Structural getRegexedString]: tolerates comment/whitespace d
         await patchRegexEngine({ stPath: sb.root, backup: new BackupSession(sb.root, 'default-user', ['patch_frontend_render_perf']), incompatibleFiles: [] }, [], []);
         const patched = fs.readFileSync(engPath, 'utf8');
         assert.ok(patched.includes('_stFastRegexV6'), 'Drifted getRegexedString should still patch structurally');
-        assert.ok(patched.includes('_ST_REPL_PLAN_CACHE'), 'Repl plan cache should be injected');
+        assert.ok(patched.includes('_stRunRegexBatchV12'), 'Batch regex hook should be injected');
+        assert.ok(patched.includes('../../st-v12-regex-virtualizer.js'), 'Regex virtualizer import should be injected');
     });
 
     for (const opts of [{ includeRunOnEdit: false }, { includeMaxDepth: false }]) {
