@@ -33,16 +33,50 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `A7 [P1]` An toàn khóa file Windows, Backup vĩnh viễn & Chat Cleaner
 - [x] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
 
-### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Chưa bắt đầu)*
-- [ ] `D1 [P1]` Khóa đồng thời (Mutation Mutex `activeMutationOp`) & chặn thao tác khi SillyTavern đang chạy
-- [ ] `D2 [P1]` Bắt lỗi mạng & JSON thống nhất trên toàn bộ Web UI (`api-client.mjs`, `main.mjs`, `browser-panel.mjs`, `chat-tools-panel.mjs`, `modals.mjs`)
-- [ ] `D3 [P2]` Sửa lệch thông tin, vòng đời UI & khả năng truy cập (`scan-checklist.mjs`, `chat-cleaner.mjs`, `diagnostics-telemetry.js`, `drawer-ui.js`, `profiler.js`, `index.html`)
+### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Chưa bắt đầu — chia nhỏ 10 sub-task nguyên tử + GATE 1)*
+- [ ] `D1a [P1]` Backend mutex `activeMutationOp` (HTTP `409`) & chốt chặn `isTcpPortBusy` trên các route ghi (`optimizer-controller.mjs`)
+- [ ] `D1b [P1]` Đồng bộ khóa `isBusy` trên Web UI cho toàn bộ nút thao tác ghi & xử lý phản hồi `409` (`main.mjs`, `modals.mjs`)
+- [ ] `D2a [P1]` Chuẩn hóa `api()` bắt lỗi mạng/non-JSON (`api-client.mjs`) & bổ sung `catch` cho handler của `main.mjs`
+- [ ] `D2b [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `browser-panel.mjs` & `chat-tools-panel.mjs`
+- [ ] `D2c [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `modals.mjs` & `v10-panels.mjs`
+- [ ] `D3a [P2]` Sửa `fileMB`/đếm COT đã vá (`scan-checklist.mjs`) & khớp ước lượng `keepLine0Tmn` (`chat-cleaner.mjs`)
+- [ ] `D3b [P2]` Sửa `df -Pk`/`hasNativeZstd` (`system-info.mjs`), tách nhánh Linux (`browser-audit.mjs`) & dọn `.tmp` (`scanner.mjs`)
+- [ ] `D3c [P2]` ARIA/Escape cho 4 modal, reset alert RAM, bỏ input ẩn thừa, `toolVersion` động & giữ flag trình duyệt (`index.html`, `main.mjs`, `browser-panel.mjs`)
+- [ ] `D3d [P2]` Cô lập forensics theo tab, tắt `PerformanceObserver` khi `v9CompatMode` & re-attach nhẹ sau 15s (`diagnostics-telemetry.js`, `index.js`)
+- [ ] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
+- [ ] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `0 fail, 0 skip`
 
-### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Chưa bắt đầu)*
-- [ ] `V12-7 [P2]` Sửa race đổi model trong `st-v12-token-worker.js` & dọn mã chết/trùng lặp v12 (`html_scanner.rs`, `_stExtractRequiredLiteral`, `V12_DESIGN.md`)
-- [ ] `C2 [P2]` Thanh lọc mã legacy tiền-`1.20.1` & bản vá trùng upstream ST `1.20.1`
-- [ ] `C3 [P2]` Khử trùng lặp mã nguồn, rút gọn 6 patcher lớn sang `structural-patcher.mjs` + `templates/` & đồng bộ fixtures `1.20.1`
-- [ ] `A9 [P3]` *(Tùy chọn)* Cô lập tối thiểu cho chế độ đa tài khoản (`enableUserAccounts: true`)
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Chưa bắt đầu — chia nhỏ 25 sub-task nguyên tử + GATE 2–6)*
+- [ ] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
+- [ ] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
+- [ ] `V12-7c [P2]` Gỡ 2 wrapper JS chết (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) khỏi `st-v12-wasm-bridge.js`
+- [ ] `V12-7d [P2]` Gỡ `html_scanner.rs` & `STREAM_BLOCKS_BUF` trong Rust và rebuild `st-lagfix-core.wasm` *(máy/CI có Rust)*
+- [ ] `C2a [P2]` *(Read-only Audit)* Lập bản đồ nhánh legacy `<= 1.19`, vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm & test phụ thuộc
+- [ ] `C2b [P2]` Sửa 3 điểm vá chuỗi nguy hiểm (`!pruneCache`, route matcher `sprites.js`, parser `_stExtractActiveOpenAINameFromBuf`)
+- [ ] `C2c [P2]` Gỡ 4 bản vá trùng upstream ST `1.20.1` (`areFilesEqual`, `getLatestBackup`, `DiskCache.verify`, `hasManifest`)
+- [ ] `C2d [P2]` Gỡ nhánh `<= 1.19` trong `worldinfo-client-patch.mjs` & `chats-buffer-server-patch.mjs` (đồng bộ `core-patch-specs.mjs`)
+- [ ] `C2e [P2]` Gỡ nhánh `<= 1.19` trong `wave-http-boot-patch.mjs`, cập nhật `AGENTS.md` (Invariant #5) & `tests/patcher-upgrades.test.mjs`
+- [ ] **GATE 2** — `npm test` (thường + CI) + `runDryRunPreflight` (0 ghi đĩa thật): `0 failed, 0 incompatible, 0 parityFailures`
+- [ ] `C3a [P2]` Chốt baseline fixtures `1.20.1` nhóm server (`chats.js`, `characters.js`, `thumbnails.js`)
+- [ ] `C3b [P2]` Chốt baseline fixtures `1.20.1` nhóm client (`script.js`, `world-info.js`, `regex/engine.js`)
+- [ ] **GATE 3** — Baseline fixtures: `$env:ST_TEST_DIR='C:\nonexistent-st'; npm test` xanh 100% trước khi refactor patcher
+- [ ] `C3c [P2]` Khử trùng lặp `fallbackCrc32` trên 3 sidecar PNG (`st-png-encode.js`, `st-character-card-parser.js`, `st-card-worker.js`)
+- [ ] `C3d [P2]` Khử trùng lặp `normalizeCdnCacheUrl` giữa `st-v9-cdn-cache.js` & `st-v9-fetch-shield.js`
+- [ ] `C3e [P2]` Nối `wave-http-boot-patch.mjs` dùng `fetchExtensionsBundleWithFallback` (plugin-first)
+- [ ] `C3f [P2]` Khử trùng lặp `SERVER_CACHE_POLICY_TABLE` phía Optimizer (`server-ram-policy.mjs`, `dashboard-model.mjs`) & gộp script PowerShell (`system-info.mjs`)
+- [ ] `C3g [P2]` Loại bỏ bản sao cứng `FALLBACK_POLICY` trong `extensions/ST-SpeedBoost/server-ram-panel.js`
+- [ ] `C3h [P2]` *(Pilot Patcher #1)* Rút gọn `chats-buffer-client-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-chat-io.js`
+- [ ] **GATE 4** — Pilot review sau `C3h`: `npm test` + save-safety + preflight ổn định trước khi migrate 5 patcher còn lại
+- [ ] `C3i [P2]` *(Patcher #2)* Rút gọn `ram-caches-and-tokens-patch.mjs` & hợp nhất `_stSend*BufFast` sang `templates/st-v8-settings-engine.js`
+- [ ] `C3j [P2]` *(Patcher #3)* Rút gọn `frontend-regex-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v12-regex-virtualizer.js`
+- [ ] `C3k [P2]` *(Patcher #4)* Rút gọn `chats-buffer-server-patch.mjs` sang `structural-patcher.mjs` + `templates/st-v8-storage-engine.js`
+- [ ] `C3l [P2]` *(Patcher #5)* Tách `_stHeavyCodeShieldV123` & helper render lớn khỏi `frontend-render-patch.mjs` sang `templates/st-v12-heavy-code-shield.js`
+- [ ] `C3m [P2]` *(Patcher #6)* Rút gọn `worldinfo-client-patch.mjs` & gộp `StV8AhoCorasick` về `templates/st-v8-wi-engine.js`
+- [ ] **GATE 5** — Kết thúc `C3`: `npm run version:check`, `npm test` (thường + CI), `runDryRunPreflight` & `bug-hunter/run.mjs` sandbox `--dataRoot`
+- [ ] `A9a [P3]` *(Tùy chọn — Read-only Audit)* Rà soát quyền `req.user.profile.admin`, phiên `/ext-cache` & schema `backup_vault`
+- [ ] `A9b [P3]` *(Tùy chọn)* Kiểm tra `admin` cho `/server-ram*`, `/sqlite-clear`, `/sqlite-fts` & phiên đăng nhập `/ext-cache` khi `enableUserAccounts: true`
+- [ ] `A9c [P3]` *(Tùy chọn)* Thêm cột `user_handle` vào `backup_vault` & lọc snapshot theo tài khoản (`st-sqlite-store.js`)
+- [ ] **GATE 6** — `npm test` (thường + CI) xác nhận không ảnh hưởng chế độ 1 người chơi (`enableUserAccounts: false`)
 
 ---
 
@@ -452,6 +486,307 @@ Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback
 | **Đợt 2** | `P0/P1` Độ mượt Cuộn, Streaming, Pre-Send, Thẻ Regex UI nặng & Khắc phục `v12.x` *(xem checklist tại Mục 0)* | `V12-1 → V12-6` (gồm `B1`) + `B2 → B5` + `A7 → A8` | Đồng nhất chữ ký băm WASM/JS; dọn timer & siết `_stHeavyCodeShieldV123`; bỏ `_hashTextSampled`; khóa trần bộ nhớ AC & đồng bộ `WASM_ASSET_VERSION`; giảm `Recalculate Style`, layout thrashing và độ trễ `Pre-Send`; an toàn khóa file Windows. |
 | **Đợt 3** | `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX | `D1 → D2 → D3` | Có mutex backend + chặn thao tác khi ST mở cổng `8000`; mọi lỗi mạng/JSON hiện rõ tiếng Việt; số liệu cleaner & checklist `1.20.1` chính xác; modal hỗ trợ phím `Escape` & ARIA. |
 | **Đợt 4** | `P2` Gọn hóa Patcher sạch cho ST `1.20.1+` | `V12-7` + `C2 → C3` (+ `A9 [P3]` nếu bật đa tài khoản) | Sửa race đổi model `token-worker`; dọn `html_scanner.rs` & bản copy `_stExtractRequiredLiteral`; cắt sạch nhánh `<= 1.19` và bản vá trùng upstream; rút nhỏ 6 patcher lớn sang `structural-patcher.mjs` + `templates/`; đồng bộ fixtures `1.20.1`. |
+
+### 8.1 Kế hoạch Sub-task nguyên tử cho Đợt 3 & Đợt 4
+
+> Mỗi sub-task giới hạn tối đa **3 file** trong `Edit Scope`, đơn mục tiêu, tách rõ tầng Backend / Web UI / Extension, và chạy độc lập trong 1 phiên context sạch.
+
+#### Đánh giá phạm vi thực tế từ codebase
+
+| Task gốc | Số file & LOC liên quan | Quyết định | Rủi ro nếu không tách |
+| :--- | :--- | :--- | :--- |
+| **`D1 [P1]`** | 4 file / ~2.825 LOC (`optimizer-controller.mjs` 996, `safe-st-updater.mjs` 287, `main.mjs` 982, `modals.mjs` 560) | Tách **2 bước** (`D1a–D1b`) | Trộn tầng HTTP mutex backend với trạng thái nút Web UI, khó cô lập lỗi `409` vs khóa nút lệch trạng thái. |
+| **`D2 [P1]`** | 6 file / ~2.622 LOC (`api-client.mjs` 35, `main.mjs` 982, `modals.mjs` 560, `chat-tools-panel.mjs` 403, `browser-panel.mjs` 356, `v10-panels.mjs` 286) | Tách **3 bước** (`D2a–D2c`) | Chạm đồng loạt 6 file UI (>250 dòng diff), dễ làm hỏng luồng render hoặc bỏ sót `finally` mở khóa nút. |
+| **`D3 [P2]`** | 13 file / ~12.096 LOC (Backend 5 file 5.075 LOC; Web UI 3 file 2.181 LOC; Extension 5 file 4.840 LOC) | Tách **5 bước** (`D3a–D3e`) | Trộn 3 môi trường chạy khác nhau (Node backend, Web UI local, ST browser extension), vượt giới hạn ngữ cảnh và gây hồi quy chéo. |
+| **`V12-7 [P2]`** | 7 file / ~5.910 LOC (`st-v12-token-worker.js` 591, `st-v12-wasm-bridge.js` 814, `st-v12-regex-virtualizer.js` 518, `frontend-regex-patch.mjs` 1.826, `html_scanner.rs` 648, `lib.rs` 312, `V12_DESIGN.md` 53) | Tách **4 bước** (`V12-7a–V12-7d`) | Gộp sửa bug race tokenizer với xóa dead code Rust/WASM và khử trùng lặp patcher; máy thiếu Rust toolchain sẽ làm kẹt cả phần sửa bug JS. |
+| **`C2 [P2]`** | 6 patcher / ~7.125 LOC (`chats-buffer-server-patch.mjs` 1.839, `worldinfo-client-patch.mjs` 2.159, `ram-caches-and-tokens-patch.mjs` 1.612, `server-misc-patch.mjs` 868, `wave-http-boot-patch.mjs` 679, `png-and-chars.mjs` 360) | Tách **5 bước** (`C2a–C2e`, bắt đầu bằng Read-only Audit) | Xóa nhầm nhánh legacy vẫn đang được test `patcher-upgrades.test.mjs` / `core-patch-specs.mjs` kiểm chứng; trộn sửa lỗi regex vá chuỗi với dọn code cũ. |
+| **`C3 [P2]`** | 6 patcher lớn (~10.529 LOC) + 9 file fixtures (`tests/fixtures/st-vanilla/`, 1.731 LOC) + 10 file khử trùng lặp (~3.300 LOC) | Tách **13 bước** (`C3a–C3m`: 2 bước fixtures, 5 bước dedup, 1 bước patcher mẫu, 5 bước patcher còn lại) | Chạm cùng lúc fixtures và 6 patcher 1.156–2.159 LOC sẽ làm mất baseline đối chiếu parity, diff hàng nghìn dòng không thể review hay rollback cục bộ. |
+| **`A9 [P3]`** *(Tùy chọn)* | 5 file / ~3.597 LOC (`st-v10-server-plugin.mjs` 656, `sqlite-index-patch.mjs` 395, `worldinfo-server-patch.mjs` 383, `st-sqlite-store.js` 1.890, `st-v9-cdn-cache.js` 421) | Tách **3 bước** (`A9a–A9c`, bắt đầu bằng Read-only Audit) | Chặn nhầm route trên chế độ 1 người chơi (`enableUserAccounts: false`) hoặc làm lệch schema `backup_vault` nếu sửa route và SQLite cùng lúc. |
+
+#### Nhóm D1 — Khóa đồng thời & Chặn thao tác khi ST đang chạy
+
+- **`D1a` — Bổ sung mutex `activeMutationOp` (HTTP `409`) và chốt chặn `isTcpPortBusy` trên các route ghi backend**
+  - **Goal:** Mọi route ghi trong `modules/optimizer-controller.mjs` trả HTTP `409` tiếng Việt khi trùng thao tác đang chạy hoặc khi cổng ST bận (trừ khi `forceWhenRunning: true`).
+  - **Read Only:** `modules/optimizer-controller.mjs`, `modules/safe-st-updater.mjs`, `modules/st-workspace.mjs`, `tests/optimizer-ui-and-controller.test.mjs`
+  - **Edit Scope:** `modules/optimizer-controller.mjs`, `tests/optimizer-ui-and-controller.test.mjs`
+  - **Out of Scope:** Không sửa file `public/`, không sửa logic nội bộ của `patcher.mjs` hay `chat-cleaner.mjs`.
+  - **Verify:** `node --test tests/optimizer-ui-and-controller.test.mjs`
+
+- **`D1b` — Đồng bộ trạng thái khóa `isBusy` trên Web UI cho toàn bộ nút thao tác ghi và xử lý phản hồi `409`**
+  - **Goal:** Khi 1 thao tác ghi đang chạy, toàn bộ nhóm nút ghi (kể cả `#btnRemoveProfiler`) bị khóa đồng bộ và tự mở lại trong `finally`; phản hồi `409` hiển thị cảnh báo rõ ràng (kèm luồng xác nhận `forceWhenRunning`).
+  - **Read Only:** `public/js/main.mjs`, `public/js/modals.mjs`, `public/index.html`, `modules/optimizer-controller.mjs`
+  - **Edit Scope:** `public/js/main.mjs`, `public/js/modals.mjs`
+  - **Out of Scope:** Không sửa `api-client.mjs`, không sửa `browser-panel.mjs`/`chat-tools-panel.mjs`, không sửa `index.html`.
+  - **Verify:** `node --check public/js/main.mjs; node --check public/js/modals.mjs; node --test tests/optimizer-ui-and-controller.test.mjs`
+
+#### Nhóm D2 — Bắt lỗi mạng & JSON thống nhất trên Web UI
+
+- **`D2a` — Chuẩn hóa `api()` bắt lỗi mạng/non-JSON trong `api-client.mjs` và bổ sung `catch` cho handler của `main.mjs`**
+  - **Goal:** `api()` luôn trả lỗi có cấu trúc tiếng Việt khi server tắt hoặc body không phải JSON; mọi handler trong `main.mjs` hiện lỗi tại chỗ và `#btnCreateBunBat` luôn khôi phục nút kể cả khi `updatedScan` là `null`.
+  - **Read Only:** `public/js/api-client.mjs`, `public/js/main.mjs`, `tests/optimizer-ui-and-controller.test.mjs`
+  - **Edit Scope:** `public/js/api-client.mjs`, `public/js/main.mjs`, `tests/optimizer-ui-and-controller.test.mjs`
+  - **Out of Scope:** Không sửa `browser-panel.mjs`, `chat-tools-panel.mjs`, `modals.mjs`, `v10-panels.mjs`.
+  - **Verify:** `node --check public/js/api-client.mjs; node --check public/js/main.mjs; node --test tests/optimizer-ui-and-controller.test.mjs`
+
+- **`D2b` — Bổ sung `catch` hiển thị lỗi tại chỗ cho toàn bộ handler mạng trong `browser-panel.mjs` và `chat-tools-panel.mjs`**
+  - **Goal:** Không còn unhandled promise rejection hay đơ trạng thái nút khi request thất bại ở bảng trình duyệt và công cụ dọn chat.
+  - **Read Only:** `public/js/api-client.mjs`, `public/js/browser-panel.mjs`, `public/js/chat-tools-panel.mjs`
+  - **Edit Scope:** `public/js/browser-panel.mjs`, `public/js/chat-tools-panel.mjs`
+  - **Out of Scope:** Không đổi layout HTML, không đổi contract API backend, không sửa `main.mjs`/`modals.mjs`.
+  - **Verify:** `node --check public/js/browser-panel.mjs; node --check public/js/chat-tools-panel.mjs; node --test tests/optimizer-ui-and-controller.test.mjs`
+
+- **`D2c` — Bổ sung `catch` hiển thị lỗi tại chỗ cho toàn bộ handler mạng trong `modals.mjs` và `v10-panels.mjs`**
+  - **Goal:** Mọi hộp thoại (restore/backup/preflight/update) và bảng v10 hiển thị lỗi mạng/JSON rõ ràng và khôi phục trạng thái nút sau lỗi.
+  - **Read Only:** `public/js/api-client.mjs`, `public/js/modals.mjs`, `public/js/v10-panels.mjs`
+  - **Edit Scope:** `public/js/modals.mjs`, `public/js/v10-panels.mjs`
+  - **Out of Scope:** Không sửa `public/index.html` (ARIA modal thuộc `D3c`), không sửa backend.
+  - **Verify:** `node --check public/js/modals.mjs; node --check public/js/v10-panels.mjs; node --test tests/optimizer-ui-and-controller.test.mjs`
+
+#### Nhóm D3 — Sửa lệch thông tin, vòng đời UI & khả năng truy cập
+
+- **`D3a` — Sửa lệch trường `fileMB`/đếm COT đã vá trong `scan-checklist.mjs` và khớp ước lượng `keepLine0Tmn` trong `chat-cleaner.mjs`**
+  - **Goal:** `info_st120_large_upload_limit` đọc `c?.fileMB`, đếm đúng script COT đã vá trên PNG, và `inspectChatJsonl` tính đúng MB tiết kiệm theo cờ `keepLine0Tmn`.
+  - **Read Only:** `modules/scan-checklist.mjs`, `modules/scanner.mjs`, `modules/chat-cleaner.mjs`, `tests/chat-and-save-safety.test.mjs`
+  - **Edit Scope:** `modules/scan-checklist.mjs`, `modules/chat-cleaner.mjs`, `tests/chat-and-save-safety.test.mjs`
+  - **Out of Scope:** Không sửa Web UI hay ST extension, không đổi cơ chế cắt dữ liệu của `cleanChatJsonl`.
+  - **Verify:** `node --test tests/chat-and-save-safety.test.mjs tests/st-120-compat.test.mjs`
+
+- **`D3b` — Sửa `df -Pk`/`hasNativeZstd` ở `system-info.mjs`, tách nhánh Linux ở `browser-audit.mjs` và dọn `.tmp` ở `scanner.mjs`**
+  - **Goal:** `system-info.mjs` dùng `df -Pk` và `sysInfo.node?.hasNativeZstd`, `browser-audit.mjs` tách định nghĩa Linux khỏi Windows, `savePersistentScanCache` luôn xóa `.tmp` nếu `rename` lỗi.
+  - **Read Only:** `modules/system-info.mjs`, `modules/browser-audit.mjs`, `modules/scanner.mjs`, `tests/browser-audit.test.mjs`
+  - **Edit Scope:** `modules/system-info.mjs`, `modules/browser-audit.mjs`, `modules/scanner.mjs`
+  - **Out of Scope:** Không gộp script PowerShell trùng lặp (thuộc `C3f`), không sửa Web UI.
+  - **Verify:** `node --test tests/browser-audit.test.mjs tests/core-invariants.test.mjs`
+
+- **`D3c` — Sửa vòng đời DOM/ARIA 4 modal, reset alert RAM, bỏ input ẩn thừa và bảo toàn flag trình duyệt trên Web UI**
+  - **Goal:** `index.html` có `role="dialog"`/`aria-modal="true"`, phím `Escape` đóng 4 modal, bỏ `#optNumBackups`/`#optMaxChatBackups`, hiển thị `toolVersion` động, `main.mjs` reset `alert alert-amber`, `browser-panel.mjs` giữ checkbox flag khi refresh probe.
+  - **Read Only:** `public/index.html`, `public/js/main.mjs`, `public/js/browser-panel.mjs`
+  - **Edit Scope:** `public/index.html`, `public/js/main.mjs`, `public/js/browser-panel.mjs`
+  - **Out of Scope:** Không sửa `extensions/ST-SpeedBoost/`, không sửa backend.
+  - **Verify:** `node --check public/js/main.mjs; node --check public/js/browser-panel.mjs; node --test tests/optimizer-ui-and-controller.test.mjs`
+
+- **`D3d` — Cô lập phiên forensics theo tab, tắt `PerformanceObserver` khi `v9CompatMode` và giữ re-attach nhẹ sau 15s ở ST-SpeedBoost**
+  - **Goal:** Mở tab ST thứ 2 không còn báo giả `renderer_crash`; `v9CompatMode` tắt hẳn `PerformanceObserver`; UI mount chậm >15s vẫn tự gắn lại panel nhẹ nhàng.
+  - **Read Only:** `extensions/ST-SpeedBoost/diagnostics-telemetry.js`, `extensions/ST-SpeedBoost/index.js`, `tests/v10-architecture.test.mjs`
+  - **Edit Scope:** `extensions/ST-SpeedBoost/diagnostics-telemetry.js`, `extensions/ST-SpeedBoost/index.js`
+  - **Out of Scope:** Giữ `index.js < 650` dòng (`P190`); không sửa `drawer-ui.js`, `style.css`, `profiler.js`.
+  - **Verify:** `node --check extensions/ST-SpeedBoost/diagnostics-telemetry.js; node --check extensions/ST-SpeedBoost/index.js; node --test tests/v10-architecture.test.mjs`
+
+- **`D3e` — Đồng bộ `v9CompatMode`/trạng thái mở drawer trong `drawer-ui.js` + `style.css` và dọn vòng đời `profiler.js`**
+  - **Goal:** Đóng drawer không kích hoạt quét RAM/WI nhờ kiểm tra class thay vì `setTimeout(40)`, `v9CompatMode` tắt thực sự các rule `:has`, `profiler.js` dọn `microStalls`/`lastScrollFps` trong `resetData()` và chỉ bọc `window.fetch`/listener khi profiler bật.
+  - **Read Only:** `extensions/ST-SpeedBoost/drawer-ui.js`, `extensions/ST-SpeedBoost/style.css`, `extensions/ST-SpeedBoost/profiler.js`, `tests/core-invariants.test.mjs`
+  - **Edit Scope:** `extensions/ST-SpeedBoost/drawer-ui.js`, `extensions/ST-SpeedBoost/style.css`, `extensions/ST-SpeedBoost/profiler.js`
+  - **Out of Scope:** Không sửa `chat-viewport.js` (bảo toàn invariant `P2`), không sửa Web UI local.
+  - **Verify:** `node --check extensions/ST-SpeedBoost/drawer-ui.js; node --check extensions/ST-SpeedBoost/profiler.js; node --test tests/core-invariants.test.mjs tests/frontend-sidecars.test.mjs`
+
+#### Nhóm V12-7 — Sửa race tokenizer worker & dọn mã chết/trùng lặp v12
+
+- **`V12-7a` — Sửa race condition đổi model trong `createActiveWebTokenizerSlot().acquire()` và làm mới cache `st-lagfix-tok-*`**
+  - **Goal:** `acquire()` chỉ giải phóng `prev` sau khi `loaderFn(spec)` thành công và chỉ gán `active` khi `loadingKey === spec.modelKey`; cache tokenizer tự làm mới theo version/ETag.
+  - **Read Only:** `templates/st-v12-token-worker.js`, `tests/batch2-v12-fixes.test.mjs`
+  - **Edit Scope:** `templates/st-v12-token-worker.js`, `tests/batch2-v12-fixes.test.mjs`
+  - **Out of Scope:** Không chạm `rust/`, `st-v12-wasm-bridge.js`, `frontend-regex-patch.mjs`, `V12_DESIGN.md`.
+  - **Verify:** `node --check templates/st-v12-token-worker.js; node --test tests/batch2-v12-fixes.test.mjs tests/worldinfo-and-tokens.test.mjs`
+
+- **`V12-7b` — Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` và cập nhật ghi chú `.wasm` trong `docs/V12_DESIGN.md`**
+  - **Goal:** Loại bỏ bản sao `_stExtractRequiredLiteral` trong `frontend-regex-patch.mjs` (dùng chung bản từ `st-v12-regex-virtualizer.js`) và chỉnh ghi chú "0 file `.wasm`" đã lỗi thời trong `docs/V12_DESIGN.md`.
+  - **Read Only:** `modules/patches/frontend-regex-patch.mjs`, `templates/st-v12-regex-virtualizer.js`, `docs/V12_DESIGN.md`, `tests/frontend-sidecars.test.mjs`
+  - **Edit Scope:** `modules/patches/frontend-regex-patch.mjs`, `templates/st-v12-regex-virtualizer.js`, `docs/V12_DESIGN.md`
+  - **Out of Scope:** Không tách phần còn lại của `frontend-regex-patch.mjs` (thuộc `C3j`), không sửa Rust/WASM.
+  - **Verify:** `node --check modules/patches/frontend-regex-patch.mjs; node --check templates/st-v12-regex-virtualizer.js; node --test tests/frontend-sidecars.test.mjs tests/core-invariants.test.mjs`
+
+- **`V12-7c` — Gỡ 2 wrapper JS chết (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) khỏi `st-v12-wasm-bridge.js`**
+  - **Goal:** Gỡ 2 hàm bridge không còn caller runtime khỏi `st-v12-wasm-bridge.js` và cập nhật đúng 2 điểm kiểm thử gọi trực tiếp chúng trong `tests/v10-architecture.test.mjs`.
+  - **Read Only:** `templates/st-v12-wasm-bridge.js`, `templates/st-v8-stream-renderer.js`, `tests/v10-architecture.test.mjs`
+  - **Edit Scope:** `templates/st-v12-wasm-bridge.js`, `tests/v10-architecture.test.mjs`
+  - **Out of Scope:** Không chỉnh sửa `rust/` hay `templates/st-lagfix-core.wasm` (giữ nguyên kích thước 48.126 B cho `P190` tới bước `V12-7d`).
+  - **Verify:** `node --check templates/st-v12-wasm-bridge.js; node --test tests/v10-architecture.test.mjs tests/batch2-v12-fixes.test.mjs`
+
+- **`V12-7d` — Gỡ module chết `html_scanner.rs` & `STREAM_BLOCKS_BUF` trong lõi Rust và rebuild `st-lagfix-core.wasm`** *(chạy trên máy/CI có Rust toolchain)*
+  - **Goal:** Xóa `html_scanner.rs` (648 dòng) và vùng đệm tĩnh ~64 KB `STREAM_BLOCKS_BUF` trong `lib.rs`, build lại `templates/st-lagfix-core.wasm` và cập nhật ngưỡng byte `P190`.
+  - **Read Only:** `rust/st-lagfix-core/src/html_scanner.rs`, `rust/st-lagfix-core/src/lib.rs`, `scripts/build-wasm.mjs`, `tests/v10-architecture.test.mjs`
+  - **Edit Scope:** `rust/st-lagfix-core/src/html_scanner.rs`, `rust/st-lagfix-core/src/lib.rs`, `tests/v10-architecture.test.mjs` *(kèm file auto-generated `templates/st-lagfix-core.wasm`)*
+  - **Out of Scope:** Không sửa `aho_corasick.rs` hay `xxh3.rs`, không đổi ABI hashing/AC.
+  - **Verify:** `node scripts/build-wasm.mjs; node --test tests/v10-architecture.test.mjs tests/batch2-v12-fixes.test.mjs`
+
+#### Nhóm C2 — Thanh lọc mã legacy tiền-1.20.1 & bản vá trùng upstream ST 1.20.1
+
+- **`C2a` — [Read-only Audit] Lập bản đồ nhánh legacy `<= 1.19`, bản vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm và test phụ thuộc**
+  - **Goal:** Xuất danh sách chính xác file/dòng/symbol cần sửa-xóa cho `C2b–C2e` và danh sách test bị ảnh hưởng trong `tests/patcher-upgrades.test.mjs`, `tests/st-120-compat.test.mjs`, `modules/core-patch-specs.mjs`.
+  - **Read Only:** `modules/patches/server-misc-patch.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`, `modules/patches/png-and-chars.mjs`, `modules/patches/chats-buffer-server-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`, `modules/patches/wave-http-boot-patch.mjs`, `modules/core-patch-specs.mjs`, `docs/st-reference.md`
+  - **Edit Scope:** `None (Read-only)`
+  - **Out of Scope:** Tuyệt đối không sửa bất kỳ file nào.
+  - **Verify:** Bản kiểm kê đầy đủ từng symbol và ánh xạ 1-1 tới `C2b–C2e` không còn mục mơ hồ.
+
+- **`C2b` — Sửa 3 điểm vá chuỗi nguy hiểm (`!pruneCache`, route matcher `sprites.js`, parser ngữ cảnh `_stExtractActiveOpenAINameFromBuf`)**
+  - **Goal:** Giữ nguyên điều kiện `!pruneCache` ở `webpack-serve.js`, thay `.replace()` đầu tiên trong `sprites.js` bằng matcher theo route đích, và thay `buf.indexOf('"preset_settings_openai"')` bằng parser có ngữ cảnh.
+  - **Read Only:** `modules/patches/server-misc-patch.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`, `tests/st-120-compat.test.mjs`
+  - **Edit Scope:** `modules/patches/server-misc-patch.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`, `tests/st-120-compat.test.mjs`
+  - **Out of Scope:** Không xóa nhánh legacy hay bản vá upstream trong bước này.
+  - **Verify:** `node --check modules/patches/server-misc-patch.mjs; node --check modules/patches/ram-caches-and-tokens-patch.mjs; node --test tests/st-120-compat.test.mjs tests/patcher-upgrades.test.mjs`
+
+- **`C2c` — Gỡ các bản vá trùng upstream ST `1.20.1` (`areFilesEqual`, `getLatestBackup`, `DiskCache.verify`, `hasManifest`)**
+  - **Goal:** Loại bỏ 4 bản vá đã có sẵn trong ST `1.20.1` mà vẫn giữ nguyên vá xóa `.git` read-only trên Windows và gom bundle manifest 1 HTTP call.
+  - **Read Only:** `modules/patches/server-misc-patch.mjs`, `modules/patches/png-and-chars.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`, `docs/st-reference.md`
+  - **Edit Scope:** `modules/patches/server-misc-patch.mjs`, `modules/patches/png-and-chars.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`
+  - **Out of Scope:** Không xóa nhánh `<= 1.19` trong `worldinfo-client-patch.mjs` hay `chats-buffer-server-patch.mjs`.
+  - **Verify:** `node --test tests/st-120-compat.test.mjs tests/core-invariants.test.mjs tests/patcher-upgrades.test.mjs`
+
+- **`C2d` — Gỡ nhánh tương thích ngược `<= 1.19` trong `worldinfo-client-patch.mjs` và `chats-buffer-server-patch.mjs`**
+  - **Goal:** Loại bỏ nhánh `fillCharacterAndTagOptionsHelper`, nhánh `checkChatIntegrity` 2 tham số và nhánh nâng cấp trung gian cũ `v4.4..v10` đã dư thừa, đồng bộ predicate tương ứng ở `core-patch-specs.mjs`.
+  - **Read Only:** `modules/patches/worldinfo-client-patch.mjs`, `modules/patches/chats-buffer-server-patch.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/worldinfo-client-patch.mjs`, `modules/patches/chats-buffer-server-patch.mjs`, `modules/core-patch-specs.mjs`
+  - **Out of Scope:** Giữ nguyên fallback `enableServerPlugins: false` và mọi chốt chặn trong `SAVE-SAFETY-INVARIANTS.md`.
+  - **Verify:** `node --test tests/chat-and-save-safety.test.mjs tests/st-120-compat.test.mjs tests/core-invariants.test.mjs`
+
+- **`C2e` — Gỡ nhánh legacy `<= 1.19` trong `wave-http-boot-patch.mjs` và đồng bộ `AGENTS.md` + `tests/patcher-upgrades.test.mjs`**
+  - **Goal:** Hoàn tất cắt nhánh tiền-`1.20.1`, cập nhật Invariant #5 trong `AGENTS.md` (ST `1.20.1+ release` + giữ fallback `enableServerPlugins: false`) và cập nhật các case nâng cấp legacy trong `tests/patcher-upgrades.test.mjs`.
+  - **Read Only:** `modules/patches/wave-http-boot-patch.mjs`, `AGENTS.md`, `tests/patcher-upgrades.test.mjs`
+  - **Edit Scope:** `modules/patches/wave-http-boot-patch.mjs`, `AGENTS.md`, `tests/patcher-upgrades.test.mjs`
+  - **Out of Scope:** Không chỉnh sửa `tests/fixtures/st-vanilla/` (thuộc `C3a–C3b`).
+  - **Verify:** `node --test tests/patcher-upgrades.test.mjs tests/core-invariants.test.mjs`
+
+#### Nhóm C3 — Baseline Fixtures `1.20.1`, Khử trùng lặp & Tách 6 Patcher lớn
+
+- **`C3a` — Chốt baseline fixtures `1.20.1` cho nhóm file server (`chats.js`, `characters.js`, `thumbnails.js`)**
+  - **Goal:** Đồng bộ 3 file server fixture trong `tests/fixtures/st-vanilla/src/endpoints/` khớp chữ ký thực tế của ST `1.20.1` (`release`) theo `docs/st-reference.md`.
+  - **Read Only:** `docs/st-reference.md`, `tests/fixtures/st-vanilla/src/endpoints/chats.js`, `tests/fixtures/st-vanilla/src/endpoints/characters.js`, `tests/fixtures/st-vanilla/src/endpoints/thumbnails.js`, `tests/st-120-compat.test.mjs`
+  - **Edit Scope:** `tests/fixtures/st-vanilla/src/endpoints/chats.js`, `tests/fixtures/st-vanilla/src/endpoints/characters.js`, `tests/fixtures/st-vanilla/src/endpoints/thumbnails.js`
+  - **Out of Scope:** Tuyệt đối không sửa logic patcher trong `modules/patches/`.
+  - **Verify:** `$env:ST_TEST_DIR='C:\nonexistent-st'; node --test tests/core-invariants.test.mjs tests/st-120-compat.test.mjs; Remove-Item Env:ST_TEST_DIR`
+
+- **`C3b` — Chốt baseline fixtures `1.20.1` cho nhóm file client (`script.js`, `world-info.js`, `regex/engine.js`)**
+  - **Goal:** Đồng bộ 3 file client fixture trong `tests/fixtures/st-vanilla/public/` khớp chuẩn ST `1.20.1` (`release`) để làm nền kiểm chứng cho mọi bước rút gọn patcher sau đó.
+  - **Read Only:** `docs/st-reference.md`, `tests/fixtures/st-vanilla/public/script.js`, `tests/fixtures/st-vanilla/public/scripts/world-info.js`, `tests/fixtures/st-vanilla/public/scripts/extensions/regex/engine.js`
+  - **Edit Scope:** `tests/fixtures/st-vanilla/public/script.js`, `tests/fixtures/st-vanilla/public/scripts/world-info.js`, `tests/fixtures/st-vanilla/public/scripts/extensions/regex/engine.js`
+  - **Out of Scope:** Tuyệt đối không sửa logic patcher trong `modules/patches/`.
+  - **Verify:** `$env:ST_TEST_DIR='C:\nonexistent-st'; node --test tests/*.test.mjs; Remove-Item Env:ST_TEST_DIR`
+
+- **`C3c` — Khử trùng lặp `fallbackCrc32` trên 3 sidecar xử lý thẻ PNG**
+  - **Goal:** Gom `fallbackCrc32` về 1 nguồn dùng chung giữa `st-png-encode.js`, `st-character-card-parser.js` và `st-card-worker.js` mà vẫn chạy độc lập trong Web Worker.
+  - **Read Only:** `templates/st-png-encode.js`, `templates/st-character-card-parser.js`, `templates/st-card-worker.js`, `tests/frontend-sidecars.test.mjs`
+  - **Edit Scope:** `templates/st-png-encode.js`, `templates/st-character-card-parser.js`, `templates/st-card-worker.js`
+  - **Out of Scope:** Không sửa `modules/png-utils.mjs` hay `modules/patches/png-and-chars.mjs`.
+  - **Verify:** `node --check templates/st-png-encode.js; node --check templates/st-character-card-parser.js; node --check templates/st-card-worker.js; node --test tests/frontend-sidecars.test.mjs`
+
+- **`C3d` — Khử trùng lặp `normalizeCdnCacheUrl` giữa `st-v9-cdn-cache.js` và `st-v9-fetch-shield.js`**
+  - **Goal:** Đồng bộ quy tắc chuẩn hóa & whitelist URL CDN giữa `st-v9-cdn-cache.js` và `st-v9-fetch-shield.js` từ 1 định nghĩa nhất quán, không sai lệch hành vi chặn SSRF/XSS.
+  - **Read Only:** `templates/st-v9-cdn-cache.js`, `templates/st-v9-fetch-shield.js`, `tests/batch1-hardening.test.mjs`
+  - **Edit Scope:** `templates/st-v9-cdn-cache.js`, `templates/st-v9-fetch-shield.js`
+  - **Out of Scope:** Không sửa `st-v10-server-plugin.mjs` hay `wave-http-boot-patch.mjs`.
+  - **Verify:** `node --check templates/st-v9-cdn-cache.js; node --check templates/st-v9-fetch-shield.js; node --test tests/batch1-hardening.test.mjs tests/frontend-sidecars.test.mjs`
+
+- **`C3e` — Nối `wave-http-boot-patch.mjs` dùng `fetchExtensionsBundleWithFallback` (plugin-first) thay vì hardcode `/api/extensions/st-v8-manifests`**
+  - **Goal:** `wave-http-boot-patch.mjs` gọi `fetchExtensionsBundleWithFallback` từ `st-v8-ext-loader.js` và giữ sạch fallback HTTP khi `enableServerPlugins: false`.
+  - **Read Only:** `modules/patches/wave-http-boot-patch.mjs`, `templates/st-v8-ext-loader.js`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/wave-http-boot-patch.mjs`, `templates/st-v8-ext-loader.js`
+  - **Out of Scope:** Không chạm 6 patcher lớn khác.
+  - **Verify:** `node --check modules/patches/wave-http-boot-patch.mjs; node --test tests/v10-architecture.test.mjs tests/core-invariants.test.mjs`
+
+- **`C3f` — Khử trùng lặp `SERVER_CACHE_POLICY_TABLE` phía Optimizer và gộp script PowerShell trong `system-info.mjs`**
+  - **Goal:** `public/js/dashboard-model.mjs` tiêu thụ policy thống nhất từ `modules/server-ram-policy.mjs` (hoặc payload API); `detectGpus`/`detectDisks`/`detectWindowsHardwareBatch` trong `system-info.mjs` dùng chung 1 helper PowerShell.
+  - **Read Only:** `modules/server-ram-policy.mjs`, `public/js/dashboard-model.mjs`, `modules/system-info.mjs`, `tests/ram-policy-and-sqlite.test.mjs`
+  - **Edit Scope:** `modules/server-ram-policy.mjs`, `public/js/dashboard-model.mjs`, `modules/system-info.mjs`
+  - **Out of Scope:** Không sửa `extensions/ST-SpeedBoost/server-ram-panel.js` (môi trường extension tách sang `C3g`).
+  - **Verify:** `node --test tests/ram-policy-and-sqlite.test.mjs tests/optimizer-ui-and-controller.test.mjs`
+
+- **`C3g` — Loại bỏ bản sao cứng `FALLBACK_POLICY` trong `extensions/ST-SpeedBoost/server-ram-panel.js`**
+  - **Goal:** `server-ram-panel.js` đọc cấu trúc policy trả về từ endpoint `/server-ram` làm nguồn chuẩn và rút gọn fallback mặc định tối thiểu không lệch với `server-ram-policy.mjs`.
+  - **Read Only:** `modules/server-ram-policy.mjs`, `extensions/ST-SpeedBoost/server-ram-panel.js`, `tests/ram-policy-and-sqlite.test.mjs`
+  - **Edit Scope:** `extensions/ST-SpeedBoost/server-ram-panel.js`
+  - **Out of Scope:** Không sửa `modules/` hay `public/`.
+  - **Verify:** `node --check extensions/ST-SpeedBoost/server-ram-panel.js; node --test tests/ram-policy-and-sqlite.test.mjs`
+
+- **`C3h` — [Pilot Patcher #1] Rút gọn `chats-buffer-client-patch.mjs` (1.156 LOC) sang `structural-patcher.mjs` + `templates/`**
+  - **Goal:** Thử nghiệm mô hình tách helper JS nhúng từ patcher nhỏ nhất trong 6 patcher lớn (`chats-buffer-client-patch.mjs`) sang `templates/st-v8-chat-io.js`, giữ điểm móc mỏng qua `structural-patcher.mjs` và pass 100% save-safety.
+  - **Read Only:** `modules/patches/chats-buffer-client-patch.mjs`, `templates/st-v8-chat-io.js`, `modules/structural-patcher.mjs`, `modules/patch-registry.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/chats-buffer-client-patch.mjs`, `templates/st-v8-chat-io.js`, `modules/patch-registry.mjs`
+  - **Out of Scope:** Không sửa 5 patcher lớn còn lại; bảo toàn 100% bất biến `SAVE-SAFETY-INVARIANTS.md`.
+  - **Verify:** `node --check modules/patches/chats-buffer-client-patch.mjs; node --test tests/chat-and-save-safety.test.mjs tests/batch2-b2-b5-perf.test.mjs tests/core-invariants.test.mjs`
+
+- **`C3i` — [Patcher #2] Rút gọn `ram-caches-and-tokens-patch.mjs` (1.612 LOC) & hợp nhất helper `_stSend*BufFast` sang `templates/`**
+  - **Goal:** Tách phần logic cài đặt/preset buffer nhúng dài và các helper gửi buffer loopback trùng lặp ra `templates/st-v8-settings-engine.js`, giữ điểm móc mỏng dùng `structural-patcher.mjs`.
+  - **Read Only:** `modules/patches/ram-caches-and-tokens-patch.mjs`, `templates/st-v8-settings-engine.js`, `modules/structural-patcher.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/ram-caches-and-tokens-patch.mjs`, `templates/st-v8-settings-engine.js`, `modules/patch-registry.mjs`
+  - **Out of Scope:** Không đổi hành vi cache RAM hoặc serialization của `settings.json`.
+  - **Verify:** `node --check modules/patches/ram-caches-and-tokens-patch.mjs; node --test tests/ram-policy-and-sqlite.test.mjs tests/batch1-hardening.test.mjs tests/core-invariants.test.mjs`
+
+- **`C3j` — [Patcher #3] Rút gọn `frontend-regex-patch.mjs` (1.826 LOC) sang `structural-patcher.mjs` + `templates/st-v12-regex-virtualizer.js`**
+  - **Goal:** Chuyển phần logic virtualizer/matcher nhúng dạng chuỗi trong `frontend-regex-patch.mjs` sang `templates/st-v12-regex-virtualizer.js`, chỉ giữ điểm móc mỏng qua `structural-patcher.mjs`.
+  - **Read Only:** `modules/patches/frontend-regex-patch.mjs`, `templates/st-v12-regex-virtualizer.js`, `modules/structural-patcher.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/frontend-regex-patch.mjs`, `templates/st-v12-regex-virtualizer.js`
+  - **Out of Scope:** Không đổi logic regex matching hay bỏ qua depth log `_stRegexQuietSkipV119`.
+  - **Verify:** `node --check modules/patches/frontend-regex-patch.mjs; node --test tests/frontend-sidecars.test.mjs tests/v10-architecture.test.mjs`
+
+- **`C3k` — [Patcher #4] Rút gọn `chats-buffer-server-patch.mjs` (1.839 LOC) sang `structural-patcher.mjs` + `templates/st-v8-storage-engine.js`**
+  - **Goal:** Tách các khối helper stream/rename/safety nhúng lớn từ `chats-buffer-server-patch.mjs` sang `templates/st-v8-storage-engine.js`, giữ móc mỏng qua `structural-patcher.mjs` và không phá vỡ bất biến `SAVE-SAFETY-INVARIANTS.md`.
+  - **Read Only:** `modules/patches/chats-buffer-server-patch.mjs`, `templates/st-v8-storage-engine.js`, `modules/structural-patcher.mjs`, `modules/patch-registry.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/chats-buffer-server-patch.mjs`, `templates/st-v8-storage-engine.js`, `modules/patch-registry.mjs`
+  - **Out of Scope:** Không sửa `chats-buffer-client-patch.mjs` hay `st-sqlite-store.js`.
+  - **Verify:** `node --check modules/patches/chats-buffer-server-patch.mjs; node --test tests/chat-and-save-safety.test.mjs tests/batch2-a7-a8-safety.test.mjs tests/core-invariants.test.mjs`
+
+- **`C3l` — [Patcher #5] Tách `_stHeavyCodeShieldV123` và helper render lớn khỏi `frontend-render-patch.mjs` (1.937 LOC) sang sidecar `templates/`**
+  - **Goal:** Đưa `_stHeavyCodeShieldV123` (~130 dòng) cùng các khối render nhúng lớn sang sidecar mới `templates/st-v12-heavy-code-shield.js`, đăng ký sidecar ở `patch-registry.mjs` và rút gọn móc trong `frontend-render-patch.mjs`.
+  - **Read Only:** `modules/patches/frontend-render-patch.mjs`, `modules/structural-patcher.mjs`, `modules/patch-registry.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/frontend-render-patch.mjs`, `templates/st-v12-heavy-code-shield.js`, `modules/patch-registry.mjs`
+  - **Out of Scope:** Không sửa `extensions/ST-SpeedBoost/chat-viewport.js`, giữ nguyên `P187` và `V12-4`.
+  - **Verify:** `node --check modules/patches/frontend-render-patch.mjs; node --check templates/st-v12-heavy-code-shield.js; node --test tests/batch2-v12-fixes.test.mjs tests/v10-architecture.test.mjs`
+
+- **`C3m` — [Patcher #6] Rút gọn `worldinfo-client-patch.mjs` (2.159 LOC) và gộp hoàn toàn `StV8AhoCorasick` về `templates/st-v8-wi-engine.js`**
+  - **Goal:** Di chuyển khối logic UI/search/Aho-Corasick nhúng dạng chuỗi trong `worldinfo-client-patch.mjs` sang `templates/st-v9-wi-client.js` & `templates/st-v8-wi-engine.js`, giữ điểm móc mỏng qua `structural-patcher.mjs`.
+  - **Read Only:** `modules/patches/worldinfo-client-patch.mjs`, `templates/st-v9-wi-client.js`, `templates/st-v8-wi-engine.js`, `modules/structural-patcher.mjs`, `modules/core-patch-specs.mjs`
+  - **Edit Scope:** `modules/patches/worldinfo-client-patch.mjs`, `templates/st-v9-wi-client.js`, `templates/st-v8-wi-engine.js`
+  - **Out of Scope:** Không sửa `worldinfo-server-patch.mjs` hay `st-v9-wi-pager.js`.
+  - **Verify:** `node --check modules/patches/worldinfo-client-patch.mjs; node --test tests/worldinfo-and-tokens.test.mjs tests/batch2-v12-fixes.test.mjs tests/core-invariants.test.mjs`
+
+#### Nhóm A9 *(Tùy chọn `P3`)* — Cô lập tối thiểu cho chế độ đa tài khoản (`enableUserAccounts: true`)
+
+- **`A9a` — [Read-only Audit] Rà soát quyền `req.user.profile.admin`, phiên đăng nhập `/ext-cache` và schema `backup_vault`**
+  - **Goal:** Xác định chính xác cách ST `1.20.1` gắn `req.user` trên plugin `v10` vs route thường, đảm bảo không phá luồng 1 người chơi (`enableUserAccounts: false`).
+  - **Read Only:** `templates/st-v10-server-plugin.mjs`, `modules/patches/sqlite-index-patch.mjs`, `modules/patches/worldinfo-server-patch.mjs`, `templates/st-sqlite-store.js`, `docs/st-reference.md`
+  - **Edit Scope:** `None (Read-only)`
+  - **Out of Scope:** Không chỉnh sửa bất kỳ file nào.
+  - **Verify:** Danh sách route + điều kiện kích hoạt guard chỉ khi `enableUserAccounts === true` được chốt rõ.
+
+- **`A9b` — Bổ sung kiểm tra `admin` cho `/server-ram*`, `/sqlite-clear`, `/sqlite-fts` và kiểm tra phiên đăng nhập cho `/ext-cache` khi bật đa tài khoản**
+  - **Goal:** Khi `enableUserAccounts` bật, người dùng không phải admin nhận `403` ở các route quản trị và request chưa đăng nhập bị chặn ở `/ext-cache` plugin `v10`; chế độ 1 người chơi giữ nguyên 100%.
+  - **Read Only:** `templates/st-v10-server-plugin.mjs`, `modules/patches/sqlite-index-patch.mjs`, `modules/patches/worldinfo-server-patch.mjs`, `tests/batch1-hardening.test.mjs`
+  - **Edit Scope:** `templates/st-v10-server-plugin.mjs`, `modules/patches/sqlite-index-patch.mjs`, `modules/patches/worldinfo-server-patch.mjs`
+  - **Out of Scope:** Không thay đổi schema SQLite (thuộc `A9c`).
+  - **Verify:** `node --check templates/st-v10-server-plugin.mjs; node --test tests/batch1-hardening.test.mjs tests/ram-policy-and-sqlite.test.mjs`
+
+- **`A9c` — Thêm cột `user_handle` vào bảng `backup_vault` và lọc snapshot theo tài khoản trong `st-sqlite-store.js`**
+  - **Goal:** Migration an toàn thêm cột `user_handle` (mặc định `'default-user'`), `saveVaultSnapshot`/`listVaultSnapshots` cô lập theo `user_handle` khi được truyền, không làm mất snapshot cũ.
+  - **Read Only:** `templates/st-sqlite-store.js`, `tests/ram-policy-and-sqlite.test.mjs`
+  - **Edit Scope:** `templates/st-sqlite-store.js`, `tests/ram-policy-and-sqlite.test.mjs`
+  - **Out of Scope:** Không sửa route HTTP hay `permanent-backup.mjs`.
+  - **Verify:** `node --check templates/st-sqlite-store.js; node --test tests/ram-policy-and-sqlite.test.mjs`
+
+### 8.2 Thứ tự phụ thuộc & Mốc Gate (Đợt 3 → Đợt 4)
+
+1. **Đợt 3 — Khóa đồng thời, Lỗi & UX**
+   - `D1a` → `D1b` *(backend mutex trước, UI khóa `isBusy` sau)*
+   - `D2a` → `D2b` → `D2c` *(`api-client.mjs` trước, các panel/modal sau)*
+   - `D3a` → `D3b` → `D3c` → `D3d` → `D3e` *(tách rõ backend → Web UI → extension)*
+   - **GATE 1 (Kết thúc Đợt 3):** Chạy `npm run version:check` và `npm test` ở cả 2 chế độ (thường + CI `$env:ST_TEST_DIR='C:\nonexistent-st'`), yêu cầu `0 fail, 0 skip` trước khi sang Đợt 4.
+
+2. **Đợt 4A — Khắc phục `v12` & Thanh lọc legacy (`V12-7` → `C2`)**
+   - `V12-7a` → `V12-7b` → `V12-7c` → `V12-7d` *(chỉ chạy `V12-7d` trên máy/CI có Rust; `V12-7b` phải đi trước `C3j`)*
+   - `C2a` *(Audit)* → `C2b` *(3 lỗi vá chuỗi)* → `C2c` *(bỏ vá trùng upstream)* → `C2d` → `C2e` *(bỏ nhánh `<= 1.19` + cập nhật `AGENTS.md`)*
+   - **GATE 2 (Kết thúc `V12-7` & `C2`):** Chạy `npm test` (thường + CI) + kiểm chứng `runDryRunPreflight` (0 ghi đĩa thật), đảm bảo `0 failed, 0 incompatible, 0 parityFailures` trước khi chạm fixtures/patcher lớn.
+
+3. **Đợt 4B — Fixtures Baseline, Khử trùng lặp & Tách 6 Patcher lớn (`C3`)**
+   - `C3a` → `C3b` *(chốt xong toàn bộ fixtures `1.20.1`)*
+   - **GATE 3 (Baseline Fixtures):** Chạy `$env:ST_TEST_DIR='C:\nonexistent-st'; npm test` xanh 100% trên bộ fixtures `1.20.1` mới trước khi refactor bất kỳ dòng patcher nào.
+   - `C3c` → `C3d` → `C3e` → `C3f` → `C3g` *(khử trùng lặp nhỏ độc lập)*
+   - `C3h` *(Pilot Patcher #1: `chats-buffer-client-patch.mjs`)*
+   - **GATE 4 (Pilot Review):** Chạy `npm test` + kiểm chứng save-safety & preflight sau `C3h`; chỉ tiếp tục khi mẫu rút gọn `structural-patcher.mjs` + `templates/` đã ổn định.
+   - `C3i` → `C3j` → `C3k` → `C3l` → `C3m` *(lần lượt 5 patcher còn lại, chạy `npm test` sau mỗi patcher)*
+   - **GATE 5 (Kết thúc `C3`):** Chạy `npm run version:check`, `npm test` (cả 2 chế độ), `runDryRunPreflight`, và `bug-hunter/run.mjs` trong sandbox `--dataRoot` cách ly.
+
+4. **Đợt 4C *(Tùy chọn `P3`)* — Đa tài khoản (`A9`)**
+   - `A9a` *(Audit)* → `A9b` → `A9c`
+   - **GATE 6:** Chạy `npm test` (cả 2 chế độ) xác nhận không ảnh hưởng chế độ 1 người chơi (`enableUserAccounts: false`).
 
 ### Cổng kiểm chứng bắt buộc sau mỗi Đợt
 
