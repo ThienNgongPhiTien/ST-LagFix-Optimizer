@@ -1,4 +1,12 @@
 // ST-LagFix v8.0.0 Sidecar (S1): Multi-world LRU Aho-Corasick + Memoized World Info Engine
+import {
+    isWasmCoreReady,
+    wasmAcAddPattern,
+    wasmAcBuild,
+    wasmAcIsOwner,
+    wasmAcReset,
+    wasmAcScan,
+} from './st-v12-wasm-bridge.js';
 
 function _isAsciiWord(ch) {
     return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95;
@@ -47,6 +55,7 @@ export class StV8AhoCorasick {
         this.subTargets = [];
         this.wordTargets = [];
         this._patMap = new Map();
+        this._wasmPats = [];
         this.built = false;
     }
 
@@ -56,6 +65,7 @@ export class StV8AhoCorasick {
 
     addPattern(pat, slotCode, isWholeWord) {
         this.built = false;
+        this._wasmPats.push([pat, slotCode, isWholeWord ? 1 : 0]);
         let pid = this._patMap.get(pat);
         if (pid === undefined) {
             pid = this.patLens.length;
@@ -272,6 +282,34 @@ const SCAN_LRU_MAX = 64;
 const indexLru = new Map();
 const scanLru = new Map();
 let nextIndexId = 1;
+let activeWasmLowerId = -1;
+let activeWasmExactId = -1;
+
+function _ensureWasmWiSlot(slot, indexId, entryCount, acObj) {
+    if (!isWasmCoreReady() || !acObj || acObj.patternCount === 0) return false;
+    const isExact = slot === 1;
+    const ownerTag = `wi:${indexId}`;
+    if ((isExact ? activeWasmExactId : activeWasmLowerId) === indexId && wasmAcIsOwner(slot, ownerTag)) return true;
+    const pats = acObj._wasmPats;
+    if (!Array.isArray(pats) || pats.length === 0) return false;
+    if (!wasmAcReset(slot, entryCount, ownerTag)) return false;
+    for (let i = 0; i < pats.length; i++) {
+        const p = pats[i];
+        if (!wasmAcAddPattern(slot, p[0], p[1], p[2] !== 0)) {
+            if (isExact) activeWasmExactId = -1;
+            else activeWasmLowerId = -1;
+            return false;
+        }
+    }
+    if (!wasmAcBuild(slot)) {
+        if (isExact) activeWasmExactId = -1;
+        else activeWasmLowerId = -1;
+        return false;
+    }
+    if (isExact) activeWasmExactId = indexId;
+    else activeWasmLowerId = indexId;
+    return true;
+}
 
 function _computeEntriesKeySig(sortedEntries, defCs, defWw) {
     const n = sortedEntries.length;
@@ -511,12 +549,17 @@ export function scanTextWithCache(index, text, textLower = null, isEmpty = false
     const priHit = new Uint8Array(n);
     const priCount = new Int32Array(n);
     const secCount = new Int32Array(n);
+    const allowWasm = isWasmCoreReady() && (n >= 32 || text.length >= 256);
     if (index.acLower.patternCount > 0) {
         const lower = textLower !== null ? textLower : text.toLowerCase();
-        index.acLower.scan(lower, priHit, secCount, priCount);
+        if (!allowWasm || !_ensureWasmWiSlot(0, index.id, n, index.acLower) || !wasmAcScan(0, lower, priHit, secCount, priCount)) {
+            index.acLower.scan(lower, priHit, secCount, priCount);
+        }
     }
     if (index.acExact.patternCount > 0) {
-        index.acExact.scan(text, priHit, secCount, priCount);
+        if (!allowWasm || !_ensureWasmWiSlot(1, index.id, n, index.acExact) || !wasmAcScan(1, text, priHit, secCount, priCount)) {
+            index.acExact.scan(text, priHit, secCount, priCount);
+        }
     }
     const vec = { priHit, priCount, secCount };
     if (scanLru.size >= SCAN_LRU_MAX) {
@@ -596,4 +639,6 @@ export async function prewarmBundlesInWorker(index, bundles, workerClient) {
 export function clearWiV8Caches() {
     indexLru.clear();
     scanLru.clear();
+    activeWasmLowerId = -1;
+    activeWasmExactId = -1;
 }

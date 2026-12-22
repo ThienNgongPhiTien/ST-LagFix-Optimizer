@@ -11,9 +11,12 @@ const _shippedTemplateCache = new Map();
 function readShippedTemplate(relPath) {
     if (_shippedTemplateCache.has(relPath)) return _shippedTemplateCache.get(relPath);
     try {
-        const text = fs.readFileSync(path.join(OPT_ROOT_DIR, relPath), 'utf8').replace(/\r\n/g, '\n');
-        _shippedTemplateCache.set(relPath, text);
-        return text;
+        const abs = path.join(OPT_ROOT_DIR, relPath);
+        const data = relPath.toLowerCase().endsWith('.wasm')
+            ? fs.readFileSync(abs)
+            : fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n');
+        _shippedTemplateCache.set(relPath, data);
+        return data;
     } catch {
         return null;
     }
@@ -23,7 +26,20 @@ export function sidecarUpToDate(installedText, templateRel) {
     if (!installedText) return false;
     const expected = readShippedTemplate(templateRel);
     if (!expected) return true;
+    if (templateRel.toLowerCase().endsWith('.wasm')) {
+        if (!Buffer.isBuffer(installedText) || !Buffer.isBuffer(expected)) return false;
+        return installedText.equals(expected);
+    }
     return installedText.replace(/\r\n/g, '\n') === expected;
+}
+
+function readBufferSafe(filePath) {
+    try {
+        if (!fs.existsSync(filePath)) return null;
+        return fs.readFileSync(filePath);
+    } catch {
+        return null;
+    }
 }
 
 export function readTextSafe(filePath) {
@@ -135,13 +151,14 @@ export function inspectCorePatches(stPath, isAndroid = false, platform = process
     const read = (rel) => {
         const key = String(rel).replace(/\\/g, '/');
         let content;
+        const isBinary = key.toLowerCase().endsWith('.wasm');
         if (_fileCache.has(key)) {
             content = _fileCache.get(key);
         } else {
-            content = readTextSafe(path.join(stPath, rel));
+            content = isBinary ? readBufferSafe(path.join(stPath, rel)) : readTextSafe(path.join(stPath, rel));
             _fileCache.set(key, content);
         }
-        if (content !== null) {
+        if (content !== null && !isBinary && !Buffer.isBuffer(content)) {
             let conflicted = conflictCache.get(key);
             if (conflicted === undefined) {
                 conflicted = hasGitConflictMarkers(content);

@@ -5663,7 +5663,7 @@ test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks tr
     // 1. Registered under single owner patch_v8_wave1_pipeline
     assert.ok(CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline.some(([tpl]) => tpl === 'templates/st-v12-token-worker.js'));
 
-    // 2. Zero .wasm files anywhere in shipped repo directories
+    // 2. Only the audited zero-import st-lagfix-core.wasm kernel is allowed in shipped directories
     const scanDirs = ['modules', 'templates', 'public', 'extensions', 'scripts'];
     const walkFindWasm = (dir) => {
         const hits = [];
@@ -5675,8 +5675,19 @@ test('P171 [v12.0.0 Wave 3 Browser Worker Tokenizer]: static allowlist blocks tr
         }
         return hits;
     };
+    const allowedCoreWasm = path.join(ROOT_DIR, 'templates', 'st-lagfix-core.wasm');
     const repoWasms = scanDirs.flatMap((d) => walkFindWasm(path.join(ROOT_DIR, d)));
-    assert.deepEqual(repoWasms, [], `Repository must contain 0 .wasm binaries, found: ${repoWasms.join(', ')}`);
+    assert.deepEqual(
+        repoWasms,
+        fs.existsSync(allowedCoreWasm) ? [allowedCoreWasm] : [],
+        `Only templates/st-lagfix-core.wasm is allowed in shipped directories, found: ${repoWasms.join(', ')}`,
+    );
+    if (fs.existsSync(allowedCoreWasm)) {
+        const coreBytes = fs.readFileSync(allowedCoreWasm);
+        assert.ok(coreBytes.byteLength <= 160 * 1024, `st-lagfix-core.wasm exceeds 160 KB: ${coreBytes.byteLength}`);
+        const coreMod = await WebAssembly.compile(coreBytes);
+        assert.deepEqual(WebAssembly.Module.imports(coreMod), [], 'st-lagfix-core.wasm must have 0 imports');
+    }
 
     // 3. Encoding resolution & non-tiktoken / multimodal guards
     assert.equal(resolveStTokenizerModel('gpt-4o-2024-11-20'), 'gpt-4o');
@@ -6409,4 +6420,1265 @@ test('P176 [v12.1.0 HeavyCardAccel & LagDoctor]: openai V121 upgrade (LF/CRLF), 
     const html = renderLagDoctorHtml({ ...badDiag, summaryLine: '<script>alert(1)</script>' });
     assert.equal(html.includes('<script>'), false, 'LagDoctor HTML must escape untrusted strings');
     assert.ok(html.includes('&lt;script&gt;'));
+});
+
+test('P177 [v12.2.0 Safety Gates 4-7]: WASM binary audit (0 imports, <=160KB), 100MB mem cap <=4MB, 4 forced fallbacks & UI toggle', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { splitSafeStreamBlocks } = await import('../templates/st-v8-stream-renderer.js');
+    const { SettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+    const { getOrBuildWiIndex, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { renderLagDoctorHtml } = await import('../extensions/ST-SpeedBoost/lag-doctor.js');
+
+    // Gate 6: Binary audit
+    const wasmPath = path.join(ROOT_DIR, 'templates', 'st-lagfix-core.wasm');
+    assert.equal(fs.existsSync(wasmPath), true, 'templates/st-lagfix-core.wasm must exist');
+    const wasmBytes = fs.readFileSync(wasmPath);
+    assert.ok(wasmBytes.byteLength > 0 && wasmBytes.byteLength <= 160 * 1024, `Unexpected WASM size: ${wasmBytes.byteLength}`);
+    const mod = await WebAssembly.compile(wasmBytes);
+    assert.deepEqual(WebAssembly.Module.imports(mod), [], 'WASM must have 0 imports');
+    const inst = await WebAssembly.instantiate(mod, {});
+    assert.equal(inst.exports.abi_version(), 1);
+    assert.equal(inst.exports.io_buf_cap(), 262_144);
+    assert.equal(inst.exports.aux_buf_cap(), 65_536);
+
+    // Gate 5: 100 MB streaming memory cap <= 4 MB
+    bridge.resetWasmCoreForTest();
+    const okInit = await bridge.initWasmCore();
+    assert.equal(okInit.ready, true);
+    const oneMb = new Uint8Array(1024 * 1024);
+    for (let i = 0; i < oneMb.length; i += 4096) oneMb[i] = (i >> 12) & 0xff;
+    const h100 = bridge.hashStreamingChunks(Array.from({ length: 100 }, () => oneMb));
+    assert.ok(h100 && h100.startsWith('x3b:104857600:'));
+    assert.ok(bridge.getWasmCoreStats().memoryBytes <= 4 * 1024 * 1024, `Memory exceeded 4 MB: ${bridge.getWasmCoreStats().memoryBytes}`);
+
+    // Gate 4: 4 forced fallback scenarios (missing, corrupt, ABI mismatch, disabled)
+    const wrongAbiWasm = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x0f, 0x01, 0x0b, 0x61, 0x62, 0x69, 0x5f, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x00, 0x00,
+        0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, 0xe7, 0x07, 0x0b,
+    ]);
+    const scenarios = [
+        ['missing', { overrideSource: async () => { throw new Error('ENOENT'); } }],
+        ['corrupt', { overrideSource: new Uint8Array([0, 1, 2, 3, 4, 5]) }],
+        ['abi-mismatch', { overrideSource: wrongAbiWasm }],
+        ['disabled', { forceDisabled: true }],
+    ];
+    for (const [label, opts] of scenarios) {
+        bridge.resetWasmCoreForTest(opts);
+        const res = await bridge.initWasmCore();
+        assert.equal(res.ready, false, `${label} should fail open`);
+        assert.equal(res.backend, 'js-fallback', `${label} should use js-fallback`);
+        assert.equal(bridge.getWasmCoreStats().ready, false);
+        assert.ok(bridge.hashStrPair('hello world').includes(':'), `${label} hashStrPair fallback`);
+        assert.ok(bridge.hashStr128('hello world').startsWith('h128:'), `${label} hashStr128 fallback`);
+        const sp = splitSafeStreamBlocks('Alpha block\n\nBeta block ' + 'x'.repeat(280));
+        assert.equal(sp.committed.length, 1, `${label} stream split fallback`);
+        const coord = new SettingsSaveCoordinator();
+        const sig1 = coord._hashStr128('abc');
+        assert.equal(sig1, await coord._hashStr128Async('abc'), `${label} settings hash fallback`);
+        clearWiV8Caches();
+        const idx = getOrBuildWiIndex([{ uid: 1, key: ['dragon'], keysecondary: [] }], false, false, null);
+        const sv = idx.scanBundle({ key: 'k', text: 'a dragon appears', lower: 'a dragon appears', empty: false }, null);
+        assert.equal(sv.priHit[0], 1, `${label} WI fallback`);
+    }
+
+    // Restore live WASM
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // Gate 7: ST-SpeedBoost toggle, LagDoctor status & line budget
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes('id="st_sb_wasm_core"'));
+    assert.ok(drawerSrc.includes("bind('st_sb_wasm_core', 'wasmCore'"));
+    const sbIdxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    assert.ok(sbIdxLines < 650, `ST-SpeedBoost/index.js must stay < 650 lines, got ${sbIdxLines}`);
+    const ldHtml = renderLagDoctorHtml({ severity: 'ok', score: 100, culprits: [], summaryLine: 'ok', wasmStats: bridge.getWasmCoreStats() });
+    assert.ok(ldHtml.includes('Rust WASM:'));
+    assert.ok(ldHtml.includes('Đang chạy'));
+});
+
+test('P178 [v12.2.0 Safety Gate 1]: 520 XXH3-128 fuzz vectors & 500 deep MVU/settings mutation parity tests (WASM === JS)', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { SettingsSaveCoordinator } = await import('../templates/st-v8-settings-client.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+
+    let seed = 0x51a7f122;
+    const rand = () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const randInt = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // 520 XXH3-128 fuzz tests across all branches (0..300 KB)
+    const boundaryLens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 159, 160, 192, 239, 240, 241, 255, 256, 257, 512, 1024, 2048, 65536, 262144, 262145, 300000];
+    for (let i = 0; i < 520; i++) {
+        const len = i < boundaryLens.length
+            ? boundaryLens[i]
+            : (i < 420 ? randInt(0, 1024) : randInt(1025, 12000));
+        const buf = new Uint8Array(len);
+        const step = len > 4096 ? 17 : 1;
+        for (let p = 0; p < len; p += step) buf[p] = (rand() * 256) | 0;
+        if (len > 0) buf[len - 1] = (i * 31 + 7) & 0xff;
+        assert.equal(bridge.wasmXxh3_128Bytes(buf), bridge.jsRefXxh3_128(buf), `XXH3 fuzz mismatch #${i} len=${len}`);
+    }
+
+    // Async === sync hash parity in BOTH WASM and JS modes on >524KB string
+    const bigStr = 'Tiếng Việt 🔥 '.repeat(45000);
+    assert.ok(bigStr.length > 524288);
+    const coordWasm = new SettingsSaveCoordinator();
+    assert.equal(coordWasm._hashStr128(bigStr), await coordWasm._hashStr128Async(bigStr, 0));
+    bridge.setWasmCoreEnabled(false);
+    const coordJs = new SettingsSaveCoordinator();
+    assert.equal(coordJs._hashStr128(bigStr), await coordJs._hashStr128Async(bigStr, 0));
+    bridge.setWasmCoreEnabled(true);
+
+    // 500 deep MVU / settings mutations: WASM vs JS must agree 100.00% on dirty/noop decisions
+    const mkBase = () => ({
+        theme: 'dark',
+        count: 0,
+        flag: false,
+        empty: '',
+        zeroStr: '0',
+        nullVal: null,
+        ext: { a: { b: { c: { d: { e: { f: { g: { hp: 100, note: 'Khởi đầu 🔥' } } } } } } } },
+        removeMe: { keep: 1, nested: [1, 2, 3] },
+    });
+    const kernel = createComputeKernel();
+    for (let i = 0; i < 500; i++) {
+        const base = mkBase();
+        const next = mkBase();
+        const mutKind = i % 10;
+        if (mutKind === 0) {
+            // Identical (noop)
+        } else if (mutKind === 1) {
+            next.ext.a.b.c.d.e.f.g.hp = 100 + (i % 7) + 1;
+        } else if (mutKind === 2) {
+            next.ext.a.b.c.d.e.f.g.note = `Khởi đầu 🔥 ${i}`;
+        } else if (mutKind === 3) {
+            delete next.removeMe.keep;
+        } else if (mutKind === 4) {
+            next.count = i % 2 === 0 ? -0 : false;
+        } else if (mutKind === 5) {
+            next.nullVal = '';
+        } else if (mutKind === 6) {
+            next.zeroStr = 0;
+        } else if (mutKind === 7) {
+            next.ext.a.b.c.d.e.f.g[`extra_${i}`] = { x: i };
+        } else if (mutKind === 8) {
+            next.removeMe.nested.push(i);
+        } else {
+            next.flag = true;
+        }
+
+        const msgBase = { mes: 'hello', variables: [base], extra: { idx: i } };
+        const msgNext = { mes: 'hello', variables: [next], extra: { idx: i } };
+
+        bridge.setWasmCoreEnabled(true);
+        const wChanged = kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgBase], metadata: base })
+            !== kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgNext], metadata: next });
+        const cw = new SettingsSaveCoordinator();
+        const cwBase = cw._hashStr128(JSON.stringify(base));
+        const cwNext = cw._hashStr128(JSON.stringify(next));
+        const wSetChanged = cwBase !== cwNext;
+
+        bridge.setWasmCoreEnabled(false);
+        const jChanged = kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgBase], metadata: base })
+            !== kernel.computeSaveHash({ chatId: 'c', characterId: 0, groupId: null, messages: [msgNext], metadata: next });
+        const cj = new SettingsSaveCoordinator();
+        const jSetChanged = cj._hashStr128(JSON.stringify(base)) !== cj._hashStr128(JSON.stringify(next));
+
+        assert.equal(wChanged, jChanged, `computeSaveHash decision mismatch #${i} kind=${mutKind}`);
+        assert.equal(wSetChanged, jSetChanged, `settings hash decision mismatch #${i} kind=${mutKind}`);
+        if (mutKind !== 0 && mutKind !== 4) {
+            assert.equal(wChanged, true, `mutation #${i} kind=${mutKind} must be detected`);
+            assert.equal(wSetChanged, true, `settings mutation #${i} kind=${mutKind} must be detected`);
+        }
+    }
+    bridge.setWasmCoreEnabled(true);
+});
+
+test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold parity tests (WASM === JS)', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { splitSafeStreamBlocks, detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    const fragments = [
+        '<content>Đoạn mở đầu tiếng Việt 🔥\n\n',
+        '<div>Trong thẻ div 日本語 👨‍👩‍👧‍👦\n\nĐoạn hai\n\n</div>\n\n',
+        '<details><summary>Mở</summary>\n\nBên trong details\n\n</details>\n\n',
+        '<status>\nHP: 100\n\nMP: 50\n</status>\n\n',
+        '```html\n<style>.a{color:red}\n\n.b{display:none}</style>\n```\n\n',
+        '~~~js\nconst x = "<script>";\n\n~~~\n\n',
+        'Mã nội tuyến `<div>a\nb</div>` giữ nguyên.\n\n',
+        '<style>.hero{font-size:14px;}\n\n',
+        '</style>\n\nSau style\n\n',
+        '<script>console.log(1);',
+        '</script>\n\n',
+        '<iframe srcdoc="ok"></iframe>\n\n',
+        '<svg><path d="M0 0"/>',
+        '</svg>\n\n',
+        '<!doctype html><html><body>OK',
+        '</body></html>\n\n',
+        '<!-- bình luận chưa đóng',
+        ' đã đóng -->\n\n',
+        '<section>Mục một\n\nMục hai</section>\r\n\r\nCuối bài\r\n\r\nHết',
+    ];
+    let seed = 0x12202026;
+    const rand = () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    for (let i = 0; i < 220; i++) {
+        let sample = '';
+        const count = 4 + (i % 6);
+        for (let k = 0; k < count; k++) sample += fragments[Math.floor(rand() * fragments.length)];
+        if (sample.length < 280) sample += '\n\n' + 'Nội dung tiếng Việt kiểm thử UTF-16 🔥 '.repeat(8);
+        if (i % 5 === 0) sample += '<style>.open{color:blue;';
+        if (i % 7 === 0) sample += '<!-- tail';
+
+        bridge.setWasmCoreEnabled(true);
+        const wSplit = bridge.wasmSplitSafeStreamBlocks(sample);
+        const wHeavy = bridge.wasmDetectUnclosedHeavyHtmlStart(sample);
+
+        const jSplit = splitSafeStreamBlocks(sample);
+        const jHeavy = detectUnclosedHeavyHtmlStart(sample);
+
+        assert.deepEqual(wSplit, jSplit, `splitSafeStreamBlocks mismatch #${i}`);
+        assert.deepEqual(wHeavy, jHeavy, `detectUnclosedHeavyHtmlStart mismatch #${i}`);
+    }
+
+    const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase();
+    const vocab = ['Đường', 'Phố', 'Sài Gòn', 'Ấp', 'Ổ', 'Ướt', 'Ăn', 'Ở', 'Tiếng Việt', '日本語', '한국어', '🔥', '👨‍👩‍👧‍👦', 'Привет', 'Αθήνα', 'Café', 'A\u0301', 'd\u0323', 'ABC', '123', '—'];
+    bridge.setWasmCoreEnabled(true);
+    for (let i = 0; i < 220; i++) {
+        const s = Array.from({ length: 2 + (i % 8) }, () => vocab[Math.floor(rand() * vocab.length)]).join(' ');
+        const wasmOut = bridge.wasmFoldVietnamese(s);
+        const finalOut = wasmOut !== null ? wasmOut : jsFold(s);
+        assert.equal(finalOut, jsFold(s), `vn_fold mismatch #${i}: ${s}`);
+    }
+});
+
+test('P180 [v12.2.0 Safety Gate 3]: 2000-entry WI AC parity, 150-rule Regex Prefilter parity (>=70% skip) & LF/CRLF patch upgrade', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { getOrBuildWiIndex, scanTextWithCache, clearWiV8Caches } = await import('../templates/st-v8-wi-engine.js');
+    const { prefilterRegexBatch, getRegexPrefilterStats, resetRegexPrefilterStats } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { patchRegexEngine } = await import('../modules/patches/frontend-regex-patch.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+
+    // 1. 2,000 World Info entries: WASM AC === JS AC across 25 texts
+    const entries = [];
+    for (let i = 0; i < 2000; i++) {
+        const k1 = i % 5 === 0 ? `TừKhóa${i}` : `keyword_${i}`;
+        const k2 = i % 3 === 0 ? `phụ_${i}` : '';
+        entries.push({
+            uid: i,
+            key: i % 17 === 0 ? [`/pat_${i}\\d+/i`, k1] : (i % 23 === 0 ? [`{{user}}_${i}`, k1] : [k1]),
+            keysecondary: k2 ? [k2] : [],
+            caseSensitive: i % 7 === 0,
+            matchWholeWords: i % 4 === 0,
+        });
+    }
+    const texts = Array.from({ length: 25 }, (_, t) => {
+        const hits = [];
+        for (let k = 0; k < 12; k++) {
+            const idx = (t * 73 + k * 149) % 2000;
+            hits.push(idx % 5 === 0 ? `TừKhóa${idx}` : `keyword_${idx}`);
+            if (idx % 3 === 0) hits.push(`phụ_${idx}`);
+        }
+        return `Bối cảnh thử nghiệm ${t}: ${hits.join(' , ')} xkeyword_9999x 日本語 🔥`;
+    });
+
+    bridge.setWasmCoreEnabled(true);
+    clearWiV8Caches();
+    const idxWasm = getOrBuildWiIndex(entries, false, false, (s) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(s);
+        return m ? new RegExp(m[1], m[2]) : null;
+    });
+    const wasmVecs = texts.map((tx) => {
+        const v = scanTextWithCache(idxWasm, tx, null, false);
+        return { priHit: Array.from(v.priHit), priCount: Array.from(v.priCount), secCount: Array.from(v.secCount) };
+    });
+
+    bridge.setWasmCoreEnabled(false);
+    clearWiV8Caches();
+    const idxJs = getOrBuildWiIndex(entries, false, false, (s) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(s);
+        return m ? new RegExp(m[1], m[2]) : null;
+    });
+    for (let t = 0; t < texts.length; t++) {
+        const v = scanTextWithCache(idxJs, texts[t], null, false);
+        assert.deepEqual(wasmVecs[t].priHit, Array.from(v.priHit), `WI priHit mismatch text=${t}`);
+        assert.deepEqual(wasmVecs[t].priCount, Array.from(v.priCount), `WI priCount mismatch text=${t}`);
+        assert.deepEqual(wasmVecs[t].secCount, Array.from(v.secCount), `WI secCount mismatch text=${t}`);
+    }
+
+    // 2. 150-rule Regex Literal Prefilter: 100.00% output parity (WASM & JS) + >= 70% skipRatio
+    const parseRx = (raw) => {
+        const m = /^\/(.*)\/([a-z]*)$/s.exec(raw);
+        return m ? new RegExp(m[1], m[2]) : new RegExp(raw);
+    };
+    const scripts = [];
+    for (let i = 0; i < 150; i++) {
+        if (i === 0) {
+            scripts.push({ findRegex: '/TRIGGER_ALPHA/g', replaceString: 'SPAWN_TOK_07', substituteRegex: 0 });
+        } else if (i === 7) {
+            scripts.push({ findRegex: '/SPAWN_TOK_07/g', replaceString: '[CHAIN_OK]', substituteRegex: 0 });
+        } else if (i % 25 === 0) {
+            scripts.push({ findRegex: '/(?:FOO_TAG|BAR_TAG)/gi', replaceString: '<$0>', substituteRegex: 0 });
+        } else {
+            scripts.push({ findRegex: `/__RULE_${i}__(?:_ALT_${i})?/gi`, replaceString: `[R${i}]`, substituteRegex: 0 });
+        }
+    }
+    const messages = Array.from({ length: 50 }, (_, m) => {
+        const parts = [`Tin nhắn số ${m} tiếng Việt bình thường.`];
+        if (m % 5 === 0) parts.push('TRIGGER_ALPHA');
+        if (m % 10 === 0) parts.push(`__RULE_${(m * 3) % 150}__`);
+        if (m % 8 === 0) parts.push('foo_tag');
+        return parts.join(' ');
+    });
+    const runNaive = (text) => {
+        let out = text;
+        for (const sc of scripts) {
+            const rx = parseRx(sc.findRegex);
+            out = out.replace(rx, sc.replaceString);
+        }
+        return out;
+    };
+    const runWithPrefilter = (text) => {
+        let out = text;
+        const batch = prefilterRegexBatch(scripts, out, parseRx);
+        let mask = batch?.mask || null;
+        for (let i = 0; i < scripts.length; i++) {
+            if (mask && !mask[i]) continue;
+            const rx = parseRx(scripts[i].findRegex);
+            const next = out.replace(rx, scripts[i].replaceString);
+            if (next !== out) {
+                out = next;
+                mask = batch ? batch.rescan(out) : null;
+            }
+        }
+        return out;
+    };
+
+    for (const modeOn of [true, false]) {
+        bridge.setWasmCoreEnabled(modeOn);
+        resetRegexPrefilterStats();
+        for (let m = 0; m < messages.length; m++) {
+            assert.equal(runWithPrefilter(messages[m]), runNaive(messages[m]), `Regex parity fail modeOn=${modeOn} msg=${m}`);
+        }
+        const st = getRegexPrefilterStats();
+        assert.ok(st.skipRatio >= 0.70, `Expected skipRatio >= 0.70 (modeOn=${modeOn}), got ${st.skipRatio}`);
+    }
+    bridge.setWasmCoreEnabled(true);
+
+    // 3. Upgrade fixture LF & CRLF for regex/engine.js -> _stRegexBatchPrefilterV122
+    const v121Engine = [
+        "import { lodash } from '../../../lib.js';",
+        "import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+        'export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth } = {}) {',
+        '    let finalString = rawString;',
+        '    // [ST-LagFix v6.0.0 / v11.9.0] _stFastRegexV6 _stRegexQuietSkipV119: fast loop + placement check before depth/edit guards',
+        '    const allRegex = getRegexScripts({ allowedOnly: true });',
+        "    const _stHasDepth = typeof depth === 'number';",
+        '    for (let _ri = 0; _ri < allRegex.length; _ri++) {',
+        '        const script = allRegex[_ri];',
+        '        if (!script || script.disabled) continue;',
+        '        if (',
+        '            (script.markdownOnly && isMarkdown) ||',
+        '            (script.promptOnly && isPrompt) ||',
+        '            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)',
+        '        ) {',
+        '            if (!script.placement?.includes(placement)) continue;',
+        '            if (isEdit && !script.runOnEdit) {',
+        '                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);',
+        '                continue;',
+        '            }',
+        '            if (_stHasDepth) {',
+        '                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {',
+        '                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);',
+        '                    continue;',
+        '                }',
+        '                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {',
+        '                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);',
+        '                    continue;',
+        '                }',
+        '            }',
+        '            finalString = runRegexScript(script, finalString, { characterOverride });',
+        '        }',
+        '    }',
+        '    return finalString;',
+        '}',
+        'export function runRegexScript(regexScript, rawString, { characterOverride } = {}) {',
+        '    // [ST-LagFix v11.4.0] _stFastRegexV6 _stFastRegexV114: compiled replace plan + literal prefilter + O(N^2) tail-guard splitter',
+        '    return rawString;',
+        '}',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v122-rx-'));
+        try {
+            const engPath = path.join(tmp, 'public/scripts/extensions/regex/engine.js');
+            fs.mkdirSync(path.dirname(engPath), { recursive: true });
+            fs.writeFileSync(engPath, v121Engine.replace(/\n/g, eol), 'utf8');
+            const backup = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            const appliedParts = [];
+            const failedParts = [];
+            const incompatibleFiles = [];
+            await patchRegexEngine({ stPath: tmp, backup, incompatibleFiles }, appliedParts, failedParts);
+            assert.deepEqual(failedParts, []);
+            assert.deepEqual(incompatibleFiles, []);
+            const patched = fs.readFileSync(engPath, 'utf8');
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
+            assert.ok(patched.includes('_stRegexBatchPrefilterV122'));
+            assert.ok(patched.includes('prefilterRegexBatch as _stPrefilterRegexBatchV122'));
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 181 (v12.2.1 N1): Async XXH3-128 isolation & serialization
+// ---------------------------------------------------------------------------
+test('P181 [v12.2.1 Async XXH3 Isolation]: concurrent hashStr128Async and interleaved sync hash calls never corrupt digests', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    bridge.resetWasmCoreForTest();
+    const init = await bridge.initWasmCore();
+    assert.equal(init.ready, true);
+
+    const makeStr = (tag, len) => `${tag}-`.repeat(Math.ceil(len / (tag.length + 1))).slice(0, len);
+    const s1 = makeStr('alpha-vi-đường', 600_000);
+    const s2 = makeStr('beta-cjk-漢字', 450_000);
+    const s3 = makeStr('gamma-emoji-🔥', 350_000);
+    const syncSmall = makeStr('sync-interleave', 40_000);
+
+    const exp1 = bridge.hashStr128(s1);
+    const exp2 = bridge.hashStr128(s2);
+    const exp3 = bridge.hashStr128(s3);
+    const expSync = bridge.hashStr128(syncSmall);
+    const expStream = bridge.hashStreamingChunks(['chunk-a-', 'chunk-b-', syncSmall]);
+
+    const p1 = bridge.hashStr128Async(s1, 0);
+    const gotSync = bridge.hashStr128(syncSmall);
+    const gotStream = bridge.hashStreamingChunks(['chunk-a-', 'chunk-b-', syncSmall]);
+    const p2 = bridge.hashStr128Async(s2, 0);
+    const p3 = bridge.hashStr128Async(s3, 0);
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    assert.equal(gotSync, expSync);
+    assert.equal(gotStream, expStream);
+    assert.equal(r1, exp1);
+    assert.equal(r2, exp2);
+    assert.equal(r3, exp3);
+
+    // Disable WASM mid-await -> must fall back cleanly to JS with 0 exceptions
+    const pMid = bridge.hashStr128Async(s1, 0);
+    bridge.setWasmCoreEnabled(false);
+    const midRes = await pMid;
+    assert.equal(typeof midRes, 'string');
+    assert.ok(midRes.startsWith('h128:') || midRes.startsWith('x3:'));
+    bridge.setWasmCoreEnabled(true);
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 182 (v12.2.1 N2): Sound escape/Unicode/v-flag regex prefiltering
+// ---------------------------------------------------------------------------
+test('P182 [v12.2.1 Regex Prefilter Soundness]: 0 false negatives on escape, Unicode, /u surrogate, /iu k/s, and /v patterns (both sidecar & engine.js)', async () => {
+    const { extractRegexRequiredLiteral } = await import('../templates/st-v12-regex-virtualizer.js');
+    const { patchRegexEngine } = await import('../modules/patches/frontend-regex-patch.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    const cases = [
+        { raw: /\u200B/g, sample: 'a\u200Bb' },
+        { raw: /\u00A0/g, sample: 'hello\u00A0world' },
+        { raw: /\x3cdiv\x3e/g, sample: '<span><div>ok</div></span>' },
+        { raw: /\p{Script=Han}+/gu, sample: 'hello 漢字 world' },
+        { raw: /\p{L}+/gu, sample: '123 ViệtNam 456' },
+        { raw: /<(?<tag>div|span)>.*?<\/\k<tag>>/gs, sample: '<div>hello</div>' },
+        { raw: /ab😀?/gu, sample: 'Prefix ab suffix' },
+        { raw: /\u{1F525}/gu, sample: 'Hot 🔥 item' },
+        { raw: /[[a-z]--[aeiou]]/gv, sample: 'xyz' },
+        { raw: /(foo)\12abc/g, sample: 'foo\nabc' },
+        { raw: /sk/iu, sample: '\u017F\u212A' },
+        { raw: /\cAfoo/g, sample: '\x01foo' },
+    ];
+
+    for (const { raw, sample } of cases) {
+        assert.equal(raw.test(sample), true, `Sample must match ${raw}`);
+        raw.lastIndex = 0;
+        const lit = extractRegexRequiredLiteral(raw.source, raw.flags);
+        if (lit) {
+            const hay = raw.flags.includes('i') ? sample.toLowerCase() : sample;
+            assert.equal(hay.includes(lit), true, `Sidecar prefilter literal ${JSON.stringify(lit)} rejected valid match for ${raw}`);
+        }
+    }
+
+    // Verify in-place upgrade of legacy _stExtractRequiredLiteral inside engine.js
+    const legacyEngine = [
+        "import { lodash } from '../../../lib.js';",
+        'export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth } = {}) {',
+        '    let finalString = rawString;',
+        '    const allRegex = getRegexScripts({ allowedOnly: true });',
+        '    // _stRegexQuietSkipV119 _stRegexBatchPrefilterV122',
+        '    return finalString;',
+        '}',
+        '// [ST-LagFix v11.4.0] _stFastRegexV6 _stFastRegexV114',
+        'const _ST_REGEX_ACCEL_CACHE = new Map();',
+        'const _ST_ESCAPE_LITERALS = new Set([\'/\', \'<\', \'>\', \'-\', \'.\', \':\', \'_\', \'`\', \'+\', \'*\', \'?\', \'(\', \')\', \'[\', \']\', \'{\', \'}\', \'^\', \'$\', \'|\', \'\\\\\', \'"\', "\'", \'!\', \'=\', \',\']);',
+        'function _stSplitTopLevelAlts(pat) { const out = []; let depth = 0, inClass = false, start = 0; for (let i = 0; i < pat.length; i++) { const ch = pat[i]; if (ch === "\\\\") { i++; continue; } if (inClass) { if (ch === "]") inClass = false; continue; } if (ch === "[") { inClass = true; continue; } if (ch === "(") { depth++; continue; } if (ch === ")") { if (depth > 0) depth--; continue; } if (ch === "|" && depth === 0) { out.push(pat.slice(start, i)); start = i + 1; } } out.push(pat.slice(start)); return out; }',
+        'function _stFindMatchingParen(pat, openIdx) { return pat.indexOf(\')\', openIdx); }',
+        'function _stReadQuantifier(pat, idx) {',
+        '    if (idx >= pat.length) return { endIdx: idx, optional: false };',
+        '    const ch = pat[idx];',
+        '    if (ch === \'?\' || ch === \'*\') return { endIdx: idx + 1, optional: true };',
+        '    if (ch === \'+\') return { endIdx: idx + 1, optional: false };',
+        '    return { endIdx: idx, optional: false };',
+        '}',
+        'function _stExtractRequiredLiteral(branch, flags) {',
+        '    return branch.slice(0, 2);',
+        '}',
+        'function _stCountCaptureGroups(branch) { return 0; }',
+        'function _stGetRegexAccel(findRegex) {',
+        '    const key = findRegex.source + \'\\0\' + findRegex.flags;',
+        '    const flags = findRegex.flags;',
+        '    const isIgnoreCase = flags.includes(\'i\');',
+        '    return { flags, isIgnoreCase };',
+        '}',
+    ].join('\n');
+
+    await withTempDir('st-p182-rx-', async (tmp) => {
+        const engPath = path.join(tmp, 'public/scripts/extensions/regex/engine.js');
+        fs.mkdirSync(path.dirname(engPath), { recursive: true });
+        fs.writeFileSync(engPath, legacyEngine, 'utf8');
+        const backup = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+        const appliedParts = [];
+        const failedParts = [];
+        const incompatibleFiles = [];
+        await patchRegexEngine({ stPath: tmp, backup, incompatibleFiles }, appliedParts, failedParts);
+        assert.deepEqual(failedParts, []);
+        const patched = fs.readFileSync(engPath, 'utf8');
+        assert.ok(patched.includes('_stRegexEscFixV1221'));
+        assert.ok(patched.includes("if (flags.includes('v'))"));
+        assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
+
+        const start = patched.indexOf('const _ST_ESCAPE_LITERALS');
+        const end = patched.indexOf('function _stCountCaptureGroups');
+        const evalFn = new Function(`${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)();
+        for (const { raw, sample } of cases) {
+            const lit = evalFn(raw.source, raw.flags);
+            if (lit !== null) {
+                const hay = raw.flags.includes('i') ? sample.toLowerCase() : sample;
+                assert.equal(hay.includes(lit), true, `engine.js literal ${JSON.stringify(lit)} rejected valid match for ${raw}`);
+            }
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 183 (v12.2.1 N3): Shared WASM sidecar deps & preflight import gate
+// ---------------------------------------------------------------------------
+test('P183 [v12.2.1 Sidecar Dependencies & Preflight]: selective patch apply deploys WASM bridge and preflight catches missing relative imports', async () => {
+    const { getRuntimeSidecarSpecs } = await import('../modules/core-patch-specs.mjs');
+    const { deployTemplateSidecars } = await import('../modules/patch-primitives.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { verifyRelativeStaticImports } = await import('../modules/preflight-engine.mjs');
+
+    for (const id of ['patch_frontend_render_perf', 'patch_v8_wave1_pipeline', 'patch_v8_wave2_storage', 'patch_v8_wave3_boot_ui']) {
+        const specs = getRuntimeSidecarSpecs(id);
+        const targets = specs.map(([, dst]) => dst);
+        assert.equal(targets.includes('public/scripts/st-v12-wasm-bridge.js'), true, `${id} must deploy st-v12-wasm-bridge.js`);
+        assert.equal(targets.includes('public/scripts/st-lagfix-core.wasm'), true, `${id} must deploy st-lagfix-core.wasm`);
+
+        await withTempDir(`st-p183-${id}-`, async (tmp) => {
+            const backup = new BackupSession(tmp, 'test', [id]);
+            const dep = await deployTemplateSidecars(tmp, backup, specs);
+            assert.equal(dep.ok, true, `${id} deploy failed: ${dep.failedReasons?.join('; ')}`);
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-v12-wasm-bridge.js')), true);
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-lagfix-core.wasm')), true);
+            const missing = verifyRelativeStaticImports(tmp, null, [id]);
+            assert.deepEqual(missing, [], `${id} had unresolved sidecar imports: ${JSON.stringify(missing)}`);
+        });
+    }
+
+    // Preflight static import check must detect a missing sidecar import
+    await withTempDir('st-p183-miss-', async (tmp) => {
+        const sidecar = path.join(tmp, 'public/scripts/st-v12-regex-virtualizer.js');
+        fs.mkdirSync(path.dirname(sidecar), { recursive: true });
+        fs.writeFileSync(sidecar, "import { isWasmCoreReady } from './st-v12-wasm-bridge.js';\nexport { isWasmCoreReady };\n", 'utf8');
+        const missing = verifyRelativeStaticImports(tmp, tmp, ['patch_frontend_render_perf']);
+        assert.equal(missing.length, 1);
+        assert.equal(missing[0].resolved, 'public/scripts/st-v12-wasm-bridge.js');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 184 (v12.2.1 N4): Exhaustive 65,536 BMP + astral Vietnamese fold parity
+// ---------------------------------------------------------------------------
+test('P184 [v12.2.1 Unicode Fold Parity]: 0/65536 BMP divergences vs JS NFD and Japanese dakuten search matches', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    bridge.resetWasmCoreForTest();
+    const init = await bridge.initWasmCore();
+    assert.equal(init.ready, true);
+
+    const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+
+    let checkedNonNull = 0;
+    let mismatches = 0;
+    let firstMismatch = null;
+    for (let cp = 0; cp <= 0xFFFF; cp++) {
+        const ch = String.fromCharCode(cp);
+        const w = bridge.wasmFoldVietnamese(ch);
+        if (w !== null) {
+            checkedNonNull++;
+            const j = jsFold(ch);
+            if (w !== j) {
+                mismatches++;
+                if (!firstMismatch) firstMismatch = { cp: 'U+' + cp.toString(16).toUpperCase(), w, j };
+            }
+        }
+    }
+    assert.equal(mismatches, 0, `BMP mismatch found: ${JSON.stringify(firstMismatch)}`);
+    assert.ok(checkedNonNull > 20000);
+
+    // Astral edge cases & emoji
+    for (const s of ['\u{10400}', '\u{1E900}', '\u{2F800}', '🔥', '👨‍👩‍👧‍👦', 'Nhân vật 漢字 🔥']) {
+        const w = bridge.wasmFoldVietnamese(s);
+        if (w !== null) {
+            assert.equal(w, jsFold(s), `Astral mismatch for ${s}`);
+        }
+    }
+
+    // End-to-end Japanese dakuten search match between Compute Worker and JS NFD query
+    const kernel = createComputeKernel();
+    const idx = kernel.buildCharIndex({
+        sig: 'jp-dakuten',
+        descriptors: [{ key: 'goblin', name: 'ゴブリン娘', tags: ['幻想'], highMeta: '', body: '' }],
+    });
+    const query = jsFold('ゴブリン');
+    assert.equal(idx.entries[0].nameFold.includes(query), true, 'Japanese dakuten character name must match main-thread JS NFD query');
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 185 (v12.2.1 T1-T6): ABI bounds, null/empty guards, worker toggle, idempotency & privacy
+// ---------------------------------------------------------------------------
+test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW exclusions, versioned WASM fetch, SpeedBoost idempotency & CHANGELOG privacy', async () => {
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    const { renderStreamIncremental } = await import('../templates/st-v8-stream-renderer.js');
+    const { batchCountOpenAIMessages, coalescedCountText, getCachedOpenAIMsg } = await import('../templates/st-v8-token-client.js');
+    const { createComputeKernel } = await import('../templates/st-v12-compute-worker.js');
+    const { deploySpeedBoostFiles, BackupSession } = await import('../modules/patch-primitives.mjs');
+    const { computeRecommendations } = await import('../modules/system-info.mjs');
+
+    // 1. Direct WASM ABI boundary checks
+    const wasmBytes = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm'));
+    const mod = await WebAssembly.compile(wasmBytes);
+    assert.equal(WebAssembly.Module.imports(mod).length, 0);
+    const inst = await WebAssembly.instantiate(mod, {});
+    assert.equal(inst.exports.scan_unclosed_heavy_html(0x80000001), -1);
+    assert.equal(inst.exports.ac_reset(0, 10), 1);
+    assert.equal(inst.exports.ac_read_hits(0, 0), 0);
+
+    // 2. Null / undefined / empty / non-JSON guards
+    const fakeDom = { innerHTML: '', dataset: {} };
+    assert.equal(renderStreamIncremental({ messageId: 'p185-n', dom: fakeDom, processedText: null, isFinal: false, formatFn: (t) => t }).formattedChars, 0);
+    assert.equal(renderStreamIncremental({ messageId: 'p185-u', dom: fakeDom, processedText: undefined, isFinal: false, formatFn: (t) => t }).formattedChars, 0);
+    assert.equal(getCachedOpenAIMsg('gpt-4o', undefined), undefined);
+    assert.equal(await batchCountOpenAIMessages({ messages: [], model: 'gpt-4o', full: false }), 0);
+    const cntNull = await coalescedCountText({ tokenizerKey: 'gpt-4o', text: null, fallbackSingleFn: async () => 0 });
+    assert.equal(cntNull, 0);
+    const kernel = createComputeKernel();
+    const saveHash = kernel.computeSaveHash({ chatId: 'c1', characterId: 'k1', groupId: null, messages: [() => {}, Symbol('x')], metadata: undefined });
+    assert.equal(typeof saveHash, 'string');
+    assert.ok(saveHash.length > 0);
+    assert.equal(kernel.setWasmEnabled(false).enabled, false);
+    assert.equal(bridge.isWasmCoreReady(), false);
+    kernel.setWasmEnabled(true);
+    assert.ok(computeRecommendations().uvThreadpoolSize >= 4);
+    assert.ok(computeRecommendations(null).uvThreadpoolSize >= 4);
+
+    // 3. SW exclusions & versioned WASM URL
+    const swSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-sw.js'), 'utf8');
+    assert.ok(swSrc.includes('st-v[89]-'));
+    assert.ok(swSrc.includes('st-v1\\d-'));
+    assert.ok(swSrc.includes('/scripts/st-lagfix-core.wasm'));
+    const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-wasm-bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /\/scripts\/st-lagfix-core\.wasm\?v=\$\{WASM_ASSET_VERSION\}/);
+
+    // 4. deploySpeedBoostFiles pass 2 must copy 0 files and create 0 backup entries
+    await withTempDir('st-p185-sb-', async (tmp) => {
+        const srcDir = path.join(ROOT_DIR, 'extensions/ST-SpeedBoost');
+        const dstDir = path.join(tmp, 'public/scripts/extensions/third-party/ST-SpeedBoost');
+        const b1 = new BackupSession(tmp, 'test', ['opt_mobile_boost_ext']);
+        const r1 = await deploySpeedBoostFiles(srcDir, dstDir, { backup: b1, requireAll: true });
+        assert.equal(r1.ok, true);
+        assert.ok(r1.copied > 0);
+
+        const b2 = new BackupSession(tmp, 'test', ['opt_mobile_boost_ext']);
+        const r2 = await deploySpeedBoostFiles(srcDir, dstDir, { backup: b2, requireAll: true });
+        assert.equal(r2.ok, true);
+        assert.equal(r2.copied, 0);
+        assert.equal(b2.entries.length, 0);
+    });
+
+    // 5. Privacy check on CHANGELOG.md & OPTIMIZATION_PLAN.md
+    const changelog = fs.readFileSync(path.join(ROOT_DIR, 'CHANGELOG.md'), 'utf8');
+    assert.equal(/D:\\ST\\SillyTavern/i.test(changelog), false, 'CHANGELOG.md must not contain local Windows disk path');
+    const optPlan = fs.readFileSync(path.join(ROOT_DIR, 'docs/OPTIMIZATION_PLAN.md'), 'utf8');
+    assert.equal(/C:\\Users\\/i.test(optPlan), false, 'docs/OPTIMIZATION_PLAN.md must not contain local user directory path');
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 186 (v12.2.2): Pure-JS HTML stream scanner + cached WASM mem views
+// ---------------------------------------------------------------------------
+test('P186 [v12.2.2 Stream Pure-JS & Cached MemViews]: stream renderer stays decoupled from WASM, fast-skips prose-only chunks, and memViewCache refreshes safely on reset', async () => {
+    const streamSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-stream-renderer.js'), 'utf8');
+    assert.equal(streamSrc.includes('st-v12-wasm-bridge.js'), false, 'stream renderer must stay pure JS without WASM detour');
+    assert.equal(streamSrc.includes("text.indexOf('<') === -1"), true);
+
+    const { detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+    assert.equal(detectUnclosedHeavyHtmlStart('Đoạn truyện tiếng Việt có dấu đ/Đ và 漢字 🔥 không có thẻ HTML.'.repeat(20)), null);
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <style>.card{color:red;'), { index: 9, tag: 'style' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <iframe srcdoc="x">'), { index: 9, tag: 'iframe' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('Chào bạn <!-- pending'), { index: 9, tag: 'comment' });
+    assert.deepEqual(detectUnclosedHeavyHtmlStart('<!doctype html><html><body>'), { index: 0, tag: 'html' });
+    assert.equal(detectUnclosedHeavyHtmlStart('```html\n<style>.x{}\n```\nXong.'), null);
+
+    const bridgeSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v12-wasm-bridge.js'), 'utf8');
+    assert.equal(bridgeSrc.includes('if (memViewCache.buf === buf) return memViewCache;'), true);
+
+    const bridge = await import('../templates/st-v12-wasm-bridge.js');
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+    const sample = 'Kiểm thử cache view Đẹp Trai 漢字 🔥 '.repeat(120);
+    const h1 = bridge.hashStr128(sample);
+    const f1 = bridge.wasmFoldVietnamese('Đường Phố Sài Gòn 漢字 🔥');
+    bridge.resetWasmCoreForTest();
+    assert.equal((await bridge.initWasmCore()).ready, true);
+    const h2 = bridge.hashStr128(sample);
+    const f2 = bridge.wasmFoldVietnamese('Đường Phố Sài Gòn 漢字 🔥');
+    assert.equal(h2, h1);
+    assert.equal(f2, f1);
+    assert.equal(f2, 'duong pho sai gon 漢字 🔥');
+    assert.equal(bridge.wasmAcReset(0, 1, 'p186'), true);
+    assert.equal(bridge.wasmAcAddPattern(0, 'sai gon', 0, false), true);
+    assert.equal(bridge.wasmAcBuild(0), true);
+    const pri = new Uint32Array(1);
+    const sec = new Uint32Array(1);
+    assert.equal(bridge.wasmAcScan(0, 'duong pho sai gon', pri, sec, null), true);
+    assert.equal(pri[0], 1);
+    bridge.resetWasmCoreForTest();
+});
+
+// ---------------------------------------------------------------------------
+// Property 187 (v12.3.0): Heavy <pre><code> pre-layout & hljs shield
+// ---------------------------------------------------------------------------
+test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (LF/CRLF), guards huge/long-line/frontend code, auto-reveals fallback & stream hook', async () => {
+    const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const vm = await import('node:vm');
+
+    const baseScriptJs = [
+        'export function addCopyToCodeBlocks(messageElement) {',
+        "    const codeBlocks = $(messageElement).find('pre code');",
+        '    for (let i = 0; i < codeBlocks.length; i++) {',
+        '        hljs.highlightElement(codeBlocks.get(i));',
+        "        const copyButton = document.createElement('i');",
+        '        codeBlocks.get(i).appendChild(copyButton);',
+        '    }',
+        '}',
+        '',
+    ].join('\n');
+
+    for (const eol of ['\n', '\r\n']) {
+        await withTempDir('st-p187-pre-', async (tmp) => {
+            const scriptPath = path.join(tmp, 'public/script.js');
+            fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+            fs.writeFileSync(scriptPath, baseScriptJs.replace(/\n/g, eol));
+
+            const backup1 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            const res1 = [];
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup: backup1,
+                results: res1,
+                incompatibleFiles: [],
+            });
+            const patched1 = fs.readFileSync(scriptPath, 'utf8');
+            assert.ok(patched1.includes('_stHeavyCodeShieldV123'), 'must inject _stHeavyCodeShieldV123');
+            assert.equal(
+                isCoreHookApplied('patch_frontend_render_perf', 'public/script.js', patched1),
+                false,
+                'other hooks absent on minimal stub, so predicate checks all hooks together',
+            );
+            assert.ok(patched1.includes('_stShieldCodeElement(_stCodeEl)'));
+            assert.ok(patched1.includes('globalThis.__ST_SHIELD_HEAVY_PRE__'));
+
+            // Pass 2 must be idempotent (no duplicate helper injection)
+            const backup2 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup: backup2,
+                results: [],
+                incompatibleFiles: [],
+            });
+            const patched2 = fs.readFileSync(scriptPath, 'utf8');
+            assert.equal((patched2.match(/const _ST_HEAVY_PRE_CSS_ID/g) || []).length, 1);
+
+            // Runtime behavior test inside isolated VM
+            const makeClassList = () => {
+                const s = new Set();
+                return {
+                    add: (...a) => a.forEach((x) => s.add(x)),
+                    remove: (...a) => a.forEach((x) => s.delete(x)),
+                    toggle: (x, force) => {
+                        const next = force === undefined ? !s.has(x) : Boolean(force);
+                        if (next) s.add(x); else s.delete(x);
+                        return next;
+                    },
+                    contains: (x) => s.has(x),
+                };
+            };
+            const makeCode = (txt, { hasIframe = false } = {}) => {
+                const wrap = { querySelector: () => (hasIframe ? {} : null) };
+                const preEl = { tagName: 'PRE', classList: makeClassList(), isConnected: true, parentElement: wrap };
+                const codeEl = {
+                    nodeType: 1,
+                    tagName: 'CODE',
+                    textContent: txt,
+                    parentElement: preEl,
+                    children: [],
+                    appendChild(c) { this.children.push(c); },
+                };
+                return { preEl, codeEl };
+            };
+            const timers = [];
+            const listeners = {};
+            const headStyles = [];
+            const hljsCalls = [];
+            const rootClassList = makeClassList();
+            const sandbox = {
+                extension_settings: { tavern_helper: { render: { enabled: true } }, disabledExtensions: [] },
+                document: {
+                    documentElement: { classList: rootClassList },
+                    head: { appendChild: (el) => headStyles.push(el) },
+                    getElementById: (id) => headStyles.find((s) => s.id === id) || null,
+                    createElement: (tag) => ({ id: '', tagName: tag.toUpperCase(), textContent: '' }),
+                    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+                },
+                $: (el) => ({ find: () => ({ length: el.length, get: (i) => el[i] }) }),
+                hljs: { highlightElement: (el) => hljsCalls.push(el) },
+                setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+                globalThis: {},
+            };
+            sandbox.globalThis = sandbox;
+            const runnable = patched1.replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
+            vm.runInNewContext(runnable, sandbox);
+
+            const small = makeCode('console.log(1);');
+            const shortHtmlSnippet = makeCode('<div class="btn">Hi</div>');
+            const bigHtml = makeCode('<html><head></head><body>' + 'a'.repeat(20000) + '</body></html>');
+            const hugePlain = makeCode(('hello world\n').repeat(6000));
+            const longLine = makeCode('x'.repeat(10000));
+            const alreadyMounted = makeCode('<html><head></head><body>' + 'b'.repeat(20000) + '</body></html>', { hasIframe: true });
+
+            sandbox.addCopyToCodeBlocks([small.codeEl, shortHtmlSnippet.codeEl, bigHtml.codeEl, hugePlain.codeEl, longLine.codeEl, alreadyMounted.codeEl]);
+            assert.equal(rootClassList.contains('st-th-render-active'), true, 'must sync st-th-render-active on documentElement');
+            assert.equal(hljsCalls.includes(small.codeEl), true, 'small code keeps hljs');
+            assert.equal(hljsCalls.includes(shortHtmlSnippet.codeEl), true, 'short non-frontend HTML snippet keeps hljs');
+            assert.equal(shortHtmlSnippet.preEl.classList.contains('st-th-pre-revealed'), true, 'short non-frontend HTML snippet must reveal immediately');
+            assert.equal(shortHtmlSnippet.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(hljsCalls.includes(longLine.codeEl), true, '10KB non-HTML long line keeps hljs while locking pre-wrap');
+            assert.equal(hljsCalls.includes(bigHtml.codeEl), false, '>=4KB frontend HTML skips hljs');
+            assert.equal(hljsCalls.includes(hugePlain.codeEl), false, '>=64KB skips hljs');
+            assert.equal(bigHtml.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(bigHtml.preEl.classList.contains('st-pre-th-pending'), true);
+            assert.equal(alreadyMounted.preEl.classList.contains('st-pre-th-pending'), false, 'already mounted TH iframe skips pending hide');
+            assert.equal(longLine.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(longLine.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(headStyles.length, 1);
+            assert.ok(headStyles[0].textContent.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+
+            // Fallback reveal timer removes st-pre-th-pending and reveals only when TH did NOT handle the block
+            assert.ok(timers.length >= 1 && timers[0].ms === 6000);
+            timers[0].fn();
+            assert.equal(bigHtml.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(bigHtml.preEl.classList.contains('st-th-pre-revealed'), true);
+            assert.equal(bigHtml.preEl.classList.contains('st-heavy-code-pre'), true, 'heavy guard stays on after reveal');
+
+            // Clicking .TH-collapse-code-block-button reveals pending sibling immediately while keeping st-heavy-code-pre
+            const clickPre = makeCode('<html><head></head><body>' + 'c'.repeat(20000) + '</body></html>');
+            sandbox.globalThis.__ST_SHIELD_HEAVY_PRE__({ querySelectorAll: () => [clickPre.codeEl] });
+            assert.equal(clickPre.preEl.classList.contains('st-pre-th-pending'), true);
+            listeners.click[0]({
+                target: {
+                    closest: (sel) => sel === '.TH-collapse-code-block-button'
+                        ? { parentElement: { querySelectorAll: () => [clickPre.preEl] } }
+                        : null,
+                },
+            });
+            assert.equal(clickPre.preEl.classList.contains('st-pre-th-pending'), false);
+            assert.equal(clickPre.preEl.classList.contains('st-th-pre-revealed'), true);
+            assert.equal(clickPre.preEl.classList.contains('st-heavy-code-pre'), true);
+
+            // When TH render is disabled, st-pre-th-pending must NOT be added and st-th-render-active must be false
+            sandbox.extension_settings.tavern_helper.render.enabled = false;
+            const noThHtml = makeCode('<html><head></head><body>' + 'd'.repeat(20000) + '</body></html>');
+            sandbox.globalThis.__ST_SHIELD_HEAVY_PRE__({ querySelectorAll: () => [noThHtml.codeEl] });
+            assert.equal(rootClassList.contains('st-th-render-active'), false);
+            assert.equal(noThHtml.preEl.classList.contains('st-heavy-code-pre'), true);
+            assert.equal(noThHtml.preEl.classList.contains('st-pre-th-pending'), false);
+        });
+    }
+
+    // Stream renderer must call __ST_SHIELD_HEAVY_PRE__ for any HTML containing <pre
+    const { renderStreamIncremental } = await import('../templates/st-v8-stream-renderer.js');
+    const prevShield = globalThis.__ST_SHIELD_HEAVY_PRE__;
+    let shieldedDom = null;
+    try {
+        globalThis.__ST_SHIELD_HEAVY_PRE__ = (d) => { shieldedDom = d; return 1; };
+        const fakeDom = { innerHTML: '', dataset: {} };
+        renderStreamIncremental({
+            dom: fakeDom,
+            messageId: 'p187-stream',
+            processedText: '<pre><code>' + 'x'.repeat(9000) + '</code></pre>',
+            isFinal: true,
+            formatFn: (t) => t,
+        });
+        assert.equal(shieldedDom, fakeDom);
+        shieldedDom = null;
+        renderStreamIncremental({
+            dom: fakeDom,
+            messageId: 'p187-stream-short',
+            processedText: '<pre><code class="language-html">&lt;div&gt;hi&lt;/div&gt;</code></pre>',
+            isFinal: true,
+            formatFn: (t) => t,
+        });
+        assert.equal(shieldedDom, fakeDom, 'short <pre> must also invoke __ST_SHIELD_HEAVY_PRE__');
+    } finally {
+        if (prevShield === undefined) delete globalThis.__ST_SHIELD_HEAVY_PRE__;
+        else globalThis.__ST_SHIELD_HEAVY_PRE__ = prevShield;
+    }
+
+    const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.ok(cssSrc.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+    assert.ok(cssSrc.includes('#chat pre.st-heavy-code-pre'));
+    assert.ok(cssSrc.includes('#chat pre.st-pre-th-pending:not(.st-th-pre-revealed)'));
+});
+
+// ---------------------------------------------------------------------------
+// Property 188 (v12.3.0): Pre-mount offscreen iframe deferral
+// ---------------------------------------------------------------------------
+test('P188 [v12.3.0 PreDeferIframe]: scheduler pre-defers older TH-message-- iframes without calling applySrcdoc, never defers TH-script-- or newest 2', async () => {
+    const { createThIframeScheduler } = await import('../templates/st-v9-iframe-scheduler.js');
+    const applied = [];
+    const preDeferCalls = [];
+    const sched = createThIframeScheduler({
+        messageHeavyBytes: 100000,
+        applySrcdoc: (el, val) => applied.push({ id: el.id, len: val.length }),
+        shouldPreDefer: (el, text, meta) => {
+            preDeferCalls.push({ id: el.id, mesId: meta.mesId, len: text.length });
+            return meta.mesId < 10;
+        },
+    });
+    const heavyPayload = '<html><body>' + 'a'.repeat(120000) + '</body></html>';
+    const oldEl = { id: 'TH-message--7--0', isConnected: true };
+    const newEl = { id: 'TH-message--12--0', isConnected: true };
+    const scriptEl = { id: 'TH-script--ui--1', isConnected: true };
+    const globalScriptEl = { id: 'TH-script--global--1', isConnected: true };
+
+    assert.equal(sched.setSrcdoc(oldEl, heavyPayload), 'pre_deferred');
+    assert.equal(sched.getStats().preDeferred, 1);
+    assert.equal(applied.length, 0, 'pre-deferred iframe must never invoke applySrcdoc');
+
+    // TH-script-- must never be pre-deferred (UI scripts stagger, critical global scripts bypass immediately)
+    assert.equal(sched.setSrcdoc(scriptEl, 'x'.repeat(150000)), 'staggered');
+    assert.equal(sched.setSrcdoc(globalScriptEl, 'x'.repeat(150000)), 'immediate');
+    assert.equal(preDeferCalls.some((c) => c.id === scriptEl.id || c.id === globalScriptEl.id), false);
+
+    // writeImmediate (used when scrolling back into view) must bypass shouldPreDefer
+    assert.equal(sched.writeImmediate(oldEl, heavyPayload), true);
+    assert.equal(applied.length, 2);
+    assert.equal(applied[1].id, oldEl.id);
+
+    // Newest message must not be pre-deferred
+    assert.equal(sched.setSrcdoc(newEl, heavyPayload), 'staggered');
+    assert.equal(sched.getStats().preDeferred, 1);
+    sched.flushAll();
+
+    // Verify chat-viewport.js wires __ST_PRE_DEFER_TH_IFRAME__ and respects lazyIframes & newest 2
+    const prevDoc = globalThis.document;
+    const prevPreDefer = globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+    const prevSwitching = globalThis.__ST_V9_CHAT_SWITCHING__;
+    const prevIO = globalThis.IntersectionObserver;
+    const prevWindow = globalThis.window;
+    try {
+        const makeClassList = (init = []) => {
+            const s = new Set(init);
+            return {
+                add: (...a) => a.forEach((x) => s.add(x)),
+                remove: (...a) => a.forEach((x) => s.delete(x)),
+                toggle: (x, force) => {
+                    const next = force === undefined ? !s.has(x) : Boolean(force);
+                    if (next) s.add(x); else s.delete(x);
+                    return next;
+                },
+                contains: (x) => s.has(x),
+            };
+        };
+        const mkMes = (id, top, bottom) => {
+            const m = {
+                nodeType: 1, tagName: 'DIV', classList: makeClassList(['mes']), dataset: {},
+                nextElementSibling: null, children: [],
+                getAttribute: (k) => (k === 'mesid' ? String(id) : null),
+                closest: (sel) => (sel === '#chat .mes' ? m : (sel === '#chat' ? chatEl : null)),
+                querySelectorAll: () => [],
+                getBoundingClientRect: () => ({ top, bottom, width: 600, height: bottom - top }),
+            };
+            return m;
+        };
+        const m0 = mkMes(0, -1200, -1000);
+        const m1 = mkMes(1, -600, -400);
+        const m2 = mkMes(2, 100, 400);
+        const m3 = mkMes(3, 420, 800);
+        m0.nextElementSibling = m1;
+        m1.nextElementSibling = m2;
+        m2.nextElementSibling = m3;
+        const chatEl = {
+            id: 'chat', children: [m0, m1, m2, m3],
+            querySelectorAll: () => [],
+            getBoundingClientRect: () => ({ top: 0, bottom: 900, width: 800, height: 900 }),
+        };
+        const oldIframe = {
+            id: 'TH-message--0--0', tagName: 'IFRAME', dataset: {}, isConnected: true,
+            parentElement: { classList: makeClassList(), parentElement: { classList: makeClassList(['mes_text']) } },
+            closest: (sel) => (sel === '#chat .mes' ? m0 : (sel === '#chat' ? chatEl : null)),
+            getBoundingClientRect: () => ({ top: -1200, bottom: -1050, width: 600, height: 150 }),
+        };
+        const detachedOldIframe = {
+            id: 'TH-message--1--0', tagName: 'IFRAME', dataset: {}, isConnected: false,
+            closest: () => null,
+            getBoundingClientRect: () => ({ top: 0, bottom: 0, width: 0, height: 0 }),
+        };
+        const detachedNewIframe = {
+            id: 'TH-message--2--0', tagName: 'IFRAME', dataset: {}, isConnected: false,
+            closest: () => null,
+            getBoundingClientRect: () => ({ top: 0, bottom: 0, width: 0, height: 0 }),
+        };
+        const newIframe = {
+            id: 'TH-message--3--0', tagName: 'IFRAME', dataset: {}, isConnected: true,
+            parentElement: { classList: makeClassList(), parentElement: { classList: makeClassList(['mes_text']) } },
+            closest: (sel) => (sel === '#chat .mes' ? m3 : (sel === '#chat' ? chatEl : null)),
+            getBoundingClientRect: () => ({ top: 450, bottom: 750, width: 600, height: 300 }),
+        };
+        const observed = [];
+        globalThis.IntersectionObserver = class {
+            constructor(cb) { this.cb = cb; }
+            observe(el) { observed.push(el); }
+            unobserve() {}
+            disconnect() {}
+        };
+        globalThis.document = {
+            getElementById: (id) => (id === 'chat' ? chatEl : null),
+            documentElement: { classList: makeClassList() },
+            addEventListener: () => {},
+        };
+        globalThis.window = { innerHeight: 900, innerWidth: 1440, addEventListener: () => {} };
+        globalThis.__ST_V9_CHAT_SWITCHING__ = true;
+
+        const { createChatViewportController, toggleInChatIframeHibernation } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+        const stats = { deferredIframes: 0, restoredIframes: 0 };
+        const prefs = { lazyIframes: true, ultraLiteMode: false, contentVisibility: true };
+        const vp = createChatViewportController({ prefs, stats, updateStatsUi: () => {} });
+
+        // Deferred-only wrapper must never stay hibernated (prevents IO/scrollIntoView deadlock)
+        const defFrame = { dataset: { stLazyDeferred: '1' } };
+        const defWrap = {
+            classList: makeClassList(['TH-render', 'st-iframe-hibernated-wrap']),
+            dataset: {},
+            style: {},
+            querySelector: (sel) => (sel === 'iframe' ? defFrame : null),
+        };
+        const activeFrame = { dataset: {} };
+        const activeWrap = {
+            classList: makeClassList(['TH-render']),
+            dataset: {},
+            style: {},
+            querySelector: (sel) => (sel === 'iframe' || sel === 'iframe:not([data-st-lazy-deferred="1"])' ? activeFrame : null),
+        };
+        const hibMes = {
+            classList: makeClassList(['mes']),
+            closest: (sel) => (sel === '#chat' ? chatEl : null),
+            nextElementSibling: m1,
+            querySelectorAll: () => [defWrap, activeWrap],
+        };
+        toggleInChatIframeHibernation(hibMes, true);
+        assert.equal(defWrap.classList.contains('st-iframe-hibernated-wrap'), false, 'deferred-only wrap must clear/skip hibernation');
+        assert.equal(activeWrap.classList.contains('st-iframe-hibernated-wrap'), true, 'active iframe wrap must still hibernate');
+
+        assert.equal(typeof globalThis.__ST_PRE_DEFER_TH_IFRAME__, 'function');
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(oldIframe, heavyPayload), true);
+        assert.equal(oldIframe.dataset.stLazyDeferred, '1');
+        assert.equal(oldIframe.dataset.stLazySrcdoc, heavyPayload);
+        assert.equal(stats.deferredIframes, 1);
+        assert.equal(observed.includes(oldIframe), true);
+
+        // handleChatChanged must reset observedByLife so re-observing oldIframe registers on the new IO
+        const prevSetTimeout = globalThis.setTimeout;
+        const obsCountBefore = observed.length;
+        try {
+            globalThis.setTimeout = () => 0;
+            vp.handleChatChanged();
+        } finally {
+            globalThis.setTimeout = prevSetTimeout;
+        }
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(oldIframe, heavyPayload), true);
+        assert.ok(observed.length > obsCountBefore, 're-deferred iframe after handleChatChanged must be observed on new IO');
+        const statsAfterReset = stats.deferredIframes;
+
+        // Detached older iframe (Vue sets srcdoc before DOM append) must still be pre-deferred via meta.mesId
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(detachedOldIframe, heavyPayload, { isMessage: true, mesId: 1, slot: 0 }), true);
+        assert.equal(detachedOldIframe.dataset.stLazyDeferred, '1');
+        assert.equal(detachedOldIframe.dataset.stLazySrcdoc, heavyPayload);
+        assert.equal(stats.deferredIframes, statsAfterReset + 1);
+
+        // Detached iframe belonging to newest 2 messages must NOT be pre-deferred
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(detachedNewIframe, heavyPayload, { isMessage: true, mesId: 2, slot: 0 }), false);
+        assert.equal(detachedNewIframe.dataset.stLazyDeferred, undefined);
+
+        // Newest 2 messages must never be pre-deferred
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__(newIframe, heavyPayload), false);
+        assert.equal(newIframe.dataset.stLazyDeferred, undefined);
+
+        // When lazyIframes is false, nothing is pre-deferred
+        prefs.lazyIframes = false;
+        assert.equal(globalThis.__ST_PRE_DEFER_TH_IFRAME__({ ...oldIframe, dataset: {} }, heavyPayload), false);
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWindow;
+        globalThis.IntersectionObserver = prevIO;
+        globalThis.__ST_V9_CHAT_SWITCHING__ = prevSwitching;
+        if (prevPreDefer === undefined) delete globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+        else globalThis.__ST_PRE_DEFER_TH_IFRAME__ = prevPreDefer;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 189 (v12.3.0): Read-only heavy-card & script X-Ray diagnostics
+// ---------------------------------------------------------------------------
+test('P189 [v12.3.0 HeavyCardXRay]: scanner flags heavy enabled TH scripts, heavy global markdown regexes, and disabled card regex bloat without modifying files or lowering score', async () => {
+    const zlib = await import('node:zlib');
+    const { scanSillyTavern } = await import('../modules/scanner.mjs');
+
+    const makeChunk = (type, data) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crc = zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0;
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc, 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+    };
+    const buildCardPng = (cardObj) => {
+        const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2;
+        const b64 = Buffer.from(JSON.stringify(cardObj), 'utf8').toString('base64');
+        const textData = Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(b64, 'ascii')]);
+        return Buffer.concat([sig, makeChunk('IHDR', ihdr), makeChunk('tEXt', textData), makeChunk('IEND', Buffer.alloc(0))]);
+    };
+
+    await withMockStSandbox(async ({ root: stPath }) => {
+        const userDir = path.join(stPath, 'data/default-user');
+        fs.mkdirSync(path.join(userDir, 'characters'), { recursive: true });
+        fs.mkdirSync(path.join(userDir, 'worlds'), { recursive: true });
+
+        const settingsPath = path.join(userDir, 'settings.json');
+        const settingsObj = {
+            extension_settings: {
+                tavern_helper: {
+                    render: { enabled: true, depth: 0 },
+                    script: {
+                        scripts: [
+                            { id: 'heavy-1', name: 'SampleHeavyScript', enabled: true, type: 'script', content: 'x'.repeat(3.4 * 1024 * 1024) },
+                        ],
+                    },
+                },
+                regex: [
+                    { scriptName: 'SampleHeavyGlobalRx', disabled: false, markdownOnly: true, placement: [1, 2], replaceString: '<div>' + 'y'.repeat(140 * 1024) + '</div>' },
+                ],
+            },
+        };
+        const settingsRawBefore = JSON.stringify(settingsObj);
+        fs.writeFileSync(settingsPath, settingsRawBefore);
+
+        const cardPath = path.join(userDir, 'characters', 'HeavySampleCard.png');
+        const cardBufBefore = buildCardPng({
+            spec: 'chara_card_v2',
+            data: {
+                name: 'HeavySampleCard',
+                extensions: {
+                    regex_scripts: [
+                        { scriptName: 'OldDisabledCopy', disabled: true, replaceString: 'z'.repeat(600 * 1024) },
+                    ],
+                },
+            },
+        });
+        fs.writeFileSync(cardPath, cardBufBefore);
+
+        const sysInfo = { platform: 'win32', isAndroid: false, node: { hasNativeCrc32: true }, ram: { totalGB: 16, freeGB: 8 } };
+        const scan = await scanSillyTavern(stPath, sysInfo, 'default-user');
+        assert.equal(scan.ok, true);
+
+        assert.equal(scan.xray.heavyEnabledThScripts?.count, 1);
+        assert.ok(scan.xray.heavyEnabledThScripts?.totalMB >= 3.3);
+        assert.equal(scan.xray.heavyGlobalRegexes?.count, 1);
+        assert.equal(scan.xray.heavyGlobalRegexes?.topNames?.[0]?.userInput, true);
+        assert.equal(scan.xray.disabledCardRegexBloat?.length, 1);
+        assert.equal(scan.xray.disabledCardRegexBloat?.[0]?.file, 'HeavySampleCard.png');
+
+        const hintIds = scan.checks.filter((c) => c.status === 'info').map((c) => c.id);
+        assert.ok(hintIds.includes('info_heavy_global_th_scripts'));
+        assert.ok(hintIds.includes('info_heavy_global_regex'));
+        assert.ok(hintIds.includes('info_card_disabled_regex_bloat'));
+
+        // Strictly read-only: files must remain byte-for-byte unchanged
+        assert.equal(fs.readFileSync(settingsPath, 'utf8'), settingsRawBefore);
+        assert.equal(fs.readFileSync(cardPath).equals(cardBufBefore), true);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Property 190 (v12.3.0): Line budgets & WASM binary untouched
+// ---------------------------------------------------------------------------
+test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm untouched (48,126 B)', () => {
+    const idxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    const wasmBytes = fs.statSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm')).size;
+    assert.ok(idxLines < 650, `index.js must stay < 650 lines, got ${idxLines}`);
+    assert.ok(patLines < 600, `patcher.mjs must stay < 600 lines, got ${patLines}`);
+    assert.equal(wasmBytes, 48126);
 });

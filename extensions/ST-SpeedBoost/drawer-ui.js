@@ -170,6 +170,14 @@ export function createDrawerUi(handle = {}) {
                 </label>
 
                 <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_wasm_core" ${prefs.wasmCore !== false ? 'checked' : ''} />
+                  <span>
+                    <b>🦀 Nhân Toán Học Rust WASM (xxHash3, Aho-Corasick, HTML &amp; Tiếng Việt — 0 quyền hệ thống)</b>
+                    <span class="st-speedboost-hint">Tăng tốc băm Save/Settings (RAM cố định &lt;2 MB), quét World Info &amp; tiền lọc Regex, tách khung streaming HTML và tìm thẻ tiếng Việt không dấu. Tự lùi về JS thuần nếu tắt hoặc không nạp được.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
                   <span>
                     <b>🛡️ Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
@@ -431,6 +439,13 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_worker_tokenizer', 'workerTokenizer', () => {
             globalThis.__ST_V12_DISABLE_TOKEN_WORKER__ = prefs.workerTokenizer === false || Boolean(prefs.ultraLiteMode);
         });
+        bind('st_sb_wasm_core', 'wasmCore', () => {
+            const on = prefs.wasmCore !== false;
+            globalThis.__ST_V12_DISABLE_WASM_CORE__ = !on;
+            window.__ST_V12_WASM_BRIDGE__?.setEnabled?.(on);
+            window.__ST_V12_COMPUTE_WORKER__?.setWasmEnabled?.(on);
+            if (on) void window.__ST_V12_WASM_BRIDGE__?.init?.();
+        });
         bind('st_sb_console_guard', 'consoleLogGuard');
         bind('st_sb_tab_ram_warn', 'tabRamWarn', () => {
             if (prefs.tabRamWarn !== false) window.__ST_TAB_RAM_GUARD__?.checkNow?.();
@@ -635,6 +650,7 @@ export function createDrawerUi(handle = {}) {
             const diag = analyzeLagDiagnosis({
                 ...snap,
                 sqliteStats: window.__ST_SQLITE_STATS__ || snap.sqliteStats || null,
+                wasmStats: window.__ST_V12_WASM_BRIDGE__?.getStats?.() || snap.wasmStats || null,
             });
             box.style.display = 'block';
             box.innerHTML = renderLagDoctorHtml(diag);

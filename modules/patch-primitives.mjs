@@ -453,6 +453,15 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             const dst = path.join(destDir, f);
             if (!fs.existsSync(src)) continue;
             const existed = fs.existsSync(dst);
+            const srcBuf = fs.readFileSync(src);
+            if (existed) {
+                const dstBuf = fs.readFileSync(dst);
+                const isText = /\.(?:js|mjs|css|json|md|html|txt)$/i.test(f);
+                const same = isText
+                    ? dstBuf.toString('utf8').replace(/\r\n/g, '\n') === srcBuf.toString('utf8').replace(/\r\n/g, '\n')
+                    : dstBuf.equals(srcBuf);
+                if (same) continue;
+            }
             const prevBuf = (existed && !backup) ? fs.readFileSync(dst) : null;
             if (backup) {
                 if (existed) backup.backupFile(dst);
@@ -507,6 +516,24 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
             assertInsideRoot(stPath, dstAbs);
             if (!fs.existsSync(srcAbs)) {
                 failedReasons.push(`Thiếu file nguồn ${templateRel}`);
+                continue;
+            }
+            const isBinarySidecar = templateRel.toLowerCase().endsWith('.wasm');
+            if (isBinarySidecar) {
+                const desiredBuf = fs.readFileSync(srcAbs);
+                const exists = fs.existsSync(dstAbs);
+                const curBuf = exists ? fs.readFileSync(dstAbs) : null;
+                if (!exists || !curBuf.equals(desiredBuf)) {
+                    const prevBuf = (exists && !backup) ? curBuf : null;
+                    if (backup) {
+                        if (exists) backup.backupFile(dstAbs);
+                        else backup.recordCreated(dstAbs);
+                    }
+                    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+                    writeFileAtomic(dstAbs, desiredBuf);
+                    touched.push({ dstAbs, exists, prevBuf, label: displayLabel });
+                    appliedLabels.push(displayLabel);
+                }
                 continue;
             }
             const desired = fs.readFileSync(srcAbs, 'utf8');

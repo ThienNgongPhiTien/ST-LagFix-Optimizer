@@ -31,7 +31,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
         const regEngPath = path.join(stPath, 'public/scripts/extensions/regex/engine.js');
         if (fs.existsSync(regEngPath)) {
             const rReg = await patchJsFile(backup, regEngPath, (src) => {
-                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119') && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js'))) return { status: 'already_applied' };
+                if (src.includes('_stFastRegexV6') && src.includes('_stFastRegexV114') && src.includes('_stRegexQuietSkipV119') && src.includes('_stRegexBatchPrefilterV122') && (!src.includes('function _stExtractRequiredLiteral(') || src.includes('_stRegexEscFixV1221')) && (!src.includes("import { lodash } from '../../../lib.js';") || src.includes('../../st-v12-regex-virtualizer.js'))) return { status: 'already_applied' };
                 let out = src;
                 let didChange = false;
 
@@ -153,17 +153,103 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     out = out.replace(planHelpersAnchor, () => planHelpers + '\n' + planHelpersAnchor);
                     didChange = true;
                 }
-                // v12.0.0: attach real ESM sidecar st-v12-regex-virtualizer.js seam
+                // v12.0.0 / v12.2.0: attach real ESM sidecar st-v12-regex-virtualizer.js seam + batch AC prefilter
                 if (out.includes("import { lodash } from '../../../lib.js';") && !out.includes('../../st-v12-regex-virtualizer.js')) {
                     out = out.replace(
                         "import { lodash } from '../../../lib.js';",
-                        () => "import { lodash } from '../../../lib.js';\nimport { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+                        () => "import { lodash } from '../../../lib.js';\nimport { compileRegexReplacePlan as _stCompileReplPlanV12, prefilterRegexBatch as _stPrefilterRegexBatchV122 } from '../../st-v12-regex-virtualizer.js';",
                     );
                     const oldPlanFn = 'function _stGetReplPlan(rawRepl) {\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;';
                     if (out.includes(oldPlanFn)) {
                         out = out.replace(oldPlanFn, () => 'function _stGetReplPlan(rawRepl) {\n    if (typeof _stCompileReplPlanV12 === \'function\' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__) return _stCompileReplPlanV12(rawRepl);\n    let plan = _ST_REPL_PLAN_CACHE.get(rawRepl);\n    if (plan) return plan;');
                     }
                     didChange = true;
+                } else if (out.includes("import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';")) {
+                    out = out.replace(
+                        "import { compileRegexReplacePlan as _stCompileReplPlanV12 } from '../../st-v12-regex-virtualizer.js';",
+                        () => "import { compileRegexReplacePlan as _stCompileReplPlanV12, prefilterRegexBatch as _stPrefilterRegexBatchV122 } from '../../st-v12-regex-virtualizer.js';",
+                    );
+                    didChange = true;
+                }
+                if (!out.includes('_stRegexBatchPrefilterV122') && out.includes('const _stHasDepth = typeof depth === \'number\';')) {
+                    const prevLoopBody = [
+                        "    const allRegex = getRegexScripts({ allowedOnly: true });",
+                        "    const _stHasDepth = typeof depth === 'number';",
+                        "    for (let _ri = 0; _ri < allRegex.length; _ri++) {",
+                        "        const script = allRegex[_ri];",
+                        "        if (!script || script.disabled) continue;",
+                        "        if (",
+                        "            (script.markdownOnly && isMarkdown) ||",
+                        "            (script.promptOnly && isPrompt) ||",
+                        "            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)",
+                        "        ) {",
+                        "            if (!script.placement?.includes(placement)) continue;",
+                        "            if (isEdit && !script.runOnEdit) {",
+                        "                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
+                        "                continue;",
+                        "            }",
+                        "            if (_stHasDepth) {",
+                        "                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "            }",
+                        "            finalString = runRegexScript(script, finalString, { characterOverride });",
+                        "        }",
+                        "    }",
+                    ].join('\n');
+                    const nextLoopBody = [
+                        "    // [ST-LagFix v12.2.0] _stRegexBatchPrefilterV122",
+                        "    const allRegex = getRegexScripts({ allowedOnly: true });",
+                        "    const _stHasDepth = typeof depth === 'number';",
+                        "    const _stEligible = [];",
+                        "    for (let _ri = 0; _ri < allRegex.length; _ri++) {",
+                        "        const script = allRegex[_ri];",
+                        "        if (!script || script.disabled) continue;",
+                        "        if (",
+                        "            (script.markdownOnly && isMarkdown) ||",
+                        "            (script.promptOnly && isPrompt) ||",
+                        "            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)",
+                        "        ) {",
+                        "            if (!script.placement?.includes(placement)) continue;",
+                        "            if (isEdit && !script.runOnEdit) {",
+                        "                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);",
+                        "                continue;",
+                        "            }",
+                        "            if (_stHasDepth) {",
+                        "                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {",
+                        "                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);",
+                        "                    continue;",
+                        "                }",
+                        "            }",
+                        "            _stEligible.push(script);",
+                        "        }",
+                        "    }",
+                        "    const _stBatch = (_stEligible.length >= 6 && finalString.length >= 64 && typeof _stPrefilterRegexBatchV122 === 'function' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__)",
+                        "        ? _stPrefilterRegexBatchV122(_stEligible, finalString, regexFromString)",
+                        "        : null;",
+                        "    let _stMask = (_stBatch && _stBatch.prefilterableCount >= 4) ? _stBatch.mask : null;",
+                        "    for (let _ei = 0; _ei < _stEligible.length; _ei++) {",
+                        "        if (_stMask && !_stMask[_ei]) continue;",
+                        "        const _stNext = runRegexScript(_stEligible[_ei], finalString, { characterOverride });",
+                        "        if (_stNext !== finalString) {",
+                        "            finalString = _stNext;",
+                        "            _stMask = (_stBatch && _stBatch.prefilterableCount >= 4 && (_stEligible.length - _ei - 1) >= 4) ? _stBatch.rescan(finalString) : null;",
+                        "        }",
+                        "    }",
+                    ].join('\n');
+                    if (out.includes(prevLoopBody)) {
+                        out = out.replace(prevLoopBody, () => nextLoopBody);
+                        didChange = true;
+                    }
                 }
 
                 const accelHelpers = [
@@ -222,12 +308,16 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "    return { endIdx: qEnd, optional };",
                     "}",
                     "function _stExtractRequiredLiteral(branch, flags) {",
+                    "    // _stRegexEscFixV1221",
+                    "    if (typeof branch !== 'string' || !branch || flags.includes('v')) return null;",
                     "    const isIgnoreCase = flags.includes('i');",
+                    "    const isUnicode = flags.includes('u');",
                     "    let best = '';",
                     "    let cur = '';",
+                    "    let aborted = false;",
                     "    const flush = () => { if (cur.length > best.length) best = cur; cur = ''; };",
                     "    const walk = (seg, insideParens) => {",
-                    "        for (let i = 0; i < seg.length; ) {",
+                    "        for (let i = 0; i < seg.length && !aborted; ) {",
                     "            const ch = seg[i];",
                     "            if (ch === '^' || ch === '$') { flush(); i++; continue; }",
                     "            if (ch === '.') { flush(); i = _stReadQuantifier(seg, i + 1).endIdx; continue; }",
@@ -268,14 +358,53 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "            if (ch === '\\\\') {",
                     "                if (i + 1 >= seg.length) { flush(); break; }",
                     "                const next = seg[i + 1];",
+                    "                let escEnd = i + 2;",
                     "                let litChar = null;",
-                    "                if (next === 'n') litChar = '\\n';",
+                    "                if (next === 'u') {",
+                    "                    if (isUnicode && seg[i + 2] === '{') {",
+                    "                        const m = /^u\\{([0-9a-fA-F]+)\\}/.exec(seg.slice(i + 1));",
+                    "                        if (!m) { aborted = true; break; }",
+                    "                        escEnd = i + 1 + m[0].length;",
+                    "                        const cp = parseInt(m[1], 16);",
+                    "                        if (cp > 0x10FFFF) { aborted = true; break; }",
+                    "                        litChar = (cp >= 0xD800 && cp <= 0xDFFF) ? null : String.fromCodePoint(cp);",
+                    "                    } else if (/^u[0-9a-fA-F]{4}/.test(seg.slice(i + 1))) {",
+                    "                        escEnd = i + 6;",
+                    "                        const code = parseInt(seg.slice(i + 2, i + 6), 16);",
+                    "                        if (code >= 0xD800 && code <= 0xDBFF && isUnicode && /^\\\\u[dD][c-fC-F][0-9a-fA-F]{2}/.test(seg.slice(i + 6))) {",
+                    "                            escEnd = i + 12;",
+                    "                            litChar = null;",
+                    "                        } else if (code >= 0xD800 && code <= 0xDFFF) {",
+                    "                            litChar = null;",
+                    "                        } else {",
+                    "                            litChar = String.fromCharCode(code);",
+                    "                        }",
+                    "                    }",
+                    "                } else if (next === 'x') {",
+                    "                    if (/^x[0-9a-fA-F]{2}/.test(seg.slice(i + 1))) {",
+                    "                        escEnd = i + 4;",
+                    "                        litChar = String.fromCharCode(parseInt(seg.slice(i + 2, i + 4), 16));",
+                    "                    }",
+                    "                } else if (next === 'p' || next === 'P') {",
+                    "                    const m = /^[pP]\\{[^}]*\\}/.exec(seg.slice(i + 1));",
+                    "                    if (!m) { aborted = true; break; }",
+                    "                    escEnd = i + 1 + m[0].length;",
+                    "                } else if (next === 'k') {",
+                    "                    const m = /^k<[^>]+>/.exec(seg.slice(i + 1));",
+                    "                    if (m) escEnd = i + 1 + m[0].length;",
+                    "                } else if (next === 'c') {",
+                    "                    escEnd = (i + 2 < seg.length && /[A-Za-z]/.test(seg[i + 2])) ? i + 3 : i + 2;",
+                    "                } else if (next >= '0' && next <= '9') {",
+                    "                    while (escEnd < seg.length && seg[escEnd] >= '0' && seg[escEnd] <= '9') escEnd++;",
+                    "                } else if (next === 'n') litChar = '\\n';",
                     "                else if (next === 'r') litChar = '\\r';",
                     "                else if (next === 't') litChar = '\\t';",
+                    "                else if (next === 'f') litChar = '\\f';",
+                    "                else if (next === 'v') litChar = '\\v';",
                     "                else if (_ST_ESCAPE_LITERALS.has(next)) litChar = next;",
-                    "                const q = _stReadQuantifier(seg, i + 2);",
-                    "                if (litChar && !q.optional && q.endIdx === i + 2) cur += litChar;",
-                    "                else if (litChar && !q.optional) { cur += litChar; flush(); }",
+                    "                const q = _stReadQuantifier(seg, escEnd);",
+                    "                if (litChar && !q.optional && q.endIdx === escEnd) cur += litChar;",
+                    "                else if (litChar && !q.optional && !q.invalidBrace) { cur += litChar; flush(); }",
                     "                else flush();",
                     "                i = q.endIdx;",
                     "                continue;",
@@ -287,9 +416,18 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "                i = q.invalidBrace ? i + 1 : q.endIdx;",
                     "                continue;",
                     "            }",
-                    "            const q = _stReadQuantifier(seg, i + 1);",
-                    "            if (!q.optional && q.endIdx === i + 1) cur += ch;",
-                    "            else if (!q.optional && !q.invalidBrace) { cur += ch; flush(); }",
+                    "            let atomLen = 1;",
+                    "            if (isUnicode) {",
+                    "                const c1 = seg.charCodeAt(i);",
+                    "                if (c1 >= 0xD800 && c1 <= 0xDBFF && i + 1 < seg.length) {",
+                    "                    const c2 = seg.charCodeAt(i + 1);",
+                    "                    if (c2 >= 0xDC00 && c2 <= 0xDFFF) atomLen = 2;",
+                    "                }",
+                    "            }",
+                    "            const atom = seg.slice(i, i + atomLen);",
+                    "            const q = _stReadQuantifier(seg, i + atomLen);",
+                    "            if (!q.optional && q.endIdx === i + atomLen) cur += atom;",
+                    "            else if (!q.optional && !q.invalidBrace) { cur += atom; flush(); }",
                     "            else flush();",
                     "            i = q.endIdx;",
                     "        }",
@@ -297,8 +435,9 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "    };",
                     "    walk(branch, false);",
                     "    flush();",
-                    "    if (best.length < 2) return null;",
+                    "    if (aborted || best.length < 2) return null;",
                     "    if (isIgnoreCase && /[^\\x00-\\x7F]/.test(best)) return null;",
+                    "    if (isIgnoreCase && isUnicode && /[ks]/i.test(best)) return null;",
                     "    return isIgnoreCase ? best.toLowerCase() : best;",
                     "}",
                     "function _stCountCaptureGroups(branch) {",
@@ -341,6 +480,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                     "    const key = findRegex.source + '\\0' + findRegex.flags;",
                     "    if (_ST_REGEX_ACCEL_CACHE.has(key)) return _ST_REGEX_ACCEL_CACHE.get(key);",
                     "    const flags = findRegex.flags;",
+                    "    if (flags.includes('v')) { _ST_REGEX_ACCEL_CACHE.set(key, null); return null; }",
                     "    const isIgnoreCase = flags.includes('i');",
                     "    const alts = _stSplitTopLevelAlts(findRegex.source);",
                     "    const reqLits = alts.map((b) => _stExtractRequiredLiteral(b, flags));",
@@ -510,6 +650,21 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
                 if (out.includes(planHelpersAnchor) && !out.includes('_ST_REGEX_ACCEL_CACHE')) {
                     out = out.replace(planHelpersAnchor, () => accelHelpers + '\n' + planHelpersAnchor);
                     didChange = true;
+                } else if (out.includes('function _stExtractRequiredLiteral(branch, flags) {') && !out.includes('_stRegexEscFixV1221')) {
+                    const extStart = out.indexOf('function _stExtractRequiredLiteral(branch, flags) {');
+                    const extEnd = out.indexOf('function _stCountCaptureGroups(branch) {', extStart);
+                    const newStart = accelHelpers.indexOf('function _stExtractRequiredLiteral(branch, flags) {');
+                    const newEnd = accelHelpers.indexOf('function _stCountCaptureGroups(branch) {', newStart);
+                    if (extStart !== -1 && extEnd !== -1 && newStart !== -1 && newEnd !== -1) {
+                        out = out.slice(0, extStart) + accelHelpers.slice(newStart, newEnd) + out.slice(extEnd);
+                        didChange = true;
+                    }
+                    const oldFlagsLine = "    const flags = findRegex.flags;\n    const isIgnoreCase = flags.includes('i');";
+                    const newFlagsLine = "    const flags = findRegex.flags;\n    if (flags.includes('v')) { _ST_REGEX_ACCEL_CACHE.set(key, null); return null; }\n    const isIgnoreCase = flags.includes('i');";
+                    if (out.includes(oldFlagsLine)) {
+                        out = out.replace(oldFlagsLine, () => newFlagsLine);
+                        didChange = true;
+                    }
                 }
 
                 const oldGetRegexStr = [

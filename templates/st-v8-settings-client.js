@@ -1,3 +1,9 @@
+import {
+    hashStr128 as wasmHashStr128,
+    hashStr128Async as wasmHashStr128Async,
+    hashStrPair as wasmHashStrPair,
+} from './st-v12-wasm-bridge.js';
+
 const DEFAULT_EXACT_THRESHOLD = 1024;
 const DEFAULT_BUDGET_MS = 4;
 const DEFAULT_MAX_PATCH_BYTES = 8 * 1024 * 1024;
@@ -172,33 +178,13 @@ export class SettingsSaveCoordinator {
     }
 
     _hashStrPair(s) {
-        const len = s.length;
-        let h1 = (2166136261 ^ len) | 0;
-        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-        for (let i = 0; i < len; i++) {
-            const c = s.charCodeAt(i);
-            h1 = Math.imul(h1 ^ c, 16777619);
-            h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
-        }
         this.stats.hashCalls++;
-        return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
+        return wasmHashStrPair(s);
     }
 
     _hashStr128(s) {
-        const len = s.length;
-        let h1 = (2166136261 ^ len) | 0;
-        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-        let h3 = (0x9e3779b9 ^ len) | 0;
-        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
-        for (let i = 0; i < len; i++) {
-            const c = s.charCodeAt(i);
-            h1 = Math.imul(h1 ^ c, 16777619);
-            h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
-            h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
-            h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
-        }
         this.stats.hashCalls++;
-        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+        return wasmHashStr128(s);
     }
 
     _signatureForRaw(keyPath, raw) {
@@ -223,30 +209,9 @@ export class SettingsSaveCoordinator {
     }
 
     async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
-        if (!s || s.length <= 524288) return this._hashStr128(s);
-        const len = s.length;
-        let h1 = (2166136261 ^ len) | 0;
-        let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-        let h3 = (0x9e3779b9 ^ len) | 0;
-        let h4 = Math.imul(0x85ebca6b ^ len, 0xc2b2ae35) | 0;
-        const chunkLen = 262144;
-        let t0 = performance.now();
-        for (let start = 0; start < len; start += chunkLen) {
-            const end = Math.min(len, start + chunkLen);
-            for (let i = start; i < end; i++) {
-                const c = s.charCodeAt(i);
-                h1 = Math.imul(h1 ^ c, 16777619);
-                h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
-                h3 = Math.imul((h3 << 7) ^ (h3 >>> 25) ^ (c + i), 0x85ebca6b);
-                h4 = Math.imul(h4 ^ ((c << 11) + (i * 2654435761)), 0x27d4eb2f);
-            }
-            if (end < len && (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn()))) {
-                await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                t0 = performance.now();
-            }
-        }
+        const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn);
         this.stats.hashCalls++;
-        return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
+        return out;
     }
 
     async _signatureForRawAsync(keyPath, raw, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {

@@ -1,8 +1,24 @@
-// ST-LagFix v12.0.0 Sidecar: Lightweight Pure-JS Compute Worker (<3 MB RAM, PC & Android)
-// Supports: wi_scan (Aho-Corasick, Transferable Uint32Array), char_index_build (Vietnamese fold), save_hash (lossless 2-lane FNV)
+// ST-LagFix v12.0.0 Sidecar: Lightweight Compute Worker (<3 MB RAM, PC & Android)
+// Uses st-v12-wasm-bridge.js (XXH3-128, shared AC slot 0, Vietnamese fold) with silent JS fallback.
+import {
+    hashStreamingChunks,
+    initWasmCore,
+    isWasmCoreReady,
+    setWasmCoreEnabled,
+    wasmAcAddPattern,
+    wasmAcBuild,
+    wasmAcIsOwner,
+    wasmAcReset,
+    wasmAcScan,
+    wasmFoldVietnamese,
+} from './st-v12-wasm-bridge.js';
 
 function foldText(s) {
     if (typeof s !== 'string' || !s) return '';
+    if (isWasmCoreReady()) {
+        const folded = wasmFoldVietnamese(s);
+        if (folded !== null) return folded;
+    }
     return s
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -101,10 +117,34 @@ function scanTrie(trie, text, entryCount) {
 export function createComputeKernel() {
     const trieCache = new Map();
     const MAX_TRIES = 8;
+    let lastWasmSlot0Key = '';
+
+    const loadWasmSlot0 = (key, nEntries, normKw) => {
+        if (!isWasmCoreReady() || normKw.length === 0) return false;
+        const slotSig = `${key}|${nEntries}|${normKw.length}`;
+        const ownerTag = `cw:${slotSig}`;
+        if (lastWasmSlot0Key === slotSig && wasmAcIsOwner(0, ownerTag)) return true;
+        if (!wasmAcReset(0, nEntries, ownerTag)) return false;
+        for (let i = 0; i < normKw.length; i++) {
+            const kw = normKw[i];
+            const slotCode = ((kw.eIdx | 0) << 2) | (kw.isSec ? 1 : 0);
+            if (!wasmAcAddPattern(0, kw.key, slotCode, false)) {
+                lastWasmSlot0Key = '';
+                return false;
+            }
+        }
+        if (!wasmAcBuild(0)) {
+            lastWasmSlot0Key = '';
+            return false;
+        }
+        lastWasmSlot0Key = slotSig;
+        return true;
+    };
 
     return {
         wiScan({ indexKey, entryCount, keywords, bundles }) {
             const key = String(indexKey || 'default');
+            const nEntries = Math.max(0, entryCount | 0);
             let trie = trieCache.get(key);
             if (!trie && Array.isArray(keywords)) {
                 const normKw = keywords.map((kw) => ({
@@ -117,12 +157,24 @@ export function createComputeKernel() {
                 trieCache.set(key, trie);
             }
             if (!trie) return { results: [], transfer: [] };
-            const nEntries = Math.max(0, entryCount | 0);
+            const useWasm = loadWasmSlot0(key, nEntries, trie.keywords);
             const results = [];
             const transfer = [];
             for (let i = 0; i < (bundles || []).length; i++) {
                 const b = bundles[i];
-                const { priHit, secCount } = scanTrie(trie, b?.text || '', nEntries);
+                const text = b?.text || '';
+                if (useWasm) {
+                    const priHit = new Uint32Array(nEntries);
+                    const secCount = new Uint32Array(nEntries);
+                    const hay = typeof text === 'string' ? text.toLowerCase() : '';
+                    if (wasmAcScan(0, hay, priHit, secCount, null)) {
+                        results.push({ id: b?.id ?? i, priHit, secCount });
+                        transfer.push(priHit.buffer, secCount.buffer);
+                        continue;
+                    }
+                    lastWasmSlot0Key = '';
+                }
+                const { priHit, secCount } = scanTrie(trie, text, nEntries);
                 results.push({ id: b?.id ?? i, priHit, secCount });
                 transfer.push(priHit.buffer, secCount.buffer);
             }
@@ -153,6 +205,39 @@ export function createComputeKernel() {
 
         computeSaveHash({ chatId, characterId, groupId, messages, metadata }) {
             const len = Array.isArray(messages) ? messages.length : 0;
+            let metaStr;
+            try {
+                metaStr = JSON.stringify(metadata ?? null);
+            } catch {
+                metaStr = `${Date.now()}:${Math.random()}`;
+            }
+            if (typeof metaStr !== 'string') metaStr = 'null';
+            if (isWasmCoreReady()) {
+                const chunks = new Array((len * 2) + 1);
+                let ci = 0;
+                for (let i = 0; i < len; i++) {
+                    const m = messages[i];
+                    if (m === null || m === undefined) {
+                        chunks[ci++] = `|${i}:\0`;
+                        chunks[ci++] = '';
+                        continue;
+                    }
+                    let serialized;
+                    try {
+                        serialized = JSON.stringify(m);
+                    } catch {
+                        serialized = `${Date.now()}:${Math.random()}`;
+                    }
+                    if (typeof serialized !== 'string') serialized = `${Date.now()}:${Math.random()}`;
+                    chunks[ci++] = `|${i}:${serialized.length}:`;
+                    chunks[ci++] = serialized;
+                }
+                chunks[ci] = `|META:${metaStr}`;
+                const digest = hashStreamingChunks(chunks);
+                if (digest !== null) {
+                    return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${digest}`;
+                }
+            }
             const h = [2166136261, 0x9e3779b9];
             for (let i = 0; i < len; i++) {
                 const m = messages[i];
@@ -167,20 +252,24 @@ export function createComputeKernel() {
                 } catch {
                     serialized = `${Date.now()}:${Math.random()}`;
                 }
+                if (typeof serialized !== 'string') serialized = `${Date.now()}:${Math.random()}`;
                 hashStrUpdate(h, `|${i}:${serialized.length}:`);
                 hashStrUpdate(h, serialized);
-            }
-            let metaStr;
-            try {
-                metaStr = JSON.stringify(metadata ?? null);
-            } catch {
-                metaStr = `${Date.now()}:${Math.random()}`;
             }
             return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${metaStr}`;
         },
 
+        setWasmEnabled(enabled) {
+            const on = Boolean(enabled);
+            setWasmCoreEnabled(on);
+            lastWasmSlot0Key = '';
+            if (on) void initWasmCore();
+            return { enabled: on, ready: isWasmCoreReady() };
+        },
+
         clear() {
             trieCache.clear();
+            lastWasmSlot0Key = '';
         },
     };
 }
@@ -200,6 +289,9 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typ
             } else if (msg.op === 'save_hash') {
                 const hash = kernel.computeSaveHash(msg.payload || {});
                 self.postMessage({ id: msg.id, ok: true, result: hash });
+            } else if (msg.op === 'set_wasm_enabled') {
+                const out = kernel.setWasmEnabled(Boolean(msg.payload?.enabled));
+                self.postMessage({ id: msg.id, ok: true, result: out });
             } else if (msg.op === 'clear') {
                 kernel.clear();
                 self.postMessage({ id: msg.id, ok: true, result: true });

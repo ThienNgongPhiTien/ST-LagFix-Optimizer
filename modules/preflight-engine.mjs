@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveStWorkspace } from './st-workspace.mjs';
 import { collectTargetFiles, getPatchDescriptor, PATCH_INSPECTOR_STATUS_KEY, resolvePatchOrder } from './patch-registry.mjs';
-import { collectAllShippedSidecarTargets } from './core-patch-specs.mjs';
+import { collectAllShippedSidecarTargets, getRuntimeSidecarSpecs } from './core-patch-specs.mjs';
 import { applyOptimizations } from './patcher.mjs';
 import { inspectCorePatches } from './core-patch-inspector.mjs';
 
@@ -36,6 +36,61 @@ async function runCopyPool(items, concurrency = PREFLIGHT_COPY_CONCURRENCY) {
             await copyFileToSandbox(job.srcAbs, job.dstAbs, job.isSettingsJson);
         }
     }));
+}
+
+const STATIC_IMPORT_SPEC_RE = /(?:^|\n)[ \t]*(?:import|export)(?:[ \t]+[\s\S]*?[ \t]+from)?[ \t]+['"](\.[^'"]+)['"]/g;
+
+/**
+ * Checks that every relative static ES import/export inside deployed sidecars and patched
+ * JS/MJS targets resolves cleanly in the preflight sandbox (catching missing sidecar deps).
+ */
+export function verifyRelativeStaticImports(sandboxRoot, realStRoot, orderedIds = []) {
+    const shippedSidecars = new Set(collectAllShippedSidecarTargets().map((p) => p.replace(/\\/g, '/')));
+    const filesToCheck = new Set();
+    for (const id of orderedIds) {
+        for (const [, targetRel] of getRuntimeSidecarSpecs(id)) {
+            if (/\.(?:js|mjs)$/i.test(targetRel)) filesToCheck.add(targetRel.replace(/\\/g, '/'));
+        }
+        const desc = getPatchDescriptor(id);
+        for (const t of desc?.targets || []) {
+            if (t && !t.includes('*') && !t.startsWith('data/') && /\.(?:js|mjs)$/i.test(t)) {
+                filesToCheck.add(t.replace(/\\/g, '/'));
+            }
+        }
+    }
+    const missing = [];
+    const seen = new Set();
+    for (const relFile of filesToCheck) {
+        const absFile = path.join(sandboxRoot, relFile);
+        if (!fs.existsSync(absFile)) continue;
+        let text;
+        try {
+            text = fs.readFileSync(absFile, 'utf8');
+        } catch {
+            continue;
+        }
+        const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+        STATIC_IMPORT_SPEC_RE.lastIndex = 0;
+        let m;
+        while ((m = STATIC_IMPORT_SPEC_RE.exec(stripped)) !== null) {
+            const rawSpec = m[1].split(/[?#]/)[0];
+            if (!rawSpec || (!/\.(?:js|mjs|cjs|json)$/i.test(rawSpec) && !rawSpec.endsWith('/'))) continue;
+            const resolvedAbs = path.resolve(path.dirname(absFile), rawSpec);
+            const relResolved = path.relative(sandboxRoot, resolvedAbs).replace(/\\/g, '/');
+            if (relResolved.startsWith('..')) continue;
+            const key = `${relFile}->${relResolved}`;
+            if (seen.has(key)) continue;
+            const inSandbox = fs.existsSync(resolvedAbs);
+            if (inSandbox) continue;
+            const isSidecar = shippedSidecars.has(relResolved);
+            const inRealSt = !isSidecar && realStRoot && fs.existsSync(path.join(realStRoot, relResolved));
+            if (!inRealSt) {
+                seen.add(key);
+                missing.push({ file: relFile, specifier: m[1], resolved: relResolved });
+            }
+        }
+    }
+    return missing;
 }
 
 /**
@@ -153,17 +208,21 @@ export async function runDryRunPreflight(rawStPath, requestedUser = 'default-use
             };
         });
 
+        const missingImports = verifyRelativeStaticImports(tmpSandbox, stPath, orderedIds);
+
         const incompatList = Array.isArray(applyRes.incompatibleFiles) ? applyRes.incompatibleFiles : [];
         summary.incompatible = Math.max(summary.incompatible, incompatList.length);
+        summary.failed += missingImports.length;
+        summary.missingImports = missingImports.length;
         let status = 'green';
-        if (summary.failed > 0 || !applyRes.ok) {
+        if (summary.failed > 0 || !applyRes.ok || missingImports.length > 0) {
             status = 'red';
         } else if (summary.incompatible > 0 || incompatList.length > 0 || parityFailures.length > 0) {
             status = 'yellow';
         }
 
         return {
-            ok: Boolean(applyRes.ok) && summary.failed === 0,
+            ok: Boolean(applyRes.ok) && summary.failed === 0 && missingImports.length === 0,
             status,
             durationMs: Date.now() - t0,
             zeroDiskWrites: true,
@@ -173,6 +232,7 @@ export async function runDryRunPreflight(rawStPath, requestedUser = 'default-use
             summary,
             items,
             incompatibleFiles: incompatList,
+            missingImports,
             parityFailures,
             cleanBaseReport: applyRes.cleanBaseReport || null,
             postInspectorSummary: {

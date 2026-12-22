@@ -729,6 +729,52 @@ export function synthesizeScanChecklist(facts) {
                     details: [`SillyTavern v${stVersion} • ${worldsStats.totalFiles} file World Info`],
                 });
             }
+            if (xray?.heavyEnabledThScripts?.totalMB >= 3) {
+                const h = xray.heavyEnabledThScripts;
+                const topList = Array.isArray(h.topNames) ? h.topNames.map((x) => `${x.name} (${x.mb} MB)`).join(', ') : '';
+                extraHints.push({
+                    id: 'info_heavy_global_th_scripts',
+                    category: 'optional',
+                    title: `Lưu ý RAM: ${h.count} script TavernHelper toàn cục đang BẬT nặng ${h.totalMB} MB`,
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Giảm RAM nền trình duyệt khi tắt bớt script không dùng',
+                    description: 'Tổng mã JS của các script toàn cục đang bật vượt 3 MB nên luôn chiếm RAM và CPU ở mọi thẻ. Tool chỉ báo để bạn biết, tuyệt đối không tự tắt/xóa.',
+                    details: topList ? [`Nặng nhất: ${topList}`] : [`Tổng ${h.totalMB} MB`],
+                });
+            }
+            if ((xray?.heavyGlobalRegexes?.count || 0) > 0) {
+                const g = xray.heavyGlobalRegexes;
+                const topList = Array.isArray(g.topNames)
+                    ? g.topNames.map((x) => `${x.name} (${x.kb} KB${x.userInput ? ' • tin nhắn người dùng' : ''})`).join(', ')
+                    : '';
+                extraHints.push({
+                    id: 'info_heavy_global_regex',
+                    category: 'optional',
+                    title: `Lưu ý Regex nặng: ${g.count} regex toàn cục có khung HTML >= 100 KB (${g.totalKB} KB)`,
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Lá chắn v12.3.0 đã tự bảo vệ lúc mở chat',
+                    description: 'Regex hiển thị dung lượng lớn (nhất là loại áp dụng cho tin nhắn người chơi) sẽ làm tăng số lượng iframe và RAM trên mỗi lượt chat. Tool chỉ báo, tuyệt đối không tự sửa.',
+                    details: topList ? [`Nặng nhất: ${topList}`] : [`Tổng ${g.totalKB} KB`],
+                });
+            }
+            if (Array.isArray(xray?.disabledCardRegexBloat) && xray.disabledCardRegexBloat.length > 0) {
+                const list = xray.disabledCardRegexBloat;
+                extraHints.push({
+                    id: 'info_card_disabled_regex_bloat',
+                    category: 'optional',
+                    title: `Lưu ý dung lượng thẻ: ${list.length} thẻ chứa regex ĐÃ TẮT nặng >= 500 KB`,
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Gọn file PNG & giảm RAM đọc thẻ (tự dọn trong ST)',
+                    description: 'Các bản sao regex đã tắt trong thẻ vẫn bị lưu nhân đôi (chara + ccv3 Base64) khiến file PNG phình thêm nhiều MB. Tool chỉ báo, tuyệt đối không tự sửa file thẻ.',
+                    details: list.slice(0, 4).map((c) => `${c.file}: ${c.count} regex tắt (${c.totalMB} MB)`),
+                });
+            }
             return extraHints;
         })(),
     ];
