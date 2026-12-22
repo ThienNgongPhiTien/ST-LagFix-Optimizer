@@ -31,10 +31,10 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
 
 | Thứ tự | Trục | Mức ưu tiên | Đợt triển khai | Lý do đánh giá |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | **Trục A — Sửa Bug Crash, Toàn vẹn Dữ liệu & Bảo mật Local** | `P0` (`A1–A6`), `P1` (`A7–A8`), `P3` (`A9`) | Đợt 1 (`A1–A6`), Đợt 2 (`A7–A8`), Đợt 4 tùy chọn (`A9`) | Có 2 lỗi `ReferenceError` chắc chắn nổ trên máy thật (riêng lỗi `userDir` nổ ngay khi dọn 2 extension trùng `st-memory-enhancement` & `ST-Prompt-template`), nguy cơ ghi đè hỏng `settings.json`/script/chat, lệch schema ST `1.20.1`, và lỗ hổng CSRF cục bộ vào `127.0.0.1:8787` cùng SSRF/XSS trên CDN proxy. |
-| 2 | **Trục B — Hiệu năng Cuộn, Streaming, Pre-Send, Khởi động & Thẻ Regex UI nặng** | `P0` (`B1`), `P1` (`B2–B5`) | Đợt 2 | Tác động trực tiếp nhất tới trải nghiệm chơi hàng ngày với 19 extension và thẻ Regex Replace UI + `<iframe>`: sửa kẹt trắng iframe (`observedByLife`), chống bùng nổ `Recalculate Style` do `<style>` lặp, khử layout thrashing khi stream/cuộn, giảm độ trễ trước khi gửi prompt lên LLM (`Pre-Send`), gỡ `XMLHttpRequest` đồng bộ và spin-wait chặn event loop. |
+| 1 | **Trục A — Sửa Bug Crash, Toàn vẹn Dữ liệu & Bảo mật Local** | `P0` (`A1–A6`), `P1` (`A7–A8`), `P3` (`A9`) | Đợt 1 (`A1–A6` — **đã hoàn thành `149d749`**), Đợt 2 (`A7–A8`), Đợt 4 tùy chọn (`A9`) | Có 2 lỗi `ReferenceError` chắc chắn nổ trên máy thật (riêng lỗi `userDir` nổ ngay khi dọn 2 extension trùng `st-memory-enhancement` & `ST-Prompt-template`), nguy cơ ghi đè hỏng `settings.json`/script/chat, lệch schema ST `1.20.1`, và lỗ hổng CSRF cục bộ vào `127.0.0.1:8787` cùng SSRF/XSS trên CDN proxy. |
+| 2 | **Trục B — Hiệu năng Cuộn, Streaming, Pre-Send, Khởi động & Thẻ Regex UI nặng** | `P0` (`B1`), `P1` (`B2–B5`) | Đợt 2 | Tác động trực tiếp nhất tới trải nghiệm chơi hàng ngày với 19 extension và thẻ Regex Replace UI + `<iframe>`: sửa kẹt trắng iframe (`observedByLife` — `v12.3.0` đã vá một phần), chống bùng nổ `Recalculate Style` do `<style>` lặp, khử layout thrashing khi stream/cuộn, giảm độ trễ trước khi gửi prompt lên LLM (`Pre-Send`), gỡ `XMLHttpRequest` đồng bộ và spin-wait chặn event loop. |
 | 3 | **Trục D — UI/UX, Kiểm soát Lỗi & Chống xung đột thao tác** | `P1` (`D1–D2`), `P2` (`D3`) | Đợt 3 | Đặt trước đợt đại phẫu patcher để người dùng có ngay khóa chống bấm trùng (mutex), chặn vá/restore khi ST đang mở cổng `8000`, hiển thị lỗi mạng rõ ràng thay vì đơ giao diện, và sửa các chỉ số/thông báo lệch. |
-| 4 | **Trục C — Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+`** | `P1` (`C1`), `P2` (`C2–C3`) | Đợt 1 (`C1`), Đợt 4 (`C2–C3`) | Khóa kín đồ thị `dependsOn` (`C1`) cần làm ngay từ Đợt 1 để vá không lỗi thứ tự. Phần cắt nhánh legacy `<= 1.19` và rút gọn 6 patcher lớn (`C2–C3`) có phạm vi chạm rộng nhất nên thực hiện cuối cùng khi dữ liệu, hiệu năng runtime và test đã ổn định. |
+| 4 | **Trục C — Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+`** | `P1` (`C1`), `P2` (`C2–C3`) | Đợt 1 (`C1` — **đã hoàn thành `149d749`**), Đợt 4 (`C2–C3`) | Khóa kín đồ thị `dependsOn` (`C1`) cần làm ngay từ Đợt 1 để vá không lỗi thứ tự. Phần cắt nhánh legacy `<= 1.19` và rút gọn 6 patcher lớn (`C2–C3`) có phạm vi chạm rộng nhất nên thực hiện cuối cùng khi dữ liệu, hiệu năng runtime và test đã ổn định. |
 
 ---
 
@@ -182,9 +182,9 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
 
 ### `B1 [P0]` Sửa đứt gãy vòng đời `IntersectionObserver` gây kẹt trắng `<iframe>` và kẹt ngủ đông
 
-- **Vị trí:** `extensions/ST-SpeedBoost/chat-viewport.js:117,377,526,532-533,600,766-811,1094-1116,1305-1318`
-- **Vấn đề:** `const observedByLife = new WeakSet()` không được tạo mới khi `iframeLifeObs` bị ngắt/tạo lại (lúc đổi `ultraLiteMode` hoặc gọi `handleChatChanged()`) và không gọi `.delete(target)` khi `unobserve(target)`. Hệ quả là iframe bị cuộn khuất hoặc khôi phục lại lần hai sẽ nằm kẹt vĩnh viễn ở trạng thái trống. Ngoài ra ID timer trong `waiterFlushTimers` không được xóa sau khi chạy xong, và `iframeRestoreTimers` / `_chatMediaTimer` là biến chết.
-- **Hướng xử lý:** Đổi sang `let observedElements = new WeakSet()`, reset mới mỗi lần tạo lại `iframeLifeObs` hoặc đổi chat; luôn gọi `observedElements.delete(target)` đi cặp với mỗi `unobserve(target)`; xóa timer ID ngay trong callback và dọn các biến chết.
+- **Trạng thái cập nhật sau merge `main` (`v12.3.0`):** Đã sửa phần cốt lõi `observedByLife` (`let observedByLife = new WeakSet()`, bổ sung `unobserveWithLifecycle()`, và reset `observedByLife` khi disconnect/đổi chat). Phần còn lại (rò rỉ `waiterFlushTimers`, timeout `450ms`/`650ms` chưa hủy trong `handleChatChanged()`, biến chết `iframeRestoreTimers`/`_chatMediaTimer` lưu ý giữ bất biến test `P2`) được theo dõi và xử lý chung ở mục **`V12-6 [P1]`**.
+- **Vị trí:** `extensions/ST-SpeedBoost/chat-viewport.js`
+- **Hướng xử lý còn lại:** Xóa timer ID ngay trong callback của `waiterFlushTimers`, hủy/guard timeout đổi chat theo epoch, dọn `iframeRestoreTimers` và đồng bộ test `P2` nếu gỡ `_chatMediaTimer`.
 
 ### `B2 [P1]` Tối ưu chuyên biệt cho Thẻ có Regex Replace dựng UI nặng
 
@@ -234,6 +234,7 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
 
 ### `B5 [P1]` Tối ưu độ trễ trước khi gửi prompt (`Pre-Send`) & bộ đo `PreSendTracer` tùy chọn
 
+- **Trạng thái cập nhật sau merge `main` (`v11.9–v12.1`):** Đã tích hợp `squashSystemMessages` `O(K)` (`_stFastSquashV119`), pre-batch token seeding (`_stPreWarmAllPromptsV121` / `_stPreBatchTokV121`), khóa log skip regex (`_stRegexQuietSkipV119`), debounce `saveTokenCache`, tối ưu `_stPreSendSaveOptV119`, và `PreSendTracer`. Các hạng mục còn cần kiểm chứng/hoàn thiện gồm gom lô token theo microtask và các khoảng hở `Pre-Send` còn lại trên ST `1.20.1`.
 - **Vị trí:**
   - `public/scripts/openai.js` (`squashSystemMessages`, `populateChatCompletion`, `populateChatHistory`)
   - `public/scripts/world-info.js` (tích lũy ngân sách token World Info)
@@ -244,13 +245,13 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
   - `extensions/ST-SpeedBoost/profiler.js`
 - **Vấn đề:** Trước khi request thực sự rời trình duyệt sang LLM, nhiều thao tác tuần tự có thể gây khựng 5–50 giây trên chat/Lorebook dài: đếm token tuần tự từng tin/entry, `squashSystemMessages()` chạy `O(K²)`, đếm token shadow thừa khi dùng OpenAI API, log `console.debug` liên tục khi bỏ qua regex theo depth, ghi IndexedDB đồng bộ `saveTokenCache()`, và gọi lặp `saveChatConditional()` trước khi ghép prompt.
 - **Hướng xử lý (cam kết giữ nguyên 100% nội dung prompt đầu ra & chính sách lưu lossless):**
-  - `openai.js`: chuyển `squashSystemMessages()` sang `O(K)` và pre-batch token seeding cho `populateChatCompletion` + `populateChatHistory` (gồm cả `name` để tránh đếm lặp ở `setName()`).
+  - `openai.js`: chuyển `squashSystemMessages()` sang `O(K)` *(đã có)* và pre-batch token seeding cho `populateChatCompletion` + `populateChatHistory` (gồm cả `name` để tránh đếm lặp ở `setName()`) *(đã có, cần kiểm chứng lại độ phủ trên ST `1.20.1`)*.
   - `world-info.js`: pre-batch token seeding trước vòng lặp cộng ngân sách World Info.
   - `templates/st-v8-token-client.js`: gom lô theo microtask để các đợt `Promise.all` gộp thành 1 HTTP call mà không chịu độ trễ timer `4 ms` cho lần miss đơn lẻ.
-  - `script.js`: bỏ qua nhanh `O(1)` trong `substituteParamsLegacy` khi chuỗi không chứa `{{`; bỏ qua bước đếm shadow token thừa khi `main_api === 'openai'`; khử gọi trùng `saveChatConditional()` trước khi gửi bằng fingerprint đầy đủ (chỉ bỏ qua khi messages, `chat_metadata` và toàn bộ biến MVU `variables` khớp 100%, mọi thay đổi dù nhỏ nhất vẫn lưu đủ lossless) kết hợp lưu song song không chặn pha ghép prompt.
-  - `regex/engine.js`: khóa `console.debug` khi skip theo depth sau cờ tùy chọn `window.__ST_REGEX_VERBOSE_LOG__`.
-  - `tokenizers.js`: debounce ghi IndexedDB `saveTokenCache()` (`1500 ms`, flush ngay trên `pagehide`/`beforeunload`).
-  - `extensions/ST-SpeedBoost/profiler.js`: bổ sung `PreSendTracer` tắt mặc định (`prefs.preSendTracer = false`) đo chính xác `ms` qua 9 chặng pre-send và từng listener của extension (không lưu nội dung prompt hay chat).
+  - `script.js`: bỏ qua nhanh `O(1)` trong `substituteParamsLegacy` khi chuỗi không chứa `{{`; bỏ qua bước đếm shadow token thừa khi `main_api === 'openai'`; khử gọi trùng `saveChatConditional()` trước khi gửi bằng fingerprint đầy đủ (chỉ bỏ qua khi messages, `chat_metadata` và toàn bộ biến MVU `variables` khớp 100%, mọi thay đổi dù nhỏ nhất vẫn lưu đủ lossless) kết hợp lưu song song không chặn pha ghép prompt *(đối chiếu lại với `_stPreSendSaveOptV119`)*.
+  - `regex/engine.js`: khóa `console.debug` khi skip theo depth sau cờ tùy chọn `window.__ST_REGEX_VERBOSE_LOG__` *(đã có `_stRegexQuietSkipV119`)*.
+  - `tokenizers.js`: debounce ghi IndexedDB `saveTokenCache()` (`1500 ms`, flush ngay trên `pagehide`/`beforeunload`) *(đã có)*.
+  - `extensions/ST-SpeedBoost/profiler.js`: bổ sung `PreSendTracer` tắt mặc định (`prefs.preSendTracer = false`) đo chính xác `ms` qua 9 chặng pre-send và từng listener của extension (không lưu nội dung prompt hay chat) *(đã có)*.
 
 ---
 
@@ -331,16 +332,85 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
 
 ---
 
-## 7. Lộ trình triển khai 4 Đợt & Cổng kiểm chứng
+## 7. Đánh giá & Hạng mục Cải thiện từ nhánh `main` (`v12.0.0 → v12.3.0`)
+
+Kết quả rà soát mã nguồn vừa merge từ `main` (`53db962..80fe5a8`, cộng các wave `v12.0–v12.1`) đối chiếu trực tiếp với [V12_DESIGN.md](V12_DESIGN.md) và [V12.1_V12.2_DESIGN.md](V12.1_V12.2_DESIGN.md).
+
+### 7.1 Đối chiếu yêu cầu thiết kế
+
+- **Đã đạt đúng yêu cầu:**
+  - `CoreFilePatchPipeline` (`modules/core-file-pipeline.mjs`) chuẩn `Result<Ok, Err>` (`ok`, `err`, `buildFileOwnershipPlan`, `verifyCommittedPatchPostConditions`).
+  - `Browser Worker Tokenizer` + `AllModelTokenWorker` (`templates/st-v12-token-worker.js`, route danh sách trắng tĩnh `TOKENIZER_ASSET_MAP` trong `templates/st-v10-server-plugin.mjs`, Cache Storage `st-lagfix-tok-v12`).
+  - `StreamHtmlGuard` (`templates/st-v8-stream-renderer.js`: `detectUnclosedHeavyHtmlStart`, `containsHtmlForFadeBypass`, vá `stream-fadein.js`).
+  - `SQLite WAL Cap` (`<= 16 MB`), `HeavyCardAccel` (`_stPreWarmAllPromptsV121`, `_stPreBatchTokV121`, `_stMetaDebCoalesceV121`, ưu tiên dựng 2 tin mới nhất trong `templates/st-v9-iframe-scheduler.js`), và `LagDoctor` (`extensions/ST-SpeedBoost/lag-doctor.js`).
+  - Lõi toán học Rust → WASM thuần (`rust/st-lagfix-core/`, `templates/st-lagfix-core.wasm` `48.1 KB`, `0` imports/WASI, `ABI=1`, Build Provenance trong `.github/workflows/release.yml` & `test.yml`).
+  - Hardening `v12.2.1` (`HASH_STATE_ASYNC` tách riêng `HASH_STATE`, siết soundness tiền lọc Regex, `WASM_CORE_SIDECARS` + kiểm tra import tương đối trong `preflight-engine.mjs`, đối chiếu Unicode fold toàn BMP, công tắc `#st_sb_wasm_core`) và `v12.3.0` (`_stHeavyCodeShieldV123`, Pre-Mount Iframe Deferral, Read-Only Heavy-Card X-Ray).
+- **Đạt một phần / lệch thiết kế:**
+  - `Compute Worker` mới nối thực tế **1/3 op** (`char_index_build` trong `templates/st-v9-wi-client.js`); `prewarmBundlesInWorker` (`wi_scan`) và `computeSaveHashWorker` (`save_hash`) chưa có caller runtime (chỉ xuất hiện trong unit test).
+  - Mục tiêu tách sidecar trong `V12_DESIGN.md` mới dừng ở mối nối tối thiểu: `modules/patches/worldinfo-client-patch.mjs` (`2,159` dòng) chỉ import `detectWiScrollerCached`; `modules/patches/frontend-regex-patch.mjs` vẫn sao chép song song `_stExtractRequiredLiteral` với `templates/st-v12-regex-virtualizer.js`.
+  - Sau khi `v12.2.2` tách `templates/st-v8-stream-renderer.js` về JS thuần để tránh chi phí gọi WASM, `rust/st-lagfix-core/src/html_scanner.rs` (648 dòng), vùng đệm `STREAM_BLOCKS_BUF` (~64 KB linear memory tĩnh) và 2 hàm wrapper (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) trong `templates/st-v12-wasm-bridge.js` hiện chỉ còn test gọi.
+  - `docs/V12_DESIGN.md` vẫn giữ dòng "0 file `.wasm` trong repo hay file `.zip`", đã lỗi thời so với `v12.2.0+` (`templates/st-lagfix-core.wasm`).
+
+### 7.2 Danh sách hạng mục kỹ thuật cần xử lý (`V12-1 → V12-7`)
+
+#### `V12-1 [P0]` Đồng nhất chữ ký băm khi chuyển đổi WASM ↔ JS fallback
+- **Vị trí:** `templates/st-v12-wasm-bridge.js`, `templates/st-v8-settings-client.js`, `templates/st-v8-chat-io.js`, `templates/st-v8-media-lru.js`
+- **Vấn đề:** `st-v12-wasm-bridge.js` khởi tạo WASM bất đồng bộ ở nền (`void initWasmCore()`), khiến `hashStrPair` / `hashStr128` đổi định dạng đầu ra ngay giữa phiên chạy (`<len>:...` / `h128:...` → `x3:<len>:...`). Khi WASM nạp xong hoặc người dùng gạt `#st_sb_wasm_core`:
+  - `SettingsSaveCoordinator` (`st-v8-settings-client.js`) và delta-tracker (`st-v8-chat-io.js`) bị *false-dirty* baseline toàn bộ khóa/tin nhắn đã băm trước đó.
+  - `st-v8-media-lru.js` bị cache miss và tạo trùng `ObjectURL` cho cùng dữ liệu ảnh base64.
+- **Hướng xử lý:** Theo dõi `backendEpoch` trong bridge để re-sync baseline mượt (không gửi patch giả) ở `SettingsSaveCoordinator` và `st-v8-chat-io.js` khi backend đổi giữa JS ↔ WASM; hoặc dùng 1 khóa ổn định tách riêng theo backend cho cache key ở `st-v8-media-lru.js`.
+
+#### `V12-2 [P1]` Nối thực tế hoặc thu gọn 2 op chưa dùng của `Compute Worker`
+- **Vị trí:** `templates/st-v8-wi-engine.js:622`, `templates/st-v12-worker-client.js:135`, `templates/st-v12-compute-worker.js`
+- **Vấn đề:** `prewarmBundlesInWorker` (`wi_scan`) và `computeSaveHashWorker` (`save_hash`) chưa được gọi ở bất kỳ đường runtime nào ngoài test.
+- **Hướng xử lý:** Đo thực tế trên chat/Lorebook nặng rồi chọn rõ 1 hướng: nối `wi_scan`/`save_hash` vào đường prewarm WI và kiểm tra lưu trùng ở `public/script.js`, hoặc thu gọn 2 op khỏi `st-v12-compute-worker.js` để giảm bề mặt bảo trì và bộ nhớ worker.
+
+#### `V12-3 [P1]` Bỏ `_hashTextSampled` nhảy cóc & cấp phát lười JS trie trong `st-v8-wi-engine.js`
+- **Vị trí:** `templates/st-v8-wi-engine.js:24-44, 46-60, 560-575`
+- **Vấn đề:** Dù file đã import `st-v12-wasm-bridge.js`, `scanTextWithCache` vẫn gọi `_hashTextSampled` nhảy bước `step = len >>> 10` khi chuỗi `> 4096` ký tự (có nguy cơ stale cache trượt từ khóa Lorebook nằm giữa văn bản dài). Ngoài ra `StV8AhoCorasick` vẫn cấp phát sẵn `new Int32Array(65536)` (256–512 KB/index) ngay cả khi WASM xử lý toàn bộ `acLower`/`acExact`.
+- **Hướng xử lý:** Thay `_hashTextSampled` bằng băm toàn văn qua `hashStrPair` (WASM XXH3-128), và cấp phát/dựng JS trie theo kiểu lười chỉ khi rơi về nhánh JS fallback.
+
+#### `V12-4 [P1]` Siết điều kiện nhận diện HTML & tương thích `v9CompatMode` cho `_stHeavyCodeShieldV123`
+- **Vị trí:** `modules/patches/frontend-render-patch.mjs` (`_stHeavyCodeShieldV123`)
+- **Vấn đề:**
+  - Điều kiện `isFrontendHtml` dùng `txt.includes('html>') || txt.includes('<head>') || txt.includes('<body')` trên toàn bộ nội dung block dễ nhận nhầm ví dụ Markdown/JS/text thường là trang HTML frontend → bị ẩn oan tối đa 6 giây (`st-pre-th-pending`) khi bật TavernHelper.
+  - Selector CSS `:has(> code.language-html)` chèn vào `#chat pre` chưa nhường/tắt khi người dùng bật `v9CompatMode`.
+  - Khoảng ~130 dòng helper nhúng dạng chuỗi trong `frontend-render-patch.mjs` làm file patcher tiếp tục phình lớn.
+- **Hướng xử lý:** Siết `isFrontendHtml` dựa trên cấu trúc thẻ HTML thực ở phần đầu khối hoặc kết hợp class `language-html`/`custom-html`; thêm guard `v9CompatMode` cho rule `:has(...)`; ở Đợt 4 (`C3`) tách helper `_stHeavyCodeShieldV123` ra sidecar `.js` trong `templates/`.
+
+#### `V12-5 [P1]` Đồng bộ `WASM_ASSET_VERSION` & đặt trần bộ nhớ AC trong Rust WASM
+- **Vị trí:** `templates/st-v12-wasm-bridge.js:7`, `scripts/bump-version.mjs`, `rust/st-lagfix-core/src/aho_corasick.rs`
+- **Vấn đề:**
+  - `WASM_ASSET_VERSION` vẫn kẹt ở `'12.2.1'` trong khi repo đã lên `12.3.0`; nếu rebuild `.wasm` mà quên sửa tay chuỗi này, trình duyệt có thể tiếp tục dùng bản cache cũ (`cache: 'default'`).
+  - `AcSlot::reset()` chỉ `.clear()` các `Vec` mà không giới hạn trần `MAX_AC_NODES` hay `shrink_to`, khiến linear memory WASM có thể phình vượt 4 MB và không thu hồi sau khi nạp Lorebook/regex quá khổ.
+- **Hướng xử lý:** Đưa `WASM_ASSET_VERSION` vào `scripts/bump-version.mjs` (hoặc gắn hash nội dung `.wasm`); bổ sung trần `MAX_AC_NODES` (vượt trần tự trả `0` để lùi về JS) và `shrink_to` hợp lý trong `AcSlot::reset()`.
+
+#### `V12-6 [P1]` Hoàn tất dọn timer & bảo vệ pre-defer trong `chat-viewport.js`
+- **Vị trí:** `extensions/ST-SpeedBoost/chat-viewport.js` (`waiterFlushTimers`, `handleChatChanged`, `iframeRestoreTimers`, `tryPreDeferThIframe`)
+- **Vấn đề:** ID trong `waiterFlushTimers` không được gỡ sau khi callback chạy xong; 2 `setTimeout` (`450ms`, `650ms`) trong `handleChatChanged()` chưa bị hủy khi người dùng đổi chat liên tiếp; `iframeRestoreTimers` không còn lịch đặt thực tế (`_chatMediaTimer` cần kiểm tra cùng test `P2`). Ngoài ra cần rà kỹ đường `tryPreDeferThIframe` khi `!iframe.isConnected` lúc gán `srcdoc` để đảm bảo không bỏ sót đăng ký `observeWithLifecycle` khi `MutationObserver` chưa kịp bắt.
+- **Hướng xử lý:** Xóa ID timer ngay khi callback chạy; thêm `chatChangeEpoch` hủy timeout đổi chat cũ; dọn `iframeRestoreTimers` (cập nhật test `P2` nếu gỡ `_chatMediaTimer`); kiểm chứng trường hợp detached iframe bằng test thực tế.
+
+#### `V12-7 [P2]` Sửa race đổi model trong `st-v12-token-worker.js` & dọn mã chết/trùng lặp v12
+- **Vị trí:** `templates/st-v12-token-worker.js`, `rust/st-lagfix-core/src/html_scanner.rs`, `rust/st-lagfix-core/src/lib.rs`, `modules/patches/frontend-regex-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`, `docs/V12_DESIGN.md`
+- **Vấn đề:**
+  - Trong `createActiveWebTokenizerSlot().acquire()`: hàm `disposeInstance(prev)` bị gọi **trước** khi model mới nạp xong (nếu model mới trả `404` sẽ làm mất tokenizer cũ đang dùng tốt), đồng thời thiếu kiểm tra `loadingKey === spec.modelKey` trước khi gán `active = entry` (nguy cơ ghi đè ngược khi đổi model liên tiếp). `CACHE_NAME = 'st-lagfix-tok-v12'` cũng chưa có cơ chế làm mới khi ST cập nhật bảng mã.
+  - `html_scanner.rs` (648 dòng) + `STREAM_BLOCKS_BUF` (~64 KB linear memory tĩnh) không còn đường gọi runtime sau `v12.2.2`.
+  - `_stExtractRequiredLiteral` bị duy trì 2 bản song song giữa `frontend-regex-patch.mjs` và `st-v12-regex-virtualizer.js`; `worldinfo-client-patch.mjs` còn phần lớn logic nằm dạng chuỗi.
+  - Ghi chú "0 file `.wasm`" trong `docs/V12_DESIGN.md` đã lệch với `v12.2.0+`.
+- **Hướng xử lý:** Trong `acquire()`, giữ `prev` cho tới khi `loaderFn(spec)` thành công và chỉ thay `active` khi `loadingKey === spec.modelKey`, thêm cơ chế refresh cache `st-lagfix-tok-*` theo phiên bản asset/ETag; quyết định giữ hoặc gỡ `html_scanner.rs` + `STREAM_BLOCKS_BUF`; hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js`; tiếp tục tách sidecar khỏi `worldinfo-client-patch.mjs`; cập nhật ghi chú ngắn trong `docs/V12_DESIGN.md`.
+
+---
+
+## 8. Lộ trình triển khai 4 Đợt & Cổng kiểm chứng
 
 Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback riêng lẻ:
 
 | Đợt | Trọng tâm | Hạng mục | Đầu ra kiểm chứng chính |
 | :--- | :--- | :--- | :--- |
-| **Đợt 1** | `P0` An toàn, Crash, Bảo mật Local & Đồ thị phụ thuộc | `A1 → A2 → A3 → A4 → A5 → A6` + `C1` | Hết `ReferenceError` khi quét/dọn 2 extension trùng; chặn CSRF/DNS rebinding trên `127.0.0.1:8787`; hết SSRF/XSS CDN proxy; khớp schema World Info & `st-save-stream` `1.20.1`; đủ `dependsOn`. |
-| **Đợt 2** | `P0/P1` Độ mượt Cuộn, Streaming, Pre-Send & Thẻ Regex UI nặng | `B1 → B2 → B3 → B4 → B5` + `A7 → A8` | Hết kẹt trắng iframe; giảm mạnh `Recalculate Style`, layout thrashing trên thẻ Regex UI nặng và độ trễ trước khi gửi prompt (`Pre-Send`); hết spin-wait/sync XHR/rò rỉ observer; an toàn khóa file Windows. |
+| **Đợt 1** | `P0` An toàn, Crash, Bảo mật Local & Đồ thị phụ thuộc *(Đã hoàn thành — `149d749`)* | `A1 → A2 → A3 → A4 → A5 → A6` + `C1` | Hết `ReferenceError` khi quét/dọn 2 extension trùng; chặn CSRF/DNS rebinding trên `127.0.0.1:8787`; hết SSRF/XSS CDN proxy; khớp schema World Info & `st-save-stream` `1.20.1`; đủ `dependsOn`. |
+| **Đợt 2** | `P0/P1` Độ mượt Cuộn, Streaming, Pre-Send, Thẻ Regex UI nặng & Khắc phục `v12.x` | `V12-1 → V12-6` + `B1 → B2 → B3 → B4 → B5` + `A7 → A8` | Đồng nhất chữ ký băm WASM/JS; dọn timer & siết `_stHeavyCodeShieldV123`; bỏ `_hashTextSampled`; khóa trần bộ nhớ AC & đồng bộ `WASM_ASSET_VERSION`; giảm `Recalculate Style`, layout thrashing và độ trễ `Pre-Send`; an toàn khóa file Windows. |
 | **Đợt 3** | `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX | `D1 → D2 → D3` | Có mutex backend + chặn thao tác khi ST mở cổng `8000`; mọi lỗi mạng/JSON hiện rõ tiếng Việt; số liệu cleaner & checklist `1.20.1` chính xác; modal hỗ trợ phím `Escape` & ARIA. |
-| **Đợt 4** | `P2` Gọn hóa Patcher sạch cho ST `1.20.1+` | `C2 → C3` (+ `A9 [P3]` nếu bật đa tài khoản) | Cắt sạch nhánh `<= 1.19` và bản vá trùng upstream; rút nhỏ 6 patcher lớn sang `structural-patcher.mjs` + `templates/`; đồng bộ fixtures `1.20.1`. |
+| **Đợt 4** | `P2` Gọn hóa Patcher sạch cho ST `1.20.1+` | `V12-7` + `C2 → C3` (+ `A9 [P3]` nếu bật đa tài khoản) | Sửa race đổi model `token-worker`; dọn `html_scanner.rs` & bản copy `_stExtractRequiredLiteral`; cắt sạch nhánh `<= 1.19` và bản vá trùng upstream; rút nhỏ 6 patcher lớn sang `structural-patcher.mjs` + `templates/`; đồng bộ fixtures `1.20.1`. |
 
 ### Cổng kiểm chứng bắt buộc sau mỗi Đợt
 
