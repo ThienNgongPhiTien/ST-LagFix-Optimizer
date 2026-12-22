@@ -134,7 +134,7 @@ export function createStaticRamCache({
                 try {
                     const out = zlib.zstdCompressSync(entry.rawBuf, ZSTD_OPTS);
                     entry.zstdBuf = out.length < entry.rawBuf.length ? out : false;
-                    if (entry.zstdBuf) {
+                    if (entry.zstdBuf && cache.get(entry.rel) === entry) {
                         totalBytes += entry.zstdBuf.length;
                         entry.memBytes += entry.zstdBuf.length;
                         evictToBudget();
@@ -150,7 +150,7 @@ export function createStaticRamCache({
                 try {
                     const out = zlib.gzipSync(entry.rawBuf, { level: 1 });
                     entry.gzipBuf = out.length < entry.rawBuf.length ? out : false;
-                    if (entry.gzipBuf) {
+                    if (entry.gzipBuf && cache.get(entry.rel) === entry) {
                         totalBytes += entry.gzipBuf.length;
                         entry.memBytes += entry.gzipBuf.length;
                         evictToBudget();
@@ -180,9 +180,11 @@ export function createStaticRamCache({
                                 return resolve(null);
                             }
                             entry.zstdBuf = out;
-                            totalBytes += out.length;
-                            entry.memBytes += out.length;
-                            evictToBudget();
+                            if (cache.get(entry.rel) === entry) {
+                                totalBytes += out.length;
+                                entry.memBytes += out.length;
+                                evictToBudget();
+                            }
                             return resolve({ encoding: 'zstd', buf: out });
                         };
                         if (ZSTD_OPTS) zlib.zstdCompress(entry.rawBuf, ZSTD_OPTS, cb);
@@ -209,9 +211,11 @@ export function createStaticRamCache({
                                 return resolve(null);
                             }
                             entry.gzipBuf = out;
-                            totalBytes += out.length;
-                            entry.memBytes += out.length;
-                            evictToBudget();
+                            if (cache.get(entry.rel) === entry) {
+                                totalBytes += out.length;
+                                entry.memBytes += out.length;
+                                evictToBudget();
+                            }
                             return resolve({ encoding: 'gzip', buf: out });
                         });
                     } catch {

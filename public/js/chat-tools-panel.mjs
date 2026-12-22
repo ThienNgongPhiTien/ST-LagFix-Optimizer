@@ -329,7 +329,12 @@ export function initChatToolsPanel(ctx) {
         try {
             const res = await api('/api/chat-clean/clean-foreign-meta', {
                 method: 'POST',
-                body: JSON.stringify({ filePath, keysToRemove: selectedKeys }),
+                body: JSON.stringify({
+                    filePath,
+                    keysToRemove: selectedKeys,
+                    stPath: $('stPathInput').value.trim(),
+                    userHandle: $('userHandleSelect').value || 'default-user',
+                }),
             });
             const box = $('chatCleanResult');
             if (!res.ok) {

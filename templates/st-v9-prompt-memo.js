@@ -1,4 +1,4 @@
-const DYNAMIC_MACRO_RE = /(?:\{\{\s*(?:time|date|isodate|isotime|random|roll|pick|getvar|getglobalvar|setvar|incvar|decvar|idle_duration|lastmessage|outlet)\b|<%)/i;
+const DYNAMIC_MACRO_RE = /(?:\{\{\s*(?:time|time_UTC|date|isodate|isotime|weekday|random|roll|pick|getvar|getglobalvar|setvar|setglobalvar|incvar|decvar|addvar|subvar|idle_duration|lastmessage|lastUserMessage|lastCharMessage|lastMessageId|lastSwipeId|currentSwipeId|outlet)\b|<%)/i;
 
 function fastHashStr(s) {
     const len = s.length;
@@ -17,6 +17,23 @@ export function hasDynamicPromptMacro(text) {
     return DYNAMIC_MACRO_RE.test(text);
 }
 
+export function hasDynamicScriptMacro(scripts, regexType, depth) {
+    if (!Array.isArray(scripts)) return false;
+    for (let i = 0; i < scripts.length; i++) {
+        const s = scripts[i];
+        if (!s || s.disabled || s.markdownOnly) continue;
+        if (!Array.isArray(s.placement) || !s.placement.includes(regexType)) continue;
+        const minD = s.minDepth ?? -1;
+        const maxD = s.maxDepth ?? Infinity;
+        if (minD !== null && minD >= 0 && depth < minD) continue;
+        if (maxD !== null && maxD >= 0 && depth > maxD) continue;
+        if (hasDynamicPromptMacro(s.findRegex) || hasDynamicPromptMacro(s.replaceString)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export function buildPromptRegexSignature(scripts, regexType, depth, charKey = '', personaKey = '') {
     const activeParts = [`t=${regexType}`, `c=${charKey}`, `p=${personaKey}`];
     if (Array.isArray(scripts)) {
@@ -29,7 +46,8 @@ export function buildPromptRegexSignature(scripts, regexType, depth, charKey = '
             if (minD !== null && minD >= 0 && depth < minD) continue;
             if (maxD !== null && maxD >= 0 && depth > maxD) continue;
             const subMode = Number(s.substituteRegex || 0);
-            activeParts.push(`${s.id ?? i}:${s.findRegex ?? ''}=>${s.replaceString ?? ''}:${subMode}:${s.trimStrings ? s.trimStrings.length : 0}`);
+            const trimContent = Array.isArray(s.trimStrings) ? s.trimStrings.join('\u0002') : '';
+            activeParts.push(`${s.id ?? i}:${s.findRegex ?? ''}=>${s.replaceString ?? ''}:${subMode}:${trimContent}`);
         }
     }
     return fastHashStr(activeParts.join('\u0001'));
@@ -79,7 +97,7 @@ export function createPromptTurnMemoizer({ maxEntries = 256, recentSkipCount = 3
                 return computeFn();
             }
 
-            if (hasDynamicPromptMacro(message)) {
+            if (hasDynamicPromptMacro(message) || hasDynamicScriptMacro(scripts, regexType, depth)) {
                 stats.skippedDynamic++;
                 return computeFn();
             }

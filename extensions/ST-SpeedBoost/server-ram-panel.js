@@ -424,7 +424,41 @@ export function createServerRamPanelController({
         }
     }
 
-    function updateServerRamDraft(rawVal, fromTyping = false) {
+    let sliderRafId = null;
+    let sliderRafIsTimer = false;
+    let pendingSliderWarn = '';
+    let pendingSliderIsOk = false;
+
+    function cancelSliderRefresh() {
+        if (sliderRafId === null) return;
+        if (!sliderRafIsTimer && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(sliderRafId); } catch {}
+        } else {
+            clearTimeout(sliderRafId);
+        }
+        sliderRafId = null;
+        sliderRafIsTimer = false;
+    }
+
+    function scheduleSliderRefresh(warn, isOk) {
+        pendingSliderWarn = warn;
+        pendingSliderIsOk = isOk;
+        if (sliderRafId !== null) return;
+        const run = () => {
+            sliderRafId = null;
+            sliderRafIsTimer = false;
+            refreshServerRamUi(pendingSliderWarn, pendingSliderIsOk);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+            sliderRafIsTimer = false;
+            sliderRafId = requestAnimationFrame(run);
+        } else {
+            sliderRafIsTimer = true;
+            sliderRafId = setTimeout(run, 16);
+        }
+    }
+
+    function updateServerRamDraft(rawVal, fromTyping = false, fromDrag = false) {
         const curSrv = getDetectedServerRam();
         if (!curSrv) return;
         if (fromTyping && String(rawVal ?? '').trim() === '') return;
@@ -460,13 +494,18 @@ export function createServerRamPanelController({
         }
         const rEl = document.getElementById('st_sb_srv_range');
         const nEl = document.getElementById('st_sb_srv_num');
-        if (rEl) rEl.value = String(clamped);
+        if (rEl && !fromDrag) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
+        if (fromDrag) {
+            scheduleSliderRefresh(warn, false);
+            return;
+        }
+        cancelSliderRefresh();
         refreshServerRamUi(warn, false);
         if (lastSrvScanData) renderServerScanBox(lastSrvScanData);
     }
 
-    function updateSingleCacheDraft(field, prefix, maxVal, rawVal, fromTyping = false) {
+    function updateSingleCacheDraft(field, prefix, maxVal, rawVal, fromTyping = false, fromDrag = false) {
         const curSrv = getDetectedServerRam();
         if (!curSrv) return;
         if (fromTyping && String(rawVal ?? '').trim() === '') return;
@@ -484,11 +523,16 @@ export function createServerRamPanelController({
         srvDraftCaps[field] = clamped;
         const rEl = document.getElementById(`st_sb_c_${prefix}_r`);
         const nEl = document.getElementById(`st_sb_c_${prefix}_n`);
-        if (rEl && document.activeElement !== rEl) rEl.value = String(clamped);
+        if (rEl && !fromDrag && document.activeElement !== rEl) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
         const warn = wasClamped
             ? `⚠️ Hạn mức tối đa an toàn cho kho này (ở Trần RAM ${(srvDraftBudgetMB || curSrv.budgetMB).toLocaleString('vi-VN')} MB) là ${maxVal.toLocaleString('vi-VN')} — đã tự khóa về ${maxVal.toLocaleString('vi-VN')}.`
             : '';
+        if (fromDrag) {
+            scheduleSliderRefresh(warn, false);
+            return;
+        }
+        cancelSliderRefresh();
         refreshServerRamUi(warn, false);
         if (lastSrvScanData) renderServerScanBox(lastSrvScanData);
     }
@@ -859,9 +903,10 @@ export function createServerRamPanelController({
 
     function bind() {
         const bindSingleCacheSlider = (field, prefix, getMax) => {
-            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, true));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, true));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, true, false));
         };
         bindSingleCacheSlider('chatsMB', 'chats', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).chatsMax);
         bindSingleCacheSlider('worldinfoBooks', 'wi', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).wiMax);
@@ -885,9 +930,10 @@ export function createServerRamPanelController({
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
             btn.textContent = open ? '✖ Đóng giải thích' : '❓ Giải thích';
         });
-        document.getElementById('st_sb_srv_range')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true));
+        document.getElementById('st_sb_srv_range')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false, true));
+        document.getElementById('st_sb_srv_range')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        document.getElementById('st_sb_srv_num')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        document.getElementById('st_sb_srv_num')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true, false));
         document.getElementById('st_sb_srv_apply')?.addEventListener('click', () => applyServerRamBudget());
         document.getElementById('st_sb_srv_rec')?.addEventListener('click', () => {
             const curSrv = getDetectedServerRam();

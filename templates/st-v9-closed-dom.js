@@ -431,6 +431,18 @@ export class ClosedDomLifecycle {
             this._themeEventsAttached = true;
             const handler = () => this.neutralizeBodyHasRules();
             for (const ev of evs) ctx.eventSource.on(ev, handler);
+            this._cleanups.push(() => {
+                for (const ev of evs) {
+                    try {
+                        if (typeof ctx.eventSource.removeListener === 'function') {
+                            ctx.eventSource.removeListener(ev, handler);
+                        } else if (typeof ctx.eventSource.off === 'function') {
+                            ctx.eventSource.off(ev, handler);
+                        }
+                    } catch {}
+                }
+                this._themeEventsAttached = false;
+            });
         } catch {}
     }
 
@@ -756,12 +768,14 @@ export class ClosedDomLifecycle {
             clearTimeout(this._restashTimer);
             this._restashTimer = null;
         }
-        for (const obsName of ['_holderObserver', '_bodyObserver', '_headSheetObserver', '_thBodyObserver', '_movingDivsObserver', '_chatu8Obs', '_modalObs']) {
+        for (const obsName of ['_holderObserver', '_bodyObserver', '_headSheetObserver', '_customStyleObserver', '_thBodyObserver', '_movingDivsObserver', '_chatu8Obs', '_modalObs']) {
             if (this[obsName]) {
                 try { this[obsName].disconnect(); } catch {}
                 this[obsName] = null;
             }
         }
+        this._customStyleEl = null;
+        this._themeEventsAttached = false;
         for (const fn of this._cleanups.splice(0)) {
             try { fn(); } catch {}
         }

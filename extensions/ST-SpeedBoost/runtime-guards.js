@@ -329,16 +329,18 @@ export function installHiddenPopperGuard() {
         const origCreate = P.createPopper;
         if (typeof origCreate !== 'function') return;
         const wrappedCreate = function stGuardedCreatePopper(reference, popper, options = {}) {
-            const opts = options ? { ...options } : {};
-            const mods = Array.isArray(opts.modifiers) ? [...opts.modifiers] : [];
-            if (!mods.some(m => m && m.name === 'eventListeners')) {
-                mods.push({ name: 'eventListeners', options: { scroll: false, resize: false } });
-            }
-            opts.modifiers = mods;
-            const inst = origCreate.call(this, reference, popper, opts);
+            const inst = origCreate.call(this, reference, popper, options);
             if (inst && !inst.__stHiddenWrapped) {
                 inst.__stHiddenWrapped = true;
-                const isHidden = () => !popper || !popper.isConnected || popper.style?.display === 'none' || popper.getClientRects().length === 0;
+                const isHidden = () => (
+                    !popper
+                    || !popper.isConnected
+                    || popper.hidden === true
+                    || popper.style?.display === 'none'
+                    || popper.style?.visibility === 'hidden'
+                    || popper.classList?.contains?.('hidden') === true
+                    || popper.getAttribute?.('aria-hidden') === 'true'
+                );
                 const origForce = typeof inst.forceUpdate === 'function' ? inst.forceUpdate.bind(inst) : null;
                 const origUpd = typeof inst.update === 'function' ? inst.update.bind(inst) : null;
                 if (origForce) {

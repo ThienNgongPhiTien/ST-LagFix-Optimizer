@@ -261,7 +261,14 @@ export async function applyWave8Patches(ctx) {
                     if (activeAnchor && !healed.includes('primeSettingsBaseline(')) {
                         healed = healed.replace(
                             activeAnchor,
-                            () => `${activeAnchor}\n        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true && settings && typeof settings === 'object') {\n            await primeSettingsBaseline(settings).catch(() => {});\n        }`,
+                            () => `${activeAnchor}\n        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true && settings && typeof settings === 'object') {\n            void primeSettingsBaseline(settings).catch(() => {});\n        }`,
+                        );
+                        didHeal = true;
+                    }
+                    if (healed.includes('await primeSettingsBaseline(settings).catch(() => {});')) {
+                        healed = healed.replace(
+                            'await primeSettingsBaseline(settings).catch(() => {});',
+                            () => 'void primeSettingsBaseline(settings).catch(() => {});',
                         );
                         didHeal = true;
                     }
@@ -294,7 +301,7 @@ export async function applyWave8Patches(ctx) {
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { tryDeltaSaveChat, recordFullChatSynced, invalidateDeltaChatState } from './scripts/st-v8-chat-io.js';\nimport { primeSettingsBaseline, saveSettingsWithDelta } from './scripts/st-v8-settings-client.js';`);
                 out = out.replace(clearAnchor, () => `${clearAnchor}\n    invalidateDeltaChatState();`);
                 if (out.includes(settingsLoadedAnchor) && !out.includes('primeSettingsBaseline(')) {
-                    out = out.replace(settingsLoadedAnchor, () => `${settingsLoadedAnchor}\n        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true && settings && typeof settings === 'object') {\n            await primeSettingsBaseline(settings).catch(() => {});\n        }`);
+                    out = out.replace(settingsLoadedAnchor, () => `${settingsLoadedAnchor}\n        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true && settings && typeof settings === 'object') {\n            void primeSettingsBaseline(settings).catch(() => {});\n        }`);
                 }
                 out = out.replace(getChatAnchor, () => `${getChatAnchor}\n        if (!selected_group && Array.isArray(chat) && chat.length > 0 && characters[this_chid]?.chat) {\n            void recordFullChatSynced({\n                avatarUrl: characters[this_chid].avatar,\n                fileName: characters[this_chid].chat,\n                metadata: chat_metadata,\n                trimmedChat: chat,\n                getHeadersFn: getRequestHeaders,\n            });\n        }`);
                 out = out.replace(saveChatPreAnchor, () => `        let _v8IntegrityErr = false;\n        if (!force && chatData === undefined && mesId === undefined && globalThis.__ST_V8_DISABLE_DELTA_SAVE__ !== true) {\n            const _v8Delta = await tryDeltaSaveChat({\n                avatarUrl: typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : characters[this_chid]?.avatar,\n                fileName,\n                metadata,\n                trimmedChat,\n                force,\n                getHeadersFn: getRequestHeaders,\n            });\n            if (_v8Delta?.handled) {\n                if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n                return;\n            }\n            if (_v8Delta?.integrityError) _v8IntegrityErr = true;\n        }\n${saveChatPreAnchor}`);

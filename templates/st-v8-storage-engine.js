@@ -57,13 +57,35 @@ function validateJsonlLineObject(rawLine) {
     }
 }
 
+async function closeReadStreamAndWait(rl, rs) {
+    try { rl?.close(); } catch {}
+    if (!rs || rs.closed) return;
+    await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            rs.off?.('close', finish);
+            rs.off?.('error', finish);
+            resolve();
+        };
+        const timer = setTimeout(finish, 2000);
+        timer.unref?.();
+        rs.once('close', finish);
+        rs.once('error', finish);
+        try { rs.destroy(); } catch { finish(); }
+    });
+}
+
 async function verifyAtomicChatTmp(tmpPath, expectedLines) {
     const st = await fs.promises.stat(tmpPath);
     if (!st.isFile() || st.size <= 0) {
         throw new Error('Atomic validation failed: empty temp file');
     }
+    const rs = fs.createReadStream(tmpPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
     const rl = readline.createInterface({
-        input: fs.createReadStream(tmpPath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+        input: rs,
         crlfDelay: Infinity,
     });
     let lineCount = 0;
@@ -78,7 +100,7 @@ async function verifyAtomicChatTmp(tmpPath, expectedLines) {
             lineCount++;
         }
     } finally {
-        rl.close();
+        await closeReadStreamAndWait(rl, rs);
     }
     if (lineCount !== expectedLines) {
         throw new Error(`Atomic validation failed: line count mismatch (${lineCount} !== ${expectedLines})`);
@@ -94,14 +116,18 @@ async function verifyAtomicChatTmp(tmpPath, expectedLines) {
     return st.size;
 }
 
-async function renameWithRetry(tmpPath, destPath) {
-    for (let attempt = 0; attempt < 5; attempt++) {
+async function renameWithRetry(tmpPath, destPath, maxAttempts = 8) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
             await fs.promises.rename(tmpPath, destPath);
             return;
         } catch (rnErr) {
-            if (attempt < 4 && (rnErr?.code === 'EPERM' || rnErr?.code === 'EBUSY')) {
-                await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
+            const code = rnErr?.code;
+            if (attempt < maxAttempts - 1 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+                if (attempt === 1) {
+                    await fs.promises.chmod(destPath, 0o666).catch(() => {});
+                }
+                await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
                 continue;
             }
             throw rnErr;
@@ -187,8 +213,12 @@ export async function processChatDeltaSave(params, deps) {
             if (!Number.isInteger(expectedLines) || expectedLines < 1) {
                 return { status: 409, payload: { ok: false, needFullSave: true, reason: 'invalid_expected_lines' } };
             }
-            const fh = await fs.promises.open(chatFilePath, 'r+');
+            const tmpPath = `${chatFilePath}.st8.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+            let fh = null;
+            let renamed = false;
             try {
+                await fs.promises.copyFile(chatFilePath, tmpPath);
+                fh = await fs.promises.open(tmpPath, 'r+');
                 let needsNl = false;
                 if (st.size > 0) {
                     const tailByte = Buffer.allocUnsafe(1);
@@ -198,22 +228,36 @@ export async function processChatDeltaSave(params, deps) {
                 const payloadBuf = Buffer.from((needsNl ? '\n' : '') + validLines.join('\n'), 'utf8');
                 await fh.write(payloadBuf, 0, payloadBuf.length, st.size);
                 await fh.sync();
-            } finally {
                 await fh.close();
+                fh = null;
+                const tmpSt = await fs.promises.stat(tmpPath);
+                if (tmpSt.size !== st.size + payloadBuf.length) {
+                    throw new Error(`Atomic append size mismatch (${tmpSt.size} !== ${st.size + payloadBuf.length})`);
+                }
+                await renameWithRetry(tmpPath, chatFilePath);
+                renamed = true;
+                const totalLines = expectedLines + validLines.length;
+                deps.invalidateChatRamCaches?.(chatFilePath);
+                deps.backupLargeChatAsync?.(
+                    backupDirectory,
+                    cardName,
+                    chatFilePath,
+                    tmpSt.size > 48 * 1024 * 1024 ? 30000 : (deps.throttleInterval || 10000),
+                );
+                return {
+                    status: 200,
+                    payload: { ok: true, op: 'append', diskSize: tmpSt.size, totalLines },
+                };
+            } finally {
+                if (fh) {
+                    try { await fh.close(); } catch { }
+                }
+                if (!renamed) {
+                    try {
+                        if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
+                    } catch { }
+                }
             }
-            const newSt = await fs.promises.stat(chatFilePath);
-            const totalLines = expectedLines + validLines.length;
-            deps.invalidateChatRamCaches?.(chatFilePath);
-            deps.backupLargeChatAsync?.(
-                backupDirectory,
-                cardName,
-                chatFilePath,
-                newSt.size > 48 * 1024 * 1024 ? 30000 : (deps.throttleInterval || 10000),
-            );
-            return {
-                status: 200,
-                payload: { ok: true, op: 'append', diskSize: newSt.size, totalLines },
-            };
         }
 
         // op === 'replace_tail'
@@ -223,12 +267,15 @@ export async function processChatDeltaSave(params, deps) {
 
         const tmpPath = `${chatFilePath}.st8.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
         const outFh = await fs.promises.open(tmpPath, 'w');
+        let rs = null;
         let rl = null;
         let preserved = 0;
-        let aborted = false;
+        let outClosed = false;
+        let renamed = false;
         try {
+            rs = fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
             rl = readline.createInterface({
-                input: fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 }),
+                input: rs,
                 crlfDelay: Infinity,
             });
             let needSep = false;
@@ -241,15 +288,19 @@ export async function processChatDeltaSave(params, deps) {
                 needSep = true;
                 preserved++;
             }
+            await closeReadStreamAndWait(rl, rs);
+            rl = null;
+            rs = null;
             if (preserved !== fromLine) {
-                aborted = true;
                 await outFh.close();
+                outClosed = true;
                 return { status: 409, payload: { ok: false, needFullSave: true, reason: 'line_count_mismatch' } };
             }
             const tailChunk = (needSep ? '\n' : '') + validLines.join('\n');
             await outFh.write(tailChunk, null, 'utf8');
             await outFh.sync();
             await outFh.close();
+            outClosed = true;
 
             const targetLines = fromLine + validLines.length;
             const validatedBytes = await verifyAtomicChatTmp(tmpPath, targetLines);
@@ -265,6 +316,7 @@ export async function processChatDeltaSave(params, deps) {
                 deps.guardChatSizeDrop(chatFilePath, '', new Array(targetLines), backupDirectory, safeKey, deps.generateTimestamp?.() || String(Date.now()));
             }
             await renameWithRetry(tmpPath, chatFilePath);
+            renamed = true;
             deps.invalidateChatRamCaches?.(chatFilePath);
             deps.backupLargeChatAsync?.(
                 backupDirectory,
@@ -277,13 +329,15 @@ export async function processChatDeltaSave(params, deps) {
                 payload: { ok: true, op: 'replace_tail', diskSize: validatedBytes, totalLines: targetLines },
             };
         } finally {
-            try { rl?.close(); } catch { }
-            if (!aborted) {
+            await closeReadStreamAndWait(rl, rs);
+            if (!outClosed) {
                 try { await outFh.close(); } catch { }
             }
-            try {
-                if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
-            } catch { }
+            if (!renamed) {
+                try {
+                    if (fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath);
+                } catch { }
+            }
         }
     });
 }
@@ -297,6 +351,7 @@ export function registerV8ChatDeltaRoute(router, deps) {
         if (activePrewarmByUser.has(handle)) {
             return response.json({ ok: true, prewarmed: false, busy: true });
         }
+        activePrewarmByUser.add(handle);
         try {
             const rawAvatar = String(request.body?.avatar_url || '').trim();
             if (!rawAvatar || rawAvatar.includes('..') || rawAvatar.includes('/') || rawAvatar.includes('\\') || path.basename(rawAvatar) !== rawAvatar) {
@@ -319,7 +374,6 @@ export function registerV8ChatDeltaRoute(router, deps) {
             if (!st.isFile() || st.size === 0 || st.size > 64 * 1024 * 1024) {
                 return response.json({ ok: true, prewarmed: false, skippedSize: st.size });
             }
-            activePrewarmByUser.add(handle);
             if (typeof deps.prewarmChatAsync === 'function') {
                 await deps.prewarmChatAsync(chatFilePath);
             } else {

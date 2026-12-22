@@ -19,19 +19,19 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `C1 [P1]` Khóa kín đồ thị `dependsOn` & kiểm chứng hậu điều kiện `isCoreHookApplied` — `149d749`
 - [x] **Đồng bộ `main` (`v12.0 → v12.3`) & dọn kiểm thử/lint:** Merge `origin/main` (`ef3e773`), sửa `P185` (`77f629c`), dọn 31 lỗi `oxlint` (`d8bf8ca`), rà soát `V12_DESIGN` & `V12.1_V12.2_DESIGN` (`3c19173`)
 
-### Đợt 2 — `P0/P1` Khắc phục `v12.x`, Hiệu năng Cuộn/Streaming/Pre-Send & An toàn File Windows *(Đang triển khai — xong `V12-1 → V12-6`)*
+### Đợt 2 — `P0/P1` Khắc phục `v12.x`, Hiệu năng Cuộn/Streaming/Pre-Send & An toàn File Windows *(Hoàn thành)*
 - [x] `V12-1 [P0]` Đồng nhất chữ ký băm khi chuyển đổi WASM ↔ JS fallback (`st-v12-wasm-bridge.js`, `st-v8-settings-client.js`, `st-v8-chat-io.js`, `st-v8-media-lru.js`)
 - [x] `V12-2 [P1]` Nối public global bridge cho `Compute Worker` (`prewarmWorldInfoBundles`, `computeSaveHash`) & default client trong `prewarmBundlesInWorker`
 - [x] `V12-3 [P1]` Bỏ `_hashTextSampled` nhảy cóc & cấp phát lười JS trie trong `st-v8-wi-engine.js`
 - [x] `V12-4 [P1]` Siết `isFrontendHtml` & hỗ trợ `v9CompatMode` cho `_stHeavyCodeShieldV123`
 - [x] `V12-5 [P1]` Đồng bộ `WASM_ASSET_VERSION` theo `bump-version.mjs`, trần JS AC slot (`MAX_WASM_AC_PATTERNS`/`MAX_WASM_AC_SLOT_CHARS`) & trần `MAX_AC_NODES`/`shrink_to` trong `aho_corasick.rs` *(cần rebuild `.wasm` trên CI/máy có Rust)*
 - [x] `V12-6 / B1 [P0/P1]` Sửa vòng đời `observedByLife` *(từ `v12.3.0`)*, dọn `waiterFlushTimers`, bỏ `iframeRestoreTimers`, timeout đổi chat theo epoch & đảm bảo observer cho detached pre-defer trong `chat-viewport.js` *(giữ `_chatMediaTimer` cho invariant `P2`)*
-- [ ] `B2 [P1]` Tối ưu thẻ có Regex Replace dựng UI nặng (gộp `<style>` trùng lặp, `contain`/`content-visibility`, khử stale cache `st-v9-prompt-memo.js`)
-- [ ] `B3 [P1]` Triệt tiêu layout thrashing khi AI streaming & cuộn (`stream-steady-read.js`, `chat-viewport.js`, `runtime-guards.js`, `server-ram-panel.js`)
-- [ ] `B4 [P1]` Gỡ nút thắt khởi động & chặn event-loop (`primeSettingsBaseline`, `st-v9-preset-mirror.js`, `st-v8-sw.js`, bỏ spin-wait & sync I/O)
-- [ ] `B5 [P1]` Hoàn thiện phần còn lại của tối ưu `Pre-Send` *(đã có từ `main`: `squashSystemMessages` O(K), `_stPreWarmAllPromptsV121`/`_stPreBatchTokV121`, `_stRegexQuietSkipV119`, debounce `saveTokenCache`, `_stPreSendSaveOptV119`, `PreSendTracer`; còn gom lô token microtask & rà soát ST `1.20.1`)*
-- [ ] `A7 [P1]` An toàn khóa file Windows, Backup vĩnh viễn & Chat Cleaner
-- [ ] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
+- [x] `B2 [P1]` Tối ưu thẻ có Regex Replace dựng UI nặng (gộp `<style>` trùng lặp qua `dedupeChatMessageStyles`, gắn `contain: layout style` cho `.st-heavy-regex-mes`, khử stale cache `st-v9-prompt-memo.js`)
+- [x] `B3 [P1]` Triệt tiêu layout thrashing khi AI streaming & cuộn (`fastNodeKey` trong `stream-steady-read.js`, gộp pha đọc/ghi & dời `scanShadowHosts` khỏi scroll frame đầu trong `chat-viewport.js`, bỏ `getClientRects` ở Popper guard, rAF-coalesce slider trong `server-ram-panel.js`)
+- [x] `B4 [P1]` Gỡ nút thắt khởi động & chặn event-loop (`void primeSettingsBaseline`, clone isolate `st-v9-preset-mirror.js`, `MANIFEST_FRESH_MS = 15000` fast-path ở `st-v8-sw.js`, bỏ spin-wait `Date.now()`, `readCardJsonFastFromFileAsync`, top-level JSON walker `findLargestChatMetadataKey`, `_stSpSepCache`)
+- [x] `B5 [P1]` Hoàn thiện `_stComputeLosslessSaveFingerprint` băm full `JSON.stringify(m)` *(kèm phần đã có từ `main`: `squashSystemMessages` O(K), `_stPreWarmAllPromptsV121`/`_stPreBatchTokV121`, `_stRegexQuietSkipV119`, debounce `saveTokenCache`, microtask token batching, `PreSendTracer`)*
+- [x] `A7 [P1]` An toàn khóa file Windows, Backup vĩnh viễn & Chat Cleaner
+- [x] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
 
 ### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Chưa bắt đầu)*
 - [ ] `D1 [P1]` Khóa đồng thời (Mutation Mutex `activeMutationOp`) & chặn thao tác khi SillyTavern đang chạy

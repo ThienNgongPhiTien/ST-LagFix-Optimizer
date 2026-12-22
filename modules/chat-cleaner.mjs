@@ -36,14 +36,91 @@ function collectHashSheetsUids(hashSheets, targetSet) {
     }
 }
 
+async function closeReadStreamAndWait(rl, rs) {
+    try { rl?.close(); } catch {}
+    if (!rs || rs.closed) return;
+    await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            rs.off?.('close', finish);
+            rs.off?.('error', finish);
+            resolve();
+        };
+        const timer = setTimeout(finish, 2000);
+        timer.unref?.();
+        rs.once('close', finish);
+        rs.once('error', finish);
+        try { rs.destroy(); } catch { finish(); }
+    });
+}
+
+async function closeWriteStreamAndWait(ws) {
+    if (!ws) return;
+    if (!ws.writableEnded) {
+        ws.end();
+        await once(ws, 'finish');
+    }
+    if (!ws.closed) {
+        await once(ws, 'close');
+    }
+}
+
+async function renameWithRetry(srcPath, destPath, maxAttempts = 8) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            await fs.promises.rename(srcPath, destPath);
+            return;
+        } catch (err) {
+            const code = err?.code;
+            if (attempt < maxAttempts - 1 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+                if (attempt === 2) {
+                    await fs.promises.chmod(destPath, 0o666).catch(() => {});
+                }
+                await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+                continue;
+            }
+            throw err;
+        }
+    }
+}
+
+function hasJsonlExtension(filePath) {
+    return typeof filePath === 'string' && filePath.toLowerCase().endsWith('.jsonl');
+}
+
+function validateChatFileScope(filePath, { stPath = '', userHandle = 'default-user', allowOutsideWorkspace = false } = {}) {
+    const trimmedSt = String(stPath || '').trim();
+    if (!trimmedSt || allowOutsideWorkspace === true) return { ok: true };
+    try {
+        const { chatsRoot } = resolveUserChatsRoot(trimmedSt, userHandle || 'default-user');
+        const resolvedChats = path.resolve(chatsRoot);
+        const resolvedFile = path.resolve(filePath);
+        const rel = path.relative(resolvedChats, resolvedFile);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            return { ok: false, error: 'Đường dẫn file nằm ngoài thư mục chats của SillyTavern.' };
+        }
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Không xác thực được phạm vi thư mục chats.' };
+    }
+}
+
 /**
  * Inspects a SillyTavern .jsonl chat save via line-by-line streaming (<50 MB RAM even on 500 MB–2 GB files).
  */
-export async function inspectChatJsonl(rawFilePath, { keepRecent = 20 } = {}) {
+export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = '', userHandle = 'default-user', allowOutsideWorkspace = false, allowAnyExt = false } = {}) {
     const filePath = path.resolve(String(rawFilePath || '').trim().replace(/^"(.*)"$/, '$1'));
     if (!filePath || !fs.existsSync(filePath)) {
         return { ok: false, error: `Không tìm thấy file: ${filePath || '(trống)'}` };
     }
+    if (!allowAnyExt && !hasJsonlExtension(filePath)) {
+        return { ok: false, error: 'Chỉ hỗ trợ đọc file save .jsonl của SillyTavern.' };
+    }
+    const scope = validateChatFileScope(filePath, { stPath, userHandle, allowOutsideWorkspace });
+    if (!scope.ok) return scope;
     let st;
     try {
         st = fs.statSync(filePath);
@@ -53,8 +130,9 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20 } = {}) {
     }
 
     const keep = Math.max(5, Math.min(100, Number(keepRecent) || 20));
+    const rs = fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM });
     const rl = readline.createInterface({
-        input: fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM }),
+        input: rs,
         crlfDelay: Infinity,
     });
 
@@ -174,7 +252,7 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20 } = {}) {
             lineIdx++;
         }
     } finally {
-        rl.close();
+        await closeReadStreamAndWait(rl, rs);
     }
 
     const refUids = new Set(line0SheetUids);
@@ -246,12 +324,17 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20 } = {}) {
  *     keeps 100% of ALL messages' `mes`, `extra.reasoning`, Line 0 sheets & stat_data, Msg #0 vars, and full state/swipes/tables of the newest `keepRecent` turns.
  *   - 'lossless': deletes ONLY mqzn_chat_data + old reasoning_signature + exact 1-item duplicate swipes[0] === mes.
  */
-export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent = 20, keepLine0Tmn = true, outputPath = '' } = {}) {
+export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent = 20, keepLine0Tmn = true, outputPath = '', stPath = '', userHandle = 'default-user', allowOutsideWorkspace = false, allowAnyExt = false } = {}) {
     const startMs = Date.now();
     const inputPath = path.resolve(String(rawFilePath || '').trim().replace(/^"(.*)"$/, '$1'));
     if (!inputPath || !fs.existsSync(inputPath)) {
         return { ok: false, error: `Không tìm thấy file: ${inputPath || '(trống)'}` };
     }
+    if (!allowAnyExt && !hasJsonlExtension(inputPath)) {
+        return { ok: false, error: 'Chỉ hỗ trợ tối ưu file save .jsonl của SillyTavern.' };
+    }
+    const inScope = validateChatFileScope(inputPath, { stPath, userHandle, allowOutsideWorkspace });
+    if (!inScope.ok) return inScope;
     let stIn;
     try {
         stIn = fs.statSync(inputPath);
@@ -269,6 +352,11 @@ export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent =
         targetOut = path.join(parsed.dir, `${parsed.name} [DA-TOI-UU].jsonl`);
     } else {
         targetOut = path.resolve(targetOut);
+        if (!allowAnyExt && !hasJsonlExtension(targetOut)) {
+            return { ok: false, error: 'Đường dẫn file xuất phải có đuôi .jsonl.' };
+        }
+        const outScope = validateChatFileScope(targetOut, { stPath, userHandle, allowOutsideWorkspace });
+        if (!outScope.ok) return outScope;
     }
     if (targetOut === inputPath) {
         const parsed = path.parse(inputPath);
@@ -281,8 +369,9 @@ export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent =
     const referencedCellUids = new Set();
     const recentUidRing = [];
 
+    const rs1 = fs.createReadStream(inputPath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM });
     const rl1 = readline.createInterface({
-        input: fs.createReadStream(inputPath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM }),
+        input: rs1,
         crlfDelay: Infinity,
     });
     try {
@@ -309,7 +398,7 @@ export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent =
             totalLines++;
         }
     } finally {
-        rl1.close();
+        await closeReadStreamAndWait(rl1, rs1);
     }
 
     for (const s of recentUidRing) {
@@ -330,8 +419,9 @@ export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent =
         oldReasoningSigRemoved: 0,
     };
 
+    const rs2 = fs.createReadStream(inputPath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM });
     const rl2 = readline.createInterface({
-        input: fs.createReadStream(inputPath, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM }),
+        input: rs2,
         crlfDelay: Infinity,
     });
     const ws = fs.createWriteStream(tmpOut, { encoding: 'utf8', highWaterMark: CLEAN_STREAM_HWM });
@@ -418,15 +508,16 @@ export async function cleanChatJsonl(rawFilePath, { mode = 'smart', keepRecent =
             lineIdx++;
         }
 
-        ws.end();
-        await once(ws, 'finish');
-        fs.renameSync(tmpOut, targetOut);
+        await closeReadStreamAndWait(rl2, rs2);
+        await closeWriteStreamAndWait(ws);
+        await renameWithRetry(tmpOut, targetOut);
     } catch (err) {
+        await closeReadStreamAndWait(rl2, rs2);
         try { ws.destroy(); } catch {}
         try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
         return { ok: false, error: `Lỗi khi tối ưu file save: ${err.message}` };
     } finally {
-        rl2.close();
+        await closeReadStreamAndWait(rl2, rs2);
     }
 
     const stOut = fs.statSync(targetOut);
@@ -545,11 +636,14 @@ function makeUniqueDestPath(dirPath, baseName, suffixTag) {
 /**
  * 1-Click Local Chat Import (bypasses ST's 500 MB browser upload limit; works for 500 MB - 5 GB .jsonl saves).
  */
-export async function importChatLocal(rawFilePath, rawStPath, userHandle, charDirName, { mode = 'smart', keepRecent = 20, keepLine0Tmn = true } = {}) {
+export async function importChatLocal(rawFilePath, rawStPath, userHandle, charDirName, { mode = 'smart', keepRecent = 20, keepLine0Tmn = true, allowAnyExt = false } = {}) {
     const startMs = Date.now();
     const inputPath = path.resolve(String(rawFilePath || '').trim().replace(/^"(.*)"$/, '$1'));
     if (!inputPath || !fs.existsSync(inputPath)) {
         return { ok: false, error: `Không tìm thấy file: ${inputPath || '(trống)'}` };
+    }
+    if (!allowAnyExt && !hasJsonlExtension(inputPath)) {
+        return { ok: false, error: 'Chỉ hỗ trợ nhập file save .jsonl của SillyTavern.' };
     }
     const stIn = fs.statSync(inputPath);
     if (!stIn.isFile()) {
@@ -619,6 +713,8 @@ export async function importChatLocal(rawFilePath, rawStPath, userHandle, charDi
         keepRecent,
         keepLine0Tmn,
         outputPath: destPath,
+        allowOutsideWorkspace: true,
+        allowAnyExt,
     });
     if (!cleanRes.ok) return cleanRes;
 
@@ -785,6 +881,15 @@ export async function cleanForeignChatMetadata(rawFilePath, keysToRemove, opts =
     if (!filePath || !fs.existsSync(filePath)) {
         return { ok: false, error: `Không tìm thấy file: ${filePath || '(trống)'}` };
     }
+    if (!opts.allowAnyExt && !hasJsonlExtension(filePath)) {
+        return { ok: false, error: 'Chỉ hỗ trợ dọn metadata trên file save .jsonl của SillyTavern.' };
+    }
+    const scope = validateChatFileScope(filePath, {
+        stPath: opts.stPath || '',
+        userHandle: opts.userHandle || 'default-user',
+        allowOutsideWorkspace: opts.allowOutsideWorkspace === true,
+    });
+    if (!scope.ok) return scope;
     if (!Array.isArray(keysToRemove) || keysToRemove.length === 0) {
         return { ok: false, error: 'Chưa chọn key ngoại lai nào để dọn.' };
     }
@@ -883,8 +988,7 @@ export async function cleanForeignChatMetadata(rawFilePath, keysToRemove, opts =
                 rsTail.pipe(ws, { end: false });
             });
         }
-        ws.end();
-        if (!ws.closed) await once(ws, 'close');
+        await closeWriteStreamAndWait(ws);
 
         const stTmp = fs.statSync(tmpOut);
         const newLine0Bytes = Buffer.byteLength(updatedLine0Str, 'utf8');
@@ -899,7 +1003,7 @@ export async function cleanForeignChatMetadata(rawFilePath, keysToRemove, opts =
                 throw new Error(`Xác thực .tmp thất bại: key "${rk}" vẫn còn tồn tại`);
             }
         }
-        fs.renameSync(tmpOut, filePath);
+        await renameWithRetry(tmpOut, filePath);
     } catch (err) {
         try { ws.destroy(); } catch {}
         try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
@@ -945,9 +1049,15 @@ export async function repairChatJsonlFormat(rawFilePath, options = {}) {
     } catch (err) {
         return { ok: false, error: `Không đọc được file: ${err.message}` };
     }
-    if (!options.allowAnyExt && !inputPath.toLowerCase().endsWith('.jsonl')) {
+    if (!options.allowAnyExt && !hasJsonlExtension(inputPath)) {
         return { ok: false, error: 'Chỉ hỗ trợ sửa định dạng file save .jsonl của SillyTavern.' };
     }
+    const scope = validateChatFileScope(inputPath, {
+        stPath: options.stPath || '',
+        userHandle: options.userHandle || 'default-user',
+        allowOutsideWorkspace: options.allowOutsideWorkspace === true,
+    });
+    if (!scope.ok) return scope;
     if (stIn.size === 0) {
         return { ok: false, error: 'File save đang trống 0 byte — không thể khôi phục nội dung.' };
     }
@@ -1124,7 +1234,7 @@ export async function repairChatJsonlFormat(rawFilePath, options = {}) {
                     await emitValidObject(obj, cleanStr, modifiedObj);
                 }
             } finally {
-                rl.close();
+                await closeReadStreamAndWait(rl, rs);
             }
         }
 
@@ -1135,25 +1245,13 @@ export async function repairChatJsonlFormat(rawFilePath, options = {}) {
             addIssue(`Đã tách ${corruptEntries.length} dòng JSON bị cắt cụt/hỏng ra file log riêng để không chặn tải save`);
         }
 
-        ws.end();
-        await once(ws, 'finish');
+        await closeWriteStreamAndWait(ws);
 
         if (outLineCount === 0) {
             throw new Error('Không tìm thấy dòng JSON hợp lệ nào để tạo lại file save.');
         }
 
-        for (let attempt = 0; attempt < 8; attempt++) {
-            try {
-                await fs.promises.rename(tmpOut, outputPath);
-                break;
-            } catch (err) {
-                if (attempt < 7 && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES')) {
-                    await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
-                    continue;
-                }
-                throw err;
-            }
-        }
+        await renameWithRetry(tmpOut, outputPath);
     } catch (err) {
         try { ws.destroy(); } catch {}
         try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}

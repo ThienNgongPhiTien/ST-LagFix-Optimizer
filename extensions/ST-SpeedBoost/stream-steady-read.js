@@ -351,12 +351,40 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         return false;
     }
 
-    function nodeKey(n) {
+    function hashTextFnv1a(s) {
+        let h = 2166136261 | 0;
+        const len = s.length;
+        for (let i = 0; i < len; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(36);
+    }
+
+    function fastNodeKey(n) {
         if (!n) return '';
-        if (n.nodeType === 1) return n.outerHTML;
+        if (n.nodeType === 1) {
+            const cls = typeof n.className === 'string' ? n.className : '';
+            const txt = n.textContent || '';
+            const childCount = n.childElementCount || 0;
+            const attrLen = n.attributes?.length || 0;
+            const src = n.getAttribute?.('src') || '';
+            const href = n.getAttribute?.('href') || '';
+            const name = n.getAttribute?.('name') || '';
+            const type = n.getAttribute?.('type') || '';
+            const hold = n.getAttribute?.('data-st-hold-tag') || '';
+            const edgeTags = childCount > 0
+                ? `${n.firstElementChild?.tagName || ''}:${n.lastElementChild?.tagName || ''}`
+                : '';
+            return `#e:${n.tagName || ''}|${n.id || ''}|${cls}|${childCount}|${attrLen}|${src}|${href}|${name}|${type}|${hold}|${edgeTags}|${txt.length}:${hashTextFnv1a(txt)}`;
+        }
         if (n.nodeType === 3) return '#t:' + (n.textContent || '');
         if (n.nodeType === 8) return '#c:' + (n.textContent || '');
         return '';
+    }
+
+    function nodeKey(n) {
+        return fastNodeKey(n);
     }
 
     function resolveAttachedAnchor(parentEl, prevNodes, k) {

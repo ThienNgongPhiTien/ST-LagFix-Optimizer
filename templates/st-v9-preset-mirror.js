@@ -3,6 +3,16 @@ import { fetchPluginFirst } from './st-v10-plugin-client.js';
 const IDB_NAME = 'st_v9_preset_mirror_v1';
 const IDB_STORE = 'presets';
 
+function clonePresetData(data) {
+    if (!data || typeof data !== 'object') return data;
+    try {
+        if (typeof structuredClone === 'function') return structuredClone(data);
+        return JSON.parse(JSON.stringify(data));
+    } catch {
+        return data;
+    }
+}
+
 export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } = {}) {
     const ramMap = new Map();
     const etagIndex = new Map();
@@ -42,17 +52,18 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
             }
             touch(name, entry);
             stats.ramHits++;
-            return entry.data;
+            return clonePresetData(entry.data);
         },
         put(name, etag, data, { fromIdb = false } = {}) {
             if (!name || !data || typeof data !== 'object') return false;
             const normTag = String(etag || etagIndex.get(name) || '');
-            touch(name, { etag: normTag, data });
+            const cloned = clonePresetData(data);
+            touch(name, { etag: normTag, data: cloned });
             if (normTag) etagIndex.set(name, normTag);
             if (fromIdb) stats.idbWarms++;
             else stats.puts++;
             if (!fromIdb && idbBackend && typeof idbBackend.put === 'function') {
-                Promise.resolve(idbBackend.put({ name, etag: normTag, data, ts: Date.now() })).catch(() => {});
+                Promise.resolve(idbBackend.put({ name, etag: normTag, data: cloned, ts: Date.now() })).catch(() => {});
             }
             return true;
         },

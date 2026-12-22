@@ -1420,26 +1420,46 @@ class StSqliteStore {
             this._bgChatFtsTimer = null;
             if (!this.available || !this.fts5Enabled || !this.db || !this._bgChatFtsQueue?.length) return;
             const batch = this._bgChatFtsQueue.splice(0, 15);
-            const now = Date.now();
-            try {
-                this.db.exec('BEGIN IMMEDIATE');
+            const prepared = [];
+            for (const item of batch) {
                 try {
-                    for (const item of batch) {
-                        const text = extractChatTextForFts(item.fp);
+                    const text = extractChatTextForFts(item.fp);
+                    prepared.push({ item, text, missing: false });
+                } catch (readErr) {
+                    if (readErr?.code === 'ENOENT') {
                         if (item.oldId !== null) {
-                            this.stmts.delChatFts.run(item.oldId);
-                            this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
-                            if (text) this.stmts.insChatFts.run(item.oldId, text);
-                        } else {
-                            const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
-                            const newId = Number(res.lastInsertRowid);
-                            if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                            prepared.push({ item, text: '', missing: true });
                         }
                     }
-                    this.db.exec('COMMIT');
-                } catch (e) {
-                    try { this.db.exec('ROLLBACK'); } catch {}
-                    throw e;
+                }
+            }
+            const now = Date.now();
+            try {
+                if (prepared.length > 0) {
+                    this.db.exec('BEGIN IMMEDIATE');
+                    try {
+                        for (const entry of prepared) {
+                            const { item, text, missing } = entry;
+                            if (missing) {
+                                this.stmts.delChatFts.run(item.oldId);
+                                this.stmts.delChatFtsState?.run?.(item.oldId);
+                                continue;
+                            }
+                            if (item.oldId !== null) {
+                                this.stmts.delChatFts.run(item.oldId);
+                                this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
+                                if (text) this.stmts.insChatFts.run(item.oldId, text);
+                            } else {
+                                const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
+                                const newId = Number(res.lastInsertRowid);
+                                if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                            }
+                        }
+                        this.db.exec('COMMIT');
+                    } catch (e) {
+                        try { this.db.exec('ROLLBACK'); } catch {}
+                        throw e;
+                    }
                 }
                 if (this._bgChatFtsQueue.length === 0) {
                     try { this.db.exec("INSERT INTO chat_fts(chat_fts) VALUES('optimize');"); } catch {}
@@ -1488,38 +1508,56 @@ class StSqliteStore {
                 const msCap = Math.max(10, Number(maxIndexMs) || 250);
                 const tStart = performance.now();
                 const now = Date.now();
-                let indexedCount = 0;
-                this.db.exec('BEGIN IMMEDIATE');
-                try {
-                    for (const item of toIndex) {
-                        if (indexedCount >= fileCap || (indexedCount > 0 && (performance.now() - tStart) >= msCap)) {
-                            break;
-                        }
+                let processedCount = 0;
+                const prepared = [];
+                for (const item of toIndex) {
+                    if (processedCount >= fileCap || (processedCount > 0 && (performance.now() - tStart) >= msCap)) {
+                        break;
+                    }
+                    processedCount++;
+                    try {
                         const text = extractChatTextForFts(item.fp);
-                        if (item.oldId !== null) {
-                            this.stmts.delChatFts.run(item.oldId);
-                            this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
-                            if (text) this.stmts.insChatFts.run(item.oldId, text);
-                        } else {
-                            const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
-                            const newId = Number(res.lastInsertRowid);
-                            if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
-                        }
-                        indexedCount++;
-                    }
-                    this.db.exec('COMMIT');
-                    if (indexedCount >= 10 && indexedCount === toIndex.length) {
-                        try { this.db.exec("INSERT INTO chat_fts(chat_fts) VALUES('optimize');"); } catch {}
-                        if (this.journalMode === 'wal') {
-                            try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+                        prepared.push({ item, text, missing: false });
+                    } catch (readErr) {
+                        if (readErr?.code === 'ENOENT' && item.oldId !== null) {
+                            prepared.push({ item, text: '', missing: true });
                         }
                     }
-                } catch (e) {
-                    try { this.db.exec('ROLLBACK'); } catch {}
-                    throw e;
                 }
-                if (indexedCount < toIndex.length) {
-                    this._scheduleBgChatFtsIndex(toIndex.slice(indexedCount));
+                if (prepared.length > 0) {
+                    this.db.exec('BEGIN IMMEDIATE');
+                    try {
+                        for (const entry of prepared) {
+                            const { item, text, missing } = entry;
+                            if (missing) {
+                                this.stmts.delChatFts.run(item.oldId);
+                                this.stmts.delChatFtsState?.run?.(item.oldId);
+                                continue;
+                            }
+                            if (item.oldId !== null) {
+                                this.stmts.delChatFts.run(item.oldId);
+                                this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
+                                if (text) this.stmts.insChatFts.run(item.oldId, text);
+                            } else {
+                                const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
+                                const newId = Number(res.lastInsertRowid);
+                                if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                            }
+                        }
+                        this.db.exec('COMMIT');
+                    } catch (e) {
+                        try { this.db.exec('ROLLBACK'); } catch {}
+                        throw e;
+                    }
+                }
+                if (processedCount >= 10 && processedCount === toIndex.length) {
+                    try { this.db.exec("INSERT INTO chat_fts(chat_fts) VALUES('optimize');"); } catch {}
+                    if (this.journalMode === 'wal') {
+                        try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+                    }
+                }
+                if (processedCount < toIndex.length) {
+                    this._scheduleBgChatFtsIndex(toIndex.slice(processedCount));
                     return null;
                 }
             }

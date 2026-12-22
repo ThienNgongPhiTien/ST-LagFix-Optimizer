@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+    BACKUP_ROOT_NAME,
     assertInsideRoot,
     makeTimestampId,
     writeFileAtomic,
@@ -133,17 +134,91 @@ export function resolvePermanentBackupCap(maxMB, maxBytes, maxSingleExtraBytes) 
     };
 }
 
+function sleepSyncBrief(ms) {
+    try {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms | 0));
+    } catch {}
+}
+
+function renameSyncWithRetry(srcPath, destPath, maxAttempts = 6) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            fs.renameSync(srcPath, destPath);
+            return;
+        } catch (err) {
+            const code = err?.code;
+            if (attempt < maxAttempts - 1 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+                if (attempt === 1) {
+                    try { fs.chmodSync(destPath, 0o666); } catch {}
+                }
+                sleepSyncBrief(40 * (attempt + 1));
+                continue;
+            }
+            throw err;
+        }
+    }
+}
+
+function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
+    const existingPairs = targetPairs.filter((p) => fs.existsSync(p.dstAbs));
+    if (existingPairs.length === 0) return null;
+
+    const baseId = `pre-perm-restore-${makeTimestampId()}`;
+    const backupsRoot = path.join(stPath, BACKUP_ROOT_NAME);
+    let snapId = baseId;
+    let suffix = 2;
+    while (fs.existsSync(path.join(backupsRoot, snapId))) {
+        snapId = `${baseId}-${suffix++}`;
+    }
+
+    const snapDir = path.join(backupsRoot, snapId);
+    const filesDir = path.join(snapDir, 'files');
+    const entries = [];
+    try {
+        fs.mkdirSync(filesDir, { recursive: true });
+        for (const pair of existingPairs) {
+            const bakAbs = path.resolve(filesDir, pair.entry.relPath);
+            assertInsideRoot(filesDir, bakAbs);
+            fs.mkdirSync(path.dirname(bakAbs), { recursive: true });
+            fs.copyFileSync(pair.dstAbs, bakAbs);
+            entries.push({
+                action: 'modified',
+                relPath: pair.entry.relPath,
+                source: pair.dstAbs,
+            });
+        }
+        const snapManifest = {
+            id: snapId,
+            createdAt: new Date().toISOString(),
+            kind: 'pre_permanent_restore_snapshot',
+            restoringFromBackupId: manifest.id || null,
+            userHandle: manifest.userHandle || 'default-user',
+            entries,
+        };
+        writeFileAtomic(path.join(snapDir, 'manifest.json'), JSON.stringify(snapManifest, null, 2));
+        return { id: snapId, dir: snapDir, fileCount: entries.length };
+    } catch (err) {
+        try { fs.rmSync(snapDir, { recursive: true, force: true }); } catch {}
+        throw err;
+    }
+}
+
 function resolveVaultContext(rawStPath, userHandle = 'default-user', dataRootOverride = '') {
     const stPath = path.resolve(String(rawStPath || '').trim());
     if (!stPath || !fs.existsSync(stPath)) {
         throw new Error('Đường dẫn SillyTavern không tồn tại.');
     }
+    const hasDataRootOverride = Boolean(dataRootOverride && String(dataRootOverride).trim());
     let resolvedUser = userHandle || 'default-user';
-    let dataRootAbs = dataRootOverride ? path.resolve(dataRootOverride) : path.join(stPath, 'data');
+    let dataRootAbs = hasDataRootOverride
+        ? path.resolve(String(dataRootOverride).trim())
+        : path.join(stPath, 'data');
     try {
         const ws = resolveStWorkspace(stPath, resolvedUser, { requireServerJs: false, autoPickUser: true });
-        if (ws?.dataRootAbs) dataRootAbs = ws.dataRootAbs;
-        if (ws?.userHandle) resolvedUser = ws.userHandle;
+        if (!hasDataRootOverride) {
+            if (ws?.dataRootAbs) dataRootAbs = ws.dataRootAbs;
+            if (ws?.userHandle) resolvedUser = ws.userHandle;
+        }
     } catch {}
     return {
         stPath,
@@ -339,40 +414,44 @@ export function createPermanentBackup(
 
     const snapDir = path.join(ctx.vaultRoot, candidateId);
     const filesDir = path.join(snapDir, 'files');
-    fs.mkdirSync(filesDir, { recursive: true });
-
     const manifestEntries = [];
-    for (const item of selected) {
-        const destAbs = path.resolve(filesDir, item.relPath);
-        assertInsideRoot(filesDir, destAbs);
-        fs.mkdirSync(path.dirname(destAbs), { recursive: true });
-        fs.copyFileSync(item.abs, destAbs);
-        manifestEntries.push({
-            relPath: item.relPath,
-            size: item.size,
-            mtimeMs: item.mtimeMs,
-        });
-    }
-
     const totalMB = +(totalBytes / 1048576).toFixed(2);
     const capMB = cap.capMB;
-    const manifest = {
-        id: candidateId,
-        permanent: true,
-        unlimited: cap.unlimited,
-        createdAt: new Date().toISOString(),
-        source: String(source || 'manual'),
-        userHandle: ctx.userHandle,
-        dataRootAbs: ctx.dataRootAbs,
-        fingerprint,
-        totalBytes,
-        totalMB,
-        capMB,
-        fileCount: manifestEntries.length,
-        skippedOversizedCount,
-        entries: manifestEntries,
-    };
-    writeFileAtomic(path.join(snapDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    let manifest;
+    try {
+        fs.mkdirSync(filesDir, { recursive: true });
+        for (const item of selected) {
+            const destAbs = path.resolve(filesDir, item.relPath);
+            assertInsideRoot(filesDir, destAbs);
+            fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+            fs.copyFileSync(item.abs, destAbs);
+            manifestEntries.push({
+                relPath: item.relPath,
+                size: item.size,
+                mtimeMs: item.mtimeMs,
+            });
+        }
+        manifest = {
+            id: candidateId,
+            permanent: true,
+            unlimited: cap.unlimited,
+            createdAt: new Date().toISOString(),
+            source: String(source || 'manual'),
+            userHandle: ctx.userHandle,
+            dataRootAbs: ctx.dataRootAbs,
+            fingerprint,
+            totalBytes,
+            totalMB,
+            capMB,
+            fileCount: manifestEntries.length,
+            skippedOversizedCount,
+            entries: manifestEntries,
+        };
+        writeFileAtomic(path.join(snapDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    } catch (err) {
+        try { fs.rmSync(snapDir, { recursive: true, force: true }); } catch {}
+        return { ok: false, error: `Không thể tạo bản Backup Vĩnh Viễn: ${err?.message || err}` };
+    }
 
     const pruneRes = !countPolicy.unlimited
         ? prunePermanentBackupsByCount(ctx.stPath, countPolicy.maxCount, { protectId: candidateId })
@@ -437,7 +516,14 @@ export function listPermanentBackups(rawStPath) {
 /**
  * Restores a permanent backup snapshot atomically back into SillyTavern.
  */
-export function restorePermanentBackup(rawStPath, backupId) {
+export function restorePermanentBackup(rawStPath, backupId, options = {}) {
+    if (options?.isStRunning === true && !options?.forceWhenRunning) {
+        return {
+            ok: false,
+            code: 'ST_RUNNING',
+            error: 'SillyTavern đang chạy. Hãy tắt SillyTavern trước khi khôi phục Backup Vĩnh Viễn.',
+        };
+    }
     const stPath = path.resolve(String(rawStPath || '').trim());
     if (!backupId || /[\\/]/.test(backupId) || backupId.includes('..')) {
         return { ok: false, error: 'Backup ID không hợp lệ.' };
@@ -454,15 +540,28 @@ export function restorePermanentBackup(rawStPath, backupId) {
         return { ok: false, error: `Không tìm thấy bản Backup Vĩnh Viễn: ${backupId}` };
     }
 
-    const manifest = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    let manifest;
+    try {
+        manifest = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    } catch {
+        return { ok: false, error: 'File manifest.json của Backup Vĩnh Viễn bị hỏng hoặc không hợp lệ.' };
+    }
+    if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.entries)) {
+        return { ok: false, error: 'File manifest.json của Backup Vĩnh Viễn bị hỏng hoặc không hợp lệ.' };
+    }
+
     const filesDir = path.join(snapDir, 'files');
     const dataRootOverride = manifest.dataRootAbs || '';
     const customUserPrefix = `data/${manifest.userHandle || 'default-user'}/`;
 
-    const restored = [];
+    const pairs = [];
     const errors = [];
-    for (const entry of manifest.entries || []) {
+    for (const entry of manifest.entries) {
         try {
+            if (!entry || typeof entry.relPath !== 'string' || !entry.relPath) {
+                errors.push('Mục backup trong manifest không hợp lệ.');
+                continue;
+            }
             const srcAbs = path.resolve(filesDir, entry.relPath);
             assertInsideRoot(filesDir, srcAbs);
             if (!fs.existsSync(srcAbs)) {
@@ -478,13 +577,46 @@ export function restorePermanentBackup(rawStPath, backupId) {
                 dstAbs = path.resolve(stPath, entry.relPath);
                 assertInsideRoot(stPath, dstAbs);
             }
+            pairs.push({ entry, srcAbs, dstAbs });
+        } catch (err) {
+            errors.push(`${entry?.relPath || '?'}: ${err?.message || err}`);
+        }
+    }
+
+    let preSnap = null;
+    if (options?.skipPreRestoreSnapshot !== true && pairs.length > 0) {
+        try {
+            preSnap = createPreRestoreSafetySnapshot(stPath, manifest, pairs);
+        } catch (err) {
+            return {
+                ok: false,
+                backupId,
+                restoredCount: 0,
+                restored: [],
+                errors: [`Không thể tạo snapshot cứu hộ trước khi khôi phục: ${err?.message || err}`],
+                preRestoreBackupId: null,
+                preRestoreBackupDir: null,
+            };
+        }
+    }
+
+    const restored = [];
+    for (const { entry, srcAbs, dstAbs } of pairs) {
+        let tmpDst = '';
+        let renamed = false;
+        try {
             fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-            const tmpDst = `${dstAbs}.stperm.${process.pid}.${Date.now()}.tmp`;
+            tmpDst = `${dstAbs}.stperm.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
             fs.copyFileSync(srcAbs, tmpDst);
-            fs.renameSync(tmpDst, dstAbs);
+            renameSyncWithRetry(tmpDst, dstAbs);
+            renamed = true;
             restored.push(entry.relPath);
         } catch (err) {
             errors.push(`${entry.relPath}: ${err?.message || err}`);
+        } finally {
+            if (!renamed && tmpDst) {
+                try { if (fs.existsSync(tmpDst)) fs.unlinkSync(tmpDst); } catch {}
+            }
         }
     }
 
@@ -494,6 +626,8 @@ export function restorePermanentBackup(rawStPath, backupId) {
         restoredCount: restored.length,
         restored,
         errors,
+        preRestoreBackupId: preSnap?.id || null,
+        preRestoreBackupDir: preSnap?.dir || null,
     };
 }
 

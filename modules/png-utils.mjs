@@ -166,6 +166,88 @@ export function readCardJsonFastFromFile(filePath) {
 }
 
 /**
+ * Async chunk-seeking PNG card metadata reader using fs.promises file handle
+ * so large library scans never block the Node.js event loop.
+ * @param {string} filePath Absolute path to PNG file
+ * @returns {Promise<{ jsonText: string, parsed: object, fileSize: number } | null>}
+ */
+export async function readCardJsonFastFromFileAsync(filePath) {
+    let fh;
+    try {
+        fh = await fs.promises.open(filePath, 'r');
+        const st = await fh.stat();
+        const fileSize = st.size;
+        if (fileSize < 16) return null;
+
+        const hdr = Buffer.allocUnsafe(8);
+        const sigRead = await fh.read(hdr, 0, 8, 0);
+        if (sigRead.bytesRead !== 8 || !hdr.equals(PNG_SIGNATURE)) {
+            return null;
+        }
+
+        let pos = 8;
+        let ccv3Payload = null;
+        let charaPayload = null;
+        const kwPeek = Buffer.allocUnsafe(16);
+
+        while (pos + 12 <= fileSize) {
+            const hRead = await fh.read(hdr, 0, 8, pos);
+            if (hRead.bytesRead !== 8) break;
+            const length = hdr.readUInt32BE(0);
+            const dataStart = pos + 8;
+            const nextPos = dataStart + length + 4;
+            if (nextPos > fileSize) break;
+
+            if (hdr[4] === 0x74 && hdr[5] === 0x45 && hdr[6] === 0x58 && hdr[7] === 0x74 && length > 5) {
+                const peekLen = Math.min(16, length);
+                const kRead = await fh.read(kwPeek, 0, peekLen, dataStart);
+                if (kRead.bytesRead === peekLen) {
+                    const nulIdx = kwPeek.subarray(0, peekLen).indexOf(0);
+                    if (nulIdx > 0) {
+                        const kw = kwPeek.toString('latin1', 0, nulIdx).toLowerCase();
+                        if (kw === 'ccv3' || (kw === 'chara' && !charaPayload)) {
+                            const valStart = dataStart + nulIdx + 1;
+                            const valLen = length - (nulIdx + 1);
+                            const payloadBuf = Buffer.allocUnsafe(valLen);
+                            let got = 0;
+                            while (got < valLen) {
+                                const nRead = await fh.read(payloadBuf, got, valLen - got, valStart + got);
+                                if (nRead.bytesRead <= 0) break;
+                                got += nRead.bytesRead;
+                            }
+                            if (got === valLen) {
+                                const val = payloadBuf.toString('latin1');
+                                if (kw === 'ccv3') {
+                                    ccv3Payload = val;
+                                    break;
+                                }
+                                charaPayload = val;
+                            }
+                        }
+                    }
+                }
+            } else if (hdr[4] === 0x49 && hdr[5] === 0x45 && hdr[6] === 0x4E && hdr[7] === 0x44) {
+                break;
+            }
+            pos = nextPos;
+        }
+
+        const payload = ccv3Payload || charaPayload;
+        if (!payload) return null;
+
+        const jsonText = Buffer.from(payload, 'base64').toString('utf8');
+        const parsed = JSON.parse(jsonText);
+        return { jsonText, parsed, fileSize };
+    } catch {
+        return null;
+    } finally {
+        if (fh !== undefined) {
+            try { await fh.close(); } catch {}
+        }
+    }
+}
+
+/**
  * Rewrites chara (V2) and ccv3 (V3) tEXt chunks of a PNG buffer with full CRC32 integrity.
  * @param {Buffer} image Original PNG buffer
  * @param {string} jsonString Serialized character JSON string

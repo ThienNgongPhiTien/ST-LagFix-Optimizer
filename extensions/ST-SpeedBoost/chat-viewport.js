@@ -27,6 +27,121 @@ export function isInNewestMessages(el, keepCount = RECENT_UNVIRTUALIZED_MES_COUN
     return true;
 }
 
+function hashCssTextFast(str) {
+    let h1 = (2166136261 ^ str.length) | 0;
+    let h2 = Math.imul(3735928559 ^ str.length, 2654435761) | 0;
+    for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ ((c << 5) ^ i), 2246822519);
+    }
+    return `${str.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+export function createChatStyleDedupeState() {
+    return {
+        containerId: 'st-v12-shared-mes-styles',
+        byHash: new Map(), // hash -> { css, styleEl, replacedEls: Set<Element> }
+    };
+}
+
+export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, minCssChars = 128 } = {}) {
+    if (!chatEl || !styleState || !chatEl.children) return 0;
+    const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc || !doc.head || typeof doc.createElement !== 'function') return 0;
+
+    const rows = chatEl.children;
+    const mesList = [];
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
+    }
+    const stableEnd = Math.max(0, mesList.length - Math.max(0, keepRecent));
+    const grouped = new Map(); // hash -> { css, els: [] }
+
+    for (let i = 0; i < stableEnd; i++) {
+        const m = mesList[i];
+        if (!m || m.classList.contains('last_mes') || m.classList.contains('st-mes-recent')) continue;
+        if (typeof m.querySelector === 'function' && m.querySelector('.edit_textarea')) continue;
+        const mesText = typeof m.querySelector === 'function' ? m.querySelector('.mes_text') : null;
+        if (!mesText || typeof mesText.querySelectorAll !== 'function') continue;
+        const styles = mesText.querySelectorAll('style');
+        for (let j = 0; j < styles.length; j++) {
+            const stEl = styles[j];
+            if (!stEl || stEl.dataset?.stDeduped) continue;
+            if (typeof stEl.closest === 'function' && stEl.closest('template, svg, iframe')) continue;
+            const css = String(stEl.textContent || '').trim();
+            if (css.length < minCssChars) continue;
+            const hash = hashCssTextFast(css);
+            let bucket = grouped.get(hash);
+            if (!bucket) {
+                bucket = { css, els: [] };
+                grouped.set(hash, bucket);
+            }
+            bucket.els.push({ el: stEl, mes: m });
+        }
+    }
+
+    let container = typeof doc.getElementById === 'function' ? doc.getElementById(styleState.containerId) : null;
+    let dedupedCount = 0;
+
+    for (const [hash, bucket] of grouped.entries()) {
+        const distinctMes = new Set(bucket.els.map((x) => x.mes));
+        const alreadyShared = styleState.byHash.has(hash);
+        if (!alreadyShared && distinctMes.size < 2) continue;
+
+        let shared = styleState.byHash.get(hash);
+        if (!shared) {
+            if (!container) {
+                container = doc.createElement('div');
+                container.id = styleState.containerId;
+                container.style.display = 'none';
+                if (typeof container.setAttribute === 'function') container.setAttribute('aria-hidden', 'true');
+                doc.head.appendChild(container);
+            }
+            const sharedStyle = doc.createElement('style');
+            if (typeof sharedStyle.setAttribute === 'function') sharedStyle.setAttribute('data-st-dedup-hash', hash);
+            sharedStyle.textContent = bucket.css;
+            container.appendChild(sharedStyle);
+            shared = { css: bucket.css, styleEl: sharedStyle, replacedEls: new Set() };
+            styleState.byHash.set(hash, shared);
+        }
+
+        for (let k = 0; k < bucket.els.length; k++) {
+            const { el } = bucket.els[k];
+            if (el.dataset) el.dataset.stDeduped = hash;
+            el.disabled = true;
+            el.textContent = '';
+            shared.replacedEls.add(el);
+            dedupedCount++;
+        }
+    }
+    return dedupedCount;
+}
+
+export function restoreChatMessageStyles(chatEl, styleState) {
+    if (!styleState) return 0;
+    const doc = chatEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    let restored = 0;
+    for (const [, shared] of styleState.byHash.entries()) {
+        for (const el of shared.replacedEls) {
+            if (el && el.isConnected !== false) {
+                el.textContent = shared.css;
+                el.disabled = false;
+                if (el.dataset) delete el.dataset.stDeduped;
+                restored++;
+            }
+        }
+        shared.replacedEls.clear();
+        try { shared.styleEl?.remove?.(); } catch {}
+    }
+    styleState.byHash.clear();
+    if (doc && typeof doc.getElementById === 'function') {
+        const container = doc.getElementById(styleState.containerId);
+        try { container?.remove?.(); } catch {}
+    }
+    return restored;
+}
+
 export function toggleInChatIframeHibernation(
     mesEl,
     hibernate,
@@ -134,6 +249,8 @@ export function createScrollActivityScheduler({
     let pausedAnims = [];
     let knownShadowHosts = [];
     let lastRootScanAt = 0;
+    let shadowScanTimer = null;
+    let shadowScanUsesRic = false;
 
     const walkForShadowHosts = (el, foundHosts, seenRoots, budget, skipChat) => {
         if (!el || budget.left <= 0) return;
@@ -199,6 +316,23 @@ export function createScrollActivityScheduler({
         lastRootScanAt = Date.now();
     };
 
+    const scheduleShadowHostScanIdle = () => {
+        if (shadowScanTimer !== null) return;
+        const run = () => {
+            shadowScanTimer = null;
+            shadowScanUsesRic = false;
+            if (heavyScrolling || uiChatScrolling) return;
+            try { scanShadowHosts(); } catch {}
+        };
+        if (typeof targetWindow?.requestIdleCallback === 'function') {
+            shadowScanUsesRic = true;
+            shadowScanTimer = targetWindow.requestIdleCallback(run, { timeout: 600 });
+        } else {
+            shadowScanUsesRic = false;
+            shadowScanTimer = setTimeout(run, 0);
+        }
+    };
+
     const getAnimRoots = () => {
         const roots = [];
         const seen = new Set();
@@ -210,8 +344,14 @@ export function createScrollActivityScheduler({
         };
         addRoot(targetDocument);
         const now = Date.now();
-        if (lastRootScanAt === 0 || (now - lastRootScanAt > ROOT_SCAN_TTL_MS)) {
+        if (lastRootScanAt === 0) {
             try { scanShadowHosts(); } catch {}
+        } else if (now - lastRootScanAt > ROOT_SCAN_TTL_MS) {
+            if (heavyScrolling || uiChatScrolling) {
+                scheduleShadowHostScanIdle();
+            } else {
+                try { scanShadowHosts(); } catch {}
+            }
         }
         if (knownShadowHosts.length > 0) {
             const alive = [];
@@ -426,6 +566,9 @@ export function createScrollActivityScheduler({
         emitState();
         flushIdleWaiters();
         flushPendingJobs();
+        if (lastRootScanAt === 0 || (Date.now() - lastRootScanAt > ROOT_SCAN_TTL_MS)) {
+            scheduleShadowHostScanIdle();
+        }
     };
 
     const markChatScroll = () => {
@@ -497,6 +640,15 @@ export function createScrollActivityScheduler({
         pendingWhenIdle.clear();
         if (uiTimer) { clearTimeout(uiTimer); uiTimer = null; }
         if (heavyTimer) { clearTimeout(heavyTimer); heavyTimer = null; }
+        if (shadowScanTimer !== null) {
+            if (shadowScanUsesRic && typeof targetWindow?.cancelIdleCallback === 'function') {
+                try { targetWindow.cancelIdleCallback(shadowScanTimer); } catch {}
+            } else {
+                clearTimeout(shadowScanTimer);
+            }
+            shadowScanTimer = null;
+            shadowScanUsesRic = false;
+        }
         uiChatScrolling = false;
         heavyScrolling = false;
         resumePausedAnimations();
@@ -521,6 +673,7 @@ export function createScrollActivityScheduler({
         waitIdle,
         resetForChatChange,
         resumePausedAnimations,
+        warmShadowHosts: scheduleShadowHostScanIdle,
         isScrolling: () => Boolean(uiChatScrolling || uiPanelScrolling || heavyScrolling),
         isHeavyScrolling: () => heavyScrolling,
         isUiChatScrolling: () => uiChatScrolling,
@@ -548,6 +701,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     const chatMutationListeners = new Set();
     let chatChangeEpoch = 0;
     const chatChangeTimers = new Set();
+    const chatStyleState = createChatStyleDedupeState();
     let chatHoverLockInstalled = false;
     let panelHoverLockInstalled = false;
     let panelScrollLockTimer = null;
@@ -1055,31 +1209,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         return false;
     }
 
-    function cacheIframeWrapHeightsBatch(mesList) {
-        const wrapsToMeasure = [];
-        for (let i = 0; i < mesList.length; i++) {
-            const m = mesList[i];
-            if (m._stHasIframeWrap === false || m.classList?.contains('st-mes-cv-virt') || hasUnhiddenRawFrontendPre(m)) continue;
-            const wraps = m.querySelectorAll?.('.TH-render, .st-has-iframe');
-            if (!wraps) continue;
-            for (let j = 0; j < wraps.length; j++) {
-                const w = wraps[j];
-                if (!w.classList?.contains('st-iframe-hibernated-wrap') && w.querySelector?.('iframe')) {
-                    wrapsToMeasure.push(w);
-                }
-            }
-        }
-        if (wrapsToMeasure.length === 0) return;
-        const wrapHeights = new Array(wrapsToMeasure.length);
-        for (let i = 0; i < wrapsToMeasure.length; i++) {
-            wrapHeights[i] = wrapsToMeasure[i].offsetHeight || 0;
-        }
-        for (let i = 0; i < wrapsToMeasure.length; i++) {
-            const h = Math.round(wrapHeights[i]);
-            if (h > 32) wrapsToMeasure[i].dataset.stHibH = String(h);
-        }
-    }
-
     function syncMessageLevelVirtualization() {
         if (typeof document === 'undefined' || !document) return;
         const chatEl = document.getElementById('chat');
@@ -1093,22 +1222,57 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         for (let i = 0; i < rows.length; i++) {
             if (rows[i].classList?.contains('mes')) mesList.push(rows[i]);
         }
-        cacheIframeWrapHeightsBatch(mesList);
 
         const minMes = prefs.ultraLiteMode ? 6 : CV_VIRT_MIN_MES_COUNT;
         if (mesList.length <= minMes) {
+            // Single read pass for iframe wrap heights before any writes
+            const shortWraps = [];
+            for (let i = 0; i < mesList.length; i++) {
+                const m = mesList[i];
+                if (m._stHasIframeWrap === false || m.classList?.contains('st-mes-cv-virt') || hasUnhiddenRawFrontendPre(m)) continue;
+                const wraps = m.querySelectorAll?.('.TH-render, .st-has-iframe');
+                if (!wraps) continue;
+                for (let j = 0; j < wraps.length; j++) {
+                    const w = wraps[j];
+                    if (!w.classList?.contains('st-iframe-hibernated-wrap') && w.querySelector?.('iframe')) {
+                        shortWraps.push(w);
+                    }
+                }
+            }
+            if (shortWraps.length > 0) {
+                const sHeights = new Array(shortWraps.length);
+                for (let i = 0; i < shortWraps.length; i++) sHeights[i] = shortWraps[i].offsetHeight || 0;
+                for (let i = 0; i < shortWraps.length; i++) {
+                    const h = Math.round(sHeights[i]);
+                    if (h > 32) shortWraps[i].dataset.stHibH = String(h);
+                }
+            }
             clearMessageVirtualization();
             return;
         }
+
         const keepRecent = prefs.ultraLiteMode ? 2 : CV_VIRT_KEEP_RECENT;
         const olderEnd = Math.max(0, mesList.length - keepRecent);
-        for (let i = olderEnd; i < mesList.length; i++) {
+
+        // Phase 1: Pure READ/classify pass (no DOM writes before measuring offsetHeight)
+        const wrapsToMeasure = [];
+        const unvirtMes = [];
+        const candidates = [];
+        const heavyRegexMes = [];
+        let deferredRawPre = false;
+
+        for (let i = 0; i < mesList.length; i++) {
             const m = mesList[i];
-            dirtyVirtSet.delete(m);
-            m.classList.remove('st-mes-cv-virt');
-            if (m.dataset.stMeasH) {
-                delete m.dataset.stMeasH;
-                m.style.removeProperty('contain-intrinsic-block-size');
+            if (m._stHasIframeWrap !== false && !m.classList?.contains('st-mes-cv-virt') && !hasUnhiddenRawFrontendPre(m)) {
+                const wraps = m.querySelectorAll?.('.TH-render, .st-has-iframe');
+                if (wraps) {
+                    for (let j = 0; j < wraps.length; j++) {
+                        const w = wraps[j];
+                        if (!w.classList?.contains('st-iframe-hibernated-wrap') && w.querySelector?.('iframe')) {
+                            wrapsToMeasure.push(w);
+                        }
+                    }
+                }
             }
         }
 
@@ -1121,21 +1285,26 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             dirtyVirtSet.delete(m);
             if (m.classList.contains('st-mes-cv-virt')) dirtyToUnskip.push(m);
         }
-        for (let i = 0; i < dirtyToUnskip.length; i++) {
-            dirtyToUnskip[i].classList.remove('st-mes-cv-virt');
+
+        for (let i = olderEnd; i < mesList.length; i++) {
+            const m = mesList[i];
+            dirtyVirtSet.delete(m);
+            if (m.classList.contains('st-mes-cv-virt') || m.dataset.stMeasH) unvirtMes.push(m);
         }
 
-        const candidates = [];
-        let deferredRawPre = false;
         for (let i = 0; i < olderEnd; i++) {
             const m = mesList[i];
             if (m.classList.contains('last_mes') || m.classList.contains('st-mes-recent') || m.querySelector?.('.edit_textarea')) {
-                m.classList.remove('st-mes-cv-virt');
-                if (m.dataset.stMeasH) {
-                    delete m.dataset.stMeasH;
-                    m.style.removeProperty('contain-intrinsic-block-size');
-                }
+                if (m.classList.contains('st-mes-cv-virt') || m.dataset.stMeasH) unvirtMes.push(m);
                 continue;
+            }
+            if (!m.classList.contains('st-heavy-regex-mes')) {
+                const mesText = m.querySelector?.('.mes_text');
+                if (mesText && typeof mesText.querySelectorAll === 'function') {
+                    const hasHeavyTag = Boolean(mesText.querySelector?.('style, svg'));
+                    const domCount = hasHeavyTag ? 120 : mesText.querySelectorAll('*').length;
+                    if (domCount >= 120) heavyRegexMes.push(m);
+                }
             }
             if (m.classList.contains('st-mes-cv-virt') || hasIncompleteImage(m)) continue;
             if (hasUnhiddenRawFrontendPre(m)) {
@@ -1144,19 +1313,35 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             }
             candidates.push(m);
         }
-        if (deferredRawPre && mesVirtDeferRetries < 8) {
-            mesVirtDeferRetries++;
-            scheduler.scheduleWhenIdle('mes-virt-retry', () => {
-                if (typeof document !== 'undefined' && document) scheduleMessageVirtualization();
-            }, { settleMs: 450, cancelOnScroll: true });
-        } else if (!deferredRawPre) {
-            mesVirtDeferRetries = 0;
-        }
-        if (candidates.length === 0) return;
 
+        // Phase 2: Single batched READ of offsetHeight for both iframe wraps and message candidates
+        const wrapHeights = new Array(wrapsToMeasure.length);
+        for (let i = 0; i < wrapsToMeasure.length; i++) {
+            wrapHeights[i] = wrapsToMeasure[i].offsetHeight || 0;
+        }
         const heights = new Array(candidates.length);
         for (let i = 0; i < candidates.length; i++) {
             heights[i] = candidates[i].offsetHeight || 0;
+        }
+
+        // Phase 3: Single batched WRITE pass
+        for (let i = 0; i < wrapsToMeasure.length; i++) {
+            const h = Math.round(wrapHeights[i]);
+            if (h > 32) wrapsToMeasure[i].dataset.stHibH = String(h);
+        }
+        for (let i = 0; i < unvirtMes.length; i++) {
+            const m = unvirtMes[i];
+            m.classList.remove('st-mes-cv-virt');
+            if (m.dataset.stMeasH) {
+                delete m.dataset.stMeasH;
+                m.style.removeProperty('contain-intrinsic-block-size');
+            }
+        }
+        for (let i = 0; i < dirtyToUnskip.length; i++) {
+            dirtyToUnskip[i].classList.remove('st-mes-cv-virt');
+        }
+        for (let i = 0; i < heavyRegexMes.length; i++) {
+            heavyRegexMes[i].classList.add('st-heavy-regex-mes');
         }
         for (let i = 0; i < candidates.length; i++) {
             const h = Math.round(heights[i]);
@@ -1165,6 +1350,18 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             m.dataset.stMeasH = String(h);
             m.style.containIntrinsicBlockSize = `auto ${h}px`;
             m.classList.add('st-mes-cv-virt');
+        }
+
+        if (deferredRawPre && mesVirtDeferRetries < 8) {
+            mesVirtDeferRetries++;
+            scheduler.scheduleWhenIdle('mes-virt-retry', () => {
+                if (typeof document !== 'undefined' && document) scheduleMessageVirtualization();
+            }, { settleMs: 450, cancelOnScroll: true });
+        } else if (!deferredRawPre) {
+            mesVirtDeferRetries = 0;
+        }
+        if (prefs.contentVisibility && !(typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true)) {
+            dedupeChatMessageStyles(chatEl, chatStyleState, { keepRecent: prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT });
         }
         if (dirtyVirtSet.size > 0) scheduleMessageVirtualization(true);
     }
@@ -1414,6 +1611,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!chatEl) return;
         scheduleLazyChatMedia();
         ensureSingleChatObserver(chatEl);
+        scheduler.warmShadowHosts?.();
     }
 
     function syncLazyIframeObservers() {
@@ -1451,6 +1649,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         pendingRestoreSet.clear();
         pendingHibernationMap.clear();
         dirtyVirtSet.clear();
+        restoreChatMessageStyles(document.getElementById('chat'), chatStyleState);
         if (_chatMediaTimer) {
             if (typeof window?.cancelIdleCallback === 'function') { try { window.cancelIdleCallback(_chatMediaTimer); } catch {} }
             clearTimeout(_chatMediaTimer);

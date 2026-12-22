@@ -2,7 +2,7 @@ const CACHE_PREFIX = 'st-v9-assets-';
 const LEGACY_PREFIX = 'st-v8-assets-';
 const META_URL = '/__st_v9_sw_meta__';
 const SW_REV = 'v11.5.2-nav-sync';
-const MANIFEST_FRESH_MS = 1500;
+const MANIFEST_FRESH_MS = 15000;
 let activeBucket = `${CACHE_PREFIX}init`;
 let manifestSet = new Set();
 let hydratePromise = null;
@@ -169,6 +169,11 @@ self.addEventListener('fetch', (event) => {
 
     event.respondWith((async () => {
         try {
+            if (manifestVerified && manifestSet.has(p) && lastManifestSyncAt > 0 && (Date.now() - lastManifestSyncAt) < MANIFEST_FRESH_MS) {
+                const fastCache = await caches.open(activeBucket);
+                const fastHit = await fastCache.match(req);
+                if (fastHit) return fastHit;
+            }
             if (manifestSyncPromise) await manifestSyncPromise;
             await ensureHydrated();
             if (lastManifestSyncAt === 0) {

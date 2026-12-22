@@ -1202,3 +1202,7 @@ textarea.st-preview-locked {
 body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes_impersonate) {
     display: none !important;
 }
+
+#chat .mes.st-heavy-regex-mes:not(.last_mes):not(.st-mes-recent) .mes_text {
+    contain: layout style;
+}

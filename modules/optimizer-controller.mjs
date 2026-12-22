@@ -24,7 +24,7 @@ import {
     removeLagProfiler,
     toggleUltraLiteMode,
 } from './patcher.mjs';
-import { recoverGitConflictsAndReapply, runSafeStUpdate } from './safe-st-updater.mjs';
+import { isTcpPortBusy, recoverGitConflictsAndReapply, runSafeStUpdate } from './safe-st-updater.mjs';
 import {
     inspectChatJsonl,
     cleanChatJsonl,
@@ -51,6 +51,7 @@ import { readTelemetrySummary, markTelemetryBaseline } from './telemetry-store.m
 import { TOOL_VERSION } from './logger.mjs';
 import { clampServerRamMB } from './server-ram-policy.mjs';
 import { sendJson, createRouteRegistrar } from './http-route-registrar.mjs';
+import { parseConfigYaml } from './st-workspace.mjs';
 
 export { clampServerRamMB };
 
@@ -138,6 +139,7 @@ export function createOptimizerController(deps = {}) {
         runSaveSafetyAudit: deps.runSaveSafetyAudit || runSaveSafetyAudit,
         readTelemetrySummary: deps.readTelemetrySummary || readTelemetrySummary,
         markTelemetryBaseline: deps.markTelemetryBaseline || markTelemetryBaseline,
+        isTcpPortBusy: deps.isTcpPortBusy || isTcpPortBusy,
         existsSync: deps.existsSync || fs.existsSync,
         onShutdown: deps.onShutdown || null,
     };
@@ -421,7 +423,22 @@ export function createOptimizerController(deps = {}) {
             '/api/permanent-backups/restore',
             { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
             async ({ res, body }) => {
-                const rr = svc.restorePermanentBackup(body.stPath, body.backupId);
+                if (body.forceWhenRunning !== true) {
+                    const cfg = parseConfigYaml(path.join(path.resolve(body.stPath), 'config.yaml'));
+                    const port = Number(cfg?.port) || 8000;
+                    const busy = await svc.isTcpPortBusy(port);
+                    if (busy) {
+                        return sendJson(res, 409, {
+                            ok: false,
+                            code: 'ST_RUNNING',
+                            error: `SillyTavern đang chạy trên cổng ${port}. Hãy tắt SillyTavern trước khi khôi phục Backup Vĩnh Viễn.`,
+                        });
+                    }
+                }
+                const rr = svc.restorePermanentBackup(body.stPath, body.backupId, {
+                    isStRunning: false,
+                    forceWhenRunning: Boolean(body.forceWhenRunning),
+                });
                 const sys = await ensureSystemInfo();
                 const tail = await finalizeMutationScan(body.stPath, sys, body.userHandle);
                 return sendJson(res, rr.ok ? 200 : 400, {
@@ -603,7 +620,12 @@ export function createOptimizerController(deps = {}) {
             '/api/chat-clean/inspect',
             { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
             async ({ res, body }) => {
-                const resInsp = await svc.inspectChatJsonl(body.filePath, { keepRecent: Number(body.keepRecent) || 20 });
+                const resInsp = await svc.inspectChatJsonl(body.filePath, {
+                    keepRecent: Number(body.keepRecent) || 20,
+                    stPath: body.stPath || '',
+                    userHandle: body.userHandle || 'default-user',
+                    allowOutsideWorkspace: body.allowOutsideWorkspace === true,
+                });
                 logger.info('CHAT_INSPECT', `Inspect (${body.filePath}): ok=${resInsp.ok}${resInsp.ok ? ` | ${resInsp.sizeMB} MB (${resInsp.totalMessages} tin) -> est smart=${resInsp.estimatedSmartMB} MB` : ` | ${resInsp.error}`}`);
                 return sendJson(res, resInsp.ok ? 200 : 400, { ...resInsp, logFileName: logger.fileName });
             },
@@ -617,6 +639,9 @@ export function createOptimizerController(deps = {}) {
                     mode: body.mode === 'lossless' ? 'lossless' : 'smart',
                     keepRecent: Number(body.keepRecent) || 20,
                     keepLine0Tmn: body.keepLine0Tmn !== false,
+                    stPath: body.stPath || '',
+                    userHandle: body.userHandle || 'default-user',
+                    allowOutsideWorkspace: body.allowOutsideWorkspace === true,
                 });
                 logger.info('CHAT_CLEAN', `Clean (${body.filePath}, mode=${body.mode || 'smart'}, keepTmn=${body.keepLine0Tmn !== false}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB (-${resClean.savedPct}%)` : ` | ${resClean.error}`}`);
                 return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
@@ -629,6 +654,9 @@ export function createOptimizerController(deps = {}) {
             async ({ res, body }) => {
                 const resRepair = await svc.repairChatJsonlFormat(body.filePath, {
                     inPlace: body.inPlace === true,
+                    stPath: body.stPath || '',
+                    userHandle: body.userHandle || 'default-user',
+                    allowOutsideWorkspace: body.allowOutsideWorkspace === true,
                 });
                 logger.info('CHAT_REPAIR_FORMAT', `Repair (${body.filePath}, inPlace=${body.inPlace === true}): ok=${resRepair.ok}${resRepair.ok ? ` | valid=${resRepair.validMessages} | issues=${resRepair.repairedIssues?.length || 0} | corrupt=${resRepair.corruptLinesCount || 0}` : ` | ${resRepair.error}`}`);
                 return sendJson(res, resRepair.ok ? 200 : 400, { ...resRepair, logFileName: logger.fileName });
@@ -671,7 +699,11 @@ export function createOptimizerController(deps = {}) {
         });
 
         reg.postJson('/api/chat-clean/clean-foreign-meta', async ({ res, body }) => {
-            const resClean = await svc.cleanForeignChatMetadata(body.filePath, body.keysToRemove || []);
+            const resClean = await svc.cleanForeignChatMetadata(body.filePath, body.keysToRemove || [], {
+                stPath: body.stPath || '',
+                userHandle: body.userHandle || 'default-user',
+                allowOutsideWorkspace: body.allowOutsideWorkspace === true,
+            });
             logger.info('CHAT_CLEAN_FOREIGN_META', `Clean (${body.filePath}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB | removed=${(resClean.removedKeys || []).length} | backup=${resClean.backupPath}` : ` | ${resClean.error}`}`);
             return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
         });

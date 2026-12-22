@@ -20,31 +20,57 @@ function computeMetadataSigFast(metadata, hashOpts = null) {
     }
 }
 
-function makeMsgMeta(msg) {
+function makeMsgMeta(msg, sig = null) {
     if (!msg || typeof msg !== 'object') return null;
     return {
         ref: msg,
+        keysCount: Object.keys(msg).length,
         mes: msg.mes,
+        name: msg.name,
         isUser: msg.is_user,
+        isSystem: msg.is_system,
+        sendDate: msg.send_date,
         swipeId: msg.swipe_id,
+        swipesRef: msg.swipes,
         swipesLen: Array.isArray(msg.swipes) ? msg.swipes.length : -1,
+        swipeInfoRef: msg.swipe_info,
+        swipeInfoLen: Array.isArray(msg.swipe_info) ? msg.swipe_info.length : -1,
         varsRef: msg.variables,
         varsLen: Array.isArray(msg.variables) ? msg.variables.length : -1,
         extraRef: msg.extra,
+        hashSheetsRef: msg.hash_sheets,
+        tableEditRef: msg.tableEditMatches,
+        sig,
     };
 }
 
-function canSkipStringifyOldMsg(msg, meta) {
+function canSkipStringifyOldMsg(msg, meta, hashOpts = null) {
     if (!msg || !meta || msg !== meta.ref) return false;
-    return (
+    const shallowMatch = (
+        Object.keys(msg).length === meta.keysCount &&
         msg.mes === meta.mes &&
+        msg.name === meta.name &&
         msg.is_user === meta.isUser &&
+        msg.is_system === meta.isSystem &&
+        msg.send_date === meta.sendDate &&
         msg.swipe_id === meta.swipeId &&
+        msg.swipes === meta.swipesRef &&
         (Array.isArray(msg.swipes) ? msg.swipes.length : -1) === meta.swipesLen &&
+        msg.swipe_info === meta.swipeInfoRef &&
+        (Array.isArray(msg.swipe_info) ? msg.swipe_info.length : -1) === meta.swipeInfoLen &&
         msg.variables === meta.varsRef &&
         (Array.isArray(msg.variables) ? msg.variables.length : -1) === meta.varsLen &&
-        msg.extra === meta.extraRef
+        msg.extra === meta.extraRef &&
+        msg.hash_sheets === meta.hashSheetsRef &&
+        msg.tableEditMatches === meta.tableEditRef
     );
+    if (!shallowMatch) return false;
+    if (meta.sig === null) return true;
+    try {
+        return hashStrPair(JSON.stringify(msg), hashOpts) === meta.sig;
+    } catch {
+        return false;
+    }
 }
 
 let syncEpoch = 0;
@@ -90,12 +116,8 @@ export async function recordFullChatSynced({
     const metas = new Array(initialLen);
     for (let i = 0; i < initialLen; i++) {
         const m = snapshotMsgs[i];
-        metas[i] = makeMsgMeta(m);
-        if (i === 0 || i >= preTailStart) {
-            sigs[i] = hashStrPair(JSON.stringify(m), hashOpts);
-        } else {
-            sigs[i] = null;
-        }
+        sigs[i] = hashStrPair(JSON.stringify(m), hashOpts);
+        metas[i] = makeMsgMeta(m, sigs[i]);
     }
     const work = (async () => {
         const key = `${avatarUrl}|${fileName}`;
@@ -215,7 +237,7 @@ export async function tryDeltaSaveChat({
         }
     }
     for (let i = 1; i < Math.min(tailCheckStart, newLen); i++) {
-        if (!canSkipStringifyOldMsg(trimmedChat[i], state.lineMeta[i])) {
+        if (!canSkipStringifyOldMsg(trimmedChat[i], state.lineMeta[i], hashOpts)) {
             firstDiff = i;
             break;
         }
@@ -249,9 +271,10 @@ export async function tryDeltaSaveChat({
         const appendMetas = [];
         for (let i = prevLen; i < newLen; i++) {
             const s = JSON.stringify(trimmedChat[i]);
+            const sig = hashStrPair(s, hashOpts);
             appendLines.push(s);
-            appendSigs.push(hashStrPair(s, hashOpts));
-            appendMetas.push(makeMsgMeta(trimmedChat[i]));
+            appendSigs.push(sig);
+            appendMetas.push(makeMsgMeta(trimmedChat[i], sig));
         }
         try {
             const res = await fetch('/api/chats/st-v8-delta', {
@@ -299,9 +322,10 @@ export async function tryDeltaSaveChat({
     const repMetas = [];
     for (let i = startIdx; i < newLen; i++) {
         const s = JSON.stringify(trimmedChat[i]);
+        const sig = newTailSigs.get(i) || hashStrPair(s, hashOpts);
         repLines.push(s);
-        repSigs.push(newTailSigs.get(i) || hashStrPair(s, hashOpts));
-        repMetas.push(makeMsgMeta(trimmedChat[i]));
+        repSigs.push(sig);
+        repMetas.push(makeMsgMeta(trimmedChat[i], sig));
     }
     if (repLines.length === 0) {
         return { handled: false };
