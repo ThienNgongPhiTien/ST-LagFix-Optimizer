@@ -171,12 +171,16 @@ export function createTelemetryReporter({
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
+    retryDelayMs = 15000,
+    maxInitialRetries = 4,
     v9CompatMode = false,
 } = {}) {
     let disabled = false;
     let started = false;
     let intervalId = null;
     let initTimerId = null;
+    let retryTimerId = null;
+    let initialRetries = 0;
     let maxLtSinceLast = 0;
     let ltObs = null;
     let samplesSent = 0;
@@ -202,6 +206,10 @@ export function createTelemetryReporter({
         if (initTimerId) {
             clearTimeout(initTimerId);
             initTimerId = null;
+        }
+        if (retryTimerId) {
+            clearTimeout(retryTimerId);
+            retryTimerId = null;
         }
         if (intervalId) {
             clearInterval(intervalId);
@@ -349,13 +357,35 @@ export function createTelemetryReporter({
         }
     }
 
+    const scheduleInitialRetry = () => {
+        if (disabled || samplesSent > 0 || retryTimerId || initialRetries >= maxInitialRetries) return;
+        initialRetries++;
+        retryTimerId = setTimeout(() => {
+            retryTimerId = null;
+            void runInitialAttempt();
+        }, retryDelayMs);
+        if (typeof retryTimerId?.unref === 'function') retryTimerId.unref();
+    };
+
+    const runInitialAttempt = async () => {
+        if (disabled || samplesSent > 0) return;
+        if (typeof document !== 'undefined' && document?.hidden) {
+            scheduleInitialRetry();
+            return;
+        }
+        const ok = await sendOnce();
+        if (!ok && samplesSent === 0 && !disabled) {
+            scheduleInitialRetry();
+        }
+    };
+
     function schedule() {
         if (started || disabled || isCompatDisabled()) return;
         started = true;
         ensureLongTaskObserver();
         initTimerId = setTimeout(() => {
             initTimerId = null;
-            if (!document?.hidden) void sendOnce();
+            void runInitialAttempt();
         }, initialDelayMs);
         if (typeof initTimerId?.unref === 'function') initTimerId.unref();
         intervalId = setInterval(() => {

@@ -112,15 +112,19 @@ export function renderSaveSafetyAudit(ctx, res) {
     box.classList.remove('hidden');
 }
 
-export function renderTelemetrySummary(ctx, summary) {
-    const { $ } = ctx;
+export function renderTelemetrySummary(ctx, summary, { manual = false, isUnchanged = false } = {}) {
+    const { $, state } = ctx;
     const card = $('telemetryCard');
     const grid = $('telemetryMetricsGrid');
     const note = $('telemetryStatusNote');
     if (!card || !grid || !note) return;
 
     if (!summary || !summary.ok || summary.count === 0 || !summary.latest) {
-        note.textContent = 'Chưa có số liệu đo từ SillyTavern — hãy bật SillyTavern chơi ~10 giây rồi bấm Làm mới để xem tốc độ Trước / Sau trên máy bạn.';
+        note.dataset.lastKey = '0:0';
+        const checkedHint = manual
+            ? ` (Đã kiểm tra lúc ${new Date().toLocaleTimeString('vi-VN')} — chưa nhận được mốc đo mới.)`
+            : '';
+        note.textContent = `Chưa có số liệu đo từ SillyTavern — hãy mở/F5 SillyTavern và giữ tab hiển thị ~10 giây rồi bấm Làm mới để xem tốc độ Trước / Sau trên máy bạn.${checkedHint}`;
         grid.innerHTML = `
           <div class="metric-box"><div class="m-label">Mở SillyTavern</div><div class="m-val">Chờ đo</div><div class="m-sub">Tự gửi khi mở ST</div></div>
           <div class="metric-box"><div class="m-label">Độ mượt cuộn (FPS)</div><div class="m-val">Chờ đo</div><div class="m-sub">Không tốn CPU nền</div></div>
@@ -134,13 +138,23 @@ export function renderTelemetrySummary(ctx, summary) {
     const cur = summary.latest;
     const d = summary.deltas || {};
     const timeStr = new Date(cur.timestamp).toLocaleString('vi-VN');
+    note.dataset.lastKey = `${summary.count}:${cur.timestamp || 0}`;
     const surfaceLabel = (s) => (s === 'chat' ? 'Đang mở chat' : (s === 'home' ? 'Màn hình chính' : 'Chưa rõ ngữ cảnh'));
     const curSurf = surfaceLabel(cur.surface);
     const baseSurf = surfaceLabel(base.surface);
     const mismatchHint = summary.surfaceMismatch
         ? ` • ⚠️ Khác ngữ cảnh (${curSurf} vs mốc Trước: ${baseSurf}) — ẩn % lệch để tránh hiểu nhầm; bấm "📌 Đặt mốc Trước" nếu muốn so từ hiện tại.`
         : (cur.surface ? ` • Ngữ cảnh: ${curSurf}` : '');
-    note.textContent = `Đã ghi ${summary.count} mốc đo (chỉ lưu số đo kỹ thuật, 0 nội dung chat) • Lần đo mới nhất: ${timeStr}${mismatchHint}`;
+    const staleVersionHint = (state?.toolVersion && cur.toolVersion && cur.toolVersion !== state.toolVersion)
+        ? ` • Mốc đo cũ từ v${cur.toolVersion} (hiện tại: v${state.toolVersion})`
+        : '';
+    const singleHint = summary.count === 1
+        ? ' • Cần thêm 1 mốc đo mới từ ST để tính % Trước / Sau.'
+        : '';
+    const unchangedHint = (manual && isUnchanged)
+        ? ` • Đã kiểm tra lúc ${new Date().toLocaleTimeString('vi-VN')}: chưa có mốc đo mới (hãy mở/F5 ST, giữ tab hiển thị ~10 giây và kiểm tra không bật "Chế độ Tương thích v9").`
+        : '';
+    note.textContent = `Đã ghi ${summary.count} mốc đo (chỉ lưu số đo kỹ thuật, 0 nội dung chat) • Lần đo mới nhất: ${timeStr}${mismatchHint}${staleVersionHint}${singleHint}${unchangedHint}`;
 
     const p95Sub = cur.p95FrameMs !== null && cur.p95FrameMs !== undefined
         ? ` • P95 khung: ${cur.p95FrameMs} ms`
@@ -173,10 +187,11 @@ export function renderTelemetrySummary(ctx, summary) {
     `;
 }
 
-export async function refreshTelemetrySummary(ctx) {
+export async function refreshTelemetrySummary(ctx, { manual = false } = {}) {
     const { $, state } = ctx;
     if (!state.scan?.stPath) return;
     const note = $('telemetryStatusNote');
+    const prevKey = note?.dataset?.lastKey || '';
     try {
         const res = await api('/api/telemetry/summary', {
             method: 'POST',
@@ -186,7 +201,8 @@ export async function refreshTelemetrySummary(ctx) {
             if (note) note.textContent = `⚠️ Không tải được số liệu đo thực tế: ${res.error || 'Lỗi không rõ'}`;
             return;
         }
-        renderTelemetrySummary(ctx, res);
+        const nextKey = `${res.count || 0}:${res.latest?.timestamp || 0}`;
+        renderTelemetrySummary(ctx, res, { manual, isUnchanged: Boolean(prevKey && prevKey === nextKey) });
     } catch (err) {
         if (note) note.textContent = `⚠️ Lỗi kết nối khi tải số liệu đo: ${err?.message || 'Không rõ'}`;
     }
@@ -259,7 +275,21 @@ export function initV10Panels(ctx) {
         }
     });
 
-    $('btnRefreshTelemetry')?.addEventListener('click', () => refreshTelemetrySummary(ctx));
+    $('btnRefreshTelemetry')?.addEventListener('click', async () => {
+        const btn = $('btnRefreshTelemetry');
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Đang làm mới...';
+        }
+        try {
+            await refreshTelemetrySummary(ctx, { manual: true });
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = 'Làm mới số liệu';
+            }
+        }
+    });
 
     $('btnPinTelemetryBaseline')?.addEventListener('click', async () => {
         if (!state.scan?.stPath) return;
