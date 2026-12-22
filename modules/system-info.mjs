@@ -81,7 +81,7 @@ async function detectAndroidDevice() {
 }
 
 /**
- * Detects storage mounts on Android / Linux via `df -k`.
+ * Detects storage mounts on Android / Linux / macOS via `df -Pk`.
  */
 async function detectUnixStorage(isAndroid) {
     const isMac = !isAndroid && process.platform === 'darwin';
@@ -98,7 +98,7 @@ async function detectUnixStorage(isAndroid) {
     const results = [];
     for (const p of probes) {
         if (!fs.existsSync(p.target)) continue;
-        const out = await runCmdText('df', ['-k', p.target]);
+        const out = await runCmdText('df', ['-Pk', p.target]);
         const lines = out.split(/\r?\n/).filter(Boolean);
         if (lines.length < 2) continue;
         const cols = lines[lines.length - 1].trim().split(/\s+/);
@@ -624,7 +624,7 @@ export function computeRecommendations(sysInfo = {}, scanStats = {}) {
         ? (isAndroid
             ? `Node.js ${sysInfo.node?.version} trên Termux chưa có zlib.crc32 SIMD. Hãy chạy "pkg upgrade nodejs-lts" trong Termux lên Node 24/26 LTS để tăng tốc đọc/ghi PNG 30–60x bằng phần cứng ARMv8, bật NODE_COMPILE_CACHE và nén gốc zstd!`
             : `Node.js ${sysInfo.node?.version} chưa có zlib.crc32 tăng tốc SIMD (có từ Node 22.2+). Nâng cấp lên Node 24/26 LTS sẽ tăng tốc đọc/ghi PNG 40–70x, bật V8 Compile Cache, crypto.hash() one-shot và nén gốc zstd!`)
-        : `Node.js ${sysInfo.node?.version} hỗ trợ sẵn zlib.crc32 SIMD${typeof zlib.zstdCompressSync === 'function' ? ' + Zstandard (zstd) + V8 Compile Cache' : ''} — tối ưu tối đa cho SillyTavern!`;
+        : `Node.js ${sysInfo.node?.version} hỗ trợ sẵn zlib.crc32 SIMD${sysInfo.node?.hasNativeZstd ? ' + Zstandard (zstd) + V8 Compile Cache' : ''} — tối ưu tối đa cho SillyTavern!`;
 
     const cpuThreads = sysInfo.cpu?.threads || 4;
     // Use ~65% of logical threads (clamped 4..16) so Node async I/O scales without starving browser/OS

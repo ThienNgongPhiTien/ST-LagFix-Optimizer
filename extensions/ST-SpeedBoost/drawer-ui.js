@@ -461,8 +461,8 @@ export function createDrawerUi(handle = {}) {
             if (hint) {
                 hint.style.display = 'block';
                 hint.textContent = prefs.v9CompatMode
-                    ? '✅ Đã BẬT Chế độ Tương thích v9 — bấm F5 tải lại trang để áp dụng toàn phần cho Telemetry & CSS :has.'
-                    : 'ℹ️ Đã TẮT Chế độ Tương thích v9 — bấm F5 để dùng lại cấu hình mặc định.';
+                    ? '✅ Đã BẬT Chế độ Tương thích v9 — đã tắt ngay CSS :has, Telemetry & WebLock (bấm F5 nếu muốn khởi động lại sạch toàn phiên).'
+                    : 'ℹ️ Đã TẮT Chế độ Tương thích v9 — đã bật lại CSS :has & WebLock (bấm F5 nếu muốn bật lại Telemetry nền).';
             }
         });
         bind('st_sb_lag_enabled', 'lagProfilerEnabled', () => {
@@ -877,18 +877,21 @@ export function createDrawerUi(handle = {}) {
         serverRamPanel.syncHostRam();
 
         wrap.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
-            setTimeout(() => {
+            queueMicrotask(() => {
+                const icon = wrap.querySelector('.inline-drawer-header .inline-drawer-icon');
+                const content = wrap.querySelector('.inline-drawer-content');
+                const isOpen = icon
+                    ? (icon.classList.contains('up') || icon.classList.contains('fa-circle-chevron-up'))
+                    : Boolean(content && content.style.display !== 'none' && getComputedStyle(content).display !== 'none');
+                if (!isOpen) return;
                 refreshLagLogUi();
                 refreshWiCacheUi();
                 serverRamPanel.refreshServerRamUi();
                 refreshTabForensicsUi();
-                const content = wrap.querySelector('.inline-drawer-content');
-                if (content && getComputedStyle(content).display !== 'none') {
-                    serverRamPanel.syncHostRam();
-                    runWiKeywordScan();
-                    if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
-                }
-            }, 40);
+                serverRamPanel.syncHostRam();
+                runWiKeywordScan();
+                if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
+            });
         });
         renderWiScanBox(null);
         window.addEventListener('st-lag-profiler-ready', refreshLagLogUi);

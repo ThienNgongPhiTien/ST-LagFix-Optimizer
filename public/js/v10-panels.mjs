@@ -174,15 +174,22 @@ export function renderTelemetrySummary(ctx, summary) {
 }
 
 export async function refreshTelemetrySummary(ctx) {
-    const { state } = ctx;
+    const { $, state } = ctx;
     if (!state.scan?.stPath) return;
+    const note = $('telemetryStatusNote');
     try {
         const res = await api('/api/telemetry/summary', {
             method: 'POST',
             body: JSON.stringify({ stPath: state.scan.stPath }),
         });
+        if (!res.ok) {
+            if (note) note.textContent = `⚠️ Không tải được số liệu đo thực tế: ${res.error || 'Lỗi không rõ'}`;
+            return;
+        }
         renderTelemetrySummary(ctx, res);
-    } catch {}
+    } catch (err) {
+        if (note) note.textContent = `⚠️ Lỗi kết nối khi tải số liệu đo: ${err?.message || 'Không rõ'}`;
+    }
 }
 
 export function initV10Panels(ctx) {
@@ -257,14 +264,21 @@ export function initV10Panels(ctx) {
     $('btnPinTelemetryBaseline')?.addEventListener('click', async () => {
         if (!state.scan?.stPath) return;
         const btn = $('btnPinTelemetryBaseline');
+        const note = $('telemetryStatusNote');
         if (btn) btn.disabled = true;
         try {
-            await api('/api/telemetry/mark-baseline', {
+            const res = await api('/api/telemetry/mark-baseline', {
                 method: 'POST',
                 body: JSON.stringify({ stPath: state.scan.stPath, mode: 'latest' }),
             });
+            if (!res.ok) {
+                if (note) note.textContent = `⚠️ Không đặt được mốc Trước: ${res.error || 'Lỗi không rõ'}`;
+                return;
+            }
             await refreshTelemetrySummary(ctx);
-        } catch {} finally {
+        } catch (err) {
+            if (note) note.textContent = `⚠️ Lỗi kết nối khi đặt mốc Trước: ${err?.message || 'Không rõ'}`;
+        } finally {
             if (btn) btn.disabled = false;
         }
     });
@@ -272,14 +286,21 @@ export function initV10Panels(ctx) {
     $('btnClearTelemetry')?.addEventListener('click', async () => {
         if (!state.scan?.stPath) return;
         const btn = $('btnClearTelemetry');
+        const note = $('telemetryStatusNote');
         if (btn) btn.disabled = true;
         try {
-            await api('/api/telemetry/mark-baseline', {
+            const res = await api('/api/telemetry/mark-baseline', {
                 method: 'POST',
                 body: JSON.stringify({ stPath: state.scan.stPath, mode: 'clear' }),
             });
+            if (!res.ok) {
+                if (note) note.textContent = `⚠️ Không xóa được lịch sử đo: ${res.error || 'Lỗi không rõ'}`;
+                return;
+            }
             await refreshTelemetrySummary(ctx);
-        } catch {} finally {
+        } catch (err) {
+            if (note) note.textContent = `⚠️ Lỗi kết nối khi xóa lịch sử đo: ${err?.message || 'Không rõ'}`;
+        } finally {
             if (btn) btn.disabled = false;
         }
     });

@@ -171,6 +171,7 @@ export function createTelemetryReporter({
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
+    v9CompatMode = false,
 } = {}) {
     let disabled = false;
     let started = false;
@@ -179,6 +180,22 @@ export function createTelemetryReporter({
     let maxLtSinceLast = 0;
     let ltObs = null;
     let samplesSent = 0;
+
+    const isCompatDisabled = () => Boolean(v9CompatMode || globalThis.__ST_V9_COMPAT_MODE__ === true);
+
+    const ensureLongTaskObserver = () => {
+        if (ltObs || disabled || isCompatDisabled() || typeof PerformanceObserver === 'undefined') return;
+        try {
+            ltObs = new PerformanceObserver((list) => {
+                for (const e of list.getEntries()) {
+                    if (e.duration > maxLtSinceLast) maxLtSinceLast = Math.round(e.duration);
+                }
+            });
+            ltObs.observe({ entryTypes: ['longtask'] });
+        } catch {
+            ltObs = null;
+        }
+    };
 
     const stopReporting = () => {
         disabled = true;
@@ -195,17 +212,6 @@ export function createTelemetryReporter({
             ltObs = null;
         }
     };
-
-    if (typeof PerformanceObserver !== 'undefined') {
-        try {
-            ltObs = new PerformanceObserver((list) => {
-                for (const e of list.getEntries()) {
-                    if (e.duration > maxLtSinceLast) maxLtSinceLast = Math.round(e.duration);
-                }
-            });
-            ltObs.observe({ entryTypes: ['longtask'] });
-        } catch {}
-    }
 
     const measureFrameMetrics = () => new Promise((resolve) => {
         const doc = typeof document !== 'undefined' ? document : null;
@@ -344,8 +350,9 @@ export function createTelemetryReporter({
     }
 
     function schedule() {
-        if (started || disabled) return;
+        if (started || disabled || isCompatDisabled()) return;
         started = true;
+        ensureLongTaskObserver();
         initTimerId = setTimeout(() => {
             initTimerId = null;
             if (!document?.hidden) void sendOnce();
@@ -448,6 +455,7 @@ export function installTabResetForensics({
 
     const sessStore = (() => { try { return targetWindow.sessionStorage; } catch { return null; } })();
     const locStore = (() => { try { return targetWindow.localStorage; } catch { return null; } })();
+    const activeStore = sessStore || locStore;
 
     const wasDiscarded = Boolean(targetDocument.wasDiscarded);
     const navType = (() => {
@@ -458,10 +466,14 @@ export function installTabResetForensics({
         }
     })();
 
-    const prevRecord = readJson(sessStore) || readJson(locStore);
+    const prevRecord = readJson(activeStore);
     const now = Date.now();
+    const tabId = (typeof prevRecord?.tabId === 'string' && prevRecord.tabId)
+        ? prevRecord.tabId
+        : `t_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const initialReport = {
         ...classifyTabResetEvent({ wasDiscarded, navType, prevRecord, now }),
+        tabId,
         capturedAt: now,
         wasDiscarded,
         navType,
@@ -471,6 +483,7 @@ export function installTabResetForensics({
     };
 
     const sessionState = {
+        tabId,
         ts: now,
         hiddenAt: targetDocument.visibilityState === 'hidden' ? now : null,
         hadPagehide: false,
@@ -482,8 +495,7 @@ export function installTabResetForensics({
     const persistState = () => {
         sessionState.ts = Date.now();
         sessionState.heapMB = getHeapMB() ?? sessionState.heapMB;
-        writeJson(sessStore, sessionState);
-        writeJson(locStore, sessionState);
+        writeJson(activeStore, sessionState);
     };
     persistState();
 
@@ -528,6 +540,7 @@ export function installTabResetForensics({
                 reasonCode: 'normal_load',
                 titleVi: 'Đã xóa cảnh báo reset cũ',
                 detailVi: 'Đang theo dõi phiên hiện tại.',
+                tabId,
                 capturedAt: Date.now(),
                 wasDiscarded: false,
                 navType,
@@ -538,7 +551,7 @@ export function installTabResetForensics({
         },
         formatDiagnosticLine() {
             const r = this.getReport();
-            return `[ST-TabForensics] reason=${r.reasonCode} wasDiscarded=${r.wasDiscarded} nav=${r.navType} prevHeapMB=${r.prevHeapMB ?? 'n/a'} curHeapMB=${r.currentHeapMB ?? 'n/a'} v9Compat=${Boolean(sessionState.v9CompatMode)}`;
+            return `[ST-TabForensics] tabId=${r.tabId || tabId} reason=${r.reasonCode} wasDiscarded=${r.wasDiscarded} nav=${r.navType} prevHeapMB=${r.prevHeapMB ?? 'n/a'} curHeapMB=${r.currentHeapMB ?? 'n/a'} v9Compat=${Boolean(sessionState.v9CompatMode)}`;
         },
         destroy() {
             targetDocument.removeEventListener('visibilitychange', onVisibility);

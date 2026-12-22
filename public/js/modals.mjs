@@ -79,37 +79,48 @@ function updatePermanentHeaderPills(ctx) {
     }
 }
 
+function getModalRunners(ctx) {
+    const runWithBusy = typeof ctx?.runWithBusy === 'function' ? ctx.runWithBusy : (fn) => fn();
+    const postMutation = typeof ctx?.postMutation === 'function'
+        ? ctx.postMutation
+        : (url, payload) => api(url, { method: 'POST', body: JSON.stringify(payload) });
+    return { runWithBusy, postMutation };
+}
+
 /**
  * Restores a selected backup snapshot and refreshes the diagnostic dashboard.
  */
 export async function runRestore(ctx, backupId, btn) {
-    const { $, state, renderScanReport } = ctx;
+    const { $, renderScanReport } = ctx;
     const stPath = getActiveStPath(ctx);
-    if (!stPath) return;
+    if (!stPath || ctx.state?.isBusy) return;
     if (!confirm(`Bạn chắc chắn muốn khôi phục toàn bộ file về mốc sao lưu ${backupId}?`)) return;
-    btn.disabled = true;
-    btn.textContent = 'Đang khôi phục...';
-    try {
-        const res = await api('/api/restore', {
-            method: 'POST',
-            body: JSON.stringify({
+    const { runWithBusy, postMutation } = getModalRunners(ctx);
+    await runWithBusy(async () => {
+        btn.disabled = true;
+        btn.textContent = 'Đang khôi phục...';
+        try {
+            const res = await postMutation('/api/restore', {
                 stPath,
                 backupId,
                 userHandle: getActiveUserHandle(ctx),
-            }),
-        });
-        if (res.ok) {
-            alert(`Đã khôi phục thành công ${res.restoredCount} mục về trạng thái gốc!`);
-            $('backupModal')?.classList.remove('open');
-            if (res.updatedScan) renderScanReport(res.updatedScan);
-            else await refreshPermanentBackupViews(ctx, { fetchFresh: true });
-        } else {
-            alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+            });
+            if (res.cancelled) return;
+            if (res.ok) {
+                alert(`Đã khôi phục thành công ${res.restoredCount} mục về trạng thái gốc!`);
+                $('backupModal')?.classList.remove('open');
+                if (res.updatedScan) renderScanReport(res.updatedScan);
+                else await refreshPermanentBackupViews(ctx, { fetchFresh: true });
+            } else {
+                alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+            }
+        } catch (err) {
+            alert('Lỗi kết nối khi khôi phục: ' + (err?.message || 'Không xác định'));
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '↩️ Khôi phục';
         }
-    } finally {
-        btn.disabled = false;
-        btn.textContent = '↩️ Khôi phục';
-    }
+    });
 }
 
 export async function runPermanentCreate(ctx, btn) {
@@ -119,91 +130,101 @@ export async function runPermanentCreate(ctx, btn) {
         alert('Hãy chọn hoặc dán đường dẫn thư mục SillyTavern trước.');
         return;
     }
-    btn.disabled = true;
-    btn.textContent = '⏳ Đang sao lưu...';
-    try {
-        const capMB = getPreferredPermanentCapMB();
-        const maxCount = getPreferredPermanentMaxCount();
-        const res = await api('/api/permanent-backups/create', {
-            method: 'POST',
-            body: JSON.stringify({
+    if (state?.isBusy) return;
+    const { runWithBusy, postMutation } = getModalRunners(ctx);
+    await runWithBusy(async () => {
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang sao lưu...';
+        try {
+            const capMB = getPreferredPermanentCapMB();
+            const maxCount = getPreferredPermanentMaxCount();
+            const res = await postMutation('/api/permanent-backups/create', {
                 stPath,
                 userHandle: getActiveUserHandle(ctx),
                 force: true,
                 maxMB: capMB,
                 maxCount,
-            }),
-        });
-        if (res.ok) {
-            state.permanentBackups = res.permanentBackups || state.permanentBackups || [];
-            await refreshPermanentBackupViews(ctx);
-            const capNote = (res.unlimited || res.capMB === 0) ? 'Không giới hạn' : `trần ${res.capMB} MB`;
-            const pruneNote = (res.prunedIds?.length > 0) ? ` Đã tự xoay vòng xóa ${res.prunedIds.length} mốc cũ (giữ tối đa ${maxCount} mốc).` : '';
-            alert(`Đã tạo Backup Vĩnh Viễn (${res.totalMB} MB / ${res.fileCount} file • ${capNote}).${pruneNote}`);
-        } else {
-            alert('Không tạo được Backup Vĩnh Viễn: ' + (res.error || 'Lỗi không rõ'));
+            });
+            if (res.cancelled) return;
+            if (res.ok) {
+                state.permanentBackups = res.permanentBackups || state.permanentBackups || [];
+                await refreshPermanentBackupViews(ctx);
+                const capNote = (res.unlimited || res.capMB === 0) ? 'Không giới hạn' : `trần ${res.capMB} MB`;
+                const pruneNote = (res.prunedIds?.length > 0) ? ` Đã tự xoay vòng xóa ${res.prunedIds.length} mốc cũ (giữ tối đa ${maxCount} mốc).` : '';
+                alert(`Đã tạo Backup Vĩnh Viễn (${res.totalMB} MB / ${res.fileCount} file • ${capNote}).${pruneNote}`);
+            } else {
+                alert('Không tạo được Backup Vĩnh Viễn: ' + (res.error || 'Lỗi không rõ'));
+            }
+        } catch (err) {
+            alert('Lỗi kết nối khi tạo Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '➕ Tạo Backup Vĩnh Viễn ngay';
         }
-    } finally {
-        btn.disabled = false;
-        btn.textContent = '➕ Tạo Backup Vĩnh Viễn ngay';
-    }
+    });
 }
 
 export async function runPermanentRestore(ctx, backupId, btn) {
     const { $, state, renderScanReport } = ctx;
     const stPath = getActiveStPath(ctx);
-    if (!stPath) return;
+    if (!stPath || state?.isBusy) return;
     if (!confirm(`Khôi phục dữ liệu quan trọng (settings/save gần đây/worldbook) về mốc Backup Vĩnh Viễn ${backupId}?`)) return;
-    btn.disabled = true;
-    btn.textContent = 'Đang khôi phục...';
-    try {
-        const res = await api('/api/permanent-backups/restore', {
-            method: 'POST',
-            body: JSON.stringify({
+    const { runWithBusy, postMutation } = getModalRunners(ctx);
+    await runWithBusy(async () => {
+        btn.disabled = true;
+        btn.textContent = 'Đang khôi phục...';
+        try {
+            const res = await postMutation('/api/permanent-backups/restore', {
                 stPath,
                 backupId,
                 userHandle: getActiveUserHandle(ctx),
-            }),
-        });
-        if (res.ok) {
-            state.permanentBackups = res.permanentBackups || state.permanentBackups || [];
-            alert(`Đã khôi phục thành công ${res.restoredCount} file dữ liệu từ Backup Vĩnh Viễn!`);
-            $('backupModal')?.classList.remove('open');
-            if (res.updatedScan) renderScanReport(res.updatedScan);
-            else await refreshPermanentBackupViews(ctx);
-        } else {
-            alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+            });
+            if (res.cancelled) return;
+            if (res.ok) {
+                state.permanentBackups = res.permanentBackups || state.permanentBackups || [];
+                alert(`Đã khôi phục thành công ${res.restoredCount} file dữ liệu từ Backup Vĩnh Viễn!`);
+                $('backupModal')?.classList.remove('open');
+                if (res.updatedScan) renderScanReport(res.updatedScan);
+                else await refreshPermanentBackupViews(ctx);
+            } else {
+                alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+            }
+        } catch (err) {
+            alert('Lỗi kết nối khi khôi phục Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '↩️ Khôi phục';
         }
-    } finally {
-        btn.disabled = false;
-        btn.textContent = '↩️ Khôi phục';
-    }
+    });
 }
 
 export async function runPermanentDelete(ctx, backupId, btn) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
-    if (!stPath) return;
+    if (!stPath || state?.isBusy) return;
     if (!confirm(`Xác nhận xóa THỦ CÔNG mốc Backup Vĩnh Viễn ${backupId}?\n(Công cụ KHÔNG BAO GIỜ tự xóa kho này — chỉ xóa khi chính bạn bấm OK)`)) return;
-    btn.disabled = true;
-    try {
-        const res = await api('/api/permanent-backups/delete', {
-            method: 'POST',
-            body: JSON.stringify({
+    const { runWithBusy, postMutation } = getModalRunners(ctx);
+    await runWithBusy(async () => {
+        btn.disabled = true;
+        try {
+            const res = await postMutation('/api/permanent-backups/delete', {
                 stPath,
                 backupId,
                 confirm: true,
-            }),
-        });
-        if (res.ok) {
-            state.permanentBackups = res.permanentBackups || [];
-            await refreshPermanentBackupViews(ctx);
-        } else {
-            alert('Không xóa được: ' + (res.error || 'Lỗi'));
+            });
+            if (res.cancelled) return;
+            if (res.ok) {
+                state.permanentBackups = res.permanentBackups || [];
+                await refreshPermanentBackupViews(ctx);
+            } else {
+                alert('Không xóa được: ' + (res.error || 'Lỗi'));
+            }
+        } catch (err) {
+            alert('Lỗi kết nối khi xóa Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+        } finally {
+            btn.disabled = false;
         }
-    } finally {
-        btn.disabled = false;
-    }
+    });
 }
 
 function buildPermanentSectionHtml(ctx, { includeRefresh = false } = {}) {
@@ -397,6 +418,9 @@ export async function refreshPermanentBackupViews(ctx, { fetchFresh = false } = 
     if ($('backupModal')?.classList.contains('open')) {
         renderModalBackupList(ctx);
     }
+    if (state.isBusy && typeof ctx.setBusyLock === 'function') {
+        ctx.setBusyLock(true);
+    }
 }
 
 /**
@@ -414,7 +438,13 @@ export async function openBackupModal(ctx, { skipFetch = false } = {}) {
 export async function openWebFolderBrowser(ctx, dir = '') {
     const { $, runScan } = ctx;
     $('folderModal').classList.add('open');
-    const res = await api('/api/list-dirs', { method: 'POST', body: JSON.stringify({ dir }) });
+    let res;
+    try {
+        res = await api('/api/list-dirs', { method: 'POST', body: JSON.stringify({ dir }) });
+    } catch (err) {
+        $('folderListContainer').innerHTML = `<div style="color:#fca5a5;">Lỗi kết nối khi đọc thư mục: ${esc(err?.message || 'Không rõ')}</div>`;
+        return;
+    }
     if (!res.ok) {
         $('folderListContainer').innerHTML = `<div style="color:#fca5a5;">Không đọc được thư mục: ${esc(res.error)}</div>`;
         return;
@@ -454,13 +484,20 @@ export async function openWebFolderBrowser(ctx, dir = '') {
 export async function loadLogModal(ctx, selectedFile = '') {
     const { $ } = ctx;
     const q = selectedFile ? ('?file=' + encodeURIComponent(selectedFile)) : '';
-    const res = await api('/api/logs' + q);
-    if (!res.ok) return;
-    const sel = $('logFileSelect');
-    sel.innerHTML = (res.files || []).map(f =>
-        `<option value="${esc(f.name)}" ${f.name === res.selectedFile ? 'selected' : ''}>${esc(f.name)} (${f.sizeKB} KB)${f.isCurrent ? ' — Phiên hiện tại' : ''}</option>`,
-    ).join('');
-    $('logContentPre').textContent = res.content || '(Chưa có nhật ký)';
+    try {
+        const res = await api('/api/logs' + q);
+        if (!res.ok) {
+            $('logContentPre').textContent = `❌ Không tải được nhật ký: ${res.error || 'Lỗi không rõ'}`;
+            return;
+        }
+        const sel = $('logFileSelect');
+        sel.innerHTML = (res.files || []).map(f =>
+            `<option value="${esc(f.name)}" ${f.name === res.selectedFile ? 'selected' : ''}>${esc(f.name)} (${f.sizeKB} KB)${f.isCurrent ? ' — Phiên hiện tại' : ''}</option>`,
+        ).join('');
+        $('logContentPre').textContent = res.content || '(Chưa có nhật ký)';
+    } catch (err) {
+        $('logContentPre').textContent = `❌ Lỗi kết nối khi tải nhật ký: ${err?.message || 'Không rõ'}`;
+    }
 }
 
 /**
@@ -503,7 +540,14 @@ export function initModals(ctx) {
     $('logModal').addEventListener('click', (e) => { if (e.target === $('logModal')) $('logModal').classList.remove('open'); });
     $('logFileSelect').addEventListener('change', () => loadLogModal(ctx, $('logFileSelect').value));
     $('btnDownloadLog').addEventListener('click', () => downloadCurrentLog(ctx));
-    $('btnOpenLogFolder').addEventListener('click', () => api('/api/logs/open-folder', { method: 'POST', body: '{}' }));
+    $('btnOpenLogFolder').addEventListener('click', async () => {
+        try {
+            const res = await api('/api/logs/open-folder', { method: 'POST', body: '{}' });
+            if (!res.ok) alert('Không mở được thư mục logs: ' + (res.error || 'Lỗi không rõ'));
+        } catch (err) {
+            alert('Lỗi kết nối khi mở thư mục logs: ' + (err?.message || 'Không rõ'));
+        }
+    });
     $('btnCopyLog').addEventListener('click', async () => {
         try {
             await navigator.clipboard.writeText($('logContentPre').textContent || '');
@@ -548,8 +592,17 @@ export function initModals(ctx) {
             $('glossaryModal').classList.add('open');
             if (!cachedGlossaryTerms) {
                 $('glossaryListContainer').innerHTML = '<div style="color:var(--text-dim);">Đang tải danh sách giải thích...</div>';
-                const res = await api('/api/glossary');
-                cachedGlossaryTerms = res?.terms || [];
+                try {
+                    const res = await api('/api/glossary');
+                    if (!res.ok || !Array.isArray(res.terms)) {
+                        $('glossaryListContainer').innerHTML = `<div style="color:#fca5a5;">❌ Không tải được thuật ngữ: ${esc(res.error || 'Lỗi không rõ')}</div>`;
+                        return;
+                    }
+                    cachedGlossaryTerms = res.terms;
+                } catch (err) {
+                    $('glossaryListContainer').innerHTML = `<div style="color:#fca5a5;">❌ Lỗi kết nối khi tải thuật ngữ: ${esc(err?.message || 'Không rõ')}</div>`;
+                    return;
+                }
             }
             renderGlossaryRows($('glossarySearchInput')?.value || '');
         });

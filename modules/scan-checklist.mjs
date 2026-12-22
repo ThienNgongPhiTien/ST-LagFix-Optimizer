@@ -176,7 +176,7 @@ export function synthesizeScanChecklist(facts) {
     }
 
     const totalCotUnpatched = settingsStats.cotRedosCount + presetsStats.cotRedosPresets.length + cardStats.cotRedosCards.length + worldsStats.cotRedosWorlds.length;
-    const totalCotPatched = settingsStats.cotPatchedCount + presetsStats.cotPatchedPresets + worldsStats.cotPatchedWorlds;
+    const totalCotPatched = settingsStats.cotPatchedCount + presetsStats.cotPatchedPresets + (cardStats.cotPatchedCards || 0) + worldsStats.cotPatchedWorlds;
     const cotStatus = totalCotUnpatched > 0
         ? 'needs_patch'
         : (totalCotPatched > 0 ? 'already_applied' : 'not_applicable');
@@ -192,7 +192,7 @@ export function synthesizeScanChecklist(facts) {
         cotDetails.push(`${worldsStats.cotRedosWorlds.length} Worldbook (TavernHelper v4.13+) chứa script COT dính lỗi ReDoS`);
     }
     if (cotStatus === 'already_applied') {
-        cotDetails.push(`Đã vá chống ReDoS trên ${totalCotPatched} vị trí (settings/presets/worlds)`);
+        cotDetails.push(`Đã vá chống ReDoS trên ${totalCotPatched} vị trí (settings/presets/cards/worlds)`);
     } else if (cotStatus === 'not_applicable') {
         cotDetails.push('Không phát hiện script Tawa COT dính lỗi ReDoS');
     }
@@ -701,7 +701,7 @@ export function synthesizeScanChecklist(facts) {
             }
             const maxUploadMB = Number(config?.maxUploadFileSizeMb) || 0;
             const largestChatMB = Array.isArray(xray?.bloatedChats)
-                ? xray.bloatedChats.reduce((mx, c) => Math.max(mx, Number(c?.sizeMB) || 0), 0)
+                ? xray.bloatedChats.reduce((mx, c) => Math.max(mx, Number(c?.fileMB ?? c?.sizeMB) || 0), 0)
                 : 0;
             if (maxUploadMB > 0 && largestChatMB >= maxUploadMB * 0.8) {
                 extraHints.push({

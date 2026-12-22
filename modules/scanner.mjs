@@ -54,12 +54,15 @@ function setScanCacheEntry(cache, key, mtimeMs, size, data) {
 async function savePersistentScanCache(cacheFile, cache) {
     if (!cache || !cache.dirty) return;
     cache.dirty = false;
+    let tmp = '';
     try {
         await fs.promises.mkdir(path.dirname(cacheFile), { recursive: true });
-        const tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
+        tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
         await fs.promises.writeFile(tmp, JSON.stringify({ version: SCAN_CACHE_VERSION, files: cache.files }), 'utf8');
         await fs.promises.rename(tmp, cacheFile);
-    } catch {}
+    } catch {
+        if (tmp) await fs.promises.unlink(tmp).catch(() => {});
+    }
 }
 
 async function runPool(items, concurrency, fn) {
@@ -805,6 +808,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             largeCards: [],
             duplicateCardScripts: [],
             cotRedosCards: [],
+            cotPatchedCards: 0,
             disabledRegexBloatCards: [],
         };
         if (!fs.existsSync(charsDir)) return stats;
@@ -821,11 +825,11 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     const st = await fs.promises.stat(fp);
                     totalPngBytes += st.size;
                     const cached = getScanCacheEntry(scanCache, fp, st.mtimeMs, st.size);
-                    if (cached) return cached;
+                    if (cached && typeof cached.hasPatchedCot === 'boolean') return cached;
 
                     const card = await readCardJsonFastFromFileAsync(fp);
                     if (!card) {
-                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, disabledRegexBloat: null };
+                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, hasPatchedCot: false, disabledRegexBloat: null };
                         setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, emptyRes);
                         return emptyRes;
                     }
@@ -835,9 +839,11 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     const cardScripts = getCardTavernHelperScripts(card.parsed);
                     const extractedScripts = [];
                     let hasCot = false;
+                    let hasPatchedCot = false;
                     if (cardScripts) {
                         walkTavernHelperScripts(cardScripts, (item) => {
                             if (isUnpatchedCotRedos(item.content)) hasCot = true;
+                            else if (isPatchedCotRedos(item.content)) hasPatchedCot = true;
                             if (!item.enabled || item.type === 'folder') return;
                             const normName = String(item.name || '').trim();
                             const normId = String(item.id || '').trim();
@@ -868,6 +874,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         jsonMB: +(jsonBytes / MB).toFixed(2),
                         scripts: extractedScripts,
                         hasCot,
+                        hasPatchedCot,
                         disabledRegexBloat,
                     };
                     setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, res);
@@ -886,6 +893,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     stats.largeCards.push({ file: files[i], pngMB: r.pngMB, jsonMB: r.jsonMB });
                 }
                 if (r.hasCot) stats.cotRedosCards.push(files[i]);
+                else if (r.hasPatchedCot) stats.cotPatchedCards++;
                 if (Array.isArray(r.scripts) && r.scripts.length > 0) {
                     const seenNamesInCard = new Set();
                     const dupEntries = [];

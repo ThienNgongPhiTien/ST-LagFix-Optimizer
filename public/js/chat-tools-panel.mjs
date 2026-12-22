@@ -83,16 +83,29 @@ export function renderForeignMetaScan(ctx, res) {
  */
 export function initChatToolsPanel(ctx) {
     const { $ } = ctx;
+    const runWithBusy = typeof ctx?.runWithBusy === 'function' ? ctx.runWithBusy : (fn) => fn();
+    const postMutation = typeof ctx?.postMutation === 'function'
+        ? ctx.postMutation
+        : (url, payload) => api(url, { method: 'POST', body: JSON.stringify(payload) });
 
     $('btnBrowseChatJsonl').addEventListener('click', async () => {
         const btn = $('btnBrowseChatJsonl');
+        const box = $('chatCleanResult');
         btn.disabled = true;
         try {
             const res = await api('/api/chat-clean/browse', { method: 'POST', body: '{}' });
             if (res.ok && res.path) {
                 $('chatCleanPathInput').value = res.path;
                 $('btnInspectChatJsonl').click();
+            } else if (!res.ok) {
+                box.className = 'alert alert-red';
+                box.textContent = '❌ ' + (res.error || 'Không mở được hộp thoại chọn file .jsonl.');
+                box.classList.remove('hidden');
             }
+        } catch (err) {
+            box.className = 'alert alert-red';
+            box.textContent = '❌ Lỗi kết nối khi chọn file .jsonl: ' + (err?.message || 'Không rõ');
+            box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
         }
@@ -100,6 +113,7 @@ export function initChatToolsPanel(ctx) {
 
     $('btnInspectChatJsonl').addEventListener('click', async () => {
         const filePath = $('chatCleanPathInput').value.trim();
+        const keepLine0Tmn = Boolean($('chatKeepLine0Tmn')?.checked ?? true);
         const box = $('chatCleanResult');
         if (!filePath) {
             box.className = 'alert alert-red';
@@ -113,7 +127,7 @@ export function initChatToolsPanel(ctx) {
         try {
             const res = await api('/api/chat-clean/inspect', {
                 method: 'POST',
-                body: JSON.stringify({ filePath, keepRecent: 20 }),
+                body: JSON.stringify({ filePath, keepRecent: 20, keepLine0Tmn }),
             });
             if (!res.ok) {
                 box.className = 'alert alert-red';
@@ -137,6 +151,10 @@ export function initChatToolsPanel(ctx) {
                 </div>`;
             }
             box.classList.remove('hidden');
+        } catch (err) {
+            box.className = 'alert alert-red';
+            box.textContent = '❌ Lỗi kết nối khi soi file .jsonl: ' + (err?.message || 'Không rõ');
+            box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
             btn.innerHTML = '🔍 Soi Dung Lượng';
@@ -146,6 +164,7 @@ export function initChatToolsPanel(ctx) {
     $('btnRefreshLocalChars').addEventListener('click', () => loadChatImportCharacters(ctx));
 
     $('btnRunChatClean').addEventListener('click', async () => {
+        if (ctx.state?.isBusy) return;
         const filePath = $('chatCleanPathInput').value.trim();
         const mode = $('chatCleanMode').value;
         const keepLine0Tmn = $('chatKeepLine0Tmn').checked;
@@ -157,35 +176,40 @@ export function initChatToolsPanel(ctx) {
             return;
         }
         const btn = $('btnRunChatClean');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Đang xử lý streaming...';
-        try {
-            const res = await api('/api/chat-clean/run', {
-                method: 'POST',
-                body: JSON.stringify({ filePath, mode, keepRecent: 20, keepLine0Tmn }),
-            });
-            if (!res.ok) {
+        await runWithBusy(async () => {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner"></span> Đang xử lý streaming...';
+            try {
+                const res = await postMutation('/api/chat-clean/run', { filePath, mode, keepRecent: 20, keepLine0Tmn });
+                if (res.cancelled) return;
+                if (!res.ok) {
+                    box.className = 'alert alert-red';
+                    box.textContent = '❌ ' + (res.error || 'Tối ưu save thất bại');
+                } else {
+                    const s = res.stats || {};
+                    box.className = 'alert alert-green';
+                    box.style.marginBottom = '0';
+                    box.innerHTML = `<div>🎉</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
+                      <strong>Xuất file làm nhẹ thành công trong ${(res.durationMs / 1000).toFixed(1)}s!</strong><br>
+                      <b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedMB} MB / ${res.savedPct}%</b> • giữ nguyên 100% <b>${res.totalMessages}</b> lời thoại${res.keptLine0Tmn ? ' + dữ liệu TMN dòng 0' : ''}!)<br>
+                      📁 <b>File mới:</b> <code>${esc(res.outputPath)}</code><br>
+                      <span style="opacity:0.85;">Đã dọn: ${s.mqznRemovedSlots || 0} bản sao <code>mqzn_chat_data</code>, ${s.deadCellsRemoved || 0} cell bảng chết, ${s.oldHashSheetsRemoved || 0} snapshot bảng cũ, ${s.oldVarsRemoved || 0} bản sao biến cũ, ${s.oldSwipesRemoved || 0} swipe cũ, ${s.oldReasoningSigRemoved || 0} chữ ký thinking ẩn.</span>
+                    </div>`;
+                }
+                box.classList.remove('hidden');
+            } catch (err) {
                 box.className = 'alert alert-red';
-                box.textContent = '❌ ' + (res.error || 'Tối ưu save thất bại');
-            } else {
-                const s = res.stats || {};
-                box.className = 'alert alert-green';
-                box.style.marginBottom = '0';
-                box.innerHTML = `<div>🎉</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
-                  <strong>Xuất file làm nhẹ thành công trong ${(res.durationMs / 1000).toFixed(1)}s!</strong><br>
-                  <b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedMB} MB / ${res.savedPct}%</b> • giữ nguyên 100% <b>${res.totalMessages}</b> lời thoại${res.keptLine0Tmn ? ' + dữ liệu TMN dòng 0' : ''}!)<br>
-                  📁 <b>File mới:</b> <code>${esc(res.outputPath)}</code><br>
-                  <span style="opacity:0.85;">Đã dọn: ${s.mqznRemovedSlots || 0} bản sao <code>mqzn_chat_data</code>, ${s.deadCellsRemoved || 0} cell bảng chết, ${s.oldHashSheetsRemoved || 0} snapshot bảng cũ, ${s.oldVarsRemoved || 0} bản sao biến cũ, ${s.oldSwipesRemoved || 0} swipe cũ, ${s.oldReasoningSigRemoved || 0} chữ ký thinking ẩn.</span>
-                </div>`;
+                box.textContent = '❌ Lỗi kết nối khi tối ưu save: ' + (err?.message || 'Không rõ');
+                box.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '🗜️ Chỉ Xuất File [DA-TOI-UU]';
             }
-            box.classList.remove('hidden');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '🗜️ Chỉ Xuất File [DA-TOI-UU]';
-        }
+        });
     });
 
     $('btnRepairChatFormat')?.addEventListener('click', async () => {
+        if (ctx.state?.isBusy) return;
         const filePath = $('chatCleanPathInput').value.trim();
         const box = $('chatCleanResult');
         if (!filePath) {
@@ -195,41 +219,46 @@ export function initChatToolsPanel(ctx) {
             return;
         }
         const btn = $('btnRepairChatFormat');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Đang sao lưu &amp; kiểm tra định dạng...';
-        try {
-            const res = await api('/api/chat-clean/repair-format', {
-                method: 'POST',
-                body: JSON.stringify({ filePath, inPlace: false }),
-            });
-            if (!res.ok) {
+        await runWithBusy(async () => {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner"></span> Đang sao lưu &amp; kiểm tra định dạng...';
+            try {
+                const res = await postMutation('/api/chat-clean/repair-format', { filePath, inPlace: false });
+                if (res.cancelled) return;
+                if (!res.ok) {
+                    box.className = 'alert alert-red';
+                    box.textContent = '❌ ' + (res.error || 'Sửa định dạng save thất bại');
+                } else {
+                    const issuesHtml = (res.repairedIssues || []).length > 0
+                        ? `<ul style="margin:6px 0 6px 18px;">${res.repairedIssues.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`
+                        : '<div>✅ File save đã đúng chuẩn 100% định dạng .jsonl của SillyTavern (không phát hiện lỗi cấu trúc).</div>';
+                    const corruptNote = res.corruptLogPath
+                        ? `<br>⚠️ <b>Các dòng bị cắt cụt tách riêng:</b> <code>${esc(res.corruptLogPath)}</code>`
+                        : '';
+                    box.className = res.corruptLinesCount > 0 ? 'alert alert-amber' : 'alert alert-green';
+                    box.style.marginBottom = '0';
+                    box.innerHTML = `<div>🛠️</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
+                      <strong>Đã kiểm tra &amp; xuất save chuẩn định dạng trong ${(res.durationMs / 1000).toFixed(2)}s!</strong><br>
+                      Giữ nguyên <b>${res.validMessages}</b> tin nhắn hợp lệ • <b>${res.beforeMB} MB → ${res.afterMB} MB</b><br>
+                      ${issuesHtml}
+                      🛡️ <b>Bản backup gốc (không sửa):</b> <code>${esc(res.backupPath)}</code><br>
+                      📁 <b>File save đã sửa chuẩn:</b> <code>${esc(res.outputPath)}</code>${corruptNote}
+                    </div>`;
+                }
+                box.classList.remove('hidden');
+            } catch (err) {
                 box.className = 'alert alert-red';
-                box.textContent = '❌ ' + (res.error || 'Sửa định dạng save thất bại');
-            } else {
-                const issuesHtml = (res.repairedIssues || []).length > 0
-                    ? `<ul style="margin:6px 0 6px 18px;">${res.repairedIssues.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`
-                    : '<div>✅ File save đã đúng chuẩn 100% định dạng .jsonl của SillyTavern (không phát hiện lỗi cấu trúc).</div>';
-                const corruptNote = res.corruptLogPath
-                    ? `<br>⚠️ <b>Các dòng bị cắt cụt tách riêng:</b> <code>${esc(res.corruptLogPath)}</code>`
-                    : '';
-                box.className = res.corruptLinesCount > 0 ? 'alert alert-amber' : 'alert alert-green';
-                box.style.marginBottom = '0';
-                box.innerHTML = `<div>🛠️</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
-                  <strong>Đã kiểm tra &amp; xuất save chuẩn định dạng trong ${(res.durationMs / 1000).toFixed(2)}s!</strong><br>
-                  Giữ nguyên <b>${res.validMessages}</b> tin nhắn hợp lệ • <b>${res.beforeMB} MB → ${res.afterMB} MB</b><br>
-                  ${issuesHtml}
-                  🛡️ <b>Bản backup gốc (không sửa):</b> <code>${esc(res.backupPath)}</code><br>
-                  📁 <b>File save đã sửa chuẩn:</b> <code>${esc(res.outputPath)}</code>${corruptNote}
-                </div>`;
+                box.textContent = '❌ Lỗi kết nối khi sửa định dạng save: ' + (err?.message || 'Không rõ');
+                box.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '🛠️ Sửa Định Dạng Save (.jsonl)';
             }
-            box.classList.remove('hidden');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '🛠️ Sửa Định Dạng Save (.jsonl)';
-        }
+        });
     });
 
     $('btnImportChatLocal').addEventListener('click', async () => {
+        if (ctx.state?.isBusy) return;
         const filePath = $('chatCleanPathInput').value.trim();
         const stPath = $('stPathInput').value.trim();
         const charDirName = $('chatLocalCharSelect').value;
@@ -252,45 +281,49 @@ export function initChatToolsPanel(ctx) {
         }
 
         const btn = $('btnImportChatLocal');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Đang nhập qua Local...';
-        try {
-            const res = await api('/api/chat-clean/import-local', {
-                method: 'POST',
-                body: JSON.stringify({ filePath, stPath, userHandle, charDirName, mode, keepRecent: 20, keepLine0Tmn }),
-            });
-            if (!res.ok) {
+        await runWithBusy(async () => {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner"></span> Đang nhập qua Local...';
+            try {
+                const res = await postMutation('/api/chat-clean/import-local', { filePath, stPath, userHandle, charDirName, mode, keepRecent: 20, keepLine0Tmn });
+                if (res.cancelled) return;
+                if (!res.ok) {
+                    box.className = 'alert alert-red';
+                    box.textContent = '❌ ' + (res.error || 'Nhập Local thất bại');
+                } else {
+                    box.className = res.v8Warning ? 'alert alert-amber' : 'alert alert-green';
+                    box.style.marginBottom = '0';
+                    const v8Msg = res.v8Warning
+                        ? '<br><span style="color:#fca5a5;">⚠️ <b>Cảnh báo kỹ thuật:</b> File vẫn nặng <b>' + res.afterMB + ' MB</b> (&gt;490 MB) — chạm trần chuỗi <code>512 MiB</code> của engine Chromium/Node V8 nên SillyTavern có thể báo <code>ERR_STRING_TOO_LONG</code> khi mở! Khuyên chọn chế độ <b>"⚡ Nhập Local + Cắt bản sao rác &amp; làm nhẹ"</b> để đưa về dưới 100 MB (giữ 100% lời thoại &amp; TMN!).</span>'
+                        : '';
+                    const sizeNote = res.mode === 'raw'
+                        ? `<b>${res.afterMB} MB</b> (chép nguyên bản 100%)`
+                        : `<b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedPct}%</b> • giữ 100% <b>${res.totalMessages}</b> lời thoại${res.keptLine0Tmn ? ' + TMN dòng 0' : ''})`;
+                    box.innerHTML = `<div>📥</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
+                      <strong>Đã nhập Save vào thẻ "${esc(res.charDirName)}" qua Local thành công (${(res.durationMs / 1000).toFixed(1)}s)!</strong><br>
+                      ${sizeNote}<br>
+                      📁 <b>Đã chép vào:</b> <code>${esc(res.destPath)}</code>${v8Msg}<br>
+                      👉 Mở SillyTavern → chọn thẻ <b>${esc(res.charDirName)}</b> → <b>Manage Chat Files</b> → chọn <code>${esc(res.destFileName)}</code> để chơi ngay!
+                    </div>`;
+                    loadChatImportCharacters(ctx, stPath, userHandle);
+                }
+                box.classList.remove('hidden');
+            } catch (err) {
                 box.className = 'alert alert-red';
-                box.textContent = '❌ ' + (res.error || 'Nhập Local thất bại');
-            } else {
-                box.className = res.v8Warning ? 'alert alert-amber' : 'alert alert-green';
-                box.style.marginBottom = '0';
-                const v8Msg = res.v8Warning
-                    ? '<br><span style="color:#fca5a5;">⚠️ <b>Cảnh báo kỹ thuật:</b> File vẫn nặng <b>' + res.afterMB + ' MB</b> (&gt;490 MB) — chạm trần chuỗi <code>512 MiB</code> của engine Chromium/Node V8 nên SillyTavern có thể báo <code>ERR_STRING_TOO_LONG</code> khi mở! Khuyên chọn chế độ <b>"⚡ Nhập Local + Cắt bản sao rác &amp; làm nhẹ"</b> để đưa về dưới 100 MB (giữ 100% lời thoại &amp; TMN!).</span>'
-                    : '';
-                const sizeNote = res.mode === 'raw'
-                    ? `<b>${res.afterMB} MB</b> (chép nguyên bản 100%)`
-                    : `<b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedPct}%</b> • giữ 100% <b>${res.totalMessages}</b> lời thoại${res.keptLine0Tmn ? ' + TMN dòng 0' : ''})`;
-                box.innerHTML = `<div>📥</div><div style="flex:1; font-size:12.8px; line-height:1.55;">
-                  <strong>Đã nhập Save vào thẻ "${esc(res.charDirName)}" qua Local thành công (${(res.durationMs / 1000).toFixed(1)}s)!</strong><br>
-                  ${sizeNote}<br>
-                  📁 <b>Đã chép vào:</b> <code>${esc(res.destPath)}</code>${v8Msg}<br>
-                  👉 Mở SillyTavern → chọn thẻ <b>${esc(res.charDirName)}</b> → <b>Manage Chat Files</b> → chọn <code>${esc(res.destFileName)}</code> để chơi ngay!
-                </div>`;
-                loadChatImportCharacters(ctx, stPath, userHandle);
+                box.textContent = '❌ Lỗi kết nối khi nhập Local: ' + (err?.message || 'Không rõ');
+                box.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '📥 Nhập Save Qua Local';
             }
-            box.classList.remove('hidden');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '📥 Nhập Save Qua Local';
-        }
+        });
     });
 
     $('btnScanForeignMeta').addEventListener('click', async () => {
         const stPath = $('stPathInput').value.trim();
         const userHandle = $('userHandleSelect').value || 'default-user';
+        const box = $('foreignMetaResult');
         if (!stPath) {
-            const box = $('foreignMetaResult');
             box.className = 'alert alert-red';
             box.innerHTML = '<div>⚠️</div><div>Hãy nhập hoặc quét đường dẫn thư mục SillyTavern ở trên trước.</div>';
             box.classList.remove('hidden');
@@ -305,6 +338,10 @@ export function initChatToolsPanel(ctx) {
                 body: JSON.stringify({ stPath, userHandle }),
             });
             renderForeignMetaScan(ctx, res);
+        } catch (err) {
+            box.className = 'alert alert-red';
+            box.innerHTML = `<div>❌</div><div><strong>Lỗi kết nối khi quét khóa ngoại lai:</strong> ${esc(err?.message || 'Không rõ')}</div>`;
+            box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
             btn.textContent = '🔍 Quét Save ≥10 MB Có Biến Rác';
@@ -313,7 +350,7 @@ export function initChatToolsPanel(ctx) {
 
     $('foreignMetaResult').addEventListener('click', async (e) => {
         const btn = e.target.closest('.btn-clean-foreign-file');
-        if (!btn) return;
+        if (!btn || ctx.state?.isBusy) return;
         const idx = btn.dataset.fileIdx;
         const filePath = btn.dataset.filePath;
         const fileName = btn.dataset.fileName;
@@ -324,36 +361,40 @@ export function initChatToolsPanel(ctx) {
         }
         const okConfirm = confirm(`Tool sẽ tạo bản sao lưu SHA-256 của "${fileName}" trước khi xóa ${selectedKeys.length} khóa ngoại lai đã chọn.\nCác lời thoại (dòng 1..hết) được giữ nguyên từng byte.\n\nTiếp tục?`);
         if (!okConfirm) return;
-        btn.disabled = true;
-        btn.textContent = '⏳ Đang sao lưu SHA-256 & dọn...';
-        try {
-            const res = await api('/api/chat-clean/clean-foreign-meta', {
-                method: 'POST',
-                body: JSON.stringify({
+        await runWithBusy(async () => {
+            btn.disabled = true;
+            btn.textContent = '⏳ Đang sao lưu SHA-256 & dọn...';
+            const box = $('chatCleanResult');
+            try {
+                const res = await postMutation('/api/chat-clean/clean-foreign-meta', {
                     filePath,
                     keysToRemove: selectedKeys,
                     stPath: $('stPathInput').value.trim(),
                     userHandle: $('userHandleSelect').value || 'default-user',
-                }),
-            });
-            const box = $('chatCleanResult');
-            if (!res.ok) {
+                });
+                if (res.cancelled) return;
+                if (!res.ok) {
+                    box.className = 'alert alert-red';
+                    box.innerHTML = `<div>❌</div><div><strong>Dọn thất bại:</strong> ${esc(res.error || 'Lỗi')}</div>`;
+                } else {
+                    box.className = 'alert alert-green';
+                    box.innerHTML = `<div>✅</div><div style="font-size:12.6px; line-height:1.55;">
+                      <strong>Đã sao lưu &amp; dọn sạch ${res.removedKeys.length} khóa ngoại lai trong <code>${esc(res.fileName)}</code> (${res.durationMs} ms)!</strong><br>
+                      <b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedMB} MB / ${res.savedPct}%</b> • giữ <b>${res.keptKeysCount}</b> biến hợp lệ)<br>
+                      🛡️ Bản backup gốc: <code>${esc(res.backupPath)}</code>
+                    </div>`;
+                    setTimeout(() => $('btnScanForeignMeta')?.click(), 0);
+                }
+                box.classList.remove('hidden');
+            } catch (err) {
                 box.className = 'alert alert-red';
-                box.innerHTML = `<div>❌</div><div><strong>Dọn thất bại:</strong> ${esc(res.error || 'Lỗi')}</div>`;
-            } else {
-                box.className = 'alert alert-green';
-                box.innerHTML = `<div>✅</div><div style="font-size:12.6px; line-height:1.55;">
-                  <strong>Đã sao lưu &amp; dọn sạch ${res.removedKeys.length} khóa ngoại lai trong <code>${esc(res.fileName)}</code> (${res.durationMs} ms)!</strong><br>
-                  <b>${res.beforeMB} MB → ${res.afterMB} MB</b> (giảm <b>${res.savedMB} MB / ${res.savedPct}%</b> • giữ <b>${res.keptKeysCount}</b> biến hợp lệ)<br>
-                  🛡️ Bản backup gốc: <code>${esc(res.backupPath)}</code>
-                </div>`;
-                $('btnScanForeignMeta').click();
+                box.innerHTML = `<div>❌</div><div><strong>Lỗi kết nối khi dọn khóa ngoại lai:</strong> ${esc(err?.message || 'Không rõ')}</div>`;
+                box.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '🛡️ Sao Lưu & Dọn Khóa Đã Chọn';
             }
-            box.classList.remove('hidden');
-        } finally {
-            btn.disabled = false;
-            btn.textContent = '🛡️ Sao Lưu & Dọn Khóa Đã Chọn';
-        }
+        });
     });
 
     $('btnScanHeavyRadar').addEventListener('click', async () => {
@@ -394,6 +435,10 @@ export function initChatToolsPanel(ctx) {
                   ${rows || '<div>Không phát hiện tác nhân gây nặng bất thường.</div>'}
                 </div>`;
             }
+            box.classList.remove('hidden');
+        } catch (err) {
+            box.className = 'alert alert-red';
+            box.innerHTML = `<div>❌</div><div>Lỗi kết nối khi quét Radar: ${esc(err?.message || 'Không rõ')}</div>`;
             box.classList.remove('hidden');
         } finally {
             btn.disabled = false;

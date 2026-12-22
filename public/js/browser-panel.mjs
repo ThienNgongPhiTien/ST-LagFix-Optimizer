@@ -181,10 +181,16 @@ export async function refreshBrowserGpuPanel(ctx) {
         const isMac = (sys?.platform === 'darwin' || audit?.platform === 'darwin');
         $('shortcutTitleText').textContent = `🚀 Tạo Shortcut Mở SillyTavern Tối Ưu (${isMac ? 'Mo-ST-Web-Muot.command' : 'Mo-ST-Web-Muot.bat'})`;
         const chromiums = browsers.filter(b => b.chromium);
-        $('shortcutBrowserSelect').innerHTML = chromiums.length
+        const browserSel = $('shortcutBrowserSelect');
+        const prevBrowser = browserSel.value;
+        browserSel.innerHTML = chromiums.length
             ? chromiums.map(b => `<option value="${esc(b.exePath)}">${esc(b.name)}</option>`).join('')
             : '<option value="">Trình duyệt mặc định</option>';
+        if (prevBrowser && chromiums.some(b => b.exePath === prevBrowser)) {
+            browserSel.value = prevBrowser;
+        }
         document.querySelectorAll('.shortcut-flag-cb').forEach(cb => {
+            if (cb.dataset.userTouched === '1') return;
             if (cb.value === '--disable-features=SkiaGraphite') cb.checked = pres.suggestSkia;
             if (cb.value === '--disable-smooth-scrolling') cb.checked = pres.suggestSmooth;
         });
@@ -197,7 +203,20 @@ export async function refreshBrowserGpuPanel(ctx) {
 export function initBrowserPanel(ctx) {
     const { $ } = ctx;
 
-    $('btnRefreshBrowserProbe').addEventListener('click', () => refreshBrowserGpuPanel(ctx));
+    $('btnRefreshBrowserProbe').addEventListener('click', async () => {
+        const btn = $('btnRefreshBrowserProbe');
+        btn.disabled = true;
+        try {
+            await refreshBrowserGpuPanel(ctx);
+        } catch (err) {
+            const box = $('browserFindingsBox');
+            if (box) {
+                box.innerHTML = `<div class="alert alert-red" style="margin-bottom:0; font-size:12.6px;"><div>❌</div><div><strong>Không quét lại được trình duyệt:</strong> ${esc(err?.message || 'Lỗi kết nối')}</div></div>`;
+            }
+        } finally {
+            btn.disabled = false;
+        }
+    });
 
     document.querySelectorAll('.js-copy-uri').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -235,6 +254,9 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Không lưu được GPU Preference.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi lưu GPU Preference.');
         } finally {
             btn.disabled = false;
         }
@@ -260,9 +282,18 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Hoàn tác thất bại.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi hoàn tác GPU Preference.');
         } finally {
             btn.disabled = false;
         }
+    });
+
+    document.querySelectorAll('.shortcut-flag-cb').forEach((cb) => {
+        cb.addEventListener('change', () => {
+            cb.dataset.userTouched = '1';
+        });
     });
 
     $('btnCreateBrowserShortcut').addEventListener('click', async () => {
@@ -290,6 +321,9 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Tạo shortcut thất bại.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi tạo shortcut.');
         } finally {
             btn.disabled = false;
         }
@@ -349,6 +383,9 @@ export function initBrowserPanel(ctx) {
             }).join('');
             box.innerHTML = sumHtml + fHtml;
             box.classList.remove('hidden');
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi phân tích log GPU.');
         } finally {
             btn.disabled = false;
         }

@@ -5699,3 +5699,78 @@ test('P173 [v12.1.0 StreamHtmlGuard]: holds unclosed heavy HTML/CSS blocks, dedu
     assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', vanillaFade), false);
     assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/scripts/util/stream-fadein.js', patchedFade), true);
 });
+
+test('D3e: style.css gates :has rules behind :not(.st-v9-compat), drawer-ui drops setTimeout(40), and profiler wraps fetch/listeners lazily', async () => {
+    const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    for (const line of cssSrc.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
+        if (trimmed.includes(':has(')) {
+            assert.ok(trimmed.includes(':not(.st-v9-compat)'), `CSS :has selector must be gated by :not(.st-v9-compat): ${trimmed}`);
+        }
+    }
+
+    const drawerSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.equal(drawerSrc.includes('}, 40);'), false, 'drawer-ui toggle must not use setTimeout(40)');
+    assert.ok(drawerSrc.includes('queueMicrotask('));
+
+    const { initLagProfiler } = await import('../extensions/ST-SpeedBoost/profiler.js');
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevPerf = globalThis.performance;
+    const prevScreen = globalThis.screen;
+    const winAdds = [];
+    const winRems = [];
+    const docAdds = [];
+    const docRems = [];
+    const origFetch = async () => ({ ok: true, status: 200, headers: { get: () => null } });
+    const fakeWin = {
+        fetch: origFetch,
+        location: { origin: 'http://127.0.0.1:8000' },
+        matchMedia: () => ({ matches: false }),
+        addEventListener: (ev, fn) => winAdds.push([ev, fn]),
+        removeEventListener: (ev, fn) => winRems.push([ev, fn]),
+        dispatchEvent: () => true,
+        SillyTavern: null,
+    };
+    const fakeDoc = {
+        readyState: 'loading',
+        getElementById: () => null,
+        getElementsByTagName: () => [],
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => docAdds.push([ev, fn]),
+        removeEventListener: (ev, fn) => docRems.push([ev, fn]),
+    };
+    try {
+        globalThis.window = fakeWin;
+        globalThis.document = fakeDoc;
+        globalThis.screen = { width: 1920, height: 1080 };
+        const prof = initLagProfiler({ enabled: false, preSendTracer: false });
+        assert.equal(fakeWin.fetch, origFetch, 'Disabled profiler must not wrap window.fetch');
+        assert.equal(winAdds.length, 0, 'Disabled profiler must not attach window listeners');
+        assert.equal(docAdds.length, 0, 'Disabled profiler must not attach document listeners');
+
+        prof.setEnabled(true);
+        assert.notEqual(fakeWin.fetch, origFetch, 'Enabled profiler wraps window.fetch');
+        assert.ok(winAdds.some(([ev]) => ev === 'error'));
+        assert.ok(winAdds.some(([ev]) => ev === 'unhandledrejection'));
+        assert.ok(docAdds.some(([ev]) => ev === 'click'));
+
+        prof.state.microStalls.push({ effectiveMs: 120 });
+        prof.state.lastScrollFps = 42.5;
+        prof.reset();
+        assert.equal(prof.state.microStalls.length, 0, 'reset() must clear microStalls');
+        assert.equal(prof.state.lastScrollFps, null, 'reset() must clear lastScrollFps');
+
+        prof.setEnabled(false);
+        assert.equal(fakeWin.fetch, origFetch, 'Disabling profiler must restore original window.fetch');
+        assert.ok(winRems.some(([ev]) => ev === 'error'));
+        assert.ok(winRems.some(([ev]) => ev === 'unhandledrejection'));
+        assert.ok(docRems.some(([ev]) => ev === 'click'));
+    } finally {
+        if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+        if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
+        if (prevPerf === undefined) delete globalThis.performance; else globalThis.performance = prevPerf;
+        if (prevScreen === undefined) delete globalThis.screen; else globalThis.screen = prevScreen;
+    }
+});

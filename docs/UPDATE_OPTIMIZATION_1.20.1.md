@@ -33,18 +33,18 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `A7 [P1]` An toàn khóa file Windows, Backup vĩnh viễn & Chat Cleaner
 - [x] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
 
-### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Chưa bắt đầu — chia nhỏ 10 sub-task nguyên tử + GATE 1)*
-- [ ] `D1a [P1]` Backend mutex `activeMutationOp` (HTTP `409`) & chốt chặn `isTcpPortBusy` trên các route ghi (`optimizer-controller.mjs`)
-- [ ] `D1b [P1]` Đồng bộ khóa `isBusy` trên Web UI cho toàn bộ nút thao tác ghi & xử lý phản hồi `409` (`main.mjs`, `modals.mjs`)
-- [ ] `D2a [P1]` Chuẩn hóa `api()` bắt lỗi mạng/non-JSON (`api-client.mjs`) & bổ sung `catch` cho handler của `main.mjs`
-- [ ] `D2b [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `browser-panel.mjs` & `chat-tools-panel.mjs`
-- [ ] `D2c [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `modals.mjs` & `v10-panels.mjs`
-- [ ] `D3a [P2]` Sửa `fileMB`/đếm COT đã vá (`scan-checklist.mjs`) & khớp ước lượng `keepLine0Tmn` (`chat-cleaner.mjs`)
-- [ ] `D3b [P2]` Sửa `df -Pk`/`hasNativeZstd` (`system-info.mjs`), tách nhánh Linux (`browser-audit.mjs`) & dọn `.tmp` (`scanner.mjs`)
-- [ ] `D3c [P2]` ARIA/Escape cho 4 modal, reset alert RAM, bỏ input ẩn thừa, `toolVersion` động & giữ flag trình duyệt (`index.html`, `main.mjs`, `browser-panel.mjs`)
-- [ ] `D3d [P2]` Cô lập forensics theo tab, tắt `PerformanceObserver` khi `v9CompatMode` & re-attach nhẹ sau 15s (`diagnostics-telemetry.js`, `index.js`)
-- [ ] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
-- [ ] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `0 fail, 0 skip`
+### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Hoàn thành)*
+- [x] `D1a [P1]` Backend mutex `activeMutationOp` (HTTP `409`) & chốt chặn `isTcpPortBusy` trên các route ghi (`optimizer-controller.mjs`)
+- [x] `D1b [P1]` Đồng bộ khóa `isBusy` trên Web UI cho toàn bộ nút thao tác ghi & xử lý phản hồi `409` (`main.mjs`, `modals.mjs`)
+- [x] `D2a [P1]` Chuẩn hóa `api()` bắt lỗi mạng/non-JSON (`api-client.mjs`) & bổ sung `catch` cho handler của `main.mjs`
+- [x] `D2b [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `browser-panel.mjs` & `chat-tools-panel.mjs`
+- [x] `D2c [P1]` Bổ sung `catch` hiển thị lỗi tại chỗ cho `modals.mjs` & `v10-panels.mjs`
+- [x] `D3a [P2]` Sửa `fileMB`/đếm COT đã vá (`scan-checklist.mjs`) & khớp ước lượng `keepLine0Tmn` (`chat-cleaner.mjs`)
+- [x] `D3b [P2]` Sửa `df -Pk`/`hasNativeZstd` (`system-info.mjs`), tách nhánh Linux (`browser-audit.mjs`) & dọn `.tmp` (`scanner.mjs`)
+- [x] `D3c [P2]` ARIA/Escape cho 4 modal, reset alert RAM, bỏ input ẩn thừa, `toolVersion` động & giữ flag trình duyệt (`index.html`, `main.mjs`, `browser-panel.mjs`)
+- [x] `D3d [P2]` Cô lập forensics theo tab, tắt `PerformanceObserver` khi `v9CompatMode` & re-attach nhẹ sau 15s (`diagnostics-telemetry.js`, `index.js`)
+- [x] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
+- [x] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `242/242 pass, 0 fail, 0 skip`
 
 ### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Chưa bắt đầu — chia nhỏ 25 sub-task nguyên tử + GATE 2–6)*
 - [ ] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)

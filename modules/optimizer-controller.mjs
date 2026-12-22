@@ -150,6 +150,48 @@ export function createOptimizerController(deps = {}) {
     let cachedSystemInfo = null;
     let systemInfoInflight = null;
     let loggedSystemOnce = false;
+    let activeMutationOp = null;
+
+    async function withMutationLock(res, opLabel, fn) {
+        if (activeMutationOp) {
+            return sendJson(res, 409, {
+                ok: false,
+                code: 'OP_IN_PROGRESS',
+                activeOp: activeMutationOp,
+                error: `Đang có thao tác khác chạy (${activeMutationOp}). Vui lòng chờ hoàn tất trước khi thực hiện "${opLabel}".`,
+            });
+        }
+        activeMutationOp = opLabel;
+        try {
+            return await fn();
+        } finally {
+            activeMutationOp = null;
+        }
+    }
+
+    async function guardStNotRunning(res, body, actionLabel) {
+        if (body?.forceWhenRunning === true) return true;
+        let port = 8000;
+        if (body?.stPath) {
+            try {
+                const cfg = parseConfigYaml(path.join(path.resolve(body.stPath), 'config.yaml'));
+                port = Number(cfg?.port) || 8000;
+            } catch {
+                port = 8000;
+            }
+        }
+        const busy = await svc.isTcpPortBusy(port);
+        if (busy) {
+            sendJson(res, 409, {
+                ok: false,
+                code: 'ST_RUNNING',
+                port,
+                error: `SillyTavern đang chạy trên cổng ${port}. Hãy đóng SillyTavern trước khi ${actionLabel} (hoặc xác nhận tiếp tục nếu bạn chắc chắn).`,
+            });
+            return false;
+        }
+        return true;
+    }
 
     async function ensureSystemInfo(forceRefresh = false) {
         if (!forceRefresh && cachedSystemInfo) return cachedSystemInfo;
@@ -306,7 +348,8 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/apply',
             { required: ['stPath'], requiredArrays: ['selectedIds'], missingError: 'Thiếu stPath hoặc danh sách mục cần tối ưu.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Áp dụng tối ưu', async () => {
+                if (!(await guardStNotRunning(res, body, 'áp dụng tối ưu'))) return;
                 const sys = await ensureSystemInfo();
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
@@ -333,13 +376,14 @@ export function createOptimizerController(deps = {}) {
                     logFileName: tail.logFileName,
                     logFilePath: logger.filePath,
                 });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/clean-reinstall',
             { required: ['stPath'], missingError: 'Thiếu stPath.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Cài lại sạch từ gốc ST', async () => {
+                if (!(await guardStNotRunning(res, body, 'cài lại sạch từ gốc ST'))) return;
                 const sys = await ensureSystemInfo();
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
@@ -366,7 +410,7 @@ export function createOptimizerController(deps = {}) {
                     logFileName: tail.logFileName,
                     logFilePath: logger.filePath,
                 });
-            },
+            }),
         );
 
         reg.get('/api/backups', async (_req, res, urlObj) => {
@@ -382,7 +426,8 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/restore',
             { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Khôi phục bản sao lưu', async () => {
+                if (!(await guardStNotRunning(res, body, 'khôi phục bản sao lưu'))) return;
                 const restoreRes = svc.restoreBackup(body.stPath, body.backupId);
                 logger.logRestore(body.stPath, body.backupId, restoreRes);
                 const sys = await ensureSystemInfo();
@@ -392,7 +437,7 @@ export function createOptimizerController(deps = {}) {
                     userHandle: body.userHandle,
                     includePermanentBackups: true,
                 });
-            },
+            }),
         );
 
         reg.get('/api/permanent-backups', async (_req, res, urlObj) => {
@@ -404,7 +449,7 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/permanent-backups/create',
             { required: ['stPath'], missingError: 'Thiếu stPath' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Tạo Backup Vĩnh Viễn', async () => {
                 const created = svc.createPermanentBackup(body.stPath, {
                     userHandle: body.userHandle || 'default-user',
                     source: 'optimizer-manual',
@@ -416,25 +461,14 @@ export function createOptimizerController(deps = {}) {
                     ...created,
                     permanentBackups: svc.listPermanentBackups(body.stPath),
                 });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/permanent-backups/restore',
             { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
-            async ({ res, body }) => {
-                if (body.forceWhenRunning !== true) {
-                    const cfg = parseConfigYaml(path.join(path.resolve(body.stPath), 'config.yaml'));
-                    const port = Number(cfg?.port) || 8000;
-                    const busy = await svc.isTcpPortBusy(port);
-                    if (busy) {
-                        return sendJson(res, 409, {
-                            ok: false,
-                            code: 'ST_RUNNING',
-                            error: `SillyTavern đang chạy trên cổng ${port}. Hãy tắt SillyTavern trước khi khôi phục Backup Vĩnh Viễn.`,
-                        });
-                    }
-                }
+            async ({ res, body }) => withMutationLock(res, 'Khôi phục Backup Vĩnh Viễn', async () => {
+                if (!(await guardStNotRunning(res, body, 'khôi phục Backup Vĩnh Viễn'))) return;
                 const rr = svc.restorePermanentBackup(body.stPath, body.backupId, {
                     isStRunning: false,
                     forceWhenRunning: Boolean(body.forceWhenRunning),
@@ -446,19 +480,19 @@ export function createOptimizerController(deps = {}) {
                     updatedScan: tail.updatedScan,
                     permanentBackups: svc.listPermanentBackups(body.stPath),
                 });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/permanent-backups/delete',
             { required: ['stPath', 'backupId'], missingError: 'Thiếu stPath hoặc backupId.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Xóa Backup Vĩnh Viễn', async () => {
                 const dr = svc.deletePermanentBackup(body.stPath, body.backupId, { userConfirmed: body.confirm === true });
                 return sendJson(res, dr.ok ? 200 : 400, {
                     ...dr,
                     permanentBackups: svc.listPermanentBackups(body.stPath),
                 });
-            },
+            }),
         );
 
         reg.get('/api/logs', async (_req, res, urlObj) => {
@@ -490,7 +524,7 @@ export function createOptimizerController(deps = {}) {
             return res.end(buf);
         });
 
-        reg.post('/api/install-bun', async (_req, res) => {
+        reg.post('/api/install-bun', async (_req, res) => withMutationLock(res, 'Cài đặt Bun', async () => {
             logger.info('BUN_INSTALL', 'Người dùng yêu cầu cài đặt Bun tự động...');
             const installRes = await svc.installBun();
             logger.logBunInstall(installRes);
@@ -500,12 +534,13 @@ export function createOptimizerController(deps = {}) {
                 system,
                 logFileName: logger.fileName,
             });
-        });
+        }));
 
         reg.postJson(
             '/api/save-server-ram',
             { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Lưu Trần RAM Server', async () => {
+                if (!(await guardStNotRunning(res, body, 'lưu Trần RAM Server'))) return;
                 const sys = await ensureSystemInfo();
                 const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
                 const rec = preScan.ok ? preScan.recommendations : null;
@@ -534,13 +569,13 @@ export function createOptimizerController(deps = {}) {
                     extra: { clampedRamMB, wasClamped, maxSafeMB },
                 });
                 logger.logApply(body.stPath, body.userHandle || 'default-user', targetIds, mergedOptions, applyRes, tail.rawUpdatedScan);
-            },
+            }),
         );
 
         reg.postJson(
             '/api/create-bun-launcher',
             { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Tạo launcher Bun', async () => {
                 const sys = await ensureSystemInfo();
                 const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
                 const rec = preScan.ok ? preScan.recommendations : svc.computeRecommendations(sys, { stPath: body.stPath });
@@ -566,13 +601,14 @@ export function createOptimizerController(deps = {}) {
                     extra: { clampedRamMB },
                 });
                 logger.logApply(body.stPath, body.userHandle || 'default-user', ['opt_create_start_bun'], bunOpts, applyRes, tail.rawUpdatedScan);
-            },
+            }),
         );
 
         reg.postJson(
             '/api/ultra-lite',
             { required: ['stPath'], missingError: 'Hãy chọn và quét thư mục SillyTavern trước.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Bật/tắt Chế Độ Siêu Đơn Giản', async () => {
+                if (!(await guardStNotRunning(res, body, 'bật/tắt Chế Độ Siêu Đơn Giản'))) return;
                 const sys = await ensureSystemInfo();
                 const preScan = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
                 const rec = preScan.ok ? preScan.recommendations : svc.computeRecommendations(sys, { stPath: body.stPath });
@@ -598,7 +634,7 @@ export function createOptimizerController(deps = {}) {
                     sys,
                     userHandle: body.userHandle,
                 });
-            },
+            }),
         );
 
         reg.post('/api/shutdown', async (_req, res) => {
@@ -622,6 +658,7 @@ export function createOptimizerController(deps = {}) {
             async ({ res, body }) => {
                 const resInsp = await svc.inspectChatJsonl(body.filePath, {
                     keepRecent: Number(body.keepRecent) || 20,
+                    keepLine0Tmn: body.keepLine0Tmn !== false,
                     stPath: body.stPath || '',
                     userHandle: body.userHandle || 'default-user',
                     allowOutsideWorkspace: body.allowOutsideWorkspace === true,
@@ -634,7 +671,8 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/chat-clean/run',
             { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Làm nhẹ file save chat', async () => {
+                if (!(await guardStNotRunning(res, body, 'làm nhẹ file save chat'))) return;
                 const resClean = await svc.cleanChatJsonl(body.filePath, {
                     mode: body.mode === 'lossless' ? 'lossless' : 'smart',
                     keepRecent: Number(body.keepRecent) || 20,
@@ -645,13 +683,14 @@ export function createOptimizerController(deps = {}) {
                 });
                 logger.info('CHAT_CLEAN', `Clean (${body.filePath}, mode=${body.mode || 'smart'}, keepTmn=${body.keepLine0Tmn !== false}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB (-${resClean.savedPct}%)` : ` | ${resClean.error}`}`);
                 return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/chat-clean/repair-format',
             { required: ['filePath'], missingError: 'Vui lòng chọn hoặc dán đường dẫn file .jsonl.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Sửa định dạng file save chat', async () => {
+                if (!(await guardStNotRunning(res, body, 'sửa định dạng file save chat'))) return;
                 const resRepair = await svc.repairChatJsonlFormat(body.filePath, {
                     inPlace: body.inPlace === true,
                     stPath: body.stPath || '',
@@ -660,7 +699,7 @@ export function createOptimizerController(deps = {}) {
                 });
                 logger.info('CHAT_REPAIR_FORMAT', `Repair (${body.filePath}, inPlace=${body.inPlace === true}): ok=${resRepair.ok}${resRepair.ok ? ` | valid=${resRepair.validMessages} | issues=${resRepair.repairedIssues?.length || 0} | corrupt=${resRepair.corruptLinesCount || 0}` : ` | ${resRepair.error}`}`);
                 return sendJson(res, resRepair.ok ? 200 : 400, { ...resRepair, logFileName: logger.fileName });
-            },
+            }),
         );
 
         reg.postJson(
@@ -675,7 +714,8 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/chat-clean/import-local',
             { required: ['filePath', 'stPath', 'charDirName'], missingError: 'Thiếu đường dẫn file .jsonl, thư mục SillyTavern hoặc tên thẻ nhân vật.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Nhập save chat qua Local', async () => {
+                if (!(await guardStNotRunning(res, body, 'nhập save chat qua Local'))) return;
                 const resImp = await svc.importChatLocal(
                     body.filePath,
                     body.stPath,
@@ -689,7 +729,7 @@ export function createOptimizerController(deps = {}) {
                 );
                 logger.info('CHAT_IMPORT_LOCAL', `ImportLocal (${body.filePath} -> ${body.charDirName}, mode=${body.mode || 'smart'}): ok=${resImp.ok}${resImp.ok ? ` | ${resImp.beforeMB} MB -> ${resImp.afterMB} MB` : ` | ${resImp.error}`}`);
                 return sendJson(res, resImp.ok ? 200 : 400, { ...resImp, logFileName: logger.fileName });
-            },
+            }),
         );
 
         reg.postJson('/api/chat-clean/scan-foreign-meta', async ({ res, body }) => {
@@ -698,7 +738,8 @@ export function createOptimizerController(deps = {}) {
             return sendJson(res, resScan.ok ? 200 : 400, { ...resScan, logFileName: logger.fileName });
         });
 
-        reg.postJson('/api/chat-clean/clean-foreign-meta', async ({ res, body }) => {
+        reg.postJson('/api/chat-clean/clean-foreign-meta', async ({ res, body }) => withMutationLock(res, 'Dọn khóa ngoại lai trong file save', async () => {
+            if (!(await guardStNotRunning(res, body, 'dọn khóa ngoại lai trong file save'))) return;
             const resClean = await svc.cleanForeignChatMetadata(body.filePath, body.keysToRemove || [], {
                 stPath: body.stPath || '',
                 userHandle: body.userHandle || 'default-user',
@@ -706,7 +747,7 @@ export function createOptimizerController(deps = {}) {
             });
             logger.info('CHAT_CLEAN_FOREIGN_META', `Clean (${body.filePath}): ok=${resClean.ok}${resClean.ok ? ` | ${resClean.beforeMB} MB -> ${resClean.afterMB} MB | removed=${(resClean.removedKeys || []).length} | backup=${resClean.backupPath}` : ` | ${resClean.error}`}`);
             return sendJson(res, resClean.ok ? 200 : 400, { ...resClean, logFileName: logger.fileName });
-        });
+        }));
 
         reg.postJson('/api/heavy-radar', async ({ res, body }) => {
             const resRadar = await svc.scanHeavyCulprits(body.stPath, body.userHandle || 'default-user');
@@ -717,7 +758,7 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/profiler/install',
             { required: ['stPath'], missingError: 'Hãy chọn thư mục SillyTavern trước.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Cài ST-SpeedBoost & LagLog', async () => {
                 const resInst = await svc.installLagProfiler(body.stPath);
                 logger.info('LAG_PROFILER', `Install (${body.stPath}): ok=${resInst.ok} | ${resInst.message || resInst.error}`);
                 const sys = await ensureSystemInfo();
@@ -727,13 +768,13 @@ export function createOptimizerController(deps = {}) {
                     userHandle: body.userHandle,
                     includeBackups: false,
                 });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/profiler/remove',
             { required: ['stPath'], missingError: 'Hãy chọn thư mục SillyTavern trước.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Gỡ ST-SpeedBoost & LagLog', async () => {
                 const resRem = svc.removeLagProfiler(body.stPath);
                 logger.info('LAG_PROFILER', `Remove (${body.stPath}): ok=${resRem.ok} | ${resRem.message || resRem.error}`);
                 const sys = await ensureSystemInfo();
@@ -743,7 +784,7 @@ export function createOptimizerController(deps = {}) {
                     userHandle: body.userHandle,
                     includeBackups: false,
                 });
-            },
+            }),
         );
     }
 
@@ -829,7 +870,8 @@ export function createOptimizerController(deps = {}) {
         reg.postJson(
             '/api/recover-git-conflicts',
             { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Cứu xung đột Git', async () => {
+                if (!(await guardStNotRunning(res, body, 'cứu xung đột Git'))) return;
                 const sys = await ensureSystemInfo();
                 const mergedOptions = {
                     ...(body.options || {}),
@@ -845,13 +887,14 @@ export function createOptimizerController(deps = {}) {
                     backups: tail.backups,
                     permanentBackups: svc.listPermanentBackups(body.stPath),
                 });
-            },
+            }),
         );
 
         reg.postJson(
             '/api/safe-update-st',
             { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
-            async ({ res, body }) => {
+            async ({ res, body }) => withMutationLock(res, 'Cập nhật SillyTavern an toàn', async () => {
+                if (!(await guardStNotRunning(res, body, 'cập nhật SillyTavern an toàn'))) return;
                 const sys = await ensureSystemInfo();
                 const mergedOptions = {
                     ...(body.options || {}),
@@ -867,7 +910,7 @@ export function createOptimizerController(deps = {}) {
                     backups: tail.backups,
                     permanentBackups: svc.listPermanentBackups(body.stPath),
                 });
-            },
+            }),
         );
 
         reg.postJson(

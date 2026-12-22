@@ -7389,7 +7389,7 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
     }
 
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
-    assert.ok(cssSrc.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+    assert.ok(cssSrc.includes('html.st-th-render-active:not(.st-v9-compat) #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
     assert.ok(cssSrc.includes('#chat pre.st-heavy-code-pre'));
     assert.ok(cssSrc.includes('#chat pre.st-pre-th-pending:not(.st-th-pre-revealed)'));
 });
@@ -7686,4 +7686,78 @@ test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and
     assert.ok(idxLines < 650, `index.js must stay < 650 lines, got ${idxLines}`);
     assert.ok(patLines < 600, `patcher.mjs must stay < 600 lines, got ${patLines}`);
     assert.equal(wasmBytes, 48126);
+});
+
+test('D3d: tab forensics isolates per-tab sessionStorage and telemetry skips PerformanceObserver in v9CompatMode', async () => {
+    const {
+        installTabResetForensics,
+        createTelemetryReporter,
+    } = await import('../extensions/ST-SpeedBoost/diagnostics-telemetry.js');
+
+    const makeMemStore = (seed = {}) => {
+        const map = new Map(Object.entries(seed));
+        return {
+            getItem: (k) => (map.has(k) ? map.get(k) : null),
+            setItem: (k, v) => map.set(k, String(v)),
+            removeItem: (k) => map.delete(k),
+        };
+    };
+    const sharedLocal = makeMemStore();
+    const mkDoc = () => ({ wasDiscarded: false, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} });
+    const mkWin = (sessionStorage) => ({
+        sessionStorage,
+        localStorage: sharedLocal,
+        performance: { getEntriesByType: () => [{ type: 'navigate' }], memory: { usedJSHeapSize: 120 * 1048576 } },
+        addEventListener() {},
+        removeEventListener() {},
+    });
+
+    const tab1Win = mkWin(makeMemStore());
+    const tab1 = installTabResetForensics({ targetWindow: tab1Win, targetDocument: mkDoc() });
+    assert.equal(tab1.getReport().wasReset, false);
+    assert.ok(tab1.formatDiagnosticLine().includes('tabId='));
+
+    const tab2Win = mkWin(makeMemStore());
+    const tab2 = installTabResetForensics({ targetWindow: tab2Win, targetDocument: mkDoc() });
+    assert.equal(tab2.getReport().wasReset, false, 'Opening a second tab must NOT report false renderer_crash');
+    assert.equal(tab2.getReport().reasonCode, 'normal_load');
+    assert.notEqual(tab2.getReport().tabId, tab1.getReport().tabId);
+
+    const crashedSession = makeMemStore();
+    crashedSession.setItem('st_sb_tab_forensics_v1', JSON.stringify({
+        tabId: 't_crash_1',
+        ts: Date.now() - 1000,
+        hiddenAt: Date.now() - 2000,
+        hadPagehide: false,
+        hadBeforeUnload: false,
+        heapMB: 450,
+    }));
+    const tab1ReloadWin = mkWin(crashedSession);
+    const tab1Reload = installTabResetForensics({ targetWindow: tab1ReloadWin, targetDocument: mkDoc() });
+    assert.equal(tab1Reload.getReport().wasReset, true);
+    assert.equal(tab1Reload.getReport().reasonCode, 'renderer_crash');
+
+    tab1.destroy();
+    tab2.destroy();
+    tab1Reload.destroy();
+
+    const prevPO = globalThis.PerformanceObserver;
+    let poConstructed = 0;
+    try {
+        globalThis.PerformanceObserver = class MockPO {
+            constructor() { poConstructed++; }
+            observe() {}
+            disconnect() {}
+        };
+        const rep = createTelemetryReporter({ stats: {}, v9CompatMode: true });
+        rep.schedule();
+        assert.equal(poConstructed, 0, 'v9CompatMode must skip creating PerformanceObserver');
+        rep.destroy();
+    } finally {
+        if (prevPO === undefined) delete globalThis.PerformanceObserver;
+        else globalThis.PerformanceObserver = prevPO;
+    }
+
+    const idxSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    assert.ok(idxSrc.includes('bootLateTimer'), 'index.js must retain lightweight late re-attach timer after 15s');
 });

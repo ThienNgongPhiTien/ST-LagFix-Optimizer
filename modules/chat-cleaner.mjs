@@ -111,7 +111,7 @@ function validateChatFileScope(filePath, { stPath = '', userHandle = 'default-us
 /**
  * Inspects a SillyTavern .jsonl chat save via line-by-line streaming (<50 MB RAM even on 500 MB–2 GB files).
  */
-export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = '', userHandle = 'default-user', allowOutsideWorkspace = false, allowAnyExt = false } = {}) {
+export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, keepLine0Tmn = true, stPath = '', userHandle = 'default-user', allowOutsideWorkspace = false, allowAnyExt = false } = {}) {
     const filePath = path.resolve(String(rawFilePath || '').trim().replace(/^"(.*)"$/, '$1'));
     if (!filePath || !fs.existsSync(filePath)) {
         return { ok: false, error: `Không tìm thấy file: ${filePath || '(trống)'}` };
@@ -136,9 +136,11 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = 
         crlfDelay: Infinity,
     });
 
+    const shouldKeepLine0Tmn = keepLine0Tmn !== false;
     let lineIdx = 0;
     let totalMessages = 0;
     let line0Bytes = 0;
+    let line0MqznBytes = 0;
     let mqznBytes = 0;
     let mqznSlots = 0;
     let hashSheetsBytes = 0;
@@ -169,7 +171,8 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = 
             if (lineIdx === 0) {
                 line0Bytes = bLine;
                 if (obj?.chat_metadata?.variables?.mqzn_chat_data !== undefined) {
-                    mqznBytes += jsonBytes(obj.chat_metadata.variables.mqzn_chat_data);
+                    line0MqznBytes = jsonBytes(obj.chat_metadata.variables.mqzn_chat_data);
+                    mqznBytes += line0MqznBytes;
                     mqznSlots++;
                 }
                 if (Array.isArray(obj?.chat_metadata?.sheets)) {
@@ -285,8 +288,9 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = 
     const oldTe = Math.max(0, tableEditBytes - keptTe);
     const oldVars = Math.max(0, varsMinusMqznBytes - keptVars);
 
-    const estLosslessBytes = Math.max(1024, st.size - mqznBytes - oldSig - oldSwDup);
-    const estSmartBytes = Math.max(1024, st.size - mqznBytes - cellHistoryDeadBytes - oldHs - oldTe - oldSwAll - oldSi - oldSig - oldVars);
+    const removableMqznBytes = shouldKeepLine0Tmn ? Math.max(0, mqznBytes - line0MqznBytes) : mqznBytes;
+    const estLosslessBytes = Math.max(1024, st.size - removableMqznBytes - oldSig - oldSwDup);
+    const estSmartBytes = Math.max(1024, st.size - removableMqznBytes - cellHistoryDeadBytes - oldHs - oldTe - oldSwAll - oldSi - oldSig - oldVars);
 
     return {
         ok: true,
@@ -296,10 +300,12 @@ export async function inspectChatJsonl(rawFilePath, { keepRecent = 20, stPath = 
         sizeMB: +(st.size / MB).toFixed(2),
         totalMessages,
         keepRecent: keep,
+        keepLine0Tmn: shouldKeepLine0Tmn,
         line0MB: +(line0Bytes / MB).toFixed(2),
         exceedsV8Limit: st.size > V8_STRING_WARN_BYTES,
         breakdown: {
             mqznMB: +(mqznBytes / MB).toFixed(2),
+            line0MqznMB: +(line0MqznBytes / MB).toFixed(2),
             mqznSlots,
             hashSheetsMB: +(hashSheetsBytes / MB).toFixed(2),
             tableEditMB: +(tableEditBytes / MB).toFixed(2),

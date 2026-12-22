@@ -271,8 +271,50 @@ function getMacBrowserDefinitions() {
     ];
 }
 
+function getLinuxBrowserDefinitions() {
+    const home = os.homedir();
+    const configRoot = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    return [
+        {
+            id: 'chrome',
+            name: 'Google Chrome',
+            chromium: true,
+            exes: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'],
+            userDataDir: path.join(configRoot, 'google-chrome'),
+        },
+        {
+            id: 'chromium',
+            name: 'Chromium',
+            chromium: true,
+            exes: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
+            userDataDir: path.join(configRoot, 'chromium'),
+        },
+        {
+            id: 'edge',
+            name: 'Microsoft Edge',
+            chromium: true,
+            exes: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
+            userDataDir: path.join(configRoot, 'microsoft-edge'),
+        },
+        {
+            id: 'brave',
+            name: 'Brave',
+            chromium: true,
+            exes: ['/usr/bin/brave-browser', '/usr/bin/brave'],
+            userDataDir: path.join(configRoot, 'BraveSoftware', 'Brave-Browser'),
+        },
+        {
+            id: 'firefox',
+            name: 'Mozilla Firefox',
+            chromium: false,
+            exes: ['/usr/bin/firefox'],
+            userDataDir: null,
+        },
+    ];
+}
+
 /**
- * Performs a read-only OS-level browser & GPU configuration audit (Windows, macOS, Android).
+ * Performs a read-only OS-level browser & GPU configuration audit (Windows, macOS, Linux, Android).
  * Only reads explicitly allowlisted GPU/performance settings; never accesses personal browser data.
  */
 export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', deps = {}) {
@@ -308,7 +350,9 @@ export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', dep
         }
     }
 
-    const defs = platform === 'darwin' ? getMacBrowserDefinitions() : getWindowsBrowserDefinitions();
+    const defs = platform === 'darwin'
+        ? getMacBrowserDefinitions()
+        : (platform === 'win32' ? getWindowsBrowserDefinitions() : getLinuxBrowserDefinitions());
     const browsers = [];
     for (const def of defs) {
         const exePath = def.exes.find(p => existsSync(p));
@@ -348,7 +392,9 @@ export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', dep
         backups,
         notes: platform === 'darwin'
             ? ['Trên macOS ưu tiên kiểm tra tăng tốc Metal/ANGLE qua WebGL Live Probe và hỗ trợ tạo Mo-ST-Web-Muot.command.']
-            : [],
+            : (platform === 'linux'
+                ? ['Trên Linux không sử dụng Windows Registry; ưu tiên kiểm tra WebGL/Vulkan qua Live Probe và hỗ trợ tạo Mo-ST-Web-Muot.sh.']
+                : []),
     };
 }
 
