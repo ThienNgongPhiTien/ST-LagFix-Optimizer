@@ -46,11 +46,11 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
 - [x] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `242/242 pass, 0 fail, 0 skip`
 
-### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Chưa bắt đầu — chia nhỏ 25 sub-task nguyên tử + GATE 2–6)*
-- [ ] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
-- [ ] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
-- [ ] `V12-7c [P2]` Gỡ 2 wrapper JS chết (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) khỏi `st-v12-wasm-bridge.js`
-- [ ] `V12-7d [P2]` Gỡ `html_scanner.rs` & `STREAM_BLOCKS_BUF` trong Rust và rebuild `st-lagfix-core.wasm` *(máy/CI có Rust)*
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Đang triển khai — xong 4/25 sub-task)*
+- [x] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
+- [x] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
+- [x] `V12-7c [P2]` Gỡ 2 wrapper JS chết (`wasmSplitSafeStreamBlocks`, `wasmDetectUnclosedHeavyHtmlStart`) khỏi `st-v12-wasm-bridge.js`
+- [x] `V12-7d [P2]` Gỡ `html_scanner.rs` & `STREAM_BLOCKS_BUF` trong Rust và rebuild `st-lagfix-core.wasm` *(đã gỡ mã Rust/test; cần rebuild .wasm trên CI/máy có Rust)*
 - [ ] `C2a [P2]` *(Read-only Audit)* Lập bản đồ nhánh legacy `<= 1.19`, vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm & test phụ thuộc
 - [ ] `C2b [P2]` Sửa 3 điểm vá chuỗi nguy hiểm (`!pruneCache`, route matcher `sprites.js`, parser `_stExtractActiveOpenAINameFromBuf`)
 - [ ] `C2c [P2]` Gỡ 4 bản vá trùng upstream ST `1.20.1` (`areFilesEqual`, `getLatestBackup`, `DiskCache.verify`, `hasManifest`)

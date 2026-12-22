@@ -117,9 +117,10 @@ function readRegexQuantifier(pat, idx) {
 }
 
 export function extractRegexRequiredLiteral(branch, flags = '') {
-    if (typeof branch !== 'string' || !branch || flags.includes('v')) return '';
-    const isIgnoreCase = flags.includes('i');
-    const isUnicode = flags.includes('u');
+    const f = typeof flags === 'string' ? flags : '';
+    if (typeof branch !== 'string' || !branch || f.includes('v')) return '';
+    const isIgnoreCase = f.includes('i');
+    const isUnicode = f.includes('u');
     let best = '';
     let cur = '';
     let aborted = false;

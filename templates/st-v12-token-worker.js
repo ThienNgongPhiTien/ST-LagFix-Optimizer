@@ -4,7 +4,10 @@
 // Reuses ST's pre-installed tiktoken assets; the pure-math Rust/WASM kernel lives separately in st-lagfix-core.wasm.
 
 const TOKEN_ASSET_BASE = '/api/plugins/st-lagfix-server/tokenizer-asset';
-const CACHE_NAME = 'st-lagfix-tok-v12';
+const CACHE_PREFIX = 'st-lagfix-tok-';
+export const TOKEN_CACHE_VERSION = 'v12.3';
+const CACHE_NAME = `${CACHE_PREFIX}${TOKEN_CACHE_VERSION}`;
+const _prunedCacheNames = new Set();
 const FIELD_CACHE_MAX = 4096;
 const FIELD_CACHE_MAX_LEN = 2048;
 
@@ -154,6 +157,7 @@ export function createActiveWebTokenizerSlot() {
     let active = null;
     let loadPromise = null;
     let loadingKey = '';
+    let generation = 0;
 
     const disposeInstance = (inst) => {
         if (!inst) return;
@@ -168,26 +172,35 @@ export function createActiveWebTokenizerSlot() {
         getActive: () => active,
         async acquire(spec, loaderFn) {
             if (!spec || !spec.modelKey) return null;
-            if (active && active.modelKey === spec.modelKey) return active;
+            if (active && active.modelKey === spec.modelKey) {
+                if (loadPromise && loadingKey !== spec.modelKey) {
+                    generation++;
+                    loadPromise = null;
+                    loadingKey = '';
+                }
+                return active;
+            }
             if (loadPromise && loadingKey === spec.modelKey) return loadPromise;
 
-            const prev = active;
-            active = null;
-            disposeInstance(prev?.instance);
-
+            const myGen = ++generation;
             loadingKey = spec.modelKey;
             const p = (async () => {
                 const instance = await loaderFn(spec);
                 if (!instance) return null;
+                if (myGen !== generation || loadingKey !== spec.modelKey) {
+                    disposeInstance(instance);
+                    return active && active.modelKey === spec.modelKey ? active : null;
+                }
                 let sepLen = 1;
                 if (spec.backend === 'hf_json') {
                     try { sepLen = instance.encode('\n\n').length; } catch { sepLen = 1; }
                 }
                 const entry = { modelKey: spec.modelKey, backend: spec.backend, instance, sepLen };
-                if (active && active.modelKey !== spec.modelKey) {
-                    disposeInstance(active.instance);
-                }
+                const prev = active;
                 active = entry;
+                if (prev && prev.instance !== instance) {
+                    disposeInstance(prev.instance);
+                }
                 return entry;
             })().finally(() => {
                 if (loadPromise === p) {
@@ -199,6 +212,9 @@ export function createActiveWebTokenizerSlot() {
             return p;
         },
         clear() {
+            generation++;
+            loadPromise = null;
+            loadingKey = '';
             const prev = active;
             active = null;
             disposeInstance(prev?.instance);
@@ -381,24 +397,103 @@ export function countOpenAIMessageWithEncoder(msg, encoder, { is0301 = false, fi
     return { count: numTokens };
 }
 
-async function fetchCachedAsset(assetId) {
+function resolveCacheName() {
+    try {
+        const search = typeof self !== 'undefined' ? self.location?.search : '';
+        if (typeof search === 'string' && search) {
+            const v = new URLSearchParams(search).get('v');
+            const clean = v ? v.replace(/[^a-zA-Z0-9._-]/g, '') : '';
+            if (clean) return `${CACHE_NAME}-${clean}`;
+        }
+    } catch {}
+    return CACHE_NAME;
+}
+
+async function pruneOldTokenCaches(cachesApi, keepName) {
+    if (!cachesApi || typeof cachesApi.keys !== 'function' || typeof cachesApi.delete !== 'function') return;
+    if (_prunedCacheNames.has(keepName)) return;
+    _prunedCacheNames.add(keepName);
+    try {
+        const keys = await cachesApi.keys();
+        for (const k of keys) {
+            if (typeof k === 'string' && k.startsWith(CACHE_PREFIX) && k !== keepName) {
+                try { await cachesApi.delete(k); } catch {}
+            }
+        }
+    } catch {}
+}
+
+function isCacheEntryExpired(res, nowMs) {
+    const cc = res?.headers?.get?.('cache-control') || '';
+    if (!cc || /\bimmutable\b/i.test(cc)) return false;
+    const m = /\bmax-age=(\d+)\b/i.exec(cc);
+    if (!m) return false;
+    const dateHdr = res?.headers?.get?.('date') || '';
+    const dateMs = dateHdr ? Date.parse(dateHdr) : NaN;
+    if (!Number.isFinite(dateMs)) return false;
+    return (nowMs - dateMs) > Number(m[1]) * 1000;
+}
+
+export async function fetchCachedAsset(
+    assetId,
+    {
+        fetchFn = fetch,
+        cachesApi = typeof caches !== 'undefined' ? caches : null,
+        cacheName = resolveCacheName(),
+        nowFn = Date.now,
+    } = {},
+) {
     const url = `${TOKEN_ASSET_BASE}/${assetId}`;
-    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+    let cache = null;
+    let hit = null;
+    if (cachesApi && typeof cachesApi.open === 'function') {
         try {
-            const cache = await caches.open(CACHE_NAME);
-            const hit = await cache.match(url);
-            if (hit && hit.ok) return hit;
-            const net = await fetch(url);
-            if (!net.ok) throw new Error(`HTTP ${net.status} loading ${assetId}`);
-            try { await cache.put(url, net.clone()); } catch {}
-            return net;
+            cache = await cachesApi.open(cacheName);
+            void pruneOldTokenCaches(cachesApi, cacheName);
+            hit = await cache.match(url);
         } catch {
-            // fall through to direct fetch when Cache Storage is blocked
+            cache = null;
+            hit = null;
         }
     }
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status} loading ${assetId}`);
-    return res;
+
+    if (cache && hit && hit.ok) {
+        const etag = hit.headers?.get?.('etag') || '';
+        const lastMod = hit.headers?.get?.('last-modified') || '';
+        const expired = isCacheEntryExpired(hit, nowFn());
+        if (etag || lastMod) {
+            try {
+                const headers = {};
+                if (etag) headers['If-None-Match'] = etag;
+                if (lastMod) headers['If-Modified-Since'] = lastMod;
+                const net = await fetchFn(url, { cache: 'no-cache', headers });
+                if (net.status === 304) return hit;
+                if (net.ok) {
+                    try { await cache.put(url, net.clone()); } catch {}
+                    return net;
+                }
+            } catch {}
+            return hit;
+        }
+        if (expired) {
+            try {
+                const net = await fetchFn(url, { cache: 'no-cache' });
+                if (net.ok) {
+                    try { await cache.put(url, net.clone()); } catch {}
+                    return net;
+                }
+            } catch {}
+            return hit;
+        }
+        return hit;
+    }
+
+    const net = await fetchFn(url);
+    if (!net.ok) throw new Error(`HTTP ${net.status} loading ${assetId}`);
+    if (cache) {
+        try { await cache.put(url, net.clone()); } catch {}
+    }
+    return net;
 }
 
 let bgPromise = null;
@@ -487,6 +582,9 @@ if (isDedicatedWorker) {
         if (op === 'clear') {
             workerFieldCache.clear();
             activeWebTokSlot.clear();
+            if (msg.clearCache === true && typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+                try { await caches.delete(resolveCacheName()); } catch {}
+            }
             self.postMessage({ id, ok: true });
             return;
         }

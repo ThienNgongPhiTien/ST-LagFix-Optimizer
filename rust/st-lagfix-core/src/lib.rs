@@ -2,28 +2,20 @@
 
 mod aho_corasick;
 mod hash;
-mod html_scanner;
 mod vn_fold;
 
 use aho_corasick::AcSlot;
 use hash::Xxh3Stream;
-use html_scanner::BlockSpan;
 
 pub const ABI_VERSION: u32 = 1;
 pub const IO_BUF_CAP: usize = 262_144;
 pub const AUX_BUF_CAP: usize = 65_536;
-const MAX_STREAM_BLOCKS: usize = AUX_BUF_CAP / 12;
 
 #[repr(C, align(4))]
 struct AlignedBuf<const N: usize>([u8; N]);
 
 static mut IO_BUF: AlignedBuf<IO_BUF_CAP> = AlignedBuf([0u8; IO_BUF_CAP]);
 static mut AUX_BUF: AlignedBuf<AUX_BUF_CAP> = AlignedBuf([0u8; AUX_BUF_CAP]);
-static mut STREAM_BLOCKS_BUF: [BlockSpan; MAX_STREAM_BLOCKS] = [BlockSpan {
-    start: 0,
-    end: 0,
-    sep_len: 0,
-}; MAX_STREAM_BLOCKS];
 static mut HASH_STATE: Xxh3Stream = Xxh3Stream::new();
 static mut HASH_STATE_ASYNC: Xxh3Stream = Xxh3Stream::new();
 static mut AC_SLOTS: [AcSlot; 4] = [AcSlot::new(), AcSlot::new(), AcSlot::new(), AcSlot::new()];
@@ -201,47 +193,6 @@ pub extern "C" fn ac_read_hits(slot: u32, offset: u32) -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn scan_stream_blocks(u16_len: u32) -> i32 {
-    let Some(text) = io_u16_slice(u16_len) else {
-        return -1;
-    };
-    let n = unsafe {
-        let Some(n) = html_scanner::scan_stream_blocks(text, &mut STREAM_BLOCKS_BUF) else {
-            return -1;
-        };
-        let out_u32 = core::slice::from_raw_parts_mut(
-            AUX_BUF.0.as_mut_ptr() as *mut u32,
-            AUX_BUF_CAP / 4,
-        );
-        for i in 0..n {
-            let b = STREAM_BLOCKS_BUF[i];
-            let base = i * 3;
-            out_u32[base] = b.start;
-            out_u32[base + 1] = b.end;
-            out_u32[base + 2] = b.sep_len;
-        }
-        n
-    };
-    n as i32
-}
-
-#[no_mangle]
-pub extern "C" fn scan_unclosed_heavy_html(u16_len: u32) -> i32 {
-    let Some(text) = io_u16_slice(u16_len) else {
-        return -1;
-    };
-    match html_scanner::scan_unclosed_heavy_html(text) {
-        None => -1,
-        Some(hold) => {
-            unsafe {
-                AUX_BUF.0[0..4].copy_from_slice(&hold.tag_code.to_le_bytes());
-            }
-            hold.index as i32
-        }
-    }
-}
-
-#[no_mangle]
 pub extern "C" fn fold_vietnamese_u16(u16_len: u32) -> i32 {
     let Some(input) = io_u16_slice(u16_len) else {
         return -1;
@@ -266,7 +217,8 @@ mod tests {
     #[test]
     fn io_u16_slice_rejects_overflow_length() {
         assert!(io_u16_slice(0x8000_0001).is_none());
-        assert_eq!(scan_unclosed_heavy_html(0x8000_0001), -1);
+        assert_eq!(fold_vietnamese_u16(0x8000_0001), -1);
+        assert_eq!(ac_add_pattern(0, 0x8000_0001, 0, 0), 0);
     }
 
     #[test]

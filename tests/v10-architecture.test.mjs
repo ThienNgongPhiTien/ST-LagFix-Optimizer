@@ -6604,9 +6604,12 @@ test('P178 [v12.2.0 Safety Gate 1]: 520 XXH3-128 fuzz vectors & 500 deep MVU/set
     bridge.setWasmCoreEnabled(true);
 });
 
-test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold parity tests (WASM === JS)', async () => {
+test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 JS stream renderer checks, removed WASM HTML wrappers & Vietnamese fold parity', async () => {
     const bridge = await import('../templates/st-v12-wasm-bridge.js');
     const { splitSafeStreamBlocks, detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+
+    assert.equal(bridge.wasmSplitSafeStreamBlocks, undefined);
+    assert.equal(bridge.wasmDetectUnclosedHeavyHtmlStart, undefined);
 
     bridge.resetWasmCoreForTest();
     assert.equal((await bridge.initWasmCore()).ready, true);
@@ -6648,15 +6651,15 @@ test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold pa
         if (i % 5 === 0) sample += '<style>.open{color:blue;';
         if (i % 7 === 0) sample += '<!-- tail';
 
-        bridge.setWasmCoreEnabled(true);
-        const wSplit = bridge.wasmSplitSafeStreamBlocks(sample);
-        const wHeavy = bridge.wasmDetectUnclosedHeavyHtmlStart(sample);
-
         const jSplit = splitSafeStreamBlocks(sample);
         const jHeavy = detectUnclosedHeavyHtmlStart(sample);
 
-        assert.deepEqual(wSplit, jSplit, `splitSafeStreamBlocks mismatch #${i}`);
-        assert.deepEqual(wHeavy, jHeavy, `detectUnclosedHeavyHtmlStart mismatch #${i}`);
+        const joined = jSplit.committed.map((c) => c.text + c.sep).join('') + jSplit.tail;
+        assert.equal(joined, sample, `splitSafeStreamBlocks lossless mismatch #${i}`);
+        assert.ok(
+            jHeavy === null || (typeof jHeavy.index === 'number' && typeof jHeavy.tag === 'string'),
+            `detectUnclosedHeavyHtmlStart invalid result #${i}`,
+        );
     }
 
     const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase();
@@ -6976,12 +6979,13 @@ test('P182 [v12.2.1 Regex Prefilter Soundness]: 0 false negatives on escape, Uni
         assert.deepEqual(failedParts, []);
         const patched = fs.readFileSync(engPath, 'utf8');
         assert.ok(patched.includes('_stRegexEscFixV1221'));
-        assert.ok(patched.includes("if (flags.includes('v'))"));
+        assert.ok(patched.includes('extractRegexRequiredLiteral as _stExtractReqLitV12'));
+        assert.ok(patched.includes('_stExtractReqLitV12(branch, flags)'));
         assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
 
         const start = patched.indexOf('const _ST_ESCAPE_LITERALS');
         const end = patched.indexOf('function _stCountCaptureGroups');
-        const evalFn = new Function(`${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)();
+        const evalFn = new Function('_stExtractReqLitV12', `${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)(extractRegexRequiredLiteral);
         for (const { raw, sample } of cases) {
             const lit = evalFn(raw.source, raw.flags);
             if (lit !== null) {
@@ -7094,7 +7098,8 @@ test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW
     const mod = await WebAssembly.compile(wasmBytes);
     assert.equal(WebAssembly.Module.imports(mod).length, 0);
     const inst = await WebAssembly.instantiate(mod, {});
-    assert.equal(inst.exports.scan_unclosed_heavy_html(0x80000001), -1);
+    assert.equal(inst.exports.fold_vietnamese_u16(0x80000001), -1);
+    assert.equal(inst.exports.ac_add_pattern(0, 0x80000001, 0, 0), 0);
     assert.equal(inst.exports.ac_reset(0, 10), 1);
     assert.equal(inst.exports.ac_read_hits(0, 0), 0);
 
@@ -7679,13 +7684,13 @@ test('P189 [v12.3.0 HeavyCardXRay]: scanner flags heavy enabled TH scripts, heav
 // ---------------------------------------------------------------------------
 // Property 190 (v12.3.0): Line budgets & WASM binary untouched
 // ---------------------------------------------------------------------------
-test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm untouched (48,126 B)', () => {
+test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm <= 48,126 B', () => {
     const idxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
     const patLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
     const wasmBytes = fs.statSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm')).size;
     assert.ok(idxLines < 650, `index.js must stay < 650 lines, got ${idxLines}`);
     assert.ok(patLines < 600, `patcher.mjs must stay < 600 lines, got ${patLines}`);
-    assert.equal(wasmBytes, 48126);
+    assert.ok(wasmBytes > 0 && wasmBytes <= 48126, `st-lagfix-core.wasm must stay <= 48,126 B, got ${wasmBytes}`);
 });
 
 test('D3d: tab forensics isolates per-tab sessionStorage and telemetry skips PerformanceObserver in v9CompatMode', async () => {

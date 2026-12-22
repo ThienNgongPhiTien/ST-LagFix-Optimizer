@@ -1,5 +1,5 @@
 // ST-LagFix v12.2.0 Deep Module: Single Rust-WASM Math Bridge with Silent JS Fallback
-// Exports streaming XXH3-128, shared UTF-16 Aho-Corasick (4 slots), UTF-16 HTML/Markdown scanner,
+// Exports streaming XXH3-128, shared UTF-16 Aho-Corasick (4 slots),
 // and table-verified Vietnamese fold. Always fails open to pure JS when WASM is absent, corrupted,
 // ABI-mismatched, or disabled.
 
@@ -11,7 +11,6 @@ const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
 const MAX_FOLD_U16 = EXPECTED_AUX_CAP >>> 1; // 32768
 const MAX_WASM_AC_PATTERNS = 32_768;
 const MAX_WASM_AC_SLOT_CHARS = 262_144;
-const HEAVY_TAG_NAMES = ['comment', 'doctype', 'html', 'style', 'script', 'iframe', 'svg', 'head'];
 
 const HEX_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 
@@ -462,7 +461,7 @@ export function jsRefXxh3_128(inputBytes) {
 }
 
 // ============================================================================
-// WASM Kernel Wrappers (Streaming XXH3-128, AC, HTML Scanner, Vietnamese Fold)
+// WASM Kernel Wrappers (Streaming XXH3-128, AC, Vietnamese Fold)
 // ============================================================================
 
 export function wasmXxh3_128Bytes(bytes) {
@@ -722,61 +721,6 @@ export function wasmAcScan(slot, text, priHit, secCount, priCount = null) {
         offset = lastIdx + 1;
     }
     return true;
-}
-
-export function wasmSplitSafeStreamBlocks(text) {
-    if (!isWasmCoreReady() || typeof text !== 'string' || text.length > MAX_U16_PER_IO) {
-        return null;
-    }
-    if (text.length === 0) {
-        return { committed: [], tail: '', tailStart: 0 };
-    }
-    wasmState.ops++;
-    writeStringU16Chunk(text, 0, text.length);
-    const n = wasmState.exports.scan_stream_blocks(text.length);
-    if (n < 0) return null;
-    const { u32 } = getMemViews();
-    const auxU32Base = wasmState.auxPtr >>> 2;
-    const committed = new Array(n);
-    let tailStart = 0;
-    for (let i = 0; i < n; i++) {
-        const base = auxU32Base + i * 3;
-        const start = u32[base];
-        const end = u32[base + 1];
-        const sepLen = u32[base + 2];
-        committed[i] = {
-            start,
-            end,
-            sep: text.slice(end, end + sepLen),
-            text: text.slice(start, end),
-        };
-        tailStart = end + sepLen;
-    }
-    return {
-        committed,
-        tail: text.slice(tailStart),
-        tailStart,
-    };
-}
-
-/**
- * Returns:
- * - `undefined` when WASM is unavailable or input exceeds IO buffer (caller must run JS fallback)
- * - `null` when WASM scanned the full string and confirmed no unclosed heavy tag
- * - `{ index, tag }` when WASM detected an unclosed heavy HTML tag / comment / doctype
- */
-export function wasmDetectUnclosedHeavyHtmlStart(text) {
-    if (!isWasmCoreReady() || typeof text !== 'string' || text.length > MAX_U16_PER_IO) {
-        return undefined;
-    }
-    if (text.length === 0) return null;
-    wasmState.ops++;
-    writeStringU16Chunk(text, 0, text.length);
-    const idx = wasmState.exports.scan_unclosed_heavy_html(text.length);
-    if (idx < 0) return null;
-    const { u32 } = getMemViews();
-    const code = u32[wasmState.auxPtr >>> 2];
-    return { index: idx, tag: HEAVY_TAG_NAMES[code] || 'html' };
 }
 
 export function wasmFoldVietnamese(text) {
