@@ -13,12 +13,16 @@ const CHAT_IO_SIDECAR = [
     ['templates/st-v8-chat-io.js', 'public/scripts/st-v8-chat-io.js', 'S3 Frontend Chat IO & Delta Tracker'],
 ];
 
+const STORAGE_ENGINE_SIDECAR = [
+    ['templates/st-v8-storage-engine.js', 'src/st-v8-storage-engine.js', 'S3 Backend Chat Storage & Stream Engine'],
+];
+
 const SETTINGS_ENGINE_SIDECAR = [
     ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings & Buffer Helper Engine'],
 ];
 
 export const SHARED_SIDECAR_DEPS = Object.freeze({
-    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...WASM_CORE_SIDECARS],
+    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...STORAGE_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
     patch_tokenizer_cache: SETTINGS_ENGINE_SIDECAR,
     patch_ram_caches: SETTINGS_ENGINE_SIDECAR,
     patch_openai_presets_lazy: SETTINGS_ENGINE_SIDECAR,
