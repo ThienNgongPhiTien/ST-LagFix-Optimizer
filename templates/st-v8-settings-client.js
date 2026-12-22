@@ -120,6 +120,22 @@ export class SettingsSaveCoordinator {
         this.baselineBackend = null;
         this._activeForceJs = false;
         this._seenRefKeys = null;
+        this._sliceStart = 0;
+    }
+
+    _effectiveBudgetMs(isScrollingFn, requestedBudgetMs = this.budgetMs) {
+        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        const streaming = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;
+        if (scrolling || streaming) return requestedBudgetMs;
+        return Math.max(requestedBudgetMs, 16);
+    }
+
+    async _maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn) {
+        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        if (!scrolling && (performance.now() - this._sliceStart) <= budgetMs) return false;
+        await yieldSlice(isScrollingFn, waitScrollIdleFn);
+        this._sliceStart = performance.now();
+        return true;
     }
 
     _syncTotalTrackedChars() {
@@ -149,7 +165,7 @@ export class SettingsSaveCoordinator {
 
     _rememberStringRef(keyPath, strVal, sig) {
         if (this.exactMaxTotalChars <= 0) return;
-        const maxRefChars = Math.max(this.exactMaxTotalChars * 4, 16 * 1024 * 1024);
+        const maxRefChars = Math.max(this.exactMaxTotalChars * 16, 64 * 1024 * 1024);
         if (strVal.length > maxRefChars) return;
         const prev = this.prevStringRefs.get(keyPath);
         if (prev) {
@@ -213,8 +229,12 @@ export class SettingsSaveCoordinator {
     }
 
     async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
+        const t0 = performance.now();
         const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn, { forceJs: this._activeForceJs });
         this.stats.hashCalls++;
+        if (s.length > 524288 && (performance.now() - t0) > budgetMs) {
+            this._sliceStart = performance.now();
+        }
         return out;
     }
 
@@ -293,7 +313,6 @@ export class SettingsSaveCoordinator {
         }
         if (isSliceableArray(val, depth)) {
             const parts = ['['];
-            let t0 = performance.now();
             for (let i = 0; i < val.length; i++) {
                 const el = val[i];
                 if (i > 0) parts.push(',');
@@ -307,10 +326,7 @@ export class SettingsSaveCoordinator {
                     const es = JSON.stringify(el);
                     parts.push(es === undefined ? 'null' : es);
                 }
-                if (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
-                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                    t0 = performance.now();
-                }
+                await this._maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn);
             }
             parts.push(']');
             const joined = parts.join('');
@@ -325,7 +341,6 @@ export class SettingsSaveCoordinator {
             const keys = Object.keys(val);
             const parts = ['{'];
             let first = true;
-            let t0 = performance.now();
             const childSigs = collectDeepHere ? new Map() : null;
             for (let i = 0; i < keys.length; i++) {
                 const k = keys[i];
@@ -369,10 +384,7 @@ export class SettingsSaveCoordinator {
                     parts.push(JSON.stringify(k), ':', JSON.stringify(sub));
                     if (childSigs) childSigs.set(k, sub);
                 }
-                if (performance.now() - t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
-                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                    t0 = performance.now();
-                }
+                await this._maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn);
             }
             parts.push('}');
             if (childSigs) {
@@ -403,14 +415,25 @@ export class SettingsSaveCoordinator {
         const rootPrev = prevDeep.get(ek);
         const rootCur = curDeep.get(ek);
         if (!rootPrev || !rootCur || !rootPrev.isPlain || !rootCur.isPlain) return false;
-        let hasUnchangedTopSibling = false;
-        for (const [ck, csig] of rootCur.children.entries()) {
-            if (rootPrev.children.get(ck) === csig) {
-                hasUnchangedTopSibling = true;
-                break;
+        const hasAnyUnchangedSibling = (pathArr) => {
+            const pk = pathArr.join('\0');
+            const prevNode = prevDeep.get(pk);
+            const curNode = curDeep.get(pk);
+            if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
+            for (const [ck, csig] of curNode.children.entries()) {
+                if (prevNode.children.get(ck) === csig) return true;
             }
-        }
-        if (!hasUnchangedTopSibling) return false;
+            if (pathArr.length >= MAX_EXT_PATH_DEPTH - 1) return false;
+            for (const ck of curNode.children.keys()) {
+                const childPath = [...pathArr, ck];
+                const childPk = childPath.join('\0');
+                if (prevDeep.has(childPk) && curDeep.has(childPk) && hasAnyUnchangedSibling(childPath)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!hasAnyUnchangedSibling([ek])) return false;
 
         const walkNode = (pathArr) => {
             const pk = pathArr.join('\0');
@@ -465,29 +488,24 @@ export class SettingsSaveCoordinator {
             this._seenRefKeys = new Set();
             this._activeForceJs = backend === 'js';
             try {
-                let t0 = performance.now();
+                const effBudget = this._effectiveBudgetMs(isScrollingFn, budgetMs);
+                this._sliceStart = performance.now();
                 for (const [k, v] of Object.entries(payload || {})) {
                     if (k === 'extension_settings') continue;
-                    const sig = await this._slicedJsonHash(v, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
+                    const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
                     if (sig !== null) this.topSigs.set(k, sig);
-                    if (performance.now() - t0 > budgetMs) {
-                        await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                        t0 = performance.now();
-                    }
+                    await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
                 }
                 const ext = payload?.extension_settings;
                 if (ext && typeof ext === 'object') {
                     for (const [ek, ev] of Object.entries(ext)) {
                         const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                        const sig = await this._slicedJsonHash(ev, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
+                        const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
                         if (sig !== null) {
                             this.extSigs.set(ek, sig);
                             if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
                         }
-                        if (performance.now() - t0 > budgetMs) {
-                            await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                            t0 = performance.now();
-                        }
+                        await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
                     }
                 }
                 this._sweepUnseenStringRefs();
@@ -681,20 +699,18 @@ export class SettingsSaveCoordinator {
         const diffBackend = this.baselineBackend || curBackend;
         this._seenRefKeys = new Set();
 
+        const effBudget = this._effectiveBudgetMs(isScrollingFn, this.budgetMs);
         this._activeForceJs = diffBackend === 'js';
         try {
-            let t0 = performance.now();
+            this._sliceStart = performance.now();
             for (const [k, v] of Object.entries(payload || {})) {
                 if (k === 'extension_settings') continue;
                 const prevSig = this.topSigs.get(k) || null;
-                const sig = await this._slicedJsonHash(v, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
+                const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
                 if (sig === null) continue;
                 nextTop.set(k, sig);
                 if (prevSig !== sig) set[k] = v;
-                if (performance.now() - t0 > this.budgetMs) {
-                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                    t0 = performance.now();
-                }
+                await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
             }
             for (const k of this.topSigs.keys()) {
                 if (!nextTop.has(k)) del.push(k);
@@ -705,7 +721,7 @@ export class SettingsSaveCoordinator {
                 for (const [ek, ev] of Object.entries(ext)) {
                     const prevSig = this.extSigs.get(ek) || null;
                     const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                    const sig = await this._slicedJsonHash(ev, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+                    const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
                     if (sig === null) continue;
                     nextExt.set(ek, sig);
                     if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
@@ -720,10 +736,7 @@ export class SettingsSaveCoordinator {
                             extSet[ek] = ev;
                         }
                     }
-                    if (performance.now() - t0 > this.budgetMs) {
-                        await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                        t0 = performance.now();
-                    }
+                    await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
                 }
                 for (const ek of this.extSigs.keys()) {
                     if (!nextExt.has(ek)) extDel.push(ek);
@@ -761,7 +774,7 @@ export class SettingsSaveCoordinator {
         const patchBodyStr = await this._stringifyBoundedSliced(
             patchBodyObj,
             this.maxPatchBytes,
-            this.budgetMs,
+            effBudget,
             isScrollingFn,
             waitScrollIdleFn,
         );
@@ -814,6 +827,49 @@ export function createSettingsSaveCoordinator(options = {}) {
 
 const defaultCoordinator = createSettingsSaveCoordinator();
 let primeBaselineInFlight = null;
+let lastAlignedAcuWrittenAt = 0;
+let lastAcuMidFlightEmitAt = 0;
+
+export function readLatestAcuSettingsWrittenAt(payload) {
+    const us = payload?.extension_settings?.__userscripts;
+    if (!us || typeof us !== 'object') return 0;
+    const direct = Number(us.shujuku_v120__userscript_settings_v1?.__acuSettingsWrittenAt);
+    let maxTs = Number.isFinite(direct) && direct > 0 ? direct : 0;
+    if (maxTs > 0) return maxTs;
+    const vals = Object.values(us);
+    for (let i = 0; i < vals.length; i++) {
+        const ts = Number(vals[i]?.__acuSettingsWrittenAt);
+        if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
+    }
+    return maxTs;
+}
+
+export async function alignAcuSettingsConfirm(
+    payload,
+    {
+        nowFn = () => Date.now(),
+        sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+        globalObj = globalThis,
+        writtenAt: explicitWrittenAt,
+    } = {},
+) {
+    if (!globalObj || globalObj.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
+    const writtenAt = Number.isFinite(explicitWrittenAt) && explicitWrittenAt > 0
+        ? explicitWrittenAt
+        : readLatestAcuSettingsWrittenAt(payload);
+    if (!writtenAt) return 0;
+    if (writtenAt <= lastAlignedAcuWrittenAt && !lastAcuMidFlightEmitAt) return 0;
+    const anchor = Math.max(writtenAt, lastAcuMidFlightEmitAt);
+    const waitMs = (anchor + 1050) - nowFn();
+    lastAlignedAcuWrittenAt = Math.max(lastAlignedAcuWrittenAt, writtenAt);
+    lastAcuMidFlightEmitAt = 0;
+    if (waitMs > 0 && waitMs <= 1150) {
+        const delayMs = Math.ceil(waitMs);
+        await sleepFn(delayMs);
+        return delayMs;
+    }
+    return 0;
+}
 
 export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrollingFn, waitScrollIdleFn } = {}) {
     if (defaultCoordinator.baselineSynced) return false;
@@ -829,6 +885,8 @@ export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrolling
 }
 
 export function resetSettingsDeltaState() {
+    lastAlignedAcuWrittenAt = 0;
+    lastAcuMidFlightEmitAt = 0;
     defaultCoordinator.reset();
 }
 
@@ -844,5 +902,19 @@ export async function saveSettingsWithDelta(opts) {
     if (primeBaselineInFlight) {
         await primeBaselineInFlight.catch(() => {});
     }
-    return defaultCoordinator.save(opts);
+    const acuLoaded = typeof globalThis !== 'undefined' && globalThis.__ACU_STAR_DB_III_LOADED__ === true;
+    const acuWrittenBefore = acuLoaded ? readLatestAcuSettingsWrittenAt(opts?.payload) : 0;
+    const res = await defaultCoordinator.save(opts);
+    if (res && res.ok && acuLoaded) {
+        const acuWrittenAfter = readLatestAcuSettingsWrittenAt(opts?.payload);
+        if (acuWrittenAfter > acuWrittenBefore) {
+            const now = Date.now();
+            if (now < acuWrittenAfter + 1050) {
+                lastAcuMidFlightEmitAt = now;
+            }
+        } else if (acuWrittenBefore > 0) {
+            await alignAcuSettingsConfirm(opts?.payload, { writtenAt: acuWrittenBefore });
+        }
+    }
+    return res;
 }
