@@ -4,6 +4,19 @@
 
 ---
 
+## v12.3.1 (2026-12-22) — Sửa Báo Động Giả Xác Nhận Lưu Cài Đặt Riêng Cho `ST-Memory-Database` (`shujuku_v120`)
+
+> Khắc phục cả nguyên nhân gốc (độ trễ lưu cài đặt vượt ngưỡng chờ `10 s` trên máy nhiều extension) lẫn xung đột nhịp xác nhận sớm riêng của `ST-Memory-Database` (`__ACU_STAR_DB_III_LOADED__ === true`). Không sửa bất kỳ file extension bên thứ 3 nào, `0 ms` độ trễ thêm cho người dùng không cài extension này, giữ nguyên `.wasm` (`48.126 B`, `0 imports`, `ABI=1`).
+
+- **[templates/st-v8-settings-client.js](templates/st-v8-settings-client.js):**
+  - **Gỡ nghẽn vòng lặp LRU `prevStringRefs` trên máy tính:** Nâng trần tham chiếu chuỗi trên bản desktop từ `16 MB` lên `64 MB` (`Math.max(exactMaxTotalChars * 16, 64 * 1024 * 1024)`), giữ nguyên mức `0` trên máy RAM thấp (`exactMaxTotalChars === 0`). Với `settings.json` nặng ~`22–24 MB` chuỗi, lượt lưu lặp lại không còn quét băm trượt hàng trăm chuỗi và nhường `setTimeout` hàng chục lần làm trễ sự kiện `SETTINGS_UPDATED` quá `10 s`.
+  - **Diff sâu tầng 3 cho nhánh chỉ có 1 con (`__userscripts`):** Cho phép `_diffExtDeepTree()` kiểm tra nhánh con không đổi ở tầng 2 thay vì chỉ tầng 1 (`hasAnyUnchangedSibling`). Khi `ST-Memory-Database` chỉ đổi mốc `__acuSettingsWrittenAt` trong `shujuku_v120__userscript_settings_v1`, gói gửi giảm từ nguyên khối đa-MB xuống bản vá `extPathsSet` vài trăm byte (nếu toàn bộ nhánh con đều đổi vẫn tự lùi về gửi `extSet`).
+  - **Đồng hồ lát cắt dùng chung (`_sliceStart`) & ngân sách `16 ms` khi rảnh:** Khắc phục lỗi các khung đệ quy cha/con tự nhường `setTimeout(0)` dây chuyền khi mở thẻ nặng (vẫn giữ chặt `4 ms` khi đang cuộn hoặc streaming AI).
+  - **Căn nhịp xác nhận riêng cho `ST-Memory-Database` (`readLatestAcuSettingsWrittenAt()` / `alignAcuSettingsConfirm()`):** Chỉ kích hoạt khi `globalThis.__ACU_STAR_DB_III_LOADED__ === true` và có mốc `__acuSettingsWrittenAt` mới. Nếu có lượt ghi mới xảy ra **trong lúc** gói lưu cũ đang chạy, gói cũ không nuốt mốc mới mà ghi nhận `lastAcuMidFlightEmitAt` để lượt lưu kế tiếp căn đúng qua ngưỡng watchdog (`+1050 ms`).
+- **Kiểm thử hồi quy:** Mở rộng `P191` bao phủ căn nhịp xác nhận, diff sâu `__userscripts`, xử lý ghi chen ngang giữa chừng, trần cache `64 MB` desktop và mức `0` trên RAM thấp.
+
+---
+
 ## v12.3.0 (2026-12-22) — Lá Chắn Pre-Layout `<pre><code>` Nặng, Trì Hoãn Iframe Trước Khi Nạp & Soi X-Quang Thẻ Nặng
 
 > Khắc phục triệt để tình trạng nổ RAM `7–9+ GB` và đứng cứng 1–2 phút khi mở các thẻ có khối HTML/JS nén siêu lớn (không chạm mã Rust / file `.wasm`, giữ nguyên `48.126 B`, `0 imports`, `ABI=1`).
