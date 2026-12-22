@@ -4,11 +4,13 @@
 // ABI-mismatched, or disabled.
 
 export const EXPECTED_ABI_VERSION = 1;
-const WASM_ASSET_VERSION = '12.2.1';
+const WASM_ASSET_VERSION = '12.3.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
 const MAX_FOLD_U16 = EXPECTED_AUX_CAP >>> 1; // 32768
+const MAX_WASM_AC_PATTERNS = 32_768;
+const MAX_WASM_AC_SLOT_CHARS = 262_144;
 const HEAVY_TAG_NAMES = ['comment', 'doctype', 'html', 'style', 'script', 'iframe', 'svg', 'head'];
 
 const HEX_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
@@ -55,6 +57,8 @@ let wasmState = {
     overrideSource: null,
     forceDisabled: false,
     slotOwners: ['', '', '', ''],
+    slotPatCounts: [0, 0, 0, 0],
+    slotPatChars: [0, 0, 0, 0],
 };
 
 let asyncHashQueue = Promise.resolve();
@@ -193,6 +197,28 @@ export function isWasmCoreReady() {
     return !isWasmDisabled() && wasmState.ready && Boolean(wasmState.exports);
 }
 
+export function getHashBackend() {
+    return isWasmCoreReady() ? 'wasm' : 'js';
+}
+
+export async function awaitWasmReady(timeoutMs = 80) {
+    if (isWasmCoreReady()) return true;
+    if (isWasmDisabled() || wasmState.failed || !wasmState.initPromise) return false;
+    const waitMs = Math.max(1, Number(timeoutMs) || 80);
+    let tid = null;
+    try {
+        await Promise.race([
+            wasmState.initPromise,
+            new Promise((resolve) => {
+                tid = setTimeout(resolve, waitMs);
+            }),
+        ]);
+    } catch {} finally {
+        if (tid !== null) clearTimeout(tid);
+    }
+    return isWasmCoreReady();
+}
+
 export function getWasmCoreStats() {
     const ready = isWasmCoreReady();
     return {
@@ -225,6 +251,8 @@ export function resetWasmCoreForTest({ overrideSource = null, forceDisabled = fa
         overrideSource,
         forceDisabled: Boolean(forceDisabled),
         slotOwners: ['', '', '', ''],
+        slotPatCounts: [0, 0, 0, 0],
+        slotPatChars: [0, 0, 0, 0],
     };
 }
 
@@ -482,15 +510,17 @@ export function wasmHashStringXxh3(str) {
     return `x3:${s.length}:${formatHex16(u8, wasmState.auxPtr)}`;
 }
 
-export function hashStrPair(s) {
+export function hashStrPair(s, opts = null) {
     const str = String(s ?? '');
+    if (opts?.forceJs === true) return jsHashStrPair(str);
     const wh = wasmHashStringXxh3(str);
     if (wh !== null) return wh;
     return jsHashStrPair(str);
 }
 
-export function hashStr128(s) {
+export function hashStr128(s, opts = null) {
     const str = String(s ?? '');
+    if (opts?.forceJs === true) return jsHashStr128(str);
     const wh = wasmHashStringXxh3(str);
     if (wh !== null) return wh;
     return jsHashStr128(str);
@@ -527,9 +557,9 @@ async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn)
     return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
 }
 
-export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null) {
+export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null, opts = null) {
     const str = String(s ?? '');
-    if (!isWasmCoreReady()) {
+    if (opts?.forceJs === true || !isWasmCoreReady()) {
         return jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn);
     }
     if (str.length <= MAX_U16_PER_IO) {
@@ -614,7 +644,11 @@ export function wasmAcReset(slot, entryCount, ownerTag = '') {
     const s = slot | 0;
     if (s < 0 || s >= 4) return false;
     const ok = wasmState.exports.ac_reset(s, entryCount | 0) === 1;
-    if (ok) wasmState.slotOwners[s] = String(ownerTag || '');
+    if (ok) {
+        wasmState.slotOwners[s] = String(ownerTag || '');
+        wasmState.slotPatCounts[s] = 0;
+        wasmState.slotPatChars[s] = 0;
+    }
     return ok;
 }
 
@@ -627,8 +661,21 @@ export function wasmAcAddPattern(slot, pat, slotCode, isWholeWord) {
     if (!isWasmCoreReady() || typeof pat !== 'string' || pat.length === 0 || pat.length > MAX_U16_PER_IO) {
         return false;
     }
+    const s = slot | 0;
+    if (s < 0 || s >= 4) return false;
+    if (
+        wasmState.slotPatCounts[s] + 1 > MAX_WASM_AC_PATTERNS
+        || wasmState.slotPatChars[s] + pat.length > MAX_WASM_AC_SLOT_CHARS
+    ) {
+        return false;
+    }
     writeStringU16Chunk(pat, 0, pat.length);
-    return wasmState.exports.ac_add_pattern(slot | 0, pat.length, slotCode | 0, isWholeWord ? 1 : 0) === 1;
+    const ok = wasmState.exports.ac_add_pattern(s, pat.length, slotCode | 0, isWholeWord ? 1 : 0) === 1;
+    if (ok) {
+        wasmState.slotPatCounts[s]++;
+        wasmState.slotPatChars[s] += pat.length;
+    }
+    return ok;
 }
 
 export function wasmAcBuild(slot) {
@@ -756,6 +803,7 @@ if (typeof globalThis !== 'undefined') {
         init: initWasmCore,
         setEnabled: setWasmCoreEnabled,
         isReady: isWasmCoreReady,
+        getBackend: getHashBackend,
         getStats: getWasmCoreStats,
     };
 }

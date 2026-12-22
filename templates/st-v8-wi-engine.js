@@ -1,5 +1,6 @@
 // ST-LagFix v8.0.0 Sidecar (S1): Multi-world LRU Aho-Corasick + Memoized World Info Engine
 import {
+    hashStrPair,
     isWasmCoreReady,
     wasmAcAddPattern,
     wasmAcBuild,
@@ -21,188 +22,191 @@ function _hashStr(h, s) {
     return h | 0;
 }
 
-function _hashTextSampled(s) {
-    const len = s.length;
-    let h1 = (2166136261 ^ len) | 0;
-    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-    const step = len > 4096 ? (len >>> 10) : 1;
-    for (let i = 0; i < len; i += step) {
-        const c = s.charCodeAt(i);
-        h1 = Math.imul(h1 ^ c, 16777619);
-        h2 = Math.imul(h2 ^ ((c << 3) ^ i), 2246822519);
-    }
-    if (step > 1) {
-        const tailStart = Math.max(0, len - 256);
-        for (let i = tailStart; i < len; i++) {
-            const c = s.charCodeAt(i);
-            h1 = Math.imul(h1 ^ c, 16777619);
-            h2 = Math.imul(h2 ^ i, 3266489917);
-        }
-    }
-    return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
-}
-
 export class StV8AhoCorasick {
     constructor() {
-        this.rootLut = new Int32Array(65536);
-        this.firstChar = [-1];
-        this.firstChild = [0];
-        this.multiMap = [null];
-        this.fail = [0];
-        this.outPat = [-1];
-        this.dictFail = [-1];
-        this.patLens = [];
-        this.subTargets = [];
-        this.wordTargets = [];
-        this._patMap = new Map();
+        this.rootLut = null;
+        this.firstChar = null;
+        this.firstChild = null;
+        this.multiMap = null;
+        this.fail = null;
+        this.outPat = null;
+        this.dictFail = null;
+        this.patLens = null;
+        this.subTargets = null;
+        this.wordTargets = null;
         this._wasmPats = [];
+        this._jsBuilt = false;
         this.built = false;
     }
 
     get patternCount() {
-        return this.patLens.length;
+        return this._wasmPats.length;
     }
 
     addPattern(pat, slotCode, isWholeWord) {
         this.built = false;
+        this._jsBuilt = false;
         this._wasmPats.push([pat, slotCode, isWholeWord ? 1 : 0]);
-        let pid = this._patMap.get(pat);
-        if (pid === undefined) {
-            pid = this.patLens.length;
-            this._patMap.set(pat, pid);
-            this.patLens.push(pat.length);
-            this.subTargets.push(null);
-            this.wordTargets.push(null);
-            let node = 0;
-            for (let i = 0; i < pat.length; i++) {
-                const ch = pat.charCodeAt(i);
-                let next = 0;
-                if (node === 0) {
-                    next = this.rootLut[ch];
-                    if (next === 0) {
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        this.rootLut[ch] = next;
-                    }
-                } else {
-                    const fc = this.firstChar[node];
-                    if (fc === -1) {
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        this.firstChar[node] = ch;
-                        this.firstChild[node] = next;
-                    } else if (fc === ch) {
-                        next = this.firstChild[node];
-                    } else if (fc >= 0) {
-                        const m = new Map();
-                        m.set(fc, this.firstChild[node]);
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        m.set(ch, next);
-                        this.firstChar[node] = -2;
-                        this.multiMap[node] = m;
-                    } else {
-                        const m = this.multiMap[node];
-                        next = m.get(ch) || 0;
-                        if (next === 0) {
-                            next = this.firstChar.length;
-                            this.firstChar.push(-1);
-                            this.firstChild.push(0);
-                            this.multiMap.push(null);
-                            this.fail.push(0);
-                            this.outPat.push(-1);
-                            this.dictFail.push(-1);
-                            m.set(ch, next);
-                        }
-                    }
-                }
-                node = next;
-            }
-            this.outPat[node] = pid;
-        }
-        if (isWholeWord) {
-            if (!this.wordTargets[pid]) this.wordTargets[pid] = [];
-            this.wordTargets[pid].push(slotCode);
-        } else {
-            if (!this.subTargets[pid]) this.subTargets[pid] = [];
-            this.subTargets[pid].push(slotCode);
-        }
     }
 
-    build() {
-        if (this.built) return;
-        const nNodes = this.firstChar.length;
+    _buildJsTrie() {
+        const rootLut = new Int32Array(65536);
+        const firstChar = [-1];
+        const firstChild = [0];
+        const multiMap = [null];
+        const fail = [0];
+        const outPat = [-1];
+        const dictFail = [-1];
+        const patLens = [];
+        const subTargets = [];
+        const wordTargets = [];
+        const patMap = new Map();
+
+        for (let idx = 0; idx < this._wasmPats.length; idx++) {
+            const [pat, slotCode, isWholeFlag] = this._wasmPats[idx];
+            let pid = patMap.get(pat);
+            if (pid === undefined) {
+                pid = patLens.length;
+                patMap.set(pat, pid);
+                patLens.push(pat.length);
+                subTargets.push(null);
+                wordTargets.push(null);
+                let node = 0;
+                for (let i = 0; i < pat.length; i++) {
+                    const ch = pat.charCodeAt(i);
+                    let next = 0;
+                    if (node === 0) {
+                        next = rootLut[ch];
+                        if (next === 0) {
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            rootLut[ch] = next;
+                        }
+                    } else {
+                        const fc = firstChar[node];
+                        if (fc === -1) {
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            firstChar[node] = ch;
+                            firstChild[node] = next;
+                        } else if (fc === ch) {
+                            next = firstChild[node];
+                        } else if (fc >= 0) {
+                            const m = new Map();
+                            m.set(fc, firstChild[node]);
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            m.set(ch, next);
+                            firstChar[node] = -2;
+                            multiMap[node] = m;
+                        } else {
+                            const m = multiMap[node];
+                            next = m.get(ch) || 0;
+                            if (next === 0) {
+                                next = firstChar.length;
+                                firstChar.push(-1);
+                                firstChild.push(0);
+                                multiMap.push(null);
+                                fail.push(0);
+                                outPat.push(-1);
+                                dictFail.push(-1);
+                                m.set(ch, next);
+                            }
+                        }
+                    }
+                    node = next;
+                }
+                outPat[node] = pid;
+            }
+            if (isWholeFlag) {
+                if (!wordTargets[pid]) wordTargets[pid] = [];
+                wordTargets[pid].push(slotCode);
+            } else {
+                if (!subTargets[pid]) subTargets[pid] = [];
+                subTargets[pid].push(slotCode);
+            }
+        }
+
+        const nNodes = firstChar.length;
         const q = new Int32Array(nNodes);
         let head = 0;
         let tail = 0;
-        const rl = this.rootLut;
         for (let c = 0; c < 65536; c++) {
-            const child = rl[c];
+            const child = rootLut[c];
             if (child !== 0) {
-                this.fail[child] = 0;
-                this.dictFail[child] = -1;
+                fail[child] = 0;
+                dictFail[child] = -1;
                 q[tail++] = child;
             }
         }
-        const fcArr = this.firstChar;
-        const fnArr = this.firstChild;
-        const mmArr = this.multiMap;
-        const failArr = this.fail;
-        const outArr = this.outPat;
-        const dfArr = this.dictFail;
         const step = (state, ch) => {
             while (state !== 0) {
-                const fc = fcArr[state];
-                if (fc === ch) return fnArr[state];
+                const fc = firstChar[state];
+                if (fc === ch) return firstChild[state];
                 if (fc === -2) {
-                    const nxt = mmArr[state].get(ch);
+                    const nxt = multiMap[state].get(ch);
                     if (nxt !== undefined) return nxt;
                 }
-                state = failArr[state];
+                state = fail[state];
             }
-            return rl[ch];
+            return rootLut[ch];
         };
         while (head < tail) {
             const u = q[head++];
-            const fc = fcArr[u];
+            const fc = firstChar[u];
             if (fc >= 0) {
-                const v = fnArr[u];
-                const f = step(failArr[u], fc);
-                failArr[v] = f;
-                dfArr[v] = outArr[f] !== -1 ? f : dfArr[f];
+                const v = firstChild[u];
+                const f = step(fail[u], fc);
+                fail[v] = f;
+                dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
                 q[tail++] = v;
             } else if (fc === -2) {
-                for (const [ch, v] of mmArr[u]) {
-                    const f = step(failArr[u], ch);
-                    failArr[v] = f;
-                    dfArr[v] = outArr[f] !== -1 ? f : dfArr[f];
+                for (const [ch, v] of multiMap[u]) {
+                    const f = step(fail[u], ch);
+                    fail[v] = f;
+                    dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
                     q[tail++] = v;
                 }
             }
         }
-        this._patMap.clear();
+
+        this.rootLut = rootLut;
+        this.firstChar = firstChar;
+        this.firstChild = firstChild;
+        this.multiMap = multiMap;
+        this.fail = fail;
+        this.outPat = outPat;
+        this.dictFail = dictFail;
+        this.patLens = patLens;
+        this.subTargets = subTargets;
+        this.wordTargets = wordTargets;
+        this._jsBuilt = true;
+    }
+
+    build() {
         this.built = true;
     }
 
     scan(text, priHit, secCount, priCount = null) {
-        if (!this.built) this.build();
+        if (this._wasmPats.length === 0 || !text) return;
+        if (!this._jsBuilt) this._buildJsTrie();
         const patCount = this.patLens.length;
-        if (patCount === 0 || !text) return;
+        if (patCount === 0) return;
         const seen = new Uint8Array(patCount);
         const rl = this.rootLut;
         const fcArr = this.firstChar;
@@ -538,7 +542,7 @@ export function scanTextWithCache(index, text, textLower = null, isEmpty = false
     if (isEmpty || !text) {
         return { priHit: new Uint8Array(n), priCount: new Int32Array(n), secCount: new Int32Array(n) };
     }
-    const cacheKey = `${index.id}:${_hashTextSampled(text)}`;
+    const cacheKey = `${index.id}:${hashStrPair(text)}`;
     const hit = scanLru.get(cacheKey);
     if (hit) {
         scanLru.delete(cacheKey);
@@ -619,8 +623,9 @@ export function computeEntryScoreFast(index, entry, scanVec, bufferStateText, ma
     return primaryScore;
 }
 
-export async function prewarmBundlesInWorker(index, bundles, workerClient) {
-    if (!index || !Array.isArray(bundles) || !bundles.length || typeof workerClient?.prewarmWorldInfoBundles !== 'function') {
+export async function prewarmBundlesInWorker(index, bundles, workerClient = null) {
+    const client = workerClient || (typeof globalThis !== 'undefined' ? globalThis.__ST_V12_COMPUTE_WORKER__ : null);
+    if (!index || !Array.isArray(bundles) || !bundles.length || typeof client?.prewarmWorldInfoBundles !== 'function') {
         return null;
     }
     if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ === true) return null;
@@ -633,7 +638,7 @@ export async function prewarmBundlesInWorker(index, bundles, workerClient) {
             for (const kw of em.acSecKeys || []) keywords.push({ key: kw, eIdx: i, isSec: true });
         }
     }
-    return await workerClient.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
+    return await client.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
 }
 
 export function clearWiV8Caches() {

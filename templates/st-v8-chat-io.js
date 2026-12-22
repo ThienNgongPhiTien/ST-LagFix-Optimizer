@@ -1,19 +1,20 @@
 // ST-LagFix v8.0.0 Sidecar (S3 Frontend): Chat Delta-Save Tracker (Noop / Append / Replace-Tail)
-import { hashStrPair } from './st-v12-wasm-bridge.js';
+import { getHashBackend, hashStrPair } from './st-v12-wasm-bridge.js';
 
 const state = {
     chatKey: null,
     diskSize: -1,
     totalLines: -1,
     headerSig: null,
+    hashBackend: null,
     lineSigs: [],
     lineMeta: [],
 };
 
-function computeMetadataSigFast(metadata) {
+function computeMetadataSigFast(metadata, hashOpts = null) {
     if (!metadata || typeof metadata !== 'object') return 'empty';
     try {
-        return hashStrPair(JSON.stringify(metadata));
+        return hashStrPair(JSON.stringify(metadata), hashOpts);
     } catch {
         return `unhashable:${Date.now()}:${Math.random()}`;
     }
@@ -56,6 +57,7 @@ export function invalidateDeltaChatState() {
     state.diskSize = -1;
     state.totalLines = -1;
     state.headerSig = null;
+    state.hashBackend = null;
     state.lineSigs = [];
     state.lineMeta = [];
 }
@@ -78,7 +80,9 @@ export async function recordFullChatSynced({
         return;
     }
     const myEpoch = ++syncEpoch;
-    const initialMetaSig = computeMetadataSigFast(metadata);
+    const backend = getHashBackend();
+    const hashOpts = { forceJs: backend === 'js' };
+    const initialMetaSig = computeMetadataSigFast(metadata, hashOpts);
     const snapshotMsgs = trimmedChat.slice();
     const initialLen = snapshotMsgs.length;
     const preTailStart = Math.max(0, initialLen - 6);
@@ -88,7 +92,7 @@ export async function recordFullChatSynced({
         const m = snapshotMsgs[i];
         metas[i] = makeMsgMeta(m);
         if (i === 0 || i >= preTailStart) {
-            sigs[i] = hashStrPair(JSON.stringify(m));
+            sigs[i] = hashStrPair(JSON.stringify(m), hashOpts);
         } else {
             sigs[i] = null;
         }
@@ -118,11 +122,15 @@ export async function recordFullChatSynced({
         }
 
         if (myEpoch !== syncEpoch) return;
+        if (backend === 'wasm' && getHashBackend() !== 'wasm') {
+            invalidateDeltaChatState();
+            return;
+        }
         if (!Number.isFinite(dSize) || dSize <= 0 || dLines !== initialLen + 1) {
             invalidateDeltaChatState();
             return;
         }
-        if (trimmedChat.length !== initialLen || computeMetadataSigFast(metadata) !== initialMetaSig) {
+        if (trimmedChat.length !== initialLen || computeMetadataSigFast(metadata, hashOpts) !== initialMetaSig) {
             invalidateDeltaChatState();
             return;
         }
@@ -131,7 +139,7 @@ export async function recordFullChatSynced({
                 invalidateDeltaChatState();
                 return;
             }
-            if ((i === 0 || i >= preTailStart) && hashStrPair(JSON.stringify(trimmedChat[i])) !== sigs[i]) {
+            if ((i === 0 || i >= preTailStart) && hashStrPair(JSON.stringify(trimmedChat[i]), hashOpts) !== sigs[i]) {
                 invalidateDeltaChatState();
                 return;
             }
@@ -141,6 +149,7 @@ export async function recordFullChatSynced({
         state.diskSize = dSize;
         state.totalLines = dLines;
         state.headerSig = initialMetaSig;
+        state.hashBackend = backend;
         state.lineSigs = sigs;
         state.lineMeta = metas;
     })();
@@ -174,8 +183,13 @@ export async function tryDeltaSaveChat({
     if (state.chatKey !== key || state.diskSize <= 0 || state.totalLines !== state.lineSigs.length + 1) {
         return { handled: false };
     }
+    if (state.hashBackend === 'wasm' && getHashBackend() !== 'wasm') {
+        invalidateDeltaChatState();
+        return { handled: false };
+    }
+    const hashOpts = { forceJs: state.hashBackend === 'js' };
 
-    const curHeaderSig = computeMetadataSigFast(metadata);
+    const curHeaderSig = computeMetadataSigFast(metadata, hashOpts);
     if (curHeaderSig !== state.headerSig) {
         return { handled: false };
     }
@@ -194,7 +208,7 @@ export async function tryDeltaSaveChat({
 
     // Always verify Msg #0 + older turns (1..tailCheckStart-1)
     if (newLen > 0 && state.lineSigs[0] !== null) {
-        const msg0Sig = hashStrPair(JSON.stringify(trimmedChat[0]));
+        const msg0Sig = hashStrPair(JSON.stringify(trimmedChat[0]), hashOpts);
         newTailSigs.set(0, msg0Sig);
         if (msg0Sig !== state.lineSigs[0]) {
             return { handled: false };
@@ -216,7 +230,7 @@ export async function tryDeltaSaveChat({
     const checkEnd = Math.min(prevLen, newLen);
     for (let i = tailCheckStart; i < checkEnd; i++) {
         const curStr = JSON.stringify(trimmedChat[i]);
-        const curSig = hashStrPair(curStr);
+        const curSig = hashStrPair(curStr, hashOpts);
         newTailSigs.set(i, curSig);
         if (state.lineSigs[i] !== curSig) {
             firstDiff = i;
@@ -236,7 +250,7 @@ export async function tryDeltaSaveChat({
         for (let i = prevLen; i < newLen; i++) {
             const s = JSON.stringify(trimmedChat[i]);
             appendLines.push(s);
-            appendSigs.push(hashStrPair(s));
+            appendSigs.push(hashStrPair(s, hashOpts));
             appendMetas.push(makeMsgMeta(trimmedChat[i]));
         }
         try {
@@ -286,7 +300,7 @@ export async function tryDeltaSaveChat({
     for (let i = startIdx; i < newLen; i++) {
         const s = JSON.stringify(trimmedChat[i]);
         repLines.push(s);
-        repSigs.push(newTailSigs.get(i) || hashStrPair(s));
+        repSigs.push(newTailSigs.get(i) || hashStrPair(s, hashOpts));
         repMetas.push(makeMsgMeta(trimmedChat[i]));
     }
     if (repLines.length === 0) {

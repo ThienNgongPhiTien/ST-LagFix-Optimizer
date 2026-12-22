@@ -1,4 +1,6 @@
 import {
+    awaitWasmReady,
+    getHashBackend,
     hashStr128 as wasmHashStr128,
     hashStr128Async as wasmHashStr128Async,
     hashStrPair as wasmHashStrPair,
@@ -115,6 +117,8 @@ export class SettingsSaveCoordinator {
         this.prevStringRefChars = 0;
         this.prevExactTotalChars = 0;
         this.baselineSynced = false;
+        this.baselineBackend = null;
+        this._activeForceJs = false;
         this._seenRefKeys = null;
     }
 
@@ -179,12 +183,12 @@ export class SettingsSaveCoordinator {
 
     _hashStrPair(s) {
         this.stats.hashCalls++;
-        return wasmHashStrPair(s);
+        return wasmHashStrPair(s, { forceJs: this._activeForceJs });
     }
 
     _hashStr128(s) {
         this.stats.hashCalls++;
-        return wasmHashStr128(s);
+        return wasmHashStr128(s, { forceJs: this._activeForceJs });
     }
 
     _signatureForRaw(keyPath, raw) {
@@ -209,7 +213,7 @@ export class SettingsSaveCoordinator {
     }
 
     async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
-        const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn);
+        const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn, { forceJs: this._activeForceJs });
         this.stats.hashCalls++;
         return out;
     }
@@ -445,42 +449,59 @@ export class SettingsSaveCoordinator {
     }
 
     async captureBaseline(payload, budgetMs = this.budgetMs, isScrollingFn, waitScrollIdleFn) {
-        this.topSigs.clear();
-        this.extSigs.clear();
-        this.extDeepSigs.clear();
-        this.prevExactStrings.clear();
-        this.prevExactSigs.clear();
-        this.prevStringRefs.clear();
-        this.prevExactOnlyChars = 0;
-        this.prevStringRefChars = 0;
-        this.prevExactTotalChars = 0;
-        this._seenRefKeys = new Set();
-        let t0 = performance.now();
-        for (const [k, v] of Object.entries(payload || {})) {
-            if (k === 'extension_settings') continue;
-            const sig = await this._slicedJsonHash(v, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
-            if (sig !== null) this.topSigs.set(k, sig);
-            if (performance.now() - t0 > budgetMs) {
-                await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                t0 = performance.now();
-            }
+        if (this.baselineBackend === null) {
+            await awaitWasmReady(80);
         }
-        const ext = payload?.extension_settings;
-        if (ext && typeof ext === 'object') {
-            for (const [ek, ev] of Object.entries(ext)) {
-                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                const sig = await this._slicedJsonHash(ev, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
-                if (sig !== null) {
-                    this.extSigs.set(ek, sig);
-                    if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
+        const runCapture = async (backend) => {
+            this.topSigs.clear();
+            this.extSigs.clear();
+            this.extDeepSigs.clear();
+            this.prevExactStrings.clear();
+            this.prevExactSigs.clear();
+            this.prevStringRefs.clear();
+            this.prevExactOnlyChars = 0;
+            this.prevStringRefChars = 0;
+            this.prevExactTotalChars = 0;
+            this._seenRefKeys = new Set();
+            this._activeForceJs = backend === 'js';
+            try {
+                let t0 = performance.now();
+                for (const [k, v] of Object.entries(payload || {})) {
+                    if (k === 'extension_settings') continue;
+                    const sig = await this._slicedJsonHash(v, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
+                    if (sig !== null) this.topSigs.set(k, sig);
+                    if (performance.now() - t0 > budgetMs) {
+                        await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                        t0 = performance.now();
+                    }
                 }
-                if (performance.now() - t0 > budgetMs) {
-                    await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                    t0 = performance.now();
+                const ext = payload?.extension_settings;
+                if (ext && typeof ext === 'object') {
+                    for (const [ek, ev] of Object.entries(ext)) {
+                        const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                        const sig = await this._slicedJsonHash(ev, budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
+                        if (sig !== null) {
+                            this.extSigs.set(ek, sig);
+                            if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
+                        }
+                        if (performance.now() - t0 > budgetMs) {
+                            await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                            t0 = performance.now();
+                        }
+                    }
                 }
+                this._sweepUnseenStringRefs();
+            } finally {
+                this._activeForceJs = false;
             }
+        };
+        let backend = getHashBackend();
+        await runCapture(backend);
+        if (backend === 'wasm' && getHashBackend() !== 'wasm') {
+            backend = 'js';
+            await runCapture(backend);
         }
-        this._sweepUnseenStringRefs();
+        this.baselineBackend = backend;
         this.baselineSynced = true;
     }
 
@@ -496,6 +517,8 @@ export class SettingsSaveCoordinator {
         this.prevExactTotalChars = 0;
         this.topVerCounter.clear();
         this._seenRefKeys = null;
+        this.baselineBackend = null;
+        this._activeForceJs = false;
         this.baselineSynced = false;
     }
 
@@ -595,6 +618,9 @@ export class SettingsSaveCoordinator {
             if (precomputedBaseline.nextExtDeep) {
                 for (const [k, v] of precomputedBaseline.nextExtDeep) this.extDeepSigs.set(k, v);
             }
+            if (precomputedBaseline.backend) {
+                this.baselineBackend = precomputedBaseline.backend;
+            }
             this.baselineSynced = false;
         } else {
             await this.captureBaseline(payload, this.budgetMs, isScrollingFn, waitScrollIdleFn);
@@ -632,6 +658,17 @@ export class SettingsSaveCoordinator {
             });
         }
 
+        const curBackend = getHashBackend();
+        if (this.baselineBackend === 'wasm' && curBackend !== 'wasm') {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_backend_switch',
+            });
+        }
+
         const set = {};
         const del = [];
         const extSet = {};
@@ -641,55 +678,71 @@ export class SettingsSaveCoordinator {
         const nextTop = new Map();
         const nextExt = new Map();
         const nextExtDeep = new Map();
+        const diffBackend = this.baselineBackend || curBackend;
         this._seenRefKeys = new Set();
 
-        let t0 = performance.now();
-        for (const [k, v] of Object.entries(payload || {})) {
-            if (k === 'extension_settings') continue;
-            const prevSig = this.topSigs.get(k) || null;
-            const sig = await this._slicedJsonHash(v, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
-            if (sig === null) continue;
-            nextTop.set(k, sig);
-            if (prevSig !== sig) set[k] = v;
-            if (performance.now() - t0 > this.budgetMs) {
-                await yieldSlice(isScrollingFn, waitScrollIdleFn);
-                t0 = performance.now();
-            }
-        }
-        for (const k of this.topSigs.keys()) {
-            if (!nextTop.has(k)) del.push(k);
-        }
-
-        const ext = payload?.extension_settings;
-        if (ext && typeof ext === 'object') {
-            for (const [ek, ev] of Object.entries(ext)) {
-                const prevSig = this.extSigs.get(ek) || null;
-                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                const sig = await this._slicedJsonHash(ev, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+        this._activeForceJs = diffBackend === 'js';
+        try {
+            let t0 = performance.now();
+            for (const [k, v] of Object.entries(payload || {})) {
+                if (k === 'extension_settings') continue;
+                const prevSig = this.topSigs.get(k) || null;
+                const sig = await this._slicedJsonHash(v, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
                 if (sig === null) continue;
-                nextExt.set(ek, sig);
-                if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
-                if (prevSig !== sig) {
-                    const prevDeep = this.extDeepSigs.get(ek);
-                    const localSet = [];
-                    const localDel = [];
-                    if (prevSig !== null && prevDeep && deepMap && this._diffExtDeepTree(ek, ev, prevDeep, deepMap, localSet, localDel)) {
-                        for (let i = 0; i < localSet.length; i++) extPathsSet.push(localSet[i]);
-                        for (let i = 0; i < localDel.length; i++) extPathsDel.push(localDel[i]);
-                    } else {
-                        extSet[ek] = ev;
-                    }
-                }
+                nextTop.set(k, sig);
+                if (prevSig !== sig) set[k] = v;
                 if (performance.now() - t0 > this.budgetMs) {
                     await yieldSlice(isScrollingFn, waitScrollIdleFn);
                     t0 = performance.now();
                 }
             }
-            for (const ek of this.extSigs.keys()) {
-                if (!nextExt.has(ek)) extDel.push(ek);
+            for (const k of this.topSigs.keys()) {
+                if (!nextTop.has(k)) del.push(k);
             }
+
+            const ext = payload?.extension_settings;
+            if (ext && typeof ext === 'object') {
+                for (const [ek, ev] of Object.entries(ext)) {
+                    const prevSig = this.extSigs.get(ek) || null;
+                    const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                    const sig = await this._slicedJsonHash(ev, this.budgetMs, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+                    if (sig === null) continue;
+                    nextExt.set(ek, sig);
+                    if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
+                    if (prevSig !== sig) {
+                        const prevDeep = this.extDeepSigs.get(ek);
+                        const localSet = [];
+                        const localDel = [];
+                        if (prevSig !== null && prevDeep && deepMap && this._diffExtDeepTree(ek, ev, prevDeep, deepMap, localSet, localDel)) {
+                            for (let i = 0; i < localSet.length; i++) extPathsSet.push(localSet[i]);
+                            for (let i = 0; i < localDel.length; i++) extPathsDel.push(localDel[i]);
+                        } else {
+                            extSet[ek] = ev;
+                        }
+                    }
+                    if (performance.now() - t0 > this.budgetMs) {
+                        await yieldSlice(isScrollingFn, waitScrollIdleFn);
+                        t0 = performance.now();
+                    }
+                }
+                for (const ek of this.extSigs.keys()) {
+                    if (!nextExt.has(ek)) extDel.push(ek);
+                }
+            }
+            this._sweepUnseenStringRefs();
+        } finally {
+            this._activeForceJs = false;
         }
-        this._sweepUnseenStringRefs();
+
+        if (diffBackend === 'wasm' && getHashBackend() !== 'wasm') {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_backend_switch',
+            });
+        }
 
         const patchedCount = Object.keys(set).length + del.length + Object.keys(extSet).length + extDel.length + extPathsSet.length + extPathsDel.length;
         if (patchedCount === 0) {
@@ -719,7 +772,7 @@ export class SettingsSaveCoordinator {
                 isScrollingFn,
                 waitScrollIdleFn,
                 op: 'full_large',
-                precomputedBaseline: { nextTop, nextExt, nextExtDeep },
+                precomputedBaseline: { nextTop, nextExt, nextExtDeep, backend: diffBackend },
                 extra: { sentBytes: patchBodyStr ? patchBodyStr.length : (this.maxPatchBytes + 1) },
             });
         }

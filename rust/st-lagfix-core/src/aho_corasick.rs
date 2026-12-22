@@ -1,4 +1,8 @@
 const ASCII_LUT: usize = 128;
+pub const MAX_AC_NODES: usize = 65_536;
+const SHRINK_NODE_CAP: usize = 4_096;
+const SHRINK_VEC_CAP: usize = 4_096;
+const SHRINK_VEC_TARGET: usize = 1_024;
 
 #[inline]
 fn is_ascii_word(ch: u16) -> bool {
@@ -88,29 +92,56 @@ impl AcSlot {
     pub fn reset(&mut self, entry_count: usize) {
         self.root_ascii = [0u32; ASCII_LUT];
         self.nodes.clear();
+        if self.nodes.capacity() > SHRINK_NODE_CAP {
+            self.nodes.shrink_to(SHRINK_NODE_CAP);
+        }
         self.nodes.push(Node::new());
         self.pat_lens.clear();
+        if self.pat_lens.capacity() > SHRINK_VEC_CAP {
+            self.pat_lens.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.sub_targets.clear();
+        if self.sub_targets.capacity() > SHRINK_VEC_CAP {
+            self.sub_targets.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.word_targets.clear();
+        if self.word_targets.capacity() > SHRINK_VEC_CAP {
+            self.word_targets.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.entry_count = entry_count;
         self.built = false;
         self.state = 0;
         self.seen.clear();
+        if self.seen.capacity() > SHRINK_VEC_CAP {
+            self.seen.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.pri_hit.clear();
+        if self.pri_hit.capacity() > SHRINK_VEC_CAP {
+            self.pri_hit.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.pri_count.clear();
+        if self.pri_count.capacity() > SHRINK_VEC_CAP {
+            self.pri_count.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.sec_count.clear();
+        if self.sec_count.capacity() > SHRINK_VEC_CAP {
+            self.sec_count.shrink_to(SHRINK_VEC_TARGET);
+        }
         self.tail_chars.clear();
         self.pending_words.clear();
         self.tail_base_pos = 0;
         self.chunk_global_pos = 0;
     }
 
-    pub fn add_pattern(&mut self, pat: &[u16], slot_code: u32, is_whole_word: bool) {
+    pub fn add_pattern(&mut self, pat: &[u16], slot_code: u32, is_whole_word: bool) -> bool {
         if pat.is_empty() {
-            return;
+            return false;
         }
         if self.nodes.is_empty() {
             self.nodes.push(Node::new());
+        }
+        if self.nodes.len().saturating_add(pat.len()) > MAX_AC_NODES {
+            return false;
         }
         self.built = false;
         let mut node: u32 = 0;
@@ -156,6 +187,7 @@ impl AcSlot {
         } else {
             self.sub_targets[pid].push(slot_code);
         }
+        true
     }
 
     #[inline]
@@ -468,5 +500,15 @@ mod tests {
         slot.scan_chunk(&u16s(" art"), false);
         slot.scan_chunk(&u16s("s"), true);
         assert_eq!(slot.read_hits(0, &mut out), 0);
+    }
+
+    #[test]
+    fn ac_rejects_patterns_beyond_max_nodes() {
+        let mut slot = AcSlot::new();
+        slot.reset(1);
+        let huge = vec![b'a' as u16; MAX_AC_NODES + 1];
+        assert!(!slot.add_pattern(&huge, 0, false));
+        let ok = u16s("dragon");
+        assert!(slot.add_pattern(&ok, 0, false));
     }
 }

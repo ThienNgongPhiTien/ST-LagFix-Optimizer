@@ -1,9 +1,8 @@
-import { hashStrPair as bridgeHashStrPair, isWasmCoreReady } from './st-v12-wasm-bridge.js';
+import { getHashBackend, hashStrPair as bridgeHashStrPair, isWasmCoreReady } from './st-v12-wasm-bridge.js';
 
 const DATA_IMG_RX = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
-function hashStrPair(s) {
-    if (isWasmCoreReady()) return bridgeHashStrPair(s);
+function jsSampledHashPair(s) {
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
     let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
@@ -75,6 +74,7 @@ export class MediaBlobLru {
         this.getProtectedKeysFn = typeof getProtectedKeysFn === 'function' ? getProtectedKeysFn : null;
         this.entries = new Map();
         this.totalBytes = 0;
+        this._keyBackend = null;
     }
 
     _resolveProtectedKeys(extraSet = null) {
@@ -89,7 +89,12 @@ export class MediaBlobLru {
 
     acquire(dataUri, createUrlFn, revokeUrlFn) {
         if (typeof dataUri !== 'string' || dataUri.length < this.minBase64Chars) return null;
-        const key = hashStrPair(dataUri);
+        if (this.entries.size === 0) {
+            this._keyBackend = getHashBackend();
+        }
+        const key = (this._keyBackend === 'wasm' && isWasmCoreReady())
+            ? bridgeHashStrPair(dataUri)
+            : jsSampledHashPair(dataUri);
         const existing = this.entries.get(key);
         if (existing) {
             this.entries.delete(key);

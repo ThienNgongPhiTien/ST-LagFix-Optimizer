@@ -124,7 +124,7 @@ export function createScrollActivityScheduler({
     const jobs = new Map();
     const pendingWhenIdle = new Map();
     const waiters = [];
-    const waiterFlushTimers = [];
+    const waiterFlushTimers = new Set();
     const listeners = new Set();
     const ROOT_SCAN_TTL_MS = 5000;
     const DIRECT_BODY_SHADOW_CAP = 500;
@@ -319,10 +319,10 @@ export function createScrollActivityScheduler({
     };
 
     const cancelWaiterFlushTimers = () => {
-        while (waiterFlushTimers.length > 0) {
-            const tid = waiterFlushTimers.pop();
+        for (const tid of waiterFlushTimers) {
             clearTimeout(tid);
         }
+        waiterFlushTimers.clear();
     };
 
     const cancelJob = (key) => {
@@ -377,14 +377,16 @@ export function createScrollActivityScheduler({
         const gen = heavyGen;
         for (let i = 0; i < batch.length; i++) {
             const fn = batch[i];
-            const tid = setTimeout(() => {
+            let tid = null;
+            tid = setTimeout(() => {
+                if (tid !== null) waiterFlushTimers.delete(tid);
                 if (gen !== heavyGen || heavyScrolling || uiChatScrolling || uiPanelScrolling) {
                     waiters.push(fn);
                     return;
                 }
                 try { fn(); } catch {}
             }, i * 16);
-            waiterFlushTimers.push(tid);
+            waiterFlushTimers.add(tid);
         }
     };
 
@@ -429,7 +431,7 @@ export function createScrollActivityScheduler({
     const markChatScroll = () => {
         lastChatScrollAt = Date.now();
         heavyGen++;
-        if (waiterFlushTimers.length > 0) cancelWaiterFlushTimers();
+        if (waiterFlushTimers.size > 0) cancelWaiterFlushTimers();
         if (jobs.size > 0) cancelAllCancelableJobs();
         const changed = !uiChatScrolling || !heavyScrolling;
         uiChatScrolling = true;
@@ -540,11 +542,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     let mo = null;
     let observedMoChatEl = null;
     let observedByLife = new WeakSet();
-    const iframeRestoreTimers = new WeakMap();
     const pendingRestoreSet = new Set();
     const pendingHibernationMap = new Map();
     const dirtyVirtSet = new Set();
     const chatMutationListeners = new Set();
+    let chatChangeEpoch = 0;
+    const chatChangeTimers = new Set();
     let chatHoverLockInstalled = false;
     let panelHoverLockInstalled = false;
     let panelScrollLockTimer = null;
@@ -603,7 +606,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     continue;
                 }
             }
-            clearIframeRestoreTimer(target);
             unobserveWithLifecycle(target);
             restoreIframe(target);
             break;
@@ -740,12 +742,23 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         return true;
     }
 
-    function clearIframeRestoreTimer(iframe) {
-        const tid = iframeRestoreTimers.get(iframe);
-        if (tid) {
+    function clearChatChangeTimers() {
+        for (const tid of chatChangeTimers) {
             clearTimeout(tid);
-            iframeRestoreTimers.delete(iframe);
         }
+        chatChangeTimers.clear();
+    }
+
+    function scheduleChatChangeTimer(fn, ms) {
+        const epoch = chatChangeEpoch;
+        let tid = null;
+        tid = setTimeout(() => {
+            if (tid !== null) chatChangeTimers.delete(tid);
+            if (epoch !== chatChangeEpoch) return;
+            fn();
+        }, ms);
+        chatChangeTimers.add(tid);
+        return tid;
     }
 
     function tagIframeBlockAncestor(iframe) {
@@ -796,7 +809,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduler.cancelJob('restore-drain');
         pendingRestoreSet.clear();
         document.querySelectorAll('iframe[data-st-lazy-deferred="1"]').forEach((f) => {
-            clearIframeRestoreTimer(f);
             restoreIframe(f);
         });
     }
@@ -821,7 +833,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             active = es?.tavern_helper?.render?.enabled === true
                 && !(Array.isArray(es?.disabledExtensions) && es.disabledExtensions.includes('third-party/JS-Slash-Runner'));
         } catch {}
-        document.documentElement.classList.toggle('st-th-render-active', active);
+        document.documentElement.classList.toggle('st-th-render-active', active && !(typeof globalThis !== 'undefined' && globalThis.__ST_V9_COMPAT_MODE__ === true) && !prefs.v9CompatMode);
         return active;
     }
 
@@ -871,6 +883,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             clearHibernationOnDeferredWrap(iframe);
             ensureIframeLifecycleObserver(chatEl);
             observeWithLifecycle(iframe);
+        } else if (typeof MutationObserver === 'function') {
+            ensureSingleChatObserver(chatEl);
         }
         stats.deferredIframes++;
         updateStatsUi?.();
@@ -911,7 +925,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             tagIframeBlockAncestor(iframe);
             if (keep) {
                 if (isDeferred) {
-                    clearIframeRestoreTimer(iframe);
                     unobserveWithLifecycle(iframe);
                     restoreIframe(iframe);
                 }
@@ -920,7 +933,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             const nearViewport = !isInitialLoadWindow && rect && rect.width > 0 && rect.height > 0 && rect.bottom >= -nearMargin && rect.top <= vh + nearMargin;
             if (isDeferred) {
                 if (nearViewport) {
-                    clearIframeRestoreTimer(iframe);
                     unobserveWithLifecycle(iframe);
                     restoreIframe(iframe);
                 } else {
@@ -1237,18 +1249,15 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     if (e.isIntersecting) {
                         if (isInNewestMessages(target, keepCount)) {
                             pendingRestoreSet.delete(target);
-                            clearIframeRestoreTimer(target);
                             unobserveWithLifecycle(target);
                             restoreIframe(target);
                             continue;
                         }
-                        clearIframeRestoreTimer(target);
                         pendingRestoreSet.add(target);
                         const restoreDelay = scheduler.isHeavyScrolling() ? 0 : ((Date.now() - lastChatLoadAt < 900) ? 650 : 220);
                         scheduleRestoreDrain(restoreDelay);
                     } else {
                         pendingRestoreSet.delete(target);
-                        clearIframeRestoreTimer(target);
                     }
                     continue;
                 }
@@ -1370,13 +1379,11 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     for (const node of rec.removedNodes) {
                         if (node.nodeType !== 1) continue;
                         if (node.tagName === 'IFRAME') {
-                            clearIframeRestoreTimer(node);
                             unobserveWithLifecycle(node);
                             needRescan = true;
                         } else if (node.classList?.contains('mes')) {
                             if (node.childElementCount > 0 && node.querySelectorAll) {
                                 node.querySelectorAll('iframe').forEach((f) => {
-                                    clearIframeRestoreTimer(f);
                                     unobserveWithLifecycle(f);
                                 });
                             }
@@ -1436,6 +1443,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     });
 
     function handleChatChanged() {
+        chatChangeEpoch++;
+        clearChatChangeTimers();
         lastChatLoadAt = Date.now();
         syncThRenderActiveClass();
         scheduler.resetForChatChange();
@@ -1462,12 +1471,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     if (rows[i]?.dataset?.stVpObserved) delete rows[i].dataset.stVpObserved;
                 }
             }
-            setTimeout(syncChatMesViewportObserver, 60);
-            setTimeout(syncChatMesViewportObserver, 450);
+            scheduleChatChangeTimer(syncChatMesViewportObserver, 60);
+            scheduleChatChangeTimer(syncChatMesViewportObserver, 450);
             if (prefs.lazyIframes) syncLazyIframeObservers();
         }
         if (prefs.lazyIframes) {
-            setTimeout(() => {
+            scheduleChatChangeTimer(() => {
                 if (prefs.lazyIframes) scheduleChatRescan();
             }, 650);
         }

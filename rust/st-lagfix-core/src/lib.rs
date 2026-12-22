@@ -143,10 +143,11 @@ pub extern "C" fn ac_add_pattern(slot: u32, pat_u16_len: u32, slot_code: u32, is
     let Some(pat) = io_u16_slice(pat_u16_len) else {
         return 0;
     };
-    unsafe {
-        AC_SLOTS[slot as usize].add_pattern(pat, slot_code, is_whole_word != 0);
+    if unsafe { AC_SLOTS[slot as usize].add_pattern(pat, slot_code, is_whole_word != 0) } {
+        1
+    } else {
+        0
     }
-    1
 }
 
 #[no_mangle]

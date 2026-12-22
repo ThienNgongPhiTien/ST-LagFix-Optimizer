@@ -5,6 +5,47 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 
 ---
 
+## 0. Checklist Tiến Độ Triển Khai
+
+> Quy ước: `- [x]` Đã hoàn thành · `- [ ]` Chưa xong (hoặc mới xong một phần — ghi rõ trong ngoặc).
+
+### Đợt 1 — `P0` An toàn, Crash, Bảo mật Local & Đồ thị phụ thuộc *(Hoàn thành — `149d749`)*
+- [x] `A1 [P0]` Sửa 2 lỗi `ReferenceError` (`userDir` trong `config-and-settings.mjs`, `findFunctionBlock` trong `wave-network-plugin-patch.mjs`) — `149d749`
+- [x] `A2 [P0]` Chốt chặn Drive-by CSRF / DNS Rebinding (`127.0.0.1:8787`), siết `postJson` & thoát chuỗi launcher — `149d749`
+- [x] `A3 [P0]` Khóa SSRF redirect, giới hạn bộ nhớ stream, chống Same-Origin XSS & hợp nhất CDN Cache Proxy — `149d749`
+- [x] `A4 [P0]` Đồng bộ chuẩn schema `st-v9-wi-pager.js`, `st-save-stream` & `guardChatSizeDropFile` cho ST `1.20.1` — `149d749`
+- [x] `A5 [P0]` Xóa race condition & nguy cơ hỏng `settings.json` / `worldinfo.json` — `149d749`
+- [x] `A6 [P0]` Sửa `installSaveSettingsGuard`, bảo vệ editor >150 KB & escape HTML `toastr` — `149d749`
+- [x] `C1 [P1]` Khóa kín đồ thị `dependsOn` & kiểm chứng hậu điều kiện `isCoreHookApplied` — `149d749`
+- [x] **Đồng bộ `main` (`v12.0 → v12.3`) & dọn kiểm thử/lint:** Merge `origin/main` (`ef3e773`), sửa `P185` (`77f629c`), dọn 31 lỗi `oxlint` (`d8bf8ca`), rà soát `V12_DESIGN` & `V12.1_V12.2_DESIGN` (`3c19173`)
+
+### Đợt 2 — `P0/P1` Khắc phục `v12.x`, Hiệu năng Cuộn/Streaming/Pre-Send & An toàn File Windows *(Đang triển khai — xong `V12-1 → V12-6`)*
+- [x] `V12-1 [P0]` Đồng nhất chữ ký băm khi chuyển đổi WASM ↔ JS fallback (`st-v12-wasm-bridge.js`, `st-v8-settings-client.js`, `st-v8-chat-io.js`, `st-v8-media-lru.js`)
+- [x] `V12-2 [P1]` Nối public global bridge cho `Compute Worker` (`prewarmWorldInfoBundles`, `computeSaveHash`) & default client trong `prewarmBundlesInWorker`
+- [x] `V12-3 [P1]` Bỏ `_hashTextSampled` nhảy cóc & cấp phát lười JS trie trong `st-v8-wi-engine.js`
+- [x] `V12-4 [P1]` Siết `isFrontendHtml` & hỗ trợ `v9CompatMode` cho `_stHeavyCodeShieldV123`
+- [x] `V12-5 [P1]` Đồng bộ `WASM_ASSET_VERSION` theo `bump-version.mjs`, trần JS AC slot (`MAX_WASM_AC_PATTERNS`/`MAX_WASM_AC_SLOT_CHARS`) & trần `MAX_AC_NODES`/`shrink_to` trong `aho_corasick.rs` *(cần rebuild `.wasm` trên CI/máy có Rust)*
+- [x] `V12-6 / B1 [P0/P1]` Sửa vòng đời `observedByLife` *(từ `v12.3.0`)*, dọn `waiterFlushTimers`, bỏ `iframeRestoreTimers`, timeout đổi chat theo epoch & đảm bảo observer cho detached pre-defer trong `chat-viewport.js` *(giữ `_chatMediaTimer` cho invariant `P2`)*
+- [ ] `B2 [P1]` Tối ưu thẻ có Regex Replace dựng UI nặng (gộp `<style>` trùng lặp, `contain`/`content-visibility`, khử stale cache `st-v9-prompt-memo.js`)
+- [ ] `B3 [P1]` Triệt tiêu layout thrashing khi AI streaming & cuộn (`stream-steady-read.js`, `chat-viewport.js`, `runtime-guards.js`, `server-ram-panel.js`)
+- [ ] `B4 [P1]` Gỡ nút thắt khởi động & chặn event-loop (`primeSettingsBaseline`, `st-v9-preset-mirror.js`, `st-v8-sw.js`, bỏ spin-wait & sync I/O)
+- [ ] `B5 [P1]` Hoàn thiện phần còn lại của tối ưu `Pre-Send` *(đã có từ `main`: `squashSystemMessages` O(K), `_stPreWarmAllPromptsV121`/`_stPreBatchTokV121`, `_stRegexQuietSkipV119`, debounce `saveTokenCache`, `_stPreSendSaveOptV119`, `PreSendTracer`; còn gom lô token microtask & rà soát ST `1.20.1`)*
+- [ ] `A7 [P1]` An toàn khóa file Windows, Backup vĩnh viễn & Chat Cleaner
+- [ ] `A8 [P1]` Vá rò rỉ tài nguyên & sai lệch bộ đếm nền (`st-v8-http-engine.js`, `st-v9-closed-dom.js`, `st-sqlite-store.js`, `st-v8-token-engine.js`, `st-v8-storage-engine.js`)
+
+### Đợt 3 — `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX *(Chưa bắt đầu)*
+- [ ] `D1 [P1]` Khóa đồng thời (Mutation Mutex `activeMutationOp`) & chặn thao tác khi SillyTavern đang chạy
+- [ ] `D2 [P1]` Bắt lỗi mạng & JSON thống nhất trên toàn bộ Web UI (`api-client.mjs`, `main.mjs`, `browser-panel.mjs`, `chat-tools-panel.mjs`, `modals.mjs`)
+- [ ] `D3 [P2]` Sửa lệch thông tin, vòng đời UI & khả năng truy cập (`scan-checklist.mjs`, `chat-cleaner.mjs`, `diagnostics-telemetry.js`, `drawer-ui.js`, `profiler.js`, `index.html`)
+
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Chưa bắt đầu)*
+- [ ] `V12-7 [P2]` Sửa race đổi model trong `st-v12-token-worker.js` & dọn mã chết/trùng lặp v12 (`html_scanner.rs`, `_stExtractRequiredLiteral`, `V12_DESIGN.md`)
+- [ ] `C2 [P2]` Thanh lọc mã legacy tiền-`1.20.1` & bản vá trùng upstream ST `1.20.1`
+- [ ] `C3 [P2]` Khử trùng lặp mã nguồn, rút gọn 6 patcher lớn sang `structural-patcher.mjs` + `templates/` & đồng bộ fixtures `1.20.1`
+- [ ] `A9 [P3]` *(Tùy chọn)* Cô lập tối thiểu cho chế độ đa tài khoản (`enableUserAccounts: true`)
+
+---
+
 ## 1. Bối cảnh sử dụng thực tế & Định hướng kiến trúc cho SillyTavern `1.20.1+` (`release`)
 
 - **Môi trường mục tiêu:** Chạy cục bộ 1 người chơi trên `127.0.0.1` (Windows PC). Các launcher Unix/Termux hiện có vẫn được giữ nguyên khả năng chạy, nhưng các hạng mục cô lập đa tài khoản (`enableUserAccounts: true`) được hạ xuống mức ưu tiên thấp (`P3`).
@@ -32,7 +73,7 @@ Thứ tự ưu tiên được chấm theo 4 trọng số gắn trực tiếp v�
 | Thứ tự | Trục | Mức ưu tiên | Đợt triển khai | Lý do đánh giá |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | **Trục A — Sửa Bug Crash, Toàn vẹn Dữ liệu & Bảo mật Local** | `P0` (`A1–A6`), `P1` (`A7–A8`), `P3` (`A9`) | Đợt 1 (`A1–A6` — **đã hoàn thành `149d749`**), Đợt 2 (`A7–A8`), Đợt 4 tùy chọn (`A9`) | Có 2 lỗi `ReferenceError` chắc chắn nổ trên máy thật (riêng lỗi `userDir` nổ ngay khi dọn 2 extension trùng `st-memory-enhancement` & `ST-Prompt-template`), nguy cơ ghi đè hỏng `settings.json`/script/chat, lệch schema ST `1.20.1`, và lỗ hổng CSRF cục bộ vào `127.0.0.1:8787` cùng SSRF/XSS trên CDN proxy. |
-| 2 | **Trục B — Hiệu năng Cuộn, Streaming, Pre-Send, Khởi động & Thẻ Regex UI nặng** | `P0` (`B1`), `P1` (`B2–B5`) | Đợt 2 | Tác động trực tiếp nhất tới trải nghiệm chơi hàng ngày với 19 extension và thẻ Regex Replace UI + `<iframe>`: sửa kẹt trắng iframe (`observedByLife` — `v12.3.0` đã vá một phần), chống bùng nổ `Recalculate Style` do `<style>` lặp, khử layout thrashing khi stream/cuộn, giảm độ trễ trước khi gửi prompt lên LLM (`Pre-Send`), gỡ `XMLHttpRequest` đồng bộ và spin-wait chặn event loop. |
+| 2 | **Trục B — Hiệu năng Cuộn, Streaming, Pre-Send, Khởi động & Thẻ Regex UI nặng** | `P0` (`B1` — **đã xong cùng `V12-6`**), `P1` (`B2–B5`) | Đợt 2 *(xem checklist tại Mục 0)* | Tác động trực tiếp nhất tới trải nghiệm chơi hàng ngày với 19 extension và thẻ Regex Replace UI + `<iframe>`: chống bùng nổ `Recalculate Style` do `<style>` lặp, khử layout thrashing khi stream/cuộn, giảm độ trễ trước khi gửi prompt lên LLM (`Pre-Send`), gỡ `XMLHttpRequest` đồng bộ và spin-wait chặn event loop. |
 | 3 | **Trục D — UI/UX, Kiểm soát Lỗi & Chống xung đột thao tác** | `P1` (`D1–D2`), `P2` (`D3`) | Đợt 3 | Đặt trước đợt đại phẫu patcher để người dùng có ngay khóa chống bấm trùng (mutex), chặn vá/restore khi ST đang mở cổng `8000`, hiển thị lỗi mạng rõ ràng thay vì đơ giao diện, và sửa các chỉ số/thông báo lệch. |
 | 4 | **Trục C — Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+`** | `P1` (`C1`), `P2` (`C2–C3`) | Đợt 1 (`C1` — **đã hoàn thành `149d749`**), Đợt 4 (`C2–C3`) | Khóa kín đồ thị `dependsOn` (`C1`) cần làm ngay từ Đợt 1 để vá không lỗi thứ tự. Phần cắt nhánh legacy `<= 1.19` và rút gọn 6 patcher lớn (`C2–C3`) có phạm vi chạm rộng nhất nên thực hiện cuối cùng khi dữ liệu, hiệu năng runtime và test đã ổn định. |
 
@@ -408,7 +449,7 @@ Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback
 | Đợt | Trọng tâm | Hạng mục | Đầu ra kiểm chứng chính |
 | :--- | :--- | :--- | :--- |
 | **Đợt 1** | `P0` An toàn, Crash, Bảo mật Local & Đồ thị phụ thuộc *(Đã hoàn thành — `149d749`)* | `A1 → A2 → A3 → A4 → A5 → A6` + `C1` | Hết `ReferenceError` khi quét/dọn 2 extension trùng; chặn CSRF/DNS rebinding trên `127.0.0.1:8787`; hết SSRF/XSS CDN proxy; khớp schema World Info & `st-save-stream` `1.20.1`; đủ `dependsOn`. |
-| **Đợt 2** | `P0/P1` Độ mượt Cuộn, Streaming, Pre-Send, Thẻ Regex UI nặng & Khắc phục `v12.x` | `V12-1 → V12-6` + `B1 → B2 → B3 → B4 → B5` + `A7 → A8` | Đồng nhất chữ ký băm WASM/JS; dọn timer & siết `_stHeavyCodeShieldV123`; bỏ `_hashTextSampled`; khóa trần bộ nhớ AC & đồng bộ `WASM_ASSET_VERSION`; giảm `Recalculate Style`, layout thrashing và độ trễ `Pre-Send`; an toàn khóa file Windows. |
+| **Đợt 2** | `P0/P1` Độ mượt Cuộn, Streaming, Pre-Send, Thẻ Regex UI nặng & Khắc phục `v12.x` *(xem checklist tại Mục 0)* | `V12-1 → V12-6` (gồm `B1`) + `B2 → B5` + `A7 → A8` | Đồng nhất chữ ký băm WASM/JS; dọn timer & siết `_stHeavyCodeShieldV123`; bỏ `_hashTextSampled`; khóa trần bộ nhớ AC & đồng bộ `WASM_ASSET_VERSION`; giảm `Recalculate Style`, layout thrashing và độ trễ `Pre-Send`; an toàn khóa file Windows. |
 | **Đợt 3** | `P1/P2` Khóa đồng thời, Kiểm soát Lỗi & UX | `D1 → D2 → D3` | Có mutex backend + chặn thao tác khi ST mở cổng `8000`; mọi lỗi mạng/JSON hiện rõ tiếng Việt; số liệu cleaner & checklist `1.20.1` chính xác; modal hỗ trợ phím `Escape` & ARIA. |
 | **Đợt 4** | `P2` Gọn hóa Patcher sạch cho ST `1.20.1+` | `V12-7` + `C2 → C3` (+ `A9 [P3]` nếu bật đa tài khoản) | Sửa race đổi model `token-worker`; dọn `html_scanner.rs` & bản copy `_stExtractRequiredLiteral`; cắt sạch nhánh `<= 1.19` và bản vá trùng upstream; rút nhỏ 6 patcher lớn sang `structural-patcher.mjs` + `templates/`; đồng bộ fixtures `1.20.1`. |
 

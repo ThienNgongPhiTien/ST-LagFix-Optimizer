@@ -453,6 +453,9 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_perf_hud', 'perfHud', syncPerfHud);
         bind('st_sb_v9_compat', 'v9CompatMode', () => {
             syncV9CompatMode?.();
+            if (prefs.v9CompatMode && document.documentElement) {
+                document.documentElement.classList.remove('st-th-render-active');
+            }
             refreshTabForensicsUi();
             const hint = document.getElementById('st_sb_v9_compat_hint');
             if (hint) {
