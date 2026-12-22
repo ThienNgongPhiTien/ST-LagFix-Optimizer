@@ -49,7 +49,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `D3e [P2]` Đồng bộ `v9CompatMode`/trạng thái mở drawer (`drawer-ui.js`, `style.css`) & dọn vòng đời `profiler.js`
 - [x] **GATE 1** — `npm run version:check` & `npm test` (chế độ thường + CI `ST_TEST_DIR='C:\nonexistent-st'`), `242/242 pass, 0 fail, 0 skip`
 
-### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Hoàn thành code — xong 25/25 sub-task; chờ GATE 5/6)*
+### Đợt 4 — `P2` Gọn hóa Kiến trúc Patcher & Chuẩn hóa ST `1.20.1+` *(Hoàn thành — xong 25/25 sub-task + GATE 5/6)*
 
 - [x] `V12-7a [P2]` Sửa race đổi model trong `createActiveWebTokenizerSlot().acquire()` & làm mới cache `st-lagfix-tok-*` (`st-v12-token-worker.js`)
 - [x] `V12-7b [P2]` Hợp nhất `_stExtractRequiredLiteral` về `st-v12-regex-virtualizer.js` & cập nhật ghi chú `.wasm` (`docs/V12_DESIGN.md`)
@@ -80,7 +80,7 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt cải tiến:
 - [x] `A9a [P3]` *(Tùy chọn — Read-only Audit)* Rà soát quyền `req.user.profile.admin`, phiên `/ext-cache` & schema `backup_vault`
 - [x] `A9b [P3]` *(Tùy chọn)* Kiểm tra `admin` cho `/server-ram*`, `/sqlite-clear`, `/sqlite-fts` & phiên đăng nhập `/ext-cache` khi `enableUserAccounts: true`
 - [x] `A9c [P3]` *(Tùy chọn)* Thêm cột `user_handle` vào `backup_vault` & lọc snapshot theo tài khoản (`st-sqlite-store.js`)
-- [ ] **GATE 6** — `npm test` (thường + CI) xác nhận không ảnh hưởng chế độ 1 người chơi (`enableUserAccounts: false`)
+- [x] **GATE 6** — `A9b`/`A9c` verified (`GATE6_A9_MATRIX_OK` cho cả `enableUserAccounts: false` & `true`, `GATE6_MIGRATION_OK` cho DB cũ) + `npm test` (cùng mã nguồn `d9aca32` đã đạt `248/248` thường & `248/248` CI tại GATE 5; lần chạy lại đạt `245/248`, 3 ca `P112`/`P114`/`P116` trả đúng `409` do tiến trình `node` PID `32124` đang mở cổng `127.0.0.1:8000`)
 
 ---
 
