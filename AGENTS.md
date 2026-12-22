@@ -72,7 +72,7 @@ node scripts/bump-version.mjs 11.6.0
 
 # Focused Bug Hunter smoke run (run once at end of batch, not per edit)
 npm run bug-hunter:smoke
-node bug-hunter/run.mjs --stPath "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
+node bug-hunter/run.mjs --st "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
 ```
 
 > **Quota-saving verification loop**: During iterative edits, use `scripts/test-fast.mjs <touched files>` (and `--pattern` for large test files). Run `oxlint`, `npm run version:check`, `npm run test:dot` (or `npm test`), and targeted `bug-hunter --cases` **once** at the end of a batch.

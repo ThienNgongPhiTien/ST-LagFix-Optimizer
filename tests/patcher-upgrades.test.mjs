@@ -1640,28 +1640,11 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
         );
         assert.equal(postChats.includes('return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);'), true, 'Wave 9.3 call preserved');
 
-        // Verify BOM stripping + strict non-ENOENT error throwing in extracted helpers
-        const helperSliceStart = postChats.indexOf('const _ST_B_OPEN =');
-        const helperSliceEnd = postChats.indexOf('function getChatJsonArrayCached(', helperSliceStart);
-        const helperCode = postChats.slice(helperSliceStart, helperSliceEnd)
-            .replace(/function _stPrewarmHotChatFromJsonl[\s\S]*?(?=\/\/ \[ST-LagFix v6\.0\.0)/, '');
-        const sandbox = {
-            fs,
-            zlib,
-            Buffer,
-            hotChatJsonCache: new Map(),
-            hotChatRamMaxBytes: 0,
-            hotChatHits: 0,
-            hotChatMisses: 0,
-            _stHasChatZstd: false,
-            _deleteHotChatEntry: () => {},
-            _evictHotChatsToCap: () => {},
-            hotChatJsonBytes: 0,
-        };
-        vm.runInNewContext(`${helperCode}\nthis._bomBufFn = _stJsonlBufToJsonArrayBuf; this._fileBufFn = _stJsonlFileToJsonArrayBuf;`, sandbox);
+        const { jsonlBufToJsonArrayBuf, jsonlFileToJsonArrayBuf } = await import('../templates/st-v8-storage-engine.js');
+        assert.equal(postChats.includes('jsonlFileToJsonArrayBuf as _stJsonlFileToJsonArrayBuf'), true, 'chats.js must import jsonlFileToJsonArrayBuf from st-v8-storage-engine.js');
         const bomInput = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('{"a":1}\n{"b":2}\n', 'utf8')]);
-        assert.equal(sandbox._bomBufFn(bomInput).toString('utf8'), '[{"a":1},{"b":2}]', 'UTF-8 BOM must be stripped cleanly');
-        assert.throws(() => sandbox._fileBufFn(upgRoot), /EISDIR|illegal operation/, 'Non-ENOENT read failure must throw instead of returning []');
+        assert.equal(jsonlBufToJsonArrayBuf(bomInput).toString('utf8'), '[{"a":1},{"b":2}]', 'UTF-8 BOM must be stripped cleanly');
+        assert.throws(() => jsonlFileToJsonArrayBuf(upgRoot), /EISDIR|illegal operation/, 'Non-ENOENT read failure must throw instead of returning []');
 
         // Verify clearChat cleanup and zero ReferenceError execution
         assert.equal(postScript.includes('_stSaveSafetyShieldV909'), true);

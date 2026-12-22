@@ -7192,7 +7192,8 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
                 incompatibleFiles: [],
             });
             const patched2 = fs.readFileSync(scriptPath, 'utf8');
-            assert.equal((patched2.match(/const _ST_HEAVY_PRE_CSS_ID/g) || []).length, 1);
+            assert.equal((patched2.match(/const _stHeavyCodeShield = _stInstallHeavyCodeShield\(/g) || []).length, 1);
+            assert.equal((patched2.match(/from '\.\/scripts\/st-v12-heavy-code-shield\.js'/g) || []).length, 1);
 
             // Runtime behavior test inside isolated VM
             const makeClassList = () => {
