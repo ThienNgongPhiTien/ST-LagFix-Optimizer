@@ -1,5 +1,6 @@
 import { api, esc } from './api-client.mjs';
 import { guessCharacterDirFromPath } from './dashboard-model.mjs';
+import { showConfirm, showToast } from './modals.mjs';
 
 /**
  * Populates the target character dropdown for local >500MB chat import.
@@ -356,10 +357,10 @@ export function initChatToolsPanel(ctx) {
         const fileName = btn.dataset.fileName;
         const selectedKeys = [...document.querySelectorAll(`.foreign-key-cb[data-file-idx="${idx}"]:checked`)].map(cb => cb.value);
         if (selectedKeys.length === 0) {
-            alert('Bạn chưa tích chọn khóa ngoại lai nào để dọn.');
+            showToast('Bạn chưa tích chọn khóa ngoại lai nào để dọn.', 'warning');
             return;
         }
-        const okConfirm = confirm(`Tool sẽ tạo bản sao lưu SHA-256 của "${fileName}" trước khi xóa ${selectedKeys.length} khóa ngoại lai đã chọn.\nCác lời thoại (dòng 1..hết) được giữ nguyên từng byte.\n\nTiếp tục?`);
+        const okConfirm = await showConfirm(`Tool sẽ tạo bản sao lưu SHA-256 của "${fileName}" trước khi xóa ${selectedKeys.length} khóa ngoại lai đã chọn.\nCác lời thoại (dòng 1..hết) được giữ nguyên từng byte.\n\nTiếp tục?`, { title: 'Dọn khóa ngoại lai', confirmText: 'Sao lưu & Dọn', isDanger: true });
         if (!okConfirm) return;
         await runWithBusy(async () => {
             btn.disabled = true;

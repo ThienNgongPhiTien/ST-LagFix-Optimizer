@@ -12,7 +12,7 @@ import {
 } from './dashboard-model.mjs';
 import { refreshBrowserGpuPanel, initBrowserPanel } from './browser-panel.mjs';
 import { loadChatImportCharacters, initChatToolsPanel } from './chat-tools-panel.mjs';
-import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews } from './modals.mjs';
+import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews, showConfirm, showToast } from './modals.mjs';
 import { initV10Panels, refreshTelemetrySummary } from './v10-panels.mjs';
 
 const state = {
@@ -111,7 +111,7 @@ async function postMutation(url, payload = {}) {
         body: JSON.stringify(payload),
     });
     if (!res.ok && res.status === 409 && res.code === 'ST_RUNNING' && payload?.forceWhenRunning !== true) {
-        const proceed = confirm(`🚨 ${res.error}\n\nBấm Cancel để đóng SillyTavern trước (Khuyên dùng), hoặc OK nếu bạn chắc chắn muốn tiếp tục.`);
+        const proceed = await showConfirm(`🚨 ${res.error}\n\nBấm Hủy để đóng SillyTavern trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn muốn chạy.`, { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
         if (!proceed) {
             return { ok: false, cancelled: true, status: 409, code: 'ST_RUNNING', error: res.error };
         }
@@ -210,13 +210,13 @@ function renderHardware(sys) {
         const btnInstallBun = $('btnInstallBun');
         if (sys.bun?.installed) {
             bunTopBadge.className = 'pill pill-green';
-            bunTopBadge.textContent = `Đã cài sẵn Bun v${sys.bun.version} ✅`;
-            btnInstallBun.textContent = `✅ Đã cài Bun v${sys.bun.version}`;
+            bunTopBadge.textContent = `Đã cài sẵn Bun v${sys.bun.version}`;
+            btnInstallBun.textContent = `Đã cài Bun v${sys.bun.version}`;
             btnInstallBun.disabled = true;
         } else {
             bunTopBadge.className = 'pill pill-gray';
             bunTopBadge.textContent = 'Bun chưa cài (Tùy chọn)';
-            btnInstallBun.textContent = '⬇️ Cài đặt Bun tự động (chính chủ bun.sh)';
+            btnInstallBun.textContent = 'Cài đặt Bun (bun.sh)';
             btnInstallBun.disabled = false;
         }
     }
@@ -296,18 +296,18 @@ function renderScanReport(scan) {
     const latestVer = state.toolVersion || '12.3.0';
     if (prof.installed && prof.unified && !(prof.legacyFolders && prof.legacyFolders.length)) {
         $('profilerBadge').className = 'pill pill-green';
-        $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer} ✅`;
-        $('btnInstallProfiler').textContent = '🔄 Cập nhật lại ST-SpeedBoost & LagLog';
+        $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer}`;
+        $('btnInstallProfiler').textContent = 'Cập nhật lại ST-SpeedBoost & LagLog';
         $('btnRemoveProfiler').classList.remove('hidden');
     } else if (prof.installed) {
         $('profilerBadge').className = 'pill pill-amber';
         $('profilerBadge').textContent = 'Bản cũ tách rời — nên gộp';
-        $('btnInstallProfiler').textContent = `⚡ Gộp ngay vào 1 thư mục (v${latestVer})`;
+        $('btnInstallProfiler').textContent = `Gộp ngay vào 1 thư mục (v${latestVer})`;
         $('btnRemoveProfiler').classList.remove('hidden');
     } else {
         $('profilerBadge').className = 'pill pill-gray';
         $('profilerBadge').textContent = 'Chưa cài';
-        $('btnInstallProfiler').textContent = `➕ Cài ST-SpeedBoost & LagLog v${latestVer}`;
+        $('btnInstallProfiler').textContent = `Cài ST-SpeedBoost & LagLog v${latestVer}`;
         $('btnRemoveProfiler').classList.add('hidden');
     }
     if (scan.config?.port && $('shortcutPortInput')) {
@@ -538,7 +538,7 @@ async function runScan() {
             $('scanError').textContent = 'Lỗi khi quét: ' + (err?.message || 'Không xác định');
             $('scanError').classList.remove('hidden');
         } finally {
-            $('btnScan').innerHTML = '🔍 Quét Chẩn Đoán';
+            $('btnScan').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-search"/></svg> Quét Chẩn Đoán';
         }
     });
 }
@@ -546,7 +546,7 @@ async function runScan() {
 async function runApply() {
     if (!state.scan || state.isBusy) return;
     if (state.scan.stRunning) {
-        const proceed = confirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi bấm tối ưu để tránh xung đột ghi settings.json (có thể làm ST ghi đè cài đặt/Regex).\n\nBấm Cancel để tắt ST trước (Khuyên dùng), hoặc OK nếu bạn chắc chắn muốn tiếp tục.');
+        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi bấm tối ưu để tránh xung đột ghi settings.json (có thể làm ST ghi đè cài đặt/Regex).\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn áp dụng', isDanger: true });
         if (!proceed) return;
     }
     const selectedIds = [...document.querySelectorAll('.fix-cb:checked:not(:disabled)')].map(cb => cb.dataset.id);
@@ -575,7 +575,7 @@ async function runApply() {
             if (res.cancelled) return;
 
             if (!res.ok) {
-                alert('Lỗi khi áp dụng tối ưu: ' + (res.error || 'Không xác định'));
+                showToast('Lỗi khi áp dụng tối ưu: ' + (res.error || 'Không xác định'), 'error', 7000);
                 return;
             }
 
@@ -629,9 +629,9 @@ async function runApply() {
 
             card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
-            alert('Lỗi kết nối khi áp dụng tối ưu: ' + (err?.message || 'Không xác định'));
+            showToast('Lỗi kết nối khi áp dụng tối ưu: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            $('btnApply').innerHTML = '⚡ Áp Dụng Tối Ưu Ngay';
+            $('btnApply').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-bolt"/></svg> Áp Dụng Tối Ưu';
         }
     });
 }
@@ -639,14 +639,15 @@ async function runApply() {
 async function runCleanReinstall() {
     if (!state.scan || state.isBusy) return;
     if (state.scan.stRunning) {
-        const proceedRun = confirm('🚨 SillyTavern đang chạy!\nHãy ĐÓNG SillyTavern trước khi Cài lại sạch từ gốc ST.');
+        const proceedRun = await showConfirm('🚨 SillyTavern đang chạy!\nHãy ĐÓNG SillyTavern trước khi Cài lại sạch từ gốc ST.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
         if (!proceedRun) return;
     }
-    const okConfirm = confirm(
+    const okConfirm = await showConfirm(
         '🧹 Cài lại sạch từ gốc ST:\n' +
         '• Tool sẽ tự sao lưu bản hiện tại vào _st_optimizer_backups/ & Kho Backup Vĩnh Viễn.\n' +
         '• Đưa các file CODE LÕI của SillyTavern về nguyên bản sạch (từ .git hoặc Kho Code Gốc) rồi cài lại toàn bộ bản tối ưu mới nhất trong 1 lượt.\n' +
         '• Tuyệt đối KHÔNG đụng 1 byte vào thư mục data/ (Save, Card, Lorebook, Settings).\n\nTiếp tục?',
+        { title: 'Cài lại sạch từ gốc ST', confirmText: 'Cài lại sạch' },
     );
     if (!okConfirm) return;
     const autoPermEnabled = getPreferredPermanentEnabled();
@@ -671,7 +672,7 @@ async function runCleanReinstall() {
             });
             if (res.cancelled) return;
             if (!res.ok) {
-                alert('Lỗi khi cài lại sạch từ gốc ST: ' + (res.error || 'Không xác định'));
+                showToast('Lỗi khi cài lại sạch từ gốc ST: ' + (res.error || 'Không xác định'), 'error', 7000);
                 return;
             }
             if (res.updatedScan) renderScanReport(res.updatedScan);
@@ -702,7 +703,7 @@ async function runCleanReinstall() {
             }).join('');
             card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
-            alert('Lỗi kết nối khi cài lại sạch từ gốc ST: ' + (err?.message || 'Không xác định'));
+            showToast('Lỗi kết nối khi cài lại sạch từ gốc ST: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
             btn.innerHTML = '🧹 Cài lại sạch từ gốc ST';
         }
@@ -809,7 +810,7 @@ $('btnDeselectAll').addEventListener('click', () => {
 });
 async function runRecoverGitConflicts() {
     if (!state.scan || state.isBusy) return;
-    if (!confirm('🛠️ Cứu xung đột Git & Cài lại LagFix sạch:\n• Tự sao lưu các file bị lỗi trước khi sửa.\n• Trả sạch các file code lõi dính dấu <<<<<<< về bản Git HEAD chuẩn rồi cài lại LagFix.\n• Tuyệt đối KHÔNG đụng data/, chat, card, config.yaml.\n\nTiếp tục?')) return;
+    if (!(await showConfirm('🛠️ Cứu xung đột Git & Cài lại LagFix sạch:\n• Tự sao lưu các file bị lỗi trước khi sửa.\n• Trả sạch các file code lõi dính dấu <<<<<<< về bản Git HEAD chuẩn rồi cài lại LagFix.\n• Tuyệt đối KHÔNG đụng data/, chat, card, config.yaml.\n\nTiếp tục?', { title: 'Cứu xung đột Git', confirmText: 'Khôi phục & Cài lại' }))) return;
     const btn = $('btnRecoverGitConflicts');
     await runWithBusy(async () => {
         if (btn) btn.innerHTML = '<span class="spinner"></span> Đang cứu xung đột...';
@@ -827,13 +828,13 @@ async function runRecoverGitConflicts() {
             });
             if (res.cancelled) return;
             if (!res.ok) {
-                alert('Lỗi cứu xung đột Git: ' + (res.error || 'Không xác định'));
+                showToast('Lỗi cứu xung đột Git: ' + (res.error || 'Không xác định'), 'error', 7000);
                 return;
             }
             if (res.updatedScan) renderScanReport(res.updatedScan);
-            alert(`Đã cứu sạch ${res.recoveredFiles?.length || 0} file xung đột Git và cài lại ST-LagFix sạch!`);
+            showToast(`Đã cứu sạch ${res.recoveredFiles?.length || 0} file xung đột Git và cài lại ST-LagFix sạch!`, 'success', 6000);
         } catch (err) {
-            alert('Lỗi kết nối khi cứu xung đột Git: ' + (err?.message || 'Không xác định'));
+            showToast('Lỗi kết nối khi cứu xung đột Git: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
             if (btn) btn.innerHTML = '🛠️ Cứu xung đột Git &amp; Cài lại LagFix sạch';
         }
@@ -843,10 +844,10 @@ async function runRecoverGitConflicts() {
 async function runSafeStUpdateUi() {
     if (!state.scan || state.isBusy) return;
     if (state.scan.stRunning) {
-        alert('🚨 SillyTavern đang chạy! Hãy đóng hẳn cửa sổ SillyTavern trước khi cập nhật an toàn.');
+        showToast('🚨 SillyTavern đang chạy! Hãy đóng hẳn cửa sổ SillyTavern trước khi cập nhật an toàn.', 'warning', 6000);
         return;
     }
-    if (!confirm('🔄 Cập nhật SillyTavern An Toàn:\n• Đảm bảo đã tắt hẳn cửa sổ SillyTavern.\n• Tool sẽ trả sạch file lõi → chạy git pull --ff-only (không bao giờ dính autostash xung đột) → cài lại ST-LagFix sạch.\n• Dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.\n\nTiếp tục?')) return;
+    if (!(await showConfirm('🔄 Cập nhật SillyTavern An Toàn:\n• Đảm bảo đã tắt hẳn cửa sổ SillyTavern.\n• Tool sẽ trả sạch file lõi → chạy git pull --ff-only (không bao giờ dính autostash xung đột) → cài lại ST-LagFix sạch.\n• Dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.\n\nTiếp tục?', { title: 'Cập nhật SillyTavern An Toàn', confirmText: 'Cập nhật ngay' }))) return;
     const btn = $('btnSafeStUpdate');
     await runWithBusy(async () => {
         btn.innerHTML = '<span class="spinner"></span> Đang cập nhật ST...';
@@ -864,13 +865,13 @@ async function runSafeStUpdateUi() {
             });
             if (res.cancelled) return;
             if (!res.ok) {
-                alert('Cập nhật ST An Toàn chưa hoàn tất: ' + (res.error || 'Không xác định'));
+                showToast('Cập nhật ST An Toàn chưa hoàn tất: ' + (res.error || 'Không xác định'), 'error', 7000);
                 return;
             }
             if (res.updatedScan) renderScanReport(res.updatedScan);
-            alert(`Hoàn tất cập nhật ST an toàn (${res.beforeVersion || '?'} → ${res.afterVersion || '?'}). Đã tự cài lại ST-LagFix sạch!`);
+            showToast(`Hoàn tất cập nhật ST an toàn (${res.beforeVersion || '?'} → ${res.afterVersion || '?'}). Đã tự cài lại ST-LagFix sạch!`, 'success', 6000);
         } catch (err) {
-            alert('Lỗi kết nối khi cập nhật ST An Toàn: ' + (err?.message || 'Không xác định'));
+            showToast('Lỗi kết nối khi cập nhật ST An Toàn: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
             btn.innerHTML = '🔄 Cập nhật ST An Toàn';
         }
@@ -891,7 +892,7 @@ $('applyBanner').addEventListener('click', (e) => {
 $('btnInstallBun').addEventListener('click', async () => {
     if (state.isBusy) return;
     const ui = getPlatformUi(state.system);
-    if (!confirm('Tải và cài đặt Bun từ trang chính chủ https://bun.sh?\n(Quá trình mất khoảng 10–30 giây tùy tốc độ mạng, không ảnh hưởng gì tới Node.js đang có.)')) return;
+    if (!(await showConfirm('Tải và cài đặt Bun từ trang chính chủ https://bun.sh?\n(Quá trình mất khoảng 10–30 giây tùy tốc độ mạng, không ảnh hưởng gì tới Node.js đang có.)', { title: 'Cài đặt Bun', confirmText: 'Tải & Cài đặt' }))) return;
     const btn = $('btnInstallBun');
     const msg = $('bunActionMsg');
     await runWithBusy(async () => {
@@ -925,7 +926,7 @@ $('btnInstallBun').addEventListener('click', async () => {
 $('btnToggleUltraLite').addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
     if (state.scan.stRunning) {
-        const proceed = confirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi Bật/Tắt Chế Độ Siêu Đơn Giản để tránh ST ghi đè ngược lại settings.json.\n\nBấm Cancel để tắt ST trước (Khuyên dùng), hoặc OK nếu bạn muốn tiếp tục.');
+        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi Bật/Tắt Chế Độ Siêu Đơn Giản để tránh ST ghi đè ngược lại settings.json.\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
         if (!proceed) return;
     }
     const nextEnable = !Boolean(state.scan.ultraLite?.enabled);
@@ -996,7 +997,7 @@ $('btnInstallProfiler').addEventListener('click', async () => {
 
 $('btnRemoveProfiler').addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
-    if (!confirm('Gỡ extension ST-SpeedBoost & LagLog khỏi SillyTavern?')) return;
+    if (!(await showConfirm('Gỡ extension ST-SpeedBoost & LagLog khỏi SillyTavern?', { title: 'Gỡ extension', confirmText: 'Gỡ ngay', isDanger: true }))) return;
     const msg = $('profilerMsg');
     await runWithBusy(async () => {
         try {
@@ -1082,7 +1083,7 @@ $('btnSaveServerRam').addEventListener('click', async () => {
 
 $('btnCreateBunBat').addEventListener('click', async () => {
     if (!state.scan) {
-        alert('Hãy chọn và quét thư mục SillyTavern trước!');
+        showToast('Hãy chọn và quét thư mục SillyTavern trước!', 'warning');
         return;
     }
     if (state.isBusy) return;
@@ -1126,17 +1127,9 @@ $('btnCreateBunBat').addEventListener('click', async () => {
 });
 
 $('btnShutdown').addEventListener('click', async () => {
-    if (!confirm('Tắt ứng dụng ST-LagFix Optimizer?')) return;
+    if (!(await showConfirm('Tắt ứng dụng ST-LagFix Optimizer?', { title: 'Tắt Tool', confirmText: 'Tắt Tool', isDanger: true }))) return;
     await api('/api/shutdown', { method: 'POST', body: '{}' }).catch(() => {});
     document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;color:#9aa9cc;font-family:Segoe UI,sans-serif;text-align:center;"><div><h2 style="color:#eaf0ff;margin-bottom:8px;">✅ Đã tắt ST-LagFix Optimizer</h2><p>Bạn có thể đóng tab trình duyệt này.</p></div></div>';
-});
-
-document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    for (const id of ['folderModal', 'logModal', 'backupModal', 'glossaryModal']) {
-        const el = $(id);
-        if (el?.classList.contains('open')) el.classList.remove('open');
-    }
 });
 
 initBrowserPanel(ctx);

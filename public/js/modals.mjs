@@ -1,5 +1,96 @@
 import { api, esc } from './api-client.mjs';
 
+export function openDialog(el) {
+    if (!el) return;
+    if (typeof el.showModal === 'function') {
+        if (!el.open) el.showModal();
+    } else {
+        el.setAttribute('open', '');
+    }
+}
+
+export function closeDialog(el) {
+    if (!el) return;
+    if (typeof el.close === 'function' && el.open) {
+        el.close();
+    } else {
+        el.removeAttribute('open');
+    }
+}
+
+export function isDialogOpen(el) {
+    return Boolean(el && (el.open || el.hasAttribute?.('open')));
+}
+
+export function showToast(message, variant = 'info', durationMs = 4500) {
+    const container = document.getElementById('toastContainer');
+    const text = String(message ?? '').trim();
+    if (!text) return;
+    if (!container) {
+        window.alert(text);
+        return;
+    }
+    const toast = document.createElement('div');
+    toast.className = `toast-item toast-${variant}`;
+    const body = document.createElement('span');
+    body.textContent = text;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.setAttribute('aria-label', 'Đóng thông báo');
+    closeBtn.textContent = '✕';
+    const dismiss = () => toast.remove();
+    closeBtn.addEventListener('click', dismiss);
+    toast.append(body, closeBtn);
+    container.appendChild(toast);
+    while (container.children.length > 4) {
+        container.firstElementChild?.remove();
+    }
+    if (durationMs > 0) {
+        setTimeout(dismiss, durationMs);
+    }
+}
+
+export function showConfirm(message, options = {}) {
+    const dialog = document.getElementById('confirmDialog');
+    const titleEl = document.getElementById('confirmDialogTitle');
+    const msgEl = document.getElementById('confirmDialogMessage');
+    const cancelBtn = document.getElementById('confirmDialogCancel');
+    const okBtn = document.getElementById('confirmDialogOk');
+    const text = String(message ?? '');
+    if (!dialog || !msgEl || !cancelBtn || !okBtn || isDialogOpen(dialog)) {
+        return Promise.resolve(window.confirm(text));
+    }
+    if (titleEl) titleEl.textContent = options.title || 'Xác nhận thao tác';
+    msgEl.textContent = text;
+    cancelBtn.textContent = options.cancelText || 'Hủy';
+    okBtn.textContent = options.confirmText || 'Tiếp tục';
+    okBtn.className = options.isDanger ? 'btn-danger-solid' : 'btn-primary';
+    dialog.returnValue = '';
+
+    return new Promise((resolve) => {
+        const onCancel = () => closeDialog(dialog);
+        const onOk = () => {
+            dialog.returnValue = 'confirm';
+            closeDialog(dialog);
+        };
+        const onBackdrop = (e) => {
+            if (e.target === dialog) closeDialog(dialog);
+        };
+        const onClose = () => {
+            cancelBtn.removeEventListener('click', onCancel);
+            okBtn.removeEventListener('click', onOk);
+            dialog.removeEventListener('click', onBackdrop);
+            resolve(dialog.returnValue === 'confirm');
+        };
+        cancelBtn.addEventListener('click', onCancel);
+        okBtn.addEventListener('click', onOk);
+        dialog.addEventListener('click', onBackdrop);
+        dialog.addEventListener('close', onClose, { once: true });
+        openDialog(dialog);
+    });
+}
+
 const PERM_CAP_STORAGE_KEY = 'st_lagfix_perm_cap_mb';
 const PERM_COUNT_STORAGE_KEY = 'st_lagfix_perm_max_count';
 const PERM_ENABLED_STORAGE_KEY = 'st_lagfix_perm_enabled';
@@ -94,7 +185,7 @@ export async function runRestore(ctx, backupId, btn) {
     const { $, renderScanReport } = ctx;
     const stPath = getActiveStPath(ctx);
     if (!stPath || ctx.state?.isBusy) return;
-    if (!confirm(`Bạn chắc chắn muốn khôi phục toàn bộ file về mốc sao lưu ${backupId}?`)) return;
+    if (!(await showConfirm(`Bạn chắc chắn muốn khôi phục toàn bộ file về mốc sao lưu ${backupId}?`, { title: 'Khôi phục bản sao lưu', confirmText: 'Khôi phục' }))) return;
     const { runWithBusy, postMutation } = getModalRunners(ctx);
     await runWithBusy(async () => {
         btn.disabled = true;
@@ -107,15 +198,15 @@ export async function runRestore(ctx, backupId, btn) {
             });
             if (res.cancelled) return;
             if (res.ok) {
-                alert(`Đã khôi phục thành công ${res.restoredCount} mục về trạng thái gốc!`);
-                $('backupModal')?.classList.remove('open');
+                showToast(`Đã khôi phục thành công ${res.restoredCount} mục về trạng thái gốc!`, 'success');
+                closeDialog($('backupModal'));
                 if (res.updatedScan) renderScanReport(res.updatedScan);
                 else await refreshPermanentBackupViews(ctx, { fetchFresh: true });
             } else {
-                alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+                showToast('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')), 'error', 7000);
             }
         } catch (err) {
-            alert('Lỗi kết nối khi khôi phục: ' + (err?.message || 'Không xác định'));
+            showToast('Lỗi kết nối khi khôi phục: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
             btn.disabled = false;
             btn.textContent = '↩️ Khôi phục';
@@ -127,7 +218,7 @@ export async function runPermanentCreate(ctx, btn) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
     if (!stPath) {
-        alert('Hãy chọn hoặc dán đường dẫn thư mục SillyTavern trước.');
+        showToast('Hãy chọn hoặc dán đường dẫn thư mục SillyTavern trước.', 'warning');
         return;
     }
     if (state?.isBusy) return;
@@ -151,12 +242,12 @@ export async function runPermanentCreate(ctx, btn) {
                 await refreshPermanentBackupViews(ctx);
                 const capNote = (res.unlimited || res.capMB === 0) ? 'Không giới hạn' : `trần ${res.capMB} MB`;
                 const pruneNote = (res.prunedIds?.length > 0) ? ` Đã tự xoay vòng xóa ${res.prunedIds.length} mốc cũ (giữ tối đa ${maxCount} mốc).` : '';
-                alert(`Đã tạo Backup Vĩnh Viễn (${res.totalMB} MB / ${res.fileCount} file • ${capNote}).${pruneNote}`);
+                showToast(`Đã tạo Backup Vĩnh Viễn (${res.totalMB} MB / ${res.fileCount} file • ${capNote}).${pruneNote}`, 'success', 6000);
             } else {
-                alert('Không tạo được Backup Vĩnh Viễn: ' + (res.error || 'Lỗi không rõ'));
+                showToast('Không tạo được Backup Vĩnh Viễn: ' + (res.error || 'Lỗi không rõ'), 'error', 7000);
             }
         } catch (err) {
-            alert('Lỗi kết nối khi tạo Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+            showToast('Lỗi kết nối khi tạo Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'), 'error', 7000);
         } finally {
             btn.disabled = false;
             btn.textContent = '➕ Tạo Backup Vĩnh Viễn ngay';
@@ -168,7 +259,7 @@ export async function runPermanentRestore(ctx, backupId, btn) {
     const { $, state, renderScanReport } = ctx;
     const stPath = getActiveStPath(ctx);
     if (!stPath || state?.isBusy) return;
-    if (!confirm(`Khôi phục dữ liệu quan trọng (settings/save gần đây/worldbook) về mốc Backup Vĩnh Viễn ${backupId}?`)) return;
+    if (!(await showConfirm(`Khôi phục dữ liệu quan trọng (settings/save gần đây/worldbook) về mốc Backup Vĩnh Viễn ${backupId}?`, { title: 'Khôi phục Backup Vĩnh Viễn', confirmText: 'Khôi phục' }))) return;
     const { runWithBusy, postMutation } = getModalRunners(ctx);
     await runWithBusy(async () => {
         btn.disabled = true;
@@ -182,15 +273,15 @@ export async function runPermanentRestore(ctx, backupId, btn) {
             if (res.cancelled) return;
             if (res.ok) {
                 state.permanentBackups = res.permanentBackups || state.permanentBackups || [];
-                alert(`Đã khôi phục thành công ${res.restoredCount} file dữ liệu từ Backup Vĩnh Viễn!`);
-                $('backupModal')?.classList.remove('open');
+                showToast(`Đã khôi phục thành công ${res.restoredCount} file dữ liệu từ Backup Vĩnh Viễn!`, 'success');
+                closeDialog($('backupModal'));
                 if (res.updatedScan) renderScanReport(res.updatedScan);
                 else await refreshPermanentBackupViews(ctx);
             } else {
-                alert('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')));
+                showToast('Khôi phục gặp lỗi: ' + (res.error || (res.errors || []).join('\n')), 'error', 7000);
             }
         } catch (err) {
-            alert('Lỗi kết nối khi khôi phục Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+            showToast('Lỗi kết nối khi khôi phục Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'), 'error', 7000);
         } finally {
             btn.disabled = false;
             btn.textContent = '↩️ Khôi phục';
@@ -202,7 +293,7 @@ export async function runPermanentDelete(ctx, backupId, btn) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
     if (!stPath || state?.isBusy) return;
-    if (!confirm(`Xác nhận xóa THỦ CÔNG mốc Backup Vĩnh Viễn ${backupId}?\n(Công cụ KHÔNG BAO GIỜ tự xóa kho này — chỉ xóa khi chính bạn bấm OK)`)) return;
+    if (!(await showConfirm(`Xác nhận xóa THỦ CÔNG mốc Backup Vĩnh Viễn ${backupId}?\n(Công cụ KHÔNG BAO GIỜ tự xóa kho này — chỉ xóa khi chính bạn xác nhận)`, { title: 'Xóa Backup Vĩnh Viễn', confirmText: 'Xóa mốc này', isDanger: true }))) return;
     const { runWithBusy, postMutation } = getModalRunners(ctx);
     await runWithBusy(async () => {
         btn.disabled = true;
@@ -217,10 +308,10 @@ export async function runPermanentDelete(ctx, backupId, btn) {
                 state.permanentBackups = res.permanentBackups || [];
                 await refreshPermanentBackupViews(ctx);
             } else {
-                alert('Không xóa được: ' + (res.error || 'Lỗi'));
+                showToast('Không xóa được: ' + (res.error || 'Lỗi'), 'error', 6000);
             }
         } catch (err) {
-            alert('Lỗi kết nối khi xóa Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'));
+            showToast('Lỗi kết nối khi xóa Backup Vĩnh Viễn: ' + (err?.message || 'Không rõ'), 'error', 6000);
         } finally {
             btn.disabled = false;
         }
@@ -415,7 +506,7 @@ export async function refreshPermanentBackupViews(ctx, { fetchFresh = false } = 
         inlinePanel.innerHTML = buildPermanentSectionHtml(ctx, { includeRefresh: true });
         bindPermanentSectionEvents(ctx, inlinePanel);
     }
-    if ($('backupModal')?.classList.contains('open')) {
+    if (isDialogOpen($('backupModal'))) {
         renderModalBackupList(ctx);
     }
     if (state.isBusy && typeof ctx.setBusyLock === 'function') {
@@ -428,7 +519,7 @@ export async function refreshPermanentBackupViews(ctx, { fetchFresh = false } = 
  */
 export async function openBackupModal(ctx, { skipFetch = false } = {}) {
     const { $ } = ctx;
-    $('backupModal').classList.add('open');
+    openDialog($('backupModal'));
     await refreshPermanentBackupViews(ctx, { fetchFresh: !skipFetch });
 }
 
@@ -437,7 +528,7 @@ export async function openBackupModal(ctx, { skipFetch = false } = {}) {
  */
 export async function openWebFolderBrowser(ctx, dir = '') {
     const { $, runScan } = ctx;
-    $('folderModal').classList.add('open');
+    openDialog($('folderModal'));
     let res;
     try {
         res = await api('/api/list-dirs', { method: 'POST', body: JSON.stringify({ dir }) });
@@ -459,16 +550,16 @@ export async function openWebFolderBrowser(ctx, dir = '') {
         $('folderListContainer').innerHTML = '<div style="color:var(--text-dim); padding:10px 0;">Không có thư mục con nào.</div>';
     } else {
         $('folderListContainer').innerHTML = res.dirs.map(d => `
-          <div class="dir-row ${d.isST ? 'is-st' : ''}" data-path="${esc(d.path)}" data-st="${d.isST ? '1' : '0'}">
+          <button type="button" class="dir-row ${d.isST ? 'is-st' : ''}" data-path="${esc(d.path)}" data-st="${d.isST ? '1' : '0'}">
             <span>${d.isST ? '⚡' : '📁'} ${esc(d.name)}</span>
-            ${d.isST ? '<span class="pill pill-green">Thư mục ST ✅ (Chạm chọn)</span>' : '<span style="color:var(--text-dim);">›</span>'}
-          </div>
+            ${d.isST ? '<span class="pill pill-green">Thư mục ST ✅ (Chạm chọn)</span>' : '<span style="color:var(--text-dim);" aria-hidden="true">›</span>'}
+          </button>
         `).join('');
         $('folderListContainer').querySelectorAll('.dir-row').forEach(row => {
             row.addEventListener('click', () => {
                 if (row.dataset.st === '1') {
                     $('stPathInput').value = row.dataset.path;
-                    $('folderModal').classList.remove('open');
+                    closeDialog($('folderModal'));
                     runScan();
                 } else {
                     openWebFolderBrowser(ctx, row.dataset.path);
@@ -505,7 +596,7 @@ export async function loadLogModal(ctx, selectedFile = '') {
  */
 export async function openLogModal(ctx) {
     const { $ } = ctx;
-    $('logModal').classList.add('open');
+    openDialog($('logModal'));
     await loadLogModal(ctx);
 }
 
@@ -524,43 +615,43 @@ export function downloadCurrentLog(ctx) {
 export function initModals(ctx) {
     const { $, runScan } = ctx;
 
-    $('btnCloseFolderModal').addEventListener('click', () => $('folderModal').classList.remove('open'));
-    $('folderModal').addEventListener('click', (e) => { if (e.target === $('folderModal')) $('folderModal').classList.remove('open'); });
+    $('btnCloseFolderModal').addEventListener('click', () => closeDialog($('folderModal')));
+    $('folderModal').addEventListener('click', (e) => { if (e.target === $('folderModal')) closeDialog($('folderModal')); });
     $('btnDirUp').addEventListener('click', () => {
         if (ctx.browseState.parentDir) openWebFolderBrowser(ctx, ctx.browseState.parentDir);
     });
     $('btnUseCurrentDir').addEventListener('click', () => {
         $('stPathInput').value = ctx.browseState.currentDir;
-        $('folderModal').classList.remove('open');
+        closeDialog($('folderModal'));
         runScan();
     });
 
     $('btnOpenLogs').addEventListener('click', () => openLogModal(ctx));
-    $('btnCloseLogModal').addEventListener('click', () => $('logModal').classList.remove('open'));
-    $('logModal').addEventListener('click', (e) => { if (e.target === $('logModal')) $('logModal').classList.remove('open'); });
+    $('btnCloseLogModal').addEventListener('click', () => closeDialog($('logModal')));
+    $('logModal').addEventListener('click', (e) => { if (e.target === $('logModal')) closeDialog($('logModal')); });
     $('logFileSelect').addEventListener('change', () => loadLogModal(ctx, $('logFileSelect').value));
     $('btnDownloadLog').addEventListener('click', () => downloadCurrentLog(ctx));
     $('btnOpenLogFolder').addEventListener('click', async () => {
         try {
             const res = await api('/api/logs/open-folder', { method: 'POST', body: '{}' });
-            if (!res.ok) alert('Không mở được thư mục logs: ' + (res.error || 'Lỗi không rõ'));
+            if (!res.ok) showToast('Không mở được thư mục logs: ' + (res.error || 'Lỗi không rõ'), 'error', 6000);
         } catch (err) {
-            alert('Lỗi kết nối khi mở thư mục logs: ' + (err?.message || 'Không rõ'));
+            showToast('Lỗi kết nối khi mở thư mục logs: ' + (err?.message || 'Không rõ'), 'error', 6000);
         }
     });
     $('btnCopyLog').addEventListener('click', async () => {
         try {
             await navigator.clipboard.writeText($('logContentPre').textContent || '');
-            $('btnCopyLog').textContent = '✅ Đã copy!';
-            setTimeout(() => { $('btnCopyLog').textContent = '📋 Copy Log'; }, 1600);
+            $('btnCopyLog').textContent = 'Đã copy';
+            setTimeout(() => { $('btnCopyLog').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg> Copy Log'; }, 1600);
         } catch {
-            alert('Không tự copy được, bạn hãy bấm nút Tải file .log nhé.');
+            showToast('Không tự copy được, bạn hãy bấm nút Tải file .log nhé.', 'warning', 5000);
         }
     });
 
     $('btnOpenBackups').addEventListener('click', () => openBackupModal(ctx));
-    $('btnCloseModal').addEventListener('click', () => $('backupModal').classList.remove('open'));
-    $('backupModal').addEventListener('click', (e) => { if (e.target === $('backupModal')) $('backupModal').classList.remove('open'); });
+    $('btnCloseModal').addEventListener('click', () => closeDialog($('backupModal')));
+    $('backupModal').addEventListener('click', (e) => { if (e.target === $('backupModal')) closeDialog($('backupModal')); });
 
     let cachedGlossaryTerms = null;
     const renderGlossaryRows = (query = '') => {
@@ -589,7 +680,7 @@ export function initModals(ctx) {
     const btnOpenGlossary = $('btnOpenGlossary');
     if (btnOpenGlossary && $('glossaryModal')) {
         btnOpenGlossary.addEventListener('click', async () => {
-            $('glossaryModal').classList.add('open');
+            openDialog($('glossaryModal'));
             if (!cachedGlossaryTerms) {
                 $('glossaryListContainer').innerHTML = '<div style="color:var(--text-dim);">Đang tải danh sách giải thích...</div>';
                 try {
@@ -606,8 +697,8 @@ export function initModals(ctx) {
             }
             renderGlossaryRows($('glossarySearchInput')?.value || '');
         });
-        $('btnCloseGlossaryModal')?.addEventListener('click', () => $('glossaryModal').classList.remove('open'));
-        $('glossaryModal')?.addEventListener('click', (e) => { if (e.target === $('glossaryModal')) $('glossaryModal').classList.remove('open'); });
+        $('btnCloseGlossaryModal')?.addEventListener('click', () => closeDialog($('glossaryModal')));
+        $('glossaryModal')?.addEventListener('click', (e) => { if (e.target === $('glossaryModal')) closeDialog($('glossaryModal')); });
         $('glossarySearchInput')?.addEventListener('input', () => renderGlossaryRows($('glossarySearchInput').value));
     }
 }

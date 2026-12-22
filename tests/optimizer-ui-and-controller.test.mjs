@@ -231,12 +231,17 @@ test('P61 [Wave 2 #6]: OptimizerController serves routes cleanly with mocked dep
             assert.equal(rJs.status, 200, `Expected 200 for ${asset}`);
             assert.ok((rJs.headers.get('content-type') || '').includes('application/javascript'));
         }
-        for (const badPath of ['/js/..%2Findex.html', '/js/..%2Fapp.mjs', '/js/missing.mjs', '/js/foo/bar.mjs']) {
+        const rCss = await fetch(`${base}/css/optimizer.css`);
+        assert.equal(rCss.status, 200, 'Expected 200 for /css/optimizer.css');
+        assert.ok((rCss.headers.get('content-type') || '').includes('text/css'));
+        assert.ok(htmlText.includes('/css/optimizer.css'));
+
+        for (const badPath of ['/js/..%2Findex.html', '/js/..%2Fapp.mjs', '/js/missing.mjs', '/js/foo/bar.mjs', '/css/..%2Findex.html', '/css/missing.css', '/css/foo/bar.css']) {
             const rBad = await fetch(`${base}${badPath}`);
             assert.equal(rBad.status, 404, `Expected 404 for ${badPath}`);
         }
         // Also verify raw un-normalized traversal paths are rejected with 404
-        for (const rawBad of ['/js/../app.mjs', '/js/%2e%2e/app.mjs']) {
+        for (const rawBad of ['/js/../app.mjs', '/js/%2e%2e/app.mjs', '/css/../app.mjs', '/css/%2e%2e/app.mjs']) {
             const rawStatus = await new Promise((resolve, reject) => {
                 http.get({ host: '127.0.0.1', port: addr.port, path: rawBad }, res => {
                     res.resume();

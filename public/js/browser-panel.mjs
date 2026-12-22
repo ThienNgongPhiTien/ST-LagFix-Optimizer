@@ -1,5 +1,6 @@
 import { api, esc } from './api-client.mjs';
 import { getBrowserCompatPresentation } from './dashboard-model.mjs';
+import { showConfirm, showToast } from './modals.mjs';
 
 /**
  * Collects client-side browser, WebGL renderer, heap limit, and rAF cadence signals.
@@ -237,7 +238,7 @@ export function initBrowserPanel(ctx) {
         const exePath = sel?.value || '';
         const browserName = sel?.selectedOptions?.[0]?.dataset?.name || 'Trình duyệt';
         if (!exePath) return;
-        if (!confirm(`Xác nhận đặt GPU Preference = High Performance (GPU rời) cho ${browserName}?\n\nFile: ${exePath}\nTool sẽ tự sao lưu giá trị Registry cũ trước khi ghi và luôn có nút Hoàn tác.`)) return;
+        if (!(await showConfirm(`Xác nhận đặt GPU Preference = High Performance (GPU rời) cho ${browserName}?\n\nFile: ${exePath}\nTool sẽ tự sao lưu giá trị Registry cũ trước khi ghi và luôn có nút Hoàn tác.`, { title: 'Đặt GPU Preference', confirmText: 'Áp dụng' }))) return;
         const btn = $('btnApplyGpuPref');
         const msg = $('gpuPrefMsg');
         btn.disabled = true;
@@ -267,7 +268,7 @@ export function initBrowserPanel(ctx) {
         const backupId = btn.dataset.backupId || '';
         const msg = $('gpuPrefMsg');
         if (!backupId) return;
-        if (!confirm('Hoàn tác cấu hình GPU Preference của trình duyệt về nguyên trạng trước đó?')) return;
+        if (!(await showConfirm('Hoàn tác cấu hình GPU Preference của trình duyệt về nguyên trạng trước đó?', { title: 'Hoàn tác GPU Preference', confirmText: 'Hoàn tác' }))) return;
         btn.disabled = true;
         try {
             const res = await api('/api/browser/gpu-preference/rollback', {
@@ -299,7 +300,7 @@ export function initBrowserPanel(ctx) {
     $('btnCreateBrowserShortcut').addEventListener('click', async () => {
         const stPath = $('stPathInput').value.trim();
         if (!stPath) {
-            alert('Hãy chọn hoặc quét thư mục SillyTavern trước!');
+            showToast('Hãy chọn hoặc quét thư mục SillyTavern trước!', 'warning');
             return;
         }
         const browserExe = $('shortcutBrowserSelect').value || '';

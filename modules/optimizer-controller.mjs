@@ -95,6 +95,7 @@ export function createOptimizerController(deps = {}) {
     const appRootDir = path.resolve(deps.appRootDir || DEFAULT_APP_ROOT);
     const publicDir = path.resolve(deps.publicDir || path.join(appRootDir, 'public'));
     const jsRoot = path.resolve(publicDir, 'js');
+    const cssRoot = path.resolve(publicDir, 'css');
     const publicHtmlPath = path.join(publicDir, 'index.html');
     const toolVersion = deps.toolVersion || TOOL_VERSION;
     const logger = deps.logger || createNoopLogger();
@@ -262,18 +263,18 @@ export function createOptimizerController(deps = {}) {
         res.end(cachedPublicHtml);
     }
 
-    function serveStaticJs(pathname, res) {
-        let rel = pathname.slice('/js/'.length);
+    function serveStaticAsset(pathname, prefix, rootDir, filePattern, contentType, res) {
+        let rel = pathname.slice(prefix.length);
         try {
             rel = decodeURIComponent(rel);
         } catch {
             return sendJson(res, 404, { ok: false, error: 'Not found' });
         }
-        if (!/^[a-z0-9._-]+\.mjs$/i.test(rel) || rel.includes('..')) {
+        if (!filePattern.test(rel) || rel.includes('..')) {
             return sendJson(res, 404, { ok: false, error: 'Not found' });
         }
-        const resolved = path.resolve(jsRoot, rel);
-        if (!resolved.startsWith(jsRoot + path.sep) || !fs.existsSync(resolved)) {
+        const resolved = path.resolve(rootDir, rel);
+        if (!resolved.startsWith(rootDir + path.sep) || !fs.existsSync(resolved)) {
             return sendJson(res, 404, { ok: false, error: 'Not found' });
         }
         const st = fs.statSync(resolved);
@@ -289,11 +290,19 @@ export function createOptimizerController(deps = {}) {
             staticAssetCache.set(resolved, { mtimeMs: st.mtimeMs, buf });
         }
         res.writeHead(200, {
-            'Content-Type': 'application/javascript; charset=utf-8',
+            'Content-Type': contentType,
             'Content-Length': buf.length,
             'Cache-Control': 'no-store',
         });
         res.end(buf);
+    }
+
+    function serveStaticJs(pathname, res) {
+        return serveStaticAsset(pathname, '/js/', jsRoot, /^[a-z0-9._-]+\.mjs$/i, 'application/javascript; charset=utf-8', res);
+    }
+
+    function serveStaticCss(pathname, res) {
+        return serveStaticAsset(pathname, '/css/', cssRoot, /^[a-z0-9._-]+\.css$/i, 'text/css; charset=utf-8', res);
     }
 
     function registerCoreAndBackupRoutes(reg) {
@@ -1005,6 +1014,9 @@ export function createOptimizerController(deps = {}) {
 
             if (httpMethod === 'GET' && pathname.startsWith('/js/')) {
                 return serveStaticJs(pathname, res);
+            }
+            if (httpMethod === 'GET' && pathname.startsWith('/css/')) {
+                return serveStaticCss(pathname, res);
             }
 
             const handler = routes.get(`${httpMethod} ${pathname}`);
