@@ -611,6 +611,11 @@ Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback
 
 #### Nhóm C2 — Thanh lọc mã legacy tiền-1.20.1 & bản vá trùng upstream ST 1.20.1
 
+> **Kế hoạch gộp phiên tối ưu context (`C2a–C2e` — 2 phiên / 2 commit):**
+> - **Phiên 1 — `C2a` (audit nhanh inline) + `C2b` + `C2c`:** Gộp vì `C2b` và `C2c` sửa trùng 2 file lớn (`server-misc-patch.mjs` 868 LOC, `ram-caches-and-tokens-patch.mjs` 1.612 LOC) cùng `png-and-chars.mjs` (360 LOC) và `core-patch-specs.mjs` (lưu ý dòng `486` đang kiểm ngược `!pruneCache`). Chạy grep + đọc lát cắt `C2a` ngay đầu phiên giúp giữ bản đồ dòng nóng trong context, tránh đọc lại file lớn và chưa đụng luồng lưu chat.
+> - **Phiên 2 — `C2d` + `C2e` + `GATE 2`:** Gộp vì `C2d` và `C2e` phụ thuộc chéo qua `tests/patcher-upgrades.test.mjs` (các dòng test nhánh legacy `checkChatIntegrity` của cả `chats-buffer-server-patch.mjs` và `wave-http-boot-patch.mjs`) và `core-patch-specs.mjs`. Đọc theo lát cắt (không đọc trọn 3 file >1.800 dòng), giữ nguyên 100% chốt chặn `SAVE-SAFETY-INVARIANTS.md` (`_stCheckChatIntegritySafe` 3 tham số ST `1.20.1`, `_stEnqueueChatFileOp`, `_stGuardDestructiveChatSave`, fallback `enableServerPlugins: false`), và kết thúc bằng **`GATE 2`**.
+> - **Kiểm tra giữa phiên:** Dùng `node scripts/test-fast.mjs <file đã sửa>`; chỉ chạy `oxlint`, `npm run version:check`, full test (thường + `--ci-env`) và `runDryRunPreflight` 1 lần ở cuối mỗi phiên.
+
 - **`C2a` — [Read-only Audit] Lập bản đồ nhánh legacy `<= 1.19`, bản vá trùng upstream `1.20.1`, 3 điểm vá chuỗi nguy hiểm và test phụ thuộc**
   - **Goal:** Xuất danh sách chính xác file/dòng/symbol cần sửa-xóa cho `C2b–C2e` và danh sách test bị ảnh hưởng trong `tests/patcher-upgrades.test.mjs`, `tests/st-120-compat.test.mjs`, `modules/core-patch-specs.mjs`.
   - **Read Only:** `modules/patches/server-misc-patch.mjs`, `modules/patches/ram-caches-and-tokens-patch.mjs`, `modules/patches/png-and-chars.mjs`, `modules/patches/chats-buffer-server-patch.mjs`, `modules/patches/worldinfo-client-patch.mjs`, `modules/patches/wave-http-boot-patch.mjs`, `modules/core-patch-specs.mjs`, `docs/st-reference.md`
@@ -771,8 +776,9 @@ Mỗi đợt thực hiện thành nhánh/commit độc lập, có thể rollback
    - **GATE 1 (Kết thúc Đợt 3):** Chạy `npm run version:check` và `npm test` ở cả 2 chế độ (thường + CI `$env:ST_TEST_DIR='C:\nonexistent-st'`), yêu cầu `0 fail, 0 skip` trước khi sang Đợt 4.
 
 2. **Đợt 4A — Khắc phục `v12` & Thanh lọc legacy (`V12-7` → `C2`)**
-   - `V12-7a` → `V12-7b` → `V12-7c` → `V12-7d` *(chỉ chạy `V12-7d` trên máy/CI có Rust; `V12-7b` phải đi trước `C3j`)*
-   - `C2a` *(Audit)* → `C2b` *(3 lỗi vá chuỗi)* → `C2c` *(bỏ vá trùng upstream)* → `C2d` → `C2e` *(bỏ nhánh `<= 1.19` + cập nhật `AGENTS.md`)*
+   - `V12-7a` → `V12-7b` → `V12-7c` → `V12-7d` *(đã hoàn thành; `V12-7d` chờ rebuild `.wasm` trên CI/máy có Rust)*
+   - **Phiên `C2-1`:** `C2a` *(audit inline)* + `C2b` *(3 lỗi vá chuỗi + predicate `core-patch-specs.mjs:486`)* + `C2c` *(bỏ 4 bản vá trùng upstream)*
+   - **Phiên `C2-2`:** `C2d` + `C2e` *(bỏ nhánh `<= 1.19` + đồng bộ `AGENTS.md` & `tests/patcher-upgrades.test.mjs`)* → **GATE 2**
    - **GATE 2 (Kết thúc `V12-7` & `C2`):** Chạy `npm test` (thường + CI) + kiểm chứng `runDryRunPreflight` (0 ghi đĩa thật), đảm bảo `0 failed, 0 incompatible, 0 parityFailures` trước khi chạm fixtures/patcher lớn.
 
 3. **Đợt 4B — Fixtures Baseline, Khử trùng lặp & Tách 6 Patcher lớn (`C3`)**
