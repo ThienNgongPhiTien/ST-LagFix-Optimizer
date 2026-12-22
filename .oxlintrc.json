@@ -71,7 +71,10 @@
         "templates/st-v9-selection-guard.js",
         "templates/st-v9-switch-guard.js",
         "templates/st-v9-wi-client.js",
-        "templates/st-v9-wi-shared.js"
+        "templates/st-v9-wi-shared.js",
+        "templates/st-v12-regex-virtualizer.js",
+        "templates/st-v12-wi-virtualizer.js",
+        "templates/st-v12-worker-client.js"
       ],
       "env": {
         "es2024": true,
@@ -101,6 +104,18 @@
         "es2024": true,
         "serviceworker": true,
         "node": false
+      }
+    },
+    {
+      "files": [
+        "templates/st-v12-compute-worker.js",
+        "templates/st-v12-token-worker.js",
+        "templates/st-v12-wasm-bridge.js"
+      ],
+      "env": {
+        "es2024": true,
+        "worker": true,
+        "node": true
       }
     },
     {
