@@ -124,15 +124,15 @@ export class SettingsSaveCoordinator {
     }
 
     _effectiveBudgetMs(isScrollingFn, requestedBudgetMs = this.budgetMs) {
-        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
-        const streaming = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;
-        if (scrolling || streaming) return requestedBudgetMs;
+        const isScrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        const isStreaming = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;
+        if (isScrolling || isStreaming) return requestedBudgetMs;
         return Math.max(requestedBudgetMs, 16);
     }
 
     async _maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn) {
-        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
-        if (!scrolling && (performance.now() - this._sliceStart) <= budgetMs) return false;
+        const isScrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        if (!isScrolling && (performance.now() - this._sliceStart) <= budgetMs) return false;
         await yieldSlice(isScrollingFn, waitScrollIdleFn);
         this._sliceStart = performance.now();
         return true;
@@ -415,17 +415,17 @@ export class SettingsSaveCoordinator {
         const rootPrev = prevDeep.get(ek);
         const rootCur = curDeep.get(ek);
         if (!rootPrev || !rootCur || !rootPrev.isPlain || !rootCur.isPlain) return false;
-        const hasAnyUnchangedSibling = (pathArr) => {
-            const pk = pathArr.join('\0');
+        const hasAnyUnchangedSibling = (pathSegments) => {
+            const pk = pathSegments.join('\0');
             const prevNode = prevDeep.get(pk);
             const curNode = curDeep.get(pk);
             if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
             for (const [ck, csig] of curNode.children.entries()) {
                 if (prevNode.children.get(ck) === csig) return true;
             }
-            if (pathArr.length >= MAX_EXT_PATH_DEPTH - 1) return false;
+            if (pathSegments.length >= MAX_EXT_PATH_DEPTH - 1) return false;
             for (const ck of curNode.children.keys()) {
-                const childPath = [...pathArr, ck];
+                const childPath = [...pathSegments, ck];
                 const childPk = childPath.join('\0');
                 if (prevDeep.has(childPk) && curDeep.has(childPk) && hasAnyUnchangedSibling(childPath)) {
                     return true;
@@ -435,22 +435,22 @@ export class SettingsSaveCoordinator {
         };
         if (!hasAnyUnchangedSibling([ek])) return false;
 
-        const walkNode = (pathArr) => {
-            const pk = pathArr.join('\0');
+        const walkNode = (pathSegments) => {
+            const pk = pathSegments.join('\0');
             const prevNode = prevDeep.get(pk);
             const curNode = curDeep.get(pk);
             if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
 
             for (const oldChildKey of prevNode.children.keys()) {
                 if (!curNode.children.has(oldChildKey)) {
-                    outPathsDel.push([...pathArr, oldChildKey]);
+                    outPathsDel.push([...pathSegments, oldChildKey]);
                     if ((outPathsSet.length + outPathsDel.length) > maxOps) return false;
                 }
             }
             for (const [childKey, curChildSig] of curNode.children.entries()) {
                 const prevChildSig = prevNode.children.get(childKey);
                 if (prevChildSig === curChildSig) continue;
-                const childPath = [...pathArr, childKey];
+                const childPath = [...pathSegments, childKey];
                 const childPk = childPath.join('\0');
                 const prevSubNode = prevDeep.get(childPk);
                 const curSubNode = curDeep.get(childPk);
@@ -849,11 +849,11 @@ export async function alignAcuSettingsConfirm(
     {
         nowFn = () => Date.now(),
         sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
-        globalObj = globalThis,
+        targetGlobal = globalThis,
         writtenAt: explicitWrittenAt,
     } = {},
 ) {
-    if (!globalObj || globalObj.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
+    if (!targetGlobal || targetGlobal.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
     const writtenAt = Number.isFinite(explicitWrittenAt) && explicitWrittenAt > 0
         ? explicitWrittenAt
         : readLatestAcuSettingsWrittenAt(payload);

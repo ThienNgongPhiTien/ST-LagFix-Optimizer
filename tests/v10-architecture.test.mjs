@@ -7707,9 +7707,6 @@ test('D3d: tab forensics isolates per-tab sessionStorage and telemetry skips Per
     assert.ok(idxSrc.includes('bootLateTimer'), 'index.js must retain lightweight late re-attach timer after 15s');
 });
 
-// ---------------------------------------------------------------------------
-// Property 191 (v12.3.1): Scoped settings confirmation alignment & single-child deep diff for ST-Memory-Database (shujuku_v120)
-// ---------------------------------------------------------------------------
 test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active ACU, deep-diffs single-child __userscripts, handles mid-flight writes, and avoids 16 MB string-ref thrashing', async () => {
     const {
         SettingsSaveCoordinator,
@@ -7737,19 +7734,17 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     const sleeps = [];
     const sleepFn = async (ms) => { sleeps.push(ms); };
 
-    // Inactive ACU global -> 0 ms overhead, never sleeps
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 998,
         sleepFn,
-        globalObj: {},
+        targetGlobal: {},
     }), 0);
     assert.equal(sleeps.length, 0);
 
-    // Active ACU global + fresh writtenAt arriving at +998 ms -> pads 52 ms so watchdog (nt = baseTs + 1002) confirms immediately
     const wait1 = await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 998,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     });
     assert.equal(wait1, 52);
     assert.deepEqual(sleeps, [52]);
@@ -7758,40 +7753,35 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     const deliveredAt = baseTs + 998 + wait1;
     assert.ok(deliveredAt >= nt, `SETTINGS_UPDATED (${deliveredAt}) must arrive >= watchdog nt (${nt})`);
 
-    // Repeated save with same writtenAt -> 0 ms overhead, never sleeps again
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 1000,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Stale writtenAt (> 1050 ms old) -> 0 ms overhead
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs + 100), {
         nowFn: () => baseTs + 1200,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Future clock skew (waitMs > 1150) -> 0 ms overhead
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs + 5000), {
         nowFn: () => baseTs + 1200,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Future shujuku_v121 key with fresh timestamp -> aligned properly
     const wait2 = await alignAcuSettingsConfirm(mkPayload(baseTs + 6000, 'shujuku_v121__userscript_settings_v1'), {
         nowFn: () => baseTs + 7000,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     });
     assert.equal(wait2, 50);
     assert.deepEqual(sleeps, [52, 50]);
 
-    // Single-child __userscripts namespace must emit depth-3 extPathsSet instead of resending multi-MB extSet
     const patchBodies = [];
     const deepCoord = new SettingsSaveCoordinator({
         fetchFn: async (_url, init) => {
@@ -7826,7 +7816,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     ]);
     assert.ok(patchRes.sentBytes < 512, `Expected tiny depth-3 patch (<512 B), got ${patchRes.sentBytes}`);
 
-    // When ALL children inside single-child namespace change (no unchanged sibling), fallback to extSet
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.__acuSettingsWrittenAt = baseTs + 200;
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.heavyBlob = 'C'.repeat(64 * 1024);
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.otherBlob = 'D'.repeat(32 * 1024);
@@ -7838,7 +7827,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     assert.equal(fullNsRes.op, 'patch');
     assert.ok(patchBodies[1].extSet?.__userscripts, 'When no sibling is unchanged at any depth, must send extSet');
 
-    // Desktop prevStringRefs cap (>16 MB working set) must keep 0 cache misses on repeat noop save, while low-RAM keeps 0 refs
     const mbChunk = (ch) => ch.repeat(1024 * 1024);
     const heavyRefPayload = { extension_settings: { bigStrings: {} } };
     for (let i = 0; i < 20; i++) {
@@ -7865,7 +7853,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     await lowRamCoord.captureBaseline(heavyRefPayload);
     assert.equal(lowRamCoord.prevStringRefs.size, 0, 'Low-RAM mode must still retain 0 string refs');
 
-    // Mid-flight ACU write during save #1 must NOT consume the newer timestamp; save #2 must align & confirm it
     resetSettingsDeltaState();
     const prevFetch = globalThis.fetch;
     const prevAcuFlag = globalThis.__ACU_STAR_DB_III_LOADED__;
@@ -7912,7 +7899,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
         resetSettingsDeltaState();
     }
 
-    // Shared slice clock & adaptive idle slice budget (16 ms idle, 4 ms while scrolling or streaming)
     const sliceCoord = new SettingsSaveCoordinator({ budgetMs: 4 });
     const prevStreamFlag = globalThis.__ST_STREAM_ACTIVE__;
     try {

@@ -4,6 +4,29 @@
 
 ---
 
+## [Unreleased] — Chuẩn Hóa UI/UX, Accessibility & Hợp Nhất `v12.3.1` (`perf/project-optimization`)
+
+> Đồng bộ bản vá `v12.3.1` từ `main` (`a84e8f9`), hoàn thiện chuẩn hóa toàn diện giao diện Web UI Optimizer (`U1`–`U20` trong [docs/UI_OPTIMIZATION.md](docs/UI_OPTIMIZATION.md)), và dọn quy chuẩn code/test.
+
+- **Chuẩn hóa tương phản, focus & chuyển động ([public/index.html](public/index.html), [public/css/optimizer.css](public/css/optimizer.css)):**
+  - Thêm `color-scheme: dark`, design tokens rõ ràng trên `:root`, chỉnh màu nền `.btn-primary`, `.btn-success`, `.btn-ultra-on` đạt tương phản chữ `>= 4.5:1` (WCAG 1.4.3), nâng `--border-control` đạt `>= 3:1` (WCAG 1.4.11).
+  - Gỡ `outline: none`, thêm `:focus-visible` rõ nét (`#93c5fd`), đồng bộ `textarea`/`input[type="search"]`, nâng cỡ chữ input `max(1rem, 1em)` trên mobile, bọc `.spinner` trong `@media (prefers-reduced-motion: no-preference)`, hỗ trợ `@media (forced-colors: active)`, bổ sung `.visually-hidden` và nâng target size trên `@media (pointer: coarse)`.
+- **HTML ngữ nghĩa, bàn phím & native `<dialog>` ([public/index.html](public/index.html), [public/js/modals.mjs](public/js/modals.mjs), [public/js/main.mjs](public/js/main.mjs)):**
+  - Bổ sung skip link, `<main>`, `<section aria-labelledby>`, `<footer>`, sửa thứ bậc heading `<h1> → <h2> → <h3>`, gắn `<label for>` cho `19/19` control, thêm `type="button"` cho `53/53` nút, tắt `spellcheck`/`autocorrect`/`autocapitalize` cho ô đường dẫn & log.
+  - Chuyển cả 4 modal (`#folderModal`, `#logModal`, `#backupModal`, `#glossaryModal`) sang native `<dialog>` với `.showModal()` và `closedby="any"` (tự quản lý focus trap, phím `Esc`, khóa cuộn nền và khôi phục focus); đổi `.dir-row` sang `<button type="button">`; bọc `<pre><code>` cho `#logContentPre`.
+- **Phản hồi `aria-live`, toast/confirm & tách CSS ([modules/optimizer-controller.mjs](modules/optimizer-controller.mjs), [public/css/optimizer.css](public/css/optimizer.css), [public/js/modals.mjs](public/js/modals.mjs), [public/js/browser-panel.mjs](public/js/browser-panel.mjs), [public/js/chat-tools-panel.mjs](public/js/chat-tools-panel.mjs)):**
+  - Thêm `role="alert"` / `role="status" aria-live="polite"` cho các vùng thông báo động; thay `alert()`/`confirm()` trực tiếp bằng `#toastContainer` và `<dialog id="confirmDialog">`.
+  - Gộp `serveStaticAsset` phục vụ tĩnh cả `/js/*.mjs` và `/css/*.css` (`text/css; charset=utf-8`, tái sử dụng `staticAssetCache`, chặn path traversal) kèm unit test trong [tests/optimizer-ui-and-controller.test.mjs](tests/optimizer-ui-and-controller.test.mjs).
+  - Tách toàn bộ `<style>` và thay thế hết inline `style="..."` sang [public/css/optimizer.css](public/css/optimizer.css).
+- **Tối ưu bố cục & hệ icon ([public/index.html](public/index.html), [public/css/optimizer.css](public/css/optimizer.css), [public/js/main.mjs](public/js/main.mjs)):**
+  - Đưa luồng chính (**Chọn Thư Mục → Quét Chẩn Đoán → Báo Cáo → Áp Dụng**) lên ngay màn hình đầu tiên; gom 3 nhóm công cụ phụ vào `<details class="tool-group">`; rút gọn nhãn nút quá dài.
+  - Gỡ `105` emoji thô khỏi `public/index.html`, thay bằng inline SVG sprite tối giản (11 `<symbol>`) và khôi phục màu vàng-cam (`#fbbf24` / `#ea580c`) cho icon tia sét logo.
+- **Hợp nhất `v12.3.1` & dọn quy chuẩn ([templates/st-v8-settings-client.js](templates/st-v8-settings-client.js), [templates/st-v12-wasm-bridge.js](templates/st-v12-wasm-bridge.js), [extensions/ST-SpeedBoost/index.js](extensions/ST-SpeedBoost/index.js), [tests/v10-architecture.test.mjs](tests/v10-architecture.test.mjs)):**
+  - Merge `origin/main` (`a84e8f9`, `4bd0eac`), giữ trọn cơ chế chốt backend băm WASM/JS (`V12-1`) cùng bản vá `v12.3.1` cho `ST-Memory-Database` (`effBudget`, `_sliceStart`, `_maybeYieldSlice`, diff sâu `__userscripts`, `alignAcuSettingsConfirm`), đồng bộ `st-v12-wasm-bridge.js` lên `12.3.1`.
+  - Dọn comment giải thích trong test `P191` và chuẩn hóa tên biến (`isScrolling`, `isStreaming`, `pathSegments`, `targetGlobal`).
+
+---
+
 ## v12.3.1 (2026-12-22) — Sửa Báo Động Giả Xác Nhận Lưu Cài Đặt Riêng Cho `ST-Memory-Database` (`shujuku_v120`)
 
 > Khắc phục cả nguyên nhân gốc (độ trễ lưu cài đặt vượt ngưỡng chờ `10 s` trên máy nhiều extension) lẫn xung đột nhịp xác nhận sớm riêng của `ST-Memory-Database` (`__ACU_STAR_DB_III_LOADED__ === true`). Không sửa bất kỳ file extension bên thứ 3 nào, `0 ms` độ trễ thêm cho người dùng không cài extension này, giữ nguyên `.wasm` (`48.126 B`, `0 imports`, `ABI=1`).

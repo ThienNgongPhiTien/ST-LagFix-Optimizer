@@ -46,8 +46,8 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
    > [!CAUTION]
    > **KHÔNG GIẢI NÉN ĐÈ VÀO THƯ MỤC SILLY TAVERN!**
 2. **Đóng SillyTavern trước** (nếu đang mở).
-3. Bấm đúp file **`Chay-ST-Optimizer.bat`** → trình duyệt sẽ tự mở giao diện tiếng Việt.
-4. Chọn thư mục **SillyTavern** → bấm **🔍 Quét Chẩn Đoán** → bấm **⚡ Áp Dụng Tối Ưu Ngay**.
+3. Bấm đúp file **`Chay-ST-Optimizer.bat`** → trình duyệt sẽ tự mở giao diện tiếng Việt (bố cục gọn ưu tiên luồng chính ở màn hình đầu, các nhóm công cụ phụ thu gọn trong `<details>`, chuẩn tương phản WCAG AA, hỗ trợ điều hướng bàn phím & `<dialog>` gốc, tách CSS ngoài `public/css/optimizer.css` và dùng bộ icon SVG tối giản).
+4. Chọn thư mục **SillyTavern** → bấm **Quét Chẩn Đoán** → bấm **Áp Dụng Tối Ưu**.
 
 *(Nếu dùng macOS: chạy `Chay-ST-Optimizer.command` hoặc `bash Chay-ST-Optimizer.sh`.)*
 
@@ -71,7 +71,7 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 
 3. Mở Chrome / Edge vào địa chỉ **`http://127.0.0.1:8787`**:
    - Chạm **Chọn Thư Mục...** → chọn thư mục **SillyTavern**.
-   - Bấm **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay**.
+   - Bấm **Quét Chẩn Đoán** → **Áp Dụng Tối Ưu**.
    - Xong thì bấm **⏻ Tắt Tool** *(hoặc `Ctrl + C` trong Termux)*.
 
 4. **BẮT BUỘC** mở lại SillyTavern bằng **`bash start-fast.sh`** *(KHÔNG dùng `./start.sh` cũ)*:
@@ -121,7 +121,7 @@ bash start-fast.sh
 **Không cần khôi phục backup hay gỡ gì cả!**
 1. Đóng SillyTavern.
 2. Giải nén bản tool mới ra thư mục riêng.
-3. Chạy **`Chay-ST-Optimizer.bat`** *(hoặc `bash Chay-ST-Optimizer.sh` trên Android)* → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** — tool tự nhận các mục mới / bản vá mới và nâng cấp gọn gàng.
+3. Chạy **`Chay-ST-Optimizer.bat`** *(hoặc `bash Chay-ST-Optimizer.sh` trên Android)* → **Quét Chẩn Đoán** → **Áp Dụng Tối Ưu** — tool tự nhận các mục mới / bản vá mới và nâng cấp gọn gàng.
 4. Mở lại SillyTavern bằng `Start-Fast-Node.bat` *(hoặc `start-fast.sh`)* → bấm **`Ctrl + F5`**.
 
 ### Khi bạn cập nhật SillyTavern (KHUYÊN DÙNG từ `v11.9.0+`)
@@ -130,13 +130,13 @@ bash start-fast.sh
 
 - **Cách dễ nhất (1-Click):** Mở **ST-LagFix Optimizer** → Quét thư mục ST → bấm **Cập nhật ST An Toàn** *(hoặc chạy trực tiếp file **`Update-ST-Safe.bat`** trên Windows / **`bash update-st-safe.sh`** trên Android/macOS nằm ngay trong thư mục gốc SillyTavern)*. Tool dùng `git pull --ff-only`, **chỉ chạm file lõi ST**, giữ nguyên 100% `data/`, `config.yaml` và extension bên thứ ba, rồi tự áp lại bản vá tối ưu.
 - **Nếu lỡ cập nhật bằng `UpdateAndStart.bat` bị lỗi `Unexpected token '<<'`:** Mở **ST-LagFix Optimizer** → tool sẽ tự phát hiện file xung đột và hiện khung **Khôi Phục 1-Click** (hoặc tự trả file lõi sạch khi bấm Áp Dụng Tối Ưu).
-- **Cách thủ công (`git pull` / Launcher):** Nếu `git pull` báo xung đột, bấm **↩️ Khôi Phục Backup (1-Click)** trước khi update ST; update xong chạy lại tool → **🔍 Quét Chẩn Đoán** → **⚡ Áp Dụng Tối Ưu Ngay** *(tool tự kiểm tra cú pháp và bỏ qua an toàn nếu đoạn code nào ST đã đổi)*.
+- **Cách thủ công (`git pull` / Launcher):** Nếu `git pull` báo xung đột, bấm **Khôi Phục Backup** trước khi update ST; update xong chạy lại tool → **Quét Chẩn Đoán** → **Áp Dụng Tối Ưu** *(tool tự kiểm tra cú pháp và bỏ qua an toàn nếu đoạn code nào ST đã đổi)*.
 
 ---
 
 ## 4. Những điều cần lưu ý
 
-- **Luôn tắt hẳn cửa sổ SillyTavern** trước khi bấm **Áp Dụng Tối Ưu Ngay** *(tránh ST đang chạy ghi đè ngược lại `settings.json`)*.
+- **Luôn tắt hẳn cửa sổ SillyTavern** trước khi bấm **Áp Dụng Tối Ưu** *(tránh ST đang chạy ghi đè ngược lại `settings.json`)*.
 - **Tự động sao lưu & Khôi phục 1-Click:**
   - File gốc của từng lần vá được lưu tại **`_st_optimizer_backups/`** trong thư mục SillyTavern.
   - Các mốc sao lưu vĩnh viễn nằm tại **`_st_permanent_backups/`** *(mặc định bật, không bao giờ tự xóa trừ khi bạn chủ động xóa)*.
@@ -178,4 +178,6 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Hướng dẫn chia branch & gửi Pull Request cho cộng tác viên.
 - [**`SAVE-SAFETY-INVARIANTS.md`**](SAVE-SAFETY-INVARIANTS.md) — Các nguyên tắc bảo vệ file save chat & chống mất dữ liệu.
 - [**`GLOSSARY.md`**](GLOSSARY.md) — Thuật ngữ kiến trúc nội bộ dành cho người đóng góp code.
+- [**`docs/UI_OPTIMIZATION.md`**](docs/UI_OPTIMIZATION.md) — Kế hoạch & checklist chuẩn hóa UI/UX, Accessibility cho Web UI Optimizer.
+- [**`docs/UPDATE_OPTIMIZATION_1.20.1.md`**](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Lộ trình tối ưu ưu tiên cho SillyTavern `1.20.1+` (`release`).
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
