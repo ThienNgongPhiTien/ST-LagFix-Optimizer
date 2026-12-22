@@ -7140,11 +7140,16 @@ test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW
         assert.equal(b2.entries.length, 0);
     });
 
-    // 5. Privacy check on CHANGELOG.md & OPTIMIZATION_PLAN.md
+    // 5. Privacy check on CHANGELOG.md & optimization plan docs
     const changelog = fs.readFileSync(path.join(ROOT_DIR, 'CHANGELOG.md'), 'utf8');
     assert.equal(/D:\\ST\\SillyTavern/i.test(changelog), false, 'CHANGELOG.md must not contain local Windows disk path');
-    const optPlan = fs.readFileSync(path.join(ROOT_DIR, 'docs/OPTIMIZATION_PLAN.md'), 'utf8');
-    assert.equal(/C:\\Users\\/i.test(optPlan), false, 'docs/OPTIMIZATION_PLAN.md must not contain local user directory path');
+    for (const relDoc of ['docs/OPTIMIZATION_PLAN.md', 'docs/UPDATE_OPTIMIZATION_1.20.1.md']) {
+        const docPath = path.join(ROOT_DIR, relDoc);
+        if (fs.existsSync(docPath)) {
+            const docContent = fs.readFileSync(docPath, 'utf8');
+            assert.equal(/C:\\Users\\/i.test(docContent), false, `${relDoc} must not contain local user directory path`);
+        }
+    }
     bridge.resetWasmCoreForTest();
 });
 
