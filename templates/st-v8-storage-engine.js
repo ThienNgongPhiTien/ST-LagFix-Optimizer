@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (S3 Backend): Chat Delta-Save (Append / Replace-Tail / Stat) + Verified Atomic Write
 
 import fs from 'node:fs';
@@ -67,10 +68,15 @@ function validateJsonlLineObject(rawLine) {
     }
 }
 
+/**
+ * @param {any} rl
+ * @param {any} rs
+ * @returns {Promise<void>}
+ */
 export async function closeReadStreamAndWait(rl, rs) {
     try { rl?.close(); } catch {}
     if (!rs || rs.closed) return;
-    await new Promise((resolve) => {
+    await /** @type {Promise<void>} */ (new Promise((resolve) => {
         let done = false;
         const finish = () => {
             if (done) return;
@@ -81,11 +87,11 @@ export async function closeReadStreamAndWait(rl, rs) {
             resolve();
         };
         const timer = setTimeout(finish, 2000);
-        timer.unref?.();
+        /** @type {any} */ (timer).unref?.();
         rs.once('close', finish);
         rs.once('error', finish);
         try { rs.destroy(); } catch { finish(); }
-    });
+    }));
 }
 
 async function verifyAtomicChatTmp(tmpPath, expectedLines) {
@@ -145,6 +151,11 @@ async function renameWithRetry(tmpPath, destPath, maxAttempts = 8) {
     }
 }
 
+/**
+ * @param {Record<string, any>} params
+ * @param {Record<string, any>} deps
+ * @returns {Promise<{ status: number, payload: Record<string, any> }>}
+ */
 export async function processChatDeltaSave(params, deps) {
     const {
         op,
@@ -354,6 +365,10 @@ export async function processChatDeltaSave(params, deps) {
 
 const activePrewarmByUser = new Set();
 
+/**
+ * @param {{ post?: Function }} router
+ * @param {Record<string, any>} deps
+ */
 export function registerV8ChatDeltaRoute(router, deps) {
     if (!router || typeof router.post !== 'function') return;
     router.post('/st-v8-prewarm', async function (request, response) {
@@ -435,6 +450,9 @@ export function registerV8ChatDeltaRoute(router, deps) {
     });
 }
 
+/**
+ * @returns {Record<string, any> | null | undefined}
+ */
 export function getSavedServerRamCfg() {
     if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
     try {
@@ -446,6 +464,18 @@ export function getSavedServerRamCfg() {
     return globalThis.__ST_SERVER_RAM_CFG__;
 }
 
+/**
+ * @param {Map<string, any>} cache
+ * @param {{
+ *   hasZstd?: boolean,
+ *   zstdOpts?: any,
+ *   currentBytes?: number,
+ *   targetMaxBytes?: number,
+ *   keepHot?: number,
+ *   minEntryBytes?: number,
+ * }} [options]
+ * @returns {{ totalBytes: number, compressedCount: number, savedBytes: number }}
+ */
 export function compressColdHotChatEntries(cache, {
     hasZstd,
     zstdOpts,
@@ -488,6 +518,10 @@ export function compressColdHotChatEntries(cache, {
     return { totalBytes, compressedCount, savedBytes };
 }
 
+/**
+ * @param {Buffer} rawBuf
+ * @returns {Buffer | null}
+ */
 export function jsonlBufToJsonArrayBuf(rawBuf) {
     if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) return EMPTY_ARRAY_BUF;
     const parts = [OPEN_BUF];
@@ -514,6 +548,10 @@ export function jsonlBufToJsonArrayBuf(rawBuf) {
     return Buffer.concat(parts);
 }
 
+/**
+ * @param {string} rawText
+ * @returns {string | null}
+ */
 export function jsonlTextToJsonArray(rawText) {
     if (!rawText) return null;
     const rawLines = rawText.split('\n');
@@ -529,6 +567,11 @@ export function jsonlTextToJsonArray(rawText) {
     return '[' + parts.join(',') + ']';
 }
 
+/**
+ * @param {string} chatFilePath
+ * @param {((line: string) => any) | null} [tryParseFn]
+ * @returns {Buffer}
+ */
 export function jsonlFileToJsonArrayBuf(chatFilePath, tryParseFn = null) {
     let rawBuf;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -562,6 +605,12 @@ export function jsonlFileToJsonArrayBuf(chatFilePath, tryParseFn = null) {
     return Buffer.from(JSON.stringify(outArr), 'utf8');
 }
 
+/**
+ * @param {string} pathToFile
+ * @param {number} fileSize
+ * @param {boolean} withMetadata
+ * @returns {Promise<{ itemCounter: number, firstLine: string, lastLine: string } | null>}
+ */
 export async function scanLargeChatFile(pathToFile, fileSize, withMetadata) {
     const CHUNK_SIZE = 1024 * 1024;
     let fh;
@@ -635,38 +684,53 @@ export async function scanLargeChatFile(pathToFile, fileSize, withMetadata) {
     }
 }
 
+/**
+ * @param {any} ws
+ * @param {string | Uint8Array} chunk
+ * @returns {Promise<void>}
+ */
 export function streamWriteChunk(ws, chunk) {
     if (ws.write(chunk)) return Promise.resolve();
-    return new Promise((resolve, reject) => {
+    return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
         const onDrain = () => { cleanup(); resolve(); };
         const onErr = (err) => { cleanup(); reject(err); };
         const cleanup = () => { ws.off('drain', onDrain); ws.off('error', onErr); };
         ws.once('drain', onDrain);
         ws.once('error', onErr);
-    });
+    }));
 }
 
+/**
+ * @param {any} ws
+ * @returns {Promise<void>}
+ */
 export async function closeWriteStreamAndWait(ws) {
     if (!ws) return;
     if (!ws.writableEnded) {
-        await new Promise((resolve, reject) => {
+        await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
             const onErr = (err) => { ws.off?.('finish', onFinish); reject(err); };
             const onFinish = () => { ws.off?.('error', onErr); resolve(); };
             ws.once('error', onErr);
             ws.once('finish', onFinish);
             ws.end();
-        });
+        }));
     }
     if (!ws.closed) {
-        await new Promise((resolve) => {
+        await /** @type {Promise<void>} */ (new Promise((resolve) => {
             const done = () => { clearTimeout(timer); resolve(); };
             const timer = setTimeout(done, 2000);
-            timer.unref?.();
+            /** @type {any} */ (timer).unref?.();
             ws.once('close', done);
-        });
+        }));
     }
 }
 
+/**
+ * @param {any} response
+ * @param {string} chatFilePath
+ * @param {number} fileSize
+ * @returns {Promise<void>}
+ */
 export async function streamNdjsonChatResponse(response, chatFilePath, fileSize) {
     try { response.setTimeout(0); } catch {}
     response.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -695,6 +759,19 @@ export async function streamNdjsonChatResponse(response, chatFilePath, fileSize)
     if (!isAborted && !response.writableEnded) response.end();
 }
 
+/**
+ * @param {{
+ *   lastAtMap?: Map<string, number>,
+ *   enqueueChatFileOp?: ((filePath: string, taskFn: () => Promise<any>) => Promise<any>) | null,
+ *   getBackupKey?: any,
+ *   generateTimestamp?: any,
+ *   removeOldBackups?: any,
+ *   getIsBackupEnabled?: any,
+ *   getMaxTotalChatBackups?: any,
+ *   getChatBackupsPrefix?: any,
+ *   getIsProcessExiting?: any,
+ * }} [options]
+ */
 export function createLargeChatBackupController({
     lastAtMap = new Map(),
     enqueueChatFileOp,
@@ -743,7 +820,7 @@ export function createLargeChatBackupController({
                         const meta = pendingMeta.get(key);
                         if (meta) runCopy(meta.directory, meta.name, meta.sourceFilePath);
                     }, 2500);
-                    retryT.unref?.();
+                    /** @type {any} */ (retryT).unref?.();
                     timers.set(key, retryT);
                 }
             }
@@ -769,7 +846,7 @@ export function createLargeChatBackupController({
                             runCopy(meta.directory, meta.name, meta.sourceFilePath);
                         }
                     }, waitMs);
-                    t.unref?.();
+                    /** @type {any} */ (t).unref?.();
                     timers.set(key, t);
                 }
                 return;
@@ -826,6 +903,12 @@ function collectHashSheets(hashSheets, targetSet) {
     }
 }
 
+/**
+ * @param {any} request
+ * @param {any} response
+ * @param {Record<string, any>} deps
+ * @returns {Promise<any>}
+ */
 export async function handleLargeChatImportRequest(request, response, deps) {
     const startMs = Date.now();
     const {
@@ -864,7 +947,7 @@ export async function handleLargeChatImportRequest(request, response, deps) {
     let tmpOut = '';
     try {
         let receivedBytes = 0;
-        await new Promise((resolve, reject) => {
+        await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
             const uploadWs = fs.createWriteStream(tmpUpload, { highWaterMark: 1024 * 1024 });
             let isSettled = false;
             const done = (err) => {
@@ -882,7 +965,7 @@ export async function handleLargeChatImportRequest(request, response, deps) {
             request.on('data', (chunk) => {
                 receivedBytes += chunk.length;
                 if (receivedBytes > maxImportBytes) {
-                    const err = new Error(`File vượt quá giới hạn dung lượng nhập (${Math.round(maxImportBytes / (1024 * 1024))} MB).`);
+                    const err = /** @type {Error & { statusCode?: number }} */ (new Error(`File vượt quá giới hạn dung lượng nhập (${Math.round(maxImportBytes / (1024 * 1024))} MB).`));
                     err.statusCode = 413;
                     done(err);
                 }
@@ -893,7 +976,7 @@ export async function handleLargeChatImportRequest(request, response, deps) {
             uploadWs.on('close', () => { if (!isSettled) done(null); });
             uploadWs.on('finish', () => { if (uploadWs.closed) done(null); });
             request.pipe(uploadWs);
-        });
+        }));
         if (receivedBytes === 0) {
             return response.status(400).json({ ok: false, error: 'File trống hoặc quá trình tải lên bị gián đoạn.' });
         }

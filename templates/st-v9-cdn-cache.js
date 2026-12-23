@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -14,7 +15,9 @@ const sharedCdnUrlMod = await (async () => {
     throw new Error('Missing shared st-v9-fetch-shield.js module');
 })();
 
+/** @type {Set<string>} */
 export const ALLOWED_CDN_HOSTS = sharedCdnUrlMod.ALLOWED_CDN_HOSTS;
+/** @type {(rawUrl: string) => string} */
 export const normalizeCdnCacheUrl = sharedCdnUrlMod.normalizeCdnCacheUrl;
 
 const MAX_REDIRECT_HOPS = 5;
@@ -29,6 +32,10 @@ const SAFE_PROXY_MIME_SET = new Set([
 ]);
 let _cdnTmpSeq = 0;
 
+/**
+ * @param {string} rawType
+ * @returns {string}
+ */
 export function sanitizeProxyContentType(rawType) {
     const base = String(rawType || '').split(';')[0].trim().toLowerCase();
     if (!base) return 'application/octet-stream';
@@ -38,6 +45,11 @@ export function sanitizeProxyContentType(rawType) {
     return 'application/octet-stream';
 }
 
+/**
+ * @param {Response} res
+ * @param {number} maxFileBytes
+ * @returns {Promise<Buffer>}
+ */
 async function readResponseWithLimit(res, maxFileBytes) {
     const clHeader = res.headers?.get?.('content-length');
     if (clHeader !== null && clHeader !== undefined && clHeader !== '') {
@@ -76,6 +88,10 @@ async function readResponseWithLimit(res, maxFileBytes) {
     return buf;
 }
 
+/**
+ * @param {string} rawUrl
+ * @returns {string | null}
+ */
 export function validateCacheableUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 1024) return null;
     let parsed;
@@ -90,6 +106,16 @@ export function validateCacheableUrl(rawUrl) {
     return parsed.toString();
 }
 
+/**
+ * @param {{
+ *   cacheDir?: string,
+ *   maxRamBytes?: number,
+ *   maxDiskBytes?: number,
+ *   maxFileBytes?: number,
+ *   ttlMs?: number,
+ *   fetchTimeoutMs?: number,
+ * }} [options]
+ */
 export function createCdnCacheStore({
     cacheDir,
     maxRamBytes = 32 * 1024 * 1024,
@@ -295,6 +321,9 @@ export function createCdnCacheStore({
     };
 }
 
+/**
+ * @param {{ cooldownMs?: number }} [options]
+ */
 export function createComfyCircuitBreaker({ cooldownMs = 45000 } = {}) {
     let trippedUrl = null;
     let trippedAt = 0;
@@ -345,6 +374,16 @@ export function createComfyCircuitBreaker({ cooldownMs = 45000 } = {}) {
     };
 }
 
+/**
+ * @param {{
+ *   cacheDir?: string,
+ *   maxRamBytes?: number,
+ *   maxDiskBytes?: number,
+ *   maxFileBytes?: number,
+ *   ttlMs?: number,
+ *   fetchTimeoutMs?: number,
+ * }} [opts]
+ */
 export function getSharedCdnCacheStore(opts = {}) {
     const key = opts?.cacheDir ? path.resolve(opts.cacheDir) : '__default__';
     const registry = (globalThis.__ST_V9_SHARED_CDN_STORES__ ||= new Map());
@@ -354,8 +393,13 @@ export function getSharedCdnCacheStore(opts = {}) {
     return registry.get(key);
 }
 
+/**
+ * @param {{ getOrFetch: (rawUrl: string) => Promise<Record<string, any>> }} store
+ * @param {{ cacheHeader?: string, parseBody?: ((req: any) => Promise<Record<string, any>>) | null }} [options]
+ * @returns {(req: any, res: any, _next?: any) => Promise<any>}
+ */
 export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cache', parseBody = null } = {}) {
-    return async (req, res) => {
+    return async (req, res, _next) => {
         try {
             let rawUrl = String(req.query?.url || '');
             if (!rawUrl && req.method === 'POST' && typeof parseBody === 'function') {
@@ -378,6 +422,10 @@ export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cac
     };
 }
 
+/**
+ * @param {any} app
+ * @param {{ serverDirectory?: string, dataRoot?: string }} [options]
+ */
 export function registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot } = {}) {
     if (!app || typeof app.get !== 'function') return null;
 

@@ -164,10 +164,33 @@ declare module 'node:fs' {
     export interface Stats {
         size: number;
         mode: number;
+        ino?: number;
+        dev?: number;
         mtimeMs: number;
         ctimeMs: number;
         atimeMs: number;
         birthtimeMs: number;
+        mtime: Date;
+        ctime: Date;
+        atime: Date;
+        isFile(): boolean;
+        isDirectory(): boolean;
+        isSymbolicLink(): boolean;
+    }
+
+    export interface BigIntStats {
+        size: bigint;
+        mode: bigint;
+        ino: bigint;
+        dev: bigint;
+        mtimeMs: bigint;
+        ctimeMs: bigint;
+        atimeMs: bigint;
+        birthtimeMs: bigint;
+        mtimeNs: bigint;
+        ctimeNs: bigint;
+        atimeNs: bigint;
+        birthtimeNs: bigint;
         mtime: Date;
         ctime: Date;
         atime: Date;
@@ -207,6 +230,9 @@ declare module 'node:fs' {
     export function mkdtempSync(prefix: string, options?: any): string;
     export function readdirSync(path: any, options: { withFileTypes: true; encoding?: BufferEncoding; recursive?: boolean }): Dirent[];
     export function readdirSync(path: any, options?: any): any[];
+    export function statSync(path: any, options: { bigint: true; throwIfNoEntry: false }): BigIntStats | undefined;
+    export function statSync(path: any, options: { bigint: true; throwIfNoEntry?: boolean }): BigIntStats;
+    export function statSync(path: any, options: { bigint?: false; throwIfNoEntry: false }): Stats | undefined;
     export function statSync(path: any, options?: any): Stats;
     export function lstatSync(path: any, options?: any): Stats;
     export function fstatSync(fd: number, options?: any): Stats;

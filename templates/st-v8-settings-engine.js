@@ -1,3 +1,4 @@
+// @ts-check
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -119,6 +120,11 @@ function mutatePlainPath(rootObj, segs, value, isDelete) {
     }
 }
 
+/**
+ * @param {Record<string, any>} baseObj
+ * @param {Record<string, any>} patch
+ * @returns {Record<string, any>}
+ */
 export function applySettingsDeltaPatch(baseObj, patch) {
     if (!baseObj || typeof baseObj !== 'object' || Array.isArray(baseObj)) {
         throw new Error('Invalid base settings object');
@@ -181,6 +187,9 @@ export function applySettingsDeltaPatch(baseObj, patch) {
     return next;
 }
 
+/**
+ * @param {Record<string, any>} initialObj
+ */
 export function createIncrementalSettingsSerializer(initialObj) {
     let curObj = applySettingsDeltaPatch(initialObj, {});
     const topFrags = new Map();
@@ -346,6 +355,10 @@ function mirrorHeavySettingsBlobsAsync(userRoot, extSettings, heavyKeys) {
     });
 }
 
+/**
+ * @param {{ post?: Function }} router
+ * @param {Record<string, any>} deps
+ */
 export function registerV8SettingsPatchRoute(router, deps) {
     if (!router || typeof router.post !== 'function') return;
     router.post('/st-v8-patch', async function (request, response) {
@@ -419,6 +432,11 @@ export function registerV8SettingsPatchRoute(router, deps) {
     });
 }
 
+/**
+ * @param {any} req
+ * @param {any} res
+ * @param {Buffer} buf
+ */
 export function sendJsonBufFast(req, res, buf) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     const ip = req.socket?.remoteAddress || '';
@@ -431,6 +449,9 @@ export function sendJsonBufFast(req, res, buf) {
     return res.send(buf);
 }
 
+/**
+ * @returns {Record<string, any> | null | undefined}
+ */
 export function getSavedServerRamCfg() {
     if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
     try {
@@ -442,6 +463,12 @@ export function getSavedServerRamCfg() {
     return globalThis.__ST_SERVER_RAM_CFG__;
 }
 
+/**
+ * @param {string} str
+ * @param {number} [minSplitLen]
+ * @param {number} [maxChunkLen]
+ * @returns {string[] | null}
+ */
 export function splitTextByParagraphChunks(str, minSplitLen = 8192, maxChunkLen = 3500) {
     if (!str || str.length <= minSplitLen || !str.includes('\n\n')) return null;
     const rawParts = str.split('\n\n');
@@ -463,6 +490,18 @@ export function splitTextByParagraphChunks(str, minSplitLen = 8192, maxChunkLen 
     return chunks.length > 1 ? chunks : null;
 }
 
+/**
+ * @param {Map<string, any>} cache
+ * @param {{
+ *   hasZstd?: boolean,
+ *   zstdOpts?: any,
+ *   currentBytes?: number,
+ *   thresholdBytes?: number,
+ *   keepHot?: number,
+ *   minEntryBytes?: number,
+ * }} [options]
+ * @returns {{ totalBytes: number, compressedCount: number, savedBytes: number }}
+ */
 export function compressColdLruEntries(cache, {
     hasZstd,
     zstdOpts,
@@ -505,6 +544,10 @@ export function compressColdLruEntries(cache, {
     return { totalBytes, compressedCount, savedBytes };
 }
 
+/**
+ * @param {Buffer} buf
+ * @returns {Buffer}
+ */
 export function stripBomBuf(buf) {
     if (buf && buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
         return buf.subarray(3);
@@ -512,6 +555,10 @@ export function stripBomBuf(buf) {
     return buf;
 }
 
+/**
+ * @param {Buffer} buf
+ * @returns {string}
+ */
 export function extractActiveOpenAINameFromBuf(buf) {
     if (!Buffer.isBuffer(buf) || buf.length === 0) return '';
     try {
@@ -611,6 +658,10 @@ export function extractActiveOpenAINameFromBuf(buf) {
     return '';
 }
 
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
 export function extractActiveOpenAIName(raw) {
     if (typeof raw !== 'string' || !raw) return '';
     return extractActiveOpenAINameFromBuf(Buffer.from(raw, 'utf8'));
@@ -658,6 +709,16 @@ function buildSettingsDirsSig(dirs, isLazy, activeOpenAIName) {
     return sig;
 }
 
+/**
+ * @param {{
+ *   writeFileAtomicSync?: any,
+ *   getUserDirectories?: any,
+ *   getSettingsBackupFilePrefix?: any,
+ *   generateTimestamp?: any,
+ *   removeOldBackups?: any,
+ *   settingsFile?: string,
+ * }} [options]
+ */
 export function createSettingsBufferStore({
     writeFileAtomicSync,
     getUserDirectories,
@@ -829,7 +890,7 @@ export function createSettingsBufferStore({
     const backupUserSettingsAsync = async (handle, shouldPreventDuplicates) => {
         const userDirectories = getUserDirectories(handle);
         try { await fs.promises.access(userDirectories.root); } catch { return; }
-        const sourceFile = path.join(userDirectories.root, settingsFile);
+        const sourceFile = path.join(userDirectories.root, /** @type {string} */ (settingsFile));
         let srcStat;
         try { srcStat = await fs.promises.stat(sourceFile); } catch { return; }
         if (shouldPreventDuplicates) {
@@ -882,6 +943,9 @@ function detectThumbContentType(buf) {
     return isPng ? 'image/png' : (isWebp ? 'image/webp' : 'image/jpeg');
 }
 
+/**
+ * @param {{ cache?: Map<string, any>, calcMaxBytes?: ((mb: number) => number) | null }} [options]
+ */
 export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
     const missingCache = new Map();
     const resolveMaxBytes = typeof calcMaxBytes === 'function'
@@ -998,6 +1062,9 @@ export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
     };
 }
 
+/**
+ * @param {{ calcMaxBytes?: ((mb: number) => number) | null, writeFileAtomicSync?: any }} [options]
+ */
 export function createOaiPresetRamCache({ calcMaxBytes, writeFileAtomicSync } = {}) {
     const cache = new Map();
     const writeQueues = new Map();

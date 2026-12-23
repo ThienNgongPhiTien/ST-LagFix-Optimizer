@@ -20,7 +20,13 @@
     "modules/*.mjs",
     "modules/patches/*.mjs",
     "public/js/*.mjs",
-    "scripts/*.mjs"
+    "scripts/*.mjs",
+    "templates/st-server-ram-core.js",
+    "templates/st-sqlite-store.js",
+    "templates/st-v10-server-plugin.mjs",
+    "templates/st-v8-settings-engine.js",
+    "templates/st-v8-storage-engine.js",
+    "templates/st-v9-cdn-cache.js"
   ],
   "exclude": [
     "node_modules",
