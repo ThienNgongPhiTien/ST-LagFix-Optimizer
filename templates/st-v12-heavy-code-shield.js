@@ -1,7 +1,25 @@
 const HEAVY_PRE_CSS_ID = 'st-v123-pre-shield-css';
 const HEAVY_PRE_CSS_TEXT = 'html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html),html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-html),html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-language-html){display:none!important;}#chat pre.st-heavy-code-pre{max-height:420px;overflow:auto;contain:layout style paint;}#chat pre.st-heavy-code-pre>code{white-space:pre!important;word-wrap:normal!important;overflow-wrap:normal!important;word-break:normal!important;}#chat pre.st-pre-th-pending:not(.st-th-pre-revealed){display:none!important;}';
 const NON_HTML_LANG_RE = /\b(?:language|lang)-(?!html\b|xml\b|markup\b)[a-z0-9_+-]+/i;
-const DOC_HTML_HEAD_RE = /^(?:<!--[\s\S]{0,512}?-->\s*)*(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>][\s\S]{0,2048}(?:<body[\s>]|<div[\s>]|<script[\s>]))/i;
+const DOC_HTML_HEAD_RE = /^(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>])/i;
+const STYLE_HEAD_RE = /^<style[\s>]/i;
+const STYLE_BODY_MARKER_RE = /<(?:body|div|script)[\s>]/i;
+
+function stripLeadingHtmlComments(input) {
+    let s = input.trimStart();
+    while (s.startsWith('<!--')) {
+        const end = s.indexOf('-->', 4);
+        if (end === -1 || end - 4 > 512) break;
+        s = s.slice(end + 3).trimStart();
+    }
+    return s;
+}
+
+function isDocHtmlHead(headSlice) {
+    const s = stripLeadingHtmlComments(headSlice);
+    if (DOC_HTML_HEAD_RE.test(s)) return true;
+    return STYLE_HEAD_RE.test(s) && STYLE_BODY_MARKER_RE.test(s.slice(0, 2056));
+}
 const EXPLICIT_HTML_CLASS_RE = /\b(?:language-html|custom-html|custom-language-html)\b/i;
 const HTML_MARKER_RE = /(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>])/i;
 
@@ -81,8 +99,7 @@ export function createHeavyCodeShield({
         const headSlice = len > 4096 ? txt.slice(0, 4096) : txt;
         const cls = String(codeEl.className || '');
         const isNonHtmlLang = NON_HTML_LANG_RE.test(cls);
-        const trimmedHead = headSlice.trimStart();
-        const startsWithDocHtml = DOC_HTML_HEAD_RE.test(trimmedHead);
+        const startsWithDocHtml = isDocHtmlHead(headSlice);
         const hasExplicitHtmlClass = EXPLICIT_HTML_CLASS_RE.test(cls);
         const isFrontendHtml = !isNonHtmlLang && (startsWithDocHtml || (hasExplicitHtmlClass && HTML_MARKER_RE.test(headSlice)));
         if (!isFrontendHtml) {
