@@ -14,9 +14,11 @@
   - `patch-primitives.mjs` — `BackupSession`, atomic writes, rollback, sidecar deployment.
   - `server-ram-policy.mjs` — canonical 5-cache RAM policy table.
   - `save-safety-auditor.mjs` — verifies lossless chat-save shields.
+  - `shared-constants.mjs` — frozen canonical contracts (`ST_GLOBAL_KEYS`, `PLUGIN_ROUTES`, `BACKUP_MANIFEST_KEYS`, `PATCH_ANCHOR_MARKERS`; zero runtime imports).
 - `modules/patches/` — SillyTavern core patchers grouped by domain (`chats-buffer-*`, `worldinfo-*`, `frontend-*`, `wave-*`, `sqlite-index-patch.mjs`, `ram-caches-and-tokens-patch.mjs`, `server-misc-patch.mjs`, `png-and-chars.mjs`, `config-and-settings.mjs`).
 - `templates/` — standalone runtime sidecars deployed into SillyTavern (`st-v8-*`, `st-v9-*`, `st-v10-server-plugin.mjs`, `st-sqlite-store.js`, `st-card-worker.js`, `st-png-encode.js`).
-- `extensions/ST-SpeedBoost/` — browser extension deployed into SillyTavern (`index.js`, `chat-viewport.js`, `stream-steady-read.js`, `editor-booster.js`, `runtime-guards.js`, `diagnostics-telemetry.js`, `drawer-ui.js`, `server-ram-panel.js`, `large-import.js`, `profiler.js`, `style.css`).
+- `extensions/ST-SpeedBoost/` — browser extension deployed into SillyTavern (`index.js`, `chat-viewport.js`, `stream-steady-read.js`, `editor-booster.js`, `runtime-guards.js`, `diagnostics-telemetry.js`, `drawer-ui.js`, `server-ram-panel.js`, `large-import.js`, `lag-doctor.js`, `profiler.js`, `style.css`).
+- `types/` — ambient JSDoc/TypeScript declarations (`node-env.d.ts`, `contracts.d.ts`, `globals.d.ts`; check-only, excluded from runtime and release zip).
 - `public/` — Optimizer local Web UI (`http://127.0.0.1:8787`).
 - `bug-hunter/` — real-server + real-browser regression suite running inside isolated `--dataRoot` sandboxes.
 - `tests/` — `node:test` unit & property tests (`tests/helpers/mock-st-sandbox.mjs`, `tests/fixtures/st-vanilla/`).
@@ -32,11 +34,11 @@
    - Preserve `_stGuardDestructiveChatSave`, `_stEnqueueChatFileOp`, HTTP `503` on read I/O failure, and `await clearChat({ clearData: true })` before `setCharacterId(undefined)`.
    - Zero auto-deletion of user backups (`_safety_protected/`, permanent backups).
 4. **Real-ST + Real-Browser Verification Gate**: Any change to patchers, inspectors, service worker (`st-v8-sw.js`), DOM/CSS, or scroll/event handlers must be verified against real SillyTavern code (and live Chromium via Bug Hunter / CDP for UI/CSS/SW changes), never unit mocks alone.
-5. **ST 1.20.1+ Target & Plugin Fallback**: Core patchers target SillyTavern `1.20.1+` (`release`) directly (no legacy `<= 1.19` patcher branches); every v10 server plugin route must keep a clean HTTP fallback when `enableServerPlugins: false`.
+5. **ST 1.18.0 – 1.20.1+ Compatibility & Plugin Fallback**: Core patchers must support SillyTavern `1.18.0 – 1.20.1+` (LF and CRLF), preserving legacy `<= 1.19` branches alongside `1.20.1+` targets; every v10 server plugin route must keep a clean HTTP fallback when `enableServerPlugins: false`.
 6. **Repo & Tooling Hygiene**:
    - Keep `graphify-out/` in `.gitignore` (never commit it).
    - Never edit version numbers manually — always run `node scripts/bump-version.mjs <ver>`.
-   - No narration/edit-history/debugging-diary code comments (`no-ai-comments`).
+   - JSDoc type contracts (`// @ts-check`, `@param`, `@returns`, `@type`, `@typedef`) are required contracts and are distinct from banned narration/edit-history/debugging-diary code comments (`no-ai-comments`).
    - On Windows PowerShell 5.1, chain commands with `;` and check `$LASTEXITCODE` (never `&&` / `||`).
    - Never mutate real user `D:\ST\SillyTavern\data\` during tests or benchmarks — always use isolated `--dataRoot` sandboxes.
 
@@ -75,9 +77,18 @@ npm run bug-hunter:smoke
 node bug-hunter/run.mjs --st "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
 ```
 
-> **Quota-saving verification loop**: During iterative edits, use `scripts/test-fast.mjs <touched files>` (and `--pattern` for large test files). Run `oxlint`, `npm run version:check`, `npm run test:dot` (or `npm test`), and targeted `bug-hunter --cases` **once** at the end of a batch.
+> **Quota-saving verification loop**: During iterative edits, use `scripts/test-fast.mjs <touched files>` (and `--pattern` for large test files). Run `npm run lint`, `npm run typecheck`, `npm run version:check`, `npm run test:dot` (or `npm test`), and targeted `bug-hunter --cases` **once** at the end of a batch.
 
-## 4. Key References
+## 4. Oxlint & JSDoc Typecheck
+
+- `.oxlintrc.json` — Oxlint configuration (`eslint`, `unicorn`, `node`, `promise`, `oxc` plugins; `correctness: "error"`) with environment overrides for browser (`extensions/**/*.js`, `public/**/*.mjs`, client `templates/`), service worker (`templates/st-v8-sw.js`), workers (`templates/st-v12-*-worker.js`, `templates/st-v12-wasm-bridge.js`), and `tests/**/*.test.mjs`.
+- `jsconfig.json` — TypeScript JSDoc checking (`checkJs: true`, `strictNullChecks: true`, `noImplicitThis: true`, `module: "NodeNext"`) covering the Wave 1 baseline (`types/**/*.d.ts`, `app.mjs`, `modules/*.mjs`, `modules/patches/*.mjs`, `public/js/*.mjs`, `scripts/*.mjs`, and 6 critical server/storage `templates/`).
+- `npm run lint` (`scripts/lint.mjs`) — runs `oxlint` using a local binary or `npx --yes --package=oxlint`.
+- `npm run typecheck` (`scripts/typecheck.mjs`) — runs `tsc -p jsconfig.json --noEmit` using a local binary or `npx --yes --package=typescript@5.8`.
+- `types/*.d.ts` — ambient declarations (`node-env.d.ts`, `contracts.d.ts`, `globals.d.ts`), excluded from `oxlint` via `ignorePatterns`.
+- `modules/shared-constants.mjs` & `tests/contracts-parity.test.mjs` — frozen shared constants (`ST_GLOBAL_KEYS`, `PLUGIN_ROUTES`, `BACKUP_MANIFEST_KEYS`, `PATCH_ANCHOR_MARKERS`) with automated parity tests against `types/globals.d.ts`, `types/contracts.d.ts`, server plugin routes, and backup manifests. Standalone `templates/` and `extensions/ST-SpeedBoost/` deploy directly into SillyTavern and must never import `modules/shared-constants.mjs`.
+
+## 5. Key References
 
 - [`GLOSSARY.md`](GLOSSARY.md) — Canonical module/seam names and runtime invariants.
 - [`SAVE-SAFETY-INVARIANTS.md`](SAVE-SAFETY-INVARIANTS.md) — Mandatory chat-save safety contract.

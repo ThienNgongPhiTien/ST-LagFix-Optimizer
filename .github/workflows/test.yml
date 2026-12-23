@@ -32,5 +32,11 @@ jobs:
       - name: Check version sync
         run: node scripts/bump-version.mjs --check
 
+      - name: Run lint (oxlint)
+        run: npm run lint
+
+      - name: Run typecheck (JSDoc)
+        run: npm run typecheck
+
       - name: Run unit tests
         run: node --test tests/*.test.mjs
