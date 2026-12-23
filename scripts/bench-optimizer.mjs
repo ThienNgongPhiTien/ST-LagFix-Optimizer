@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * Baseline benchmark for ST-LagFix Optimizer (Task 1.1).
  *
@@ -22,6 +23,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_FIXTURE = path.resolve(ROOT_DIR, '..', '_st-source-fixture');
 
+/**
+ * Parses CLI flags for fixture and JSON output paths.
+ * @param {string[]} argv
+ * @returns {{ fixture: string, json: string }}
+ */
 function parseArgs(argv) {
     const opts = { fixture: DEFAULT_FIXTURE, json: '' };
     for (const arg of argv.slice(2)) {
@@ -34,9 +40,28 @@ function parseArgs(argv) {
 // ---------------------------------------------------------------------------
 // Instrumentation (registered BEFORE dynamically importing optimizer modules)
 // ---------------------------------------------------------------------------
+/**
+ * @typedef {object} SyntaxCheckMetric
+ * @property {string} phase
+ * @property {string} target
+ * @property {number} ms
+ * @property {boolean} ok
+ */
+
+/**
+ * @type {{
+ *   phase: string,
+ *   syntaxChecks: SyntaxCheckMetric[],
+ *   readFileSyncByPhase: Record<string, number>,
+ *   readFileSyncTargets: Record<string, number>,
+ *   openSyncByPhase: Record<string, number>,
+ *   copyFileByPhase: Record<string, number>,
+ *   copyBytesByPhase: Record<string, number>,
+ * }}
+ */
 const metrics = {
     phase: 'init',
-    syntaxChecks: [], // { phase, target, ms, ok }
+    syntaxChecks: [],
     readFileSyncByPhase: {},
     readFileSyncTargets: {},
     openSyncByPhase: {},
@@ -46,6 +71,11 @@ const metrics = {
 
 let activeSandboxRoot = '';
 
+/**
+ * Normalizes a file path relative to the active benchmark sandbox when applicable.
+ * @param {unknown} filePath
+ * @returns {string}
+ */
 function normalizeTarget(filePath) {
     const abs = path.resolve(String(filePath || ''));
     if (activeSandboxRoot) {
@@ -55,6 +85,13 @@ function normalizeTarget(filePath) {
     return abs.replace(/\\/g, '/');
 }
 
+/**
+ * Increments a numeric counter in a phase metrics map.
+ * @param {Record<string, number>} map
+ * @param {string} key
+ * @param {number} [delta]
+ * @returns {void}
+ */
 function bump(map, key, delta = 1) {
     map[key] = (map[key] || 0) + delta;
 }
@@ -136,6 +173,13 @@ const { PATCH_REGISTRY } = await import('../modules/patch-registry.mjs');
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+/**
+ * Recursively copies a fixture directory while skipping excluded subdirectories.
+ * @param {string} srcDir
+ * @param {string} dstDir
+ * @param {Set<string>} [skipDirs]
+ * @returns {void}
+ */
 function copyDirFiltered(srcDir, dstDir, skipDirs = new Set(['.git', 'node_modules', '_st_optimizer_backups'])) {
     fs.mkdirSync(dstDir, { recursive: true });
     for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
@@ -147,9 +191,15 @@ function copyDirFiltered(srcDir, dstDir, skipDirs = new Set(['.git', 'node_modul
     }
 }
 
+/**
+ * Aggregates syntax-check call counts and durations for a benchmark phase.
+ * @param {string} phase
+ * @returns {{ count: number, totalMs: number, topTargets: Array<{ target: string, count: number, ms: number }> }}
+ */
 function summarizeSyntaxChecks(phase) {
     const rows = metrics.syntaxChecks.filter((r) => r.phase === phase);
     const totalMs = rows.reduce((acc, r) => acc + r.ms, 0);
+    /** @type {Map<string, { count: number, ms: number }>} */
     const byTarget = new Map();
     for (const r of rows) {
         // Strip random temp preflight sandbox prefix so targets group cleanly
@@ -166,6 +216,10 @@ function summarizeSyntaxChecks(phase) {
     return { count: rows.length, totalMs: +totalMs.toFixed(1), topTargets };
 }
 
+/**
+ * Builds a deterministic synthetic system info snapshot for benchmark runs.
+ * @returns {{ platform: string, arch: string, isAndroid: boolean, totalRamMB: number, freeRamMB: number, cpuCores: number, nodeVersion: string }}
+ */
 function makeFakeSysInfo() {
     return {
         platform: process.platform,
@@ -181,6 +235,10 @@ function makeFakeSysInfo() {
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
+/**
+ * Executes the scan, preflight, first-apply, and idempotent re-apply benchmark phases.
+ * @returns {Promise<void>}
+ */
 async function main() {
     const opts = parseArgs(process.argv);
     if (!fs.existsSync(path.join(opts.fixture, 'server.js'))) {
@@ -195,6 +253,7 @@ async function main() {
     const tmpSandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'st-bench-'));
     activeSandboxRoot = tmpSandbox;
 
+    /** @type {{ fixture: string, nodeVersion: string, platform: string, stVersion: string, corePatchCount: number, phases: Record<string, any> }} */
     const results = {
         fixture: opts.fixture,
         nodeVersion: process.version,

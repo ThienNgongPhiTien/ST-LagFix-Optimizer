@@ -18,15 +18,8 @@ import { esc } from './api-client.mjs';
  */
 
 /**
- * @typedef {object} DiagnosticCheckLike
- * @property {string} [category]
- * @property {string} [status]
- * @property {boolean} [defaultSelected]
- */
-
-/**
  * Computes OS-specific launcher names, reload shortcuts, and Bun instructions.
- * @param {{ isAndroid?: boolean, platform?: string } | null | undefined} sys
+ * @param {Partial<SystemInfoSnapshot> | null | undefined} sys
  * @returns {PlatformUiInfo}
  */
 export function getPlatformUi(sys) {
@@ -78,11 +71,20 @@ export function getPlatformUi(sys) {
     };
 }
 
+/** @type {{ android: Record<'chats'|'worldinfo'|'thumbnails'|'presets'|'tokenizers', [number, number, number]>, desktop: Record<'chats'|'worldinfo'|'thumbnails'|'presets'|'tokenizers', [number, number, number]> }} */
 const DEFAULT_POLICY_TUPLES = {
     android: { chats: [0.12, 16, 256], worldinfo: [0.06, 30, 200], thumbnails: [0.03, 12, 64], presets: [0.04, 16, 96], tokenizers: [4, 3000, 16000] },
     desktop: { chats: [0.25, 64, 4096], worldinfo: [0.08, 60, 1500], thumbnails: [0.04, 16, 512], presets: [0.06, 32, 1024], tokenizers: [6, 4000, 100000] },
 };
 
+/**
+ * Computes a clamped sub-cache cap from a Server RAM value and policy bounds.
+ * @param {number} val
+ * @param {number} ratio
+ * @param {number} minCap
+ * @param {number} maxCap
+ * @returns {number}
+ */
 function computeCap(val, ratio, minCap, maxCap) {
     return Math.max(minCap, Math.min(maxCap, Math.round(val * ratio)));
 }
@@ -90,7 +92,7 @@ function computeCap(val, ratio, minCap, maxCap) {
 /**
  * Formats the live sub-cache breakdown line under the Server RAM input.
  * @param {number|string} valMB
- * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number, cachePolicy?: { ratios?: Record<string, number>, minCaps?: Record<string, number>, autoMaxCaps?: Record<string, number> } }} [recObj]
+ * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number, cachePolicy?: Partial<ServerRamPolicy> }} [recObj]
  * @param {number} [maxSafeMB]
  * @param {boolean} [isAndroid]
  * @returns {string}
@@ -157,7 +159,7 @@ export function getScorePresentation(score) {
 
 /**
  * Returns HTML badge markup for a diagnostic check status.
- * @param {string|undefined} status
+ * @param {ScanChecklistItem['status'] | string | undefined} status
  * @returns {string}
  */
 export function statusBadge(status) {
@@ -173,7 +175,7 @@ export function statusBadge(status) {
 
 /**
  * Determines whether a diagnostic check checkbox is non-interactive.
- * @param {DiagnosticCheckLike|null|undefined} check
+ * @param {Partial<ScanChecklistItem> | null | undefined} check
  * @returns {boolean}
  */
 export function isCheckDisabled(check) {
@@ -183,7 +185,7 @@ export function isCheckDisabled(check) {
 
 /**
  * Determines whether a diagnostic check should start checked by default.
- * @param {DiagnosticCheckLike|null|undefined} check
+ * @param {Partial<ScanChecklistItem> | null | undefined} check
  * @returns {boolean}
  */
 export function isCheckDefaultChecked(check) {
@@ -192,8 +194,9 @@ export function isCheckDefaultChecked(check) {
 
 /**
  * Partitions scan checks into the three UI checklist groups.
- * @param {DiagnosticCheckLike[]} [checks]
- * @returns {Array<{ key: 'data'|'core'|'optional', title: string, items: DiagnosticCheckLike[] }>}
+ * @template {Partial<ScanChecklistItem>} T
+ * @param {T[]} [checks]
+ * @returns {Array<{ key: 'data'|'core'|'optional', title: string, items: T[] }>}
  */
 export function groupScanChecks(checks = []) {
     const list = Array.isArray(checks) ? checks : [];
@@ -206,7 +209,7 @@ export function groupScanChecks(checks = []) {
 
 /**
  * Derives UI badges and suggested launcher flags from server classifyLiveBrowserProbe output.
- * @param {{ status?: string, gpuMode?: string, findings?: Array<{ code?: string }> }} [classification]
+ * @param {{ status?: string | number, gpuMode?: string, findings?: Array<{ code?: string }> }} [classification]
  * @param {{ browserName?: string }} [probe]
  * @returns {{ pillClass: string, pillText: string, gpuRoleLabel: string, suggestSkia: boolean, suggestSmooth: boolean }}
  */

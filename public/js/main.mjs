@@ -1,3 +1,4 @@
+// @ts-check
 import { api, esc } from './api-client.mjs';
 import {
     getPlatformUi,
@@ -15,6 +16,19 @@ import { loadChatImportCharacters, initChatToolsPanel } from './chat-tools-panel
 import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews, showConfirm, showToast } from './modals.mjs';
 import { initV10Panels, refreshTelemetrySummary } from './v10-panels.mjs';
 
+/**
+ * @typedef {object} UiContext
+ * @property {(id: string) => HTMLElement | null} $
+ * @property {DashboardState} state
+ * @property {{ currentDir: string, parentDir: string | null }} browseState
+ * @property {(scan: NonNullable<DashboardState['scan']>) => void} renderScanReport
+ * @property {() => Promise<void>} runScan
+ * @property {(busy: boolean) => void} setBusyLock
+ * @property {<T>(fn: () => Promise<T>) => Promise<T | null>} runWithBusy
+ * @property {(url: string, payload?: Record<string, any>) => Promise<{ ok: boolean, status: number, error?: string, cancelled?: boolean, [key: string]: any }>} postMutation
+ */
+
+/** @type {DashboardState} */
 const state = {
     system: null,
     scan: null,
@@ -45,25 +59,37 @@ const BUSY_BUTTON_IDS = [
 ];
 const BUSY_BUTTON_SELECTOR = '.btn-restore-one, .btn-perm-create, .btn-perm-restore, .btn-perm-delete, .btn-clean-foreign-file';
 
+/**
+ * Collects all actionable UI buttons subject to the global busy lock.
+ * @returns {HTMLButtonElement[]}
+ */
 function collectBusyButtons() {
+    /** @type {HTMLButtonElement[]} */
     const list = [];
+    /** @type {Set<Element>} */
     const seen = new Set();
     for (const id of BUSY_BUTTON_IDS) {
-        const el = $(id);
+        const el = /** @type {HTMLButtonElement | null} */ ($(id));
         if (el && !seen.has(el)) {
             seen.add(el);
             list.push(el);
         }
     }
     document.querySelectorAll(BUSY_BUTTON_SELECTOR).forEach((el) => {
-        if (!seen.has(el)) {
-            seen.add(el);
-            list.push(el);
+        const btn = /** @type {HTMLButtonElement} */ (el);
+        if (!seen.has(btn)) {
+            seen.add(btn);
+            list.push(btn);
         }
     });
     return list;
 }
 
+/**
+ * Toggles disabled state across busy-guarded action buttons while preserving prior disabled states.
+ * @param {boolean} busy
+ * @returns {void}
+ */
 function setBusyLock(busy) {
     const buttons = collectBusyButtons();
     if (busy) {
@@ -82,17 +108,23 @@ function setBusyLock(busy) {
         }
     }
     updateSelectedCount();
-    const btnInstallBun = $('btnInstallBun');
+    const btnInstallBun = /** @type {HTMLButtonElement | null} */ ($('btnInstallBun'));
     if (btnInstallBun && state.system) {
         btnInstallBun.disabled = Boolean(state.system.bun?.installed);
     }
-    const btnCreateBun = $('btnCreateBunBat');
+    const btnCreateBun = /** @type {HTMLButtonElement | null} */ ($('btnCreateBunBat'));
     if (btnCreateBun && state.scan) {
         const bunCheck = (state.scan.checks || []).find(c => c.id === 'opt_create_start_bun');
         btnCreateBun.disabled = bunCheck?.status === 'already_applied';
     }
 }
 
+/**
+ * Executes an async operation under the global UI busy lock.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T | null>}
+ */
 async function runWithBusy(fn) {
     if (state.isBusy) return null;
     state.isBusy = true;
@@ -105,6 +137,12 @@ async function runWithBusy(fn) {
     }
 }
 
+/**
+ * Sends a mutating POST request and prompts to force-retry if SillyTavern is running (HTTP 409 ST_RUNNING).
+ * @param {string} url
+ * @param {Record<string, any>} [payload]
+ * @returns {Promise<{ ok: boolean, status: number, error?: string, cancelled?: boolean, [key: string]: any }>}
+ */
 async function postMutation(url, payload = {}) {
     const res = await api(url, {
         method: 'POST',
@@ -123,13 +161,24 @@ async function postMutation(url, payload = {}) {
     return res;
 }
 
+/** @type {{ currentDir: string, parentDir: string | null }} */
 const browseState = {
     currentDir: '',
     parentDir: null,
 };
 
+/**
+ * Looks up a DOM element by ID.
+ * @param {string} id
+ * @returns {HTMLElement | null}
+ */
 const $ = (id) => document.getElementById(id);
 
+/**
+ * Updates visible tool version strings across page title, header pill, and badges.
+ * @param {string | undefined} toolVersion
+ * @returns {void}
+ */
 function applyToolVersion(toolVersion) {
     const v = String(toolVersion || '').trim();
     if (!v) return;
@@ -144,24 +193,34 @@ function applyToolVersion(toolVersion) {
     });
 }
 
+/**
+ * Renders detected CPU, RAM, GPU, disk, and Node/Bun runtime tiles.
+ * @param {SystemInfoSnapshot} sys
+ * @returns {void}
+ */
 function renderHardware(sys) {
     const ui = getPlatformUi(sys);
     const btnBrowseChat = $('btnBrowseChatJsonl');
     if (btnBrowseChat) btnBrowseChat.classList.toggle('hidden', !ui.isWin);
     const isAndroid = ui.isAndroid;
+    const runtimeCard = $('runtimeCompareCard');
+    const androidCard = $('androidTipsCard');
+    const stPathInput = /** @type {HTMLInputElement | null} */ ($('stPathInput'));
     if (isAndroid) {
-        $('runtimeCompareCard').classList.add('hidden');
-        $('androidTipsCard').classList.remove('hidden');
-        const sysDetails = $('groupSystemRuntime');
+        runtimeCard?.classList.add('hidden');
+        androidCard?.classList.remove('hidden');
+        const sysDetails = /** @type {HTMLDetailsElement | null} */ ($('groupSystemRuntime'));
         if (sysDetails) sysDetails.open = true;
-        $('stPathInput').placeholder = 'Ví dụ: /data/data/com.termux/files/home/SillyTavern';
+        if (stPathInput) stPathInput.placeholder = 'Ví dụ: /data/data/com.termux/files/home/SillyTavern';
     } else {
-        $('runtimeCompareCard').classList.remove('hidden');
-        $('androidTipsCard').classList.add('hidden');
-        if (ui.isMac) {
-            $('stPathInput').placeholder = 'Ví dụ: /Users/ten-ban/SillyTavern (thư mục chứa server.js và config.yaml)';
-        } else if (!ui.isWin) {
-            $('stPathInput').placeholder = 'Ví dụ: /home/ten-ban/SillyTavern (thư mục chứa server.js và config.yaml)';
+        runtimeCard?.classList.remove('hidden');
+        androidCard?.classList.add('hidden');
+        if (stPathInput) {
+            if (ui.isMac) {
+                stPathInput.placeholder = 'Ví dụ: /Users/ten-ban/SillyTavern (thư mục chứa server.js và config.yaml)';
+            } else if (!ui.isWin) {
+                stPathInput.placeholder = 'Ví dụ: /home/ten-ban/SillyTavern (thư mục chứa server.js và config.yaml)';
+            }
         }
         document.querySelectorAll('.js-node-launcher').forEach(el => { el.textContent = ui.nodeLauncher; });
         document.querySelectorAll('.js-bun-launcher').forEach(el => { el.textContent = ui.bunLauncher; });
@@ -173,7 +232,7 @@ function renderHardware(sys) {
         }
         const rtMust = $('rtMustUseNote');
         if (rtMust && ui.isMac) {
-            rtMust.innerHTML = `<strong>LƯU Ý BẮT BUỘC TRÊN MACBOOK:</strong> Hãy nâng cấp <strong>Node.js lên v26</strong> và <strong>LUÔN mở SillyTavern bằng <code>Start-Fast-Node.command</code></strong> (hoặc chạy <code>bash start-fast.sh</code> — khuyên dùng mặc định, nhanh hơn Bun) hoặc <code>Start-Bun.command</code> / <code>bash start-bun.sh</code> (tùy chọn phụ) — <strong>KHÔNG</strong> dùng <code>./start.sh</code> cũ! Chỉ file mới mới tự nạp Homebrew/NVM PATH, bỏ bước <code>npm install</code> thừa lúc mở, bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code> và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.`;
+            rtMust.innerHTML = `<strong>LƯU Ý BẮT BUỘC TRÊN MACBOOK:</strong> Hãy nâng cấp <strong>Node.js lên v26</strong> và <strong>LUÔN mở SillyTavern bằng <code>Start-Fast-Node.command</code></strong> (hoặc chạy <code>bash start-fast.sh</code> — khuyên dùng mặc định, nhanh hơn Bun) hoặc <strong><code>Start-Bun.command</code></strong> / <code>bash start-bun.sh</code> (tùy chọn phụ) — <strong>KHÔNG</strong> dùng <code>./start.sh</code> cũ! Chỉ file mới mới tự nạp Homebrew/NVM PATH, bỏ bước <code>npm install</code> thừa lúc mở, bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code> và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.`;
         }
         const btnSaveRam = $('btnSaveServerRam');
         if (btnSaveRam) {
@@ -209,17 +268,19 @@ function renderHardware(sys) {
 
     if (!isAndroid) {
         const bunTopBadge = $('bunStatusBadge');
-        const btnInstallBun = $('btnInstallBun');
-        if (sys.bun?.installed) {
-            bunTopBadge.className = 'pill pill-green';
-            bunTopBadge.textContent = `Đã cài sẵn Bun v${sys.bun.version}`;
-            btnInstallBun.textContent = `Đã cài Bun v${sys.bun.version}`;
-            btnInstallBun.disabled = true;
-        } else {
-            bunTopBadge.className = 'pill pill-gray';
-            bunTopBadge.textContent = 'Bun chưa cài (Tùy chọn)';
-            btnInstallBun.textContent = 'Cài đặt Bun (bun.sh)';
-            btnInstallBun.disabled = false;
+        const btnInstallBun = /** @type {HTMLButtonElement | null} */ ($('btnInstallBun'));
+        if (bunTopBadge && btnInstallBun) {
+            if (sys.bun?.installed) {
+                bunTopBadge.className = 'pill pill-green';
+                bunTopBadge.textContent = `Đã cài sẵn Bun v${sys.bun.version}`;
+                btnInstallBun.textContent = `Đã cài Bun v${sys.bun.version}`;
+                btnInstallBun.disabled = true;
+            } else {
+                bunTopBadge.className = 'pill pill-gray';
+                bunTopBadge.textContent = 'Bun chưa cài (Tùy chọn)';
+                btnInstallBun.textContent = 'Cài đặt Bun (bun.sh)';
+                btnInstallBun.disabled = false;
+            }
         }
     }
 
@@ -234,7 +295,9 @@ function renderHardware(sys) {
             <div class="hw-val" style="font-size: 13.5px;">${gpuText}</div>
           </div>`;
 
-    $('hwGrid').innerHTML = `
+    const hwGrid = $('hwGrid');
+    if (hwGrid) {
+        hwGrid.innerHTML = `
       <div class="hw-tile">
         <div class="hw-label">${isAndroid ? 'Chip SoC (CPU)' : 'Bộ Xử Lý (CPU)'}</div>
         <div class="hw-val">${esc(sys.cpu?.model)}</div>
@@ -254,66 +317,105 @@ function renderHardware(sys) {
         <div class="disk-list">${disksHtml || '<span class="hw-sub">Không đọc được ổ đĩa</span>'}</div>
       </div>
     `;
+    }
     if (state.isBusy) setBusyLock(true);
 }
 
+/**
+ * Updates the circular health score ring and label.
+ * @param {number} score
+ * @returns {void}
+ */
 function renderScore(score) {
     const pres = getScorePresentation(score);
     const arc = $('scoreArc');
-    arc.style.stroke = pres.color;
-    arc.style.strokeDashoffset = String(pres.offset);
-    $('scoreVal').textContent = score;
-    $('scoreVal').style.color = pres.color;
-    $('scoreLabel').textContent = pres.label;
-    $('scoreLabel').style.color = pres.color;
+    if (arc) {
+        arc.style.stroke = pres.color;
+        arc.style.strokeDashoffset = String(pres.offset);
+    }
+    const scoreVal = $('scoreVal');
+    if (scoreVal) {
+        scoreVal.textContent = String(score);
+        scoreVal.style.color = pres.color;
+    }
+    const scoreLabel = $('scoreLabel');
+    if (scoreLabel) {
+        scoreLabel.textContent = pres.label;
+        scoreLabel.style.color = pres.color;
+    }
 }
 
+/**
+ * Refreshes the selected optimization counter and Apply button disabled state.
+ * @returns {void}
+ */
 function updateSelectedCount() {
     const count = document.querySelectorAll('.fix-cb:checked:not(:disabled)').length;
-    $('selectedCount').textContent = count;
-    $('btnApply').disabled = count === 0;
+    const countEl = $('selectedCount');
+    if (countEl) countEl.textContent = String(count);
+    const btnApply = /** @type {HTMLButtonElement | null} */ ($('btnApply'));
+    if (btnApply) btnApply.disabled = count === 0;
 }
 
+/**
+ * Renders the full diagnostic scan report, checklist, alerts, and tool cards.
+ * @param {NonNullable<DashboardState['scan']>} scan
+ * @returns {void}
+ */
 function renderScanReport(scan) {
     state.scan = scan;
     state.backups = scan.backups || [];
     state.permanentBackups = scan.permanentBackups || [];
-    $('backupBadge').textContent = state.backups.length + state.permanentBackups.length;
-    $('btnOpenBackups').disabled = false;
-    $('reportSection').classList.remove('hidden');
+    const backupBadge = $('backupBadge');
+    if (backupBadge) backupBadge.textContent = String(state.backups.length + state.permanentBackups.length);
+    const btnOpenBackups = /** @type {HTMLButtonElement | null} */ ($('btnOpenBackups'));
+    if (btnOpenBackups) btnOpenBackups.disabled = false;
+    $('reportSection')?.classList.remove('hidden');
     refreshPermanentBackupViews(ctx);
 
     const ui = getPlatformUi(state.system);
     const bunCheck = (scan.checks || []).find(c => c.id === 'opt_create_start_bun');
-    const btnCreateBun = $('btnCreateBunBat');
-    if (bunCheck?.status === 'already_applied') {
-        btnCreateBun.textContent = `✅ ${ui.bunLauncher} đã có bản mới nhất`;
-        btnCreateBun.disabled = true;
-    } else {
-        btnCreateBun.textContent = `📝 Tạo / nâng cấp ${ui.bunLauncher} (có UV_THREADPOOL_SIZE)`;
-        btnCreateBun.disabled = false;
+    const btnCreateBun = /** @type {HTMLButtonElement | null} */ ($('btnCreateBunBat'));
+    if (btnCreateBun) {
+        if (bunCheck?.status === 'already_applied') {
+            btnCreateBun.textContent = `✅ ${ui.bunLauncher} đã có bản mới nhất`;
+            btnCreateBun.disabled = true;
+        } else {
+            btnCreateBun.textContent = `📝 Tạo / nâng cấp ${ui.bunLauncher} (có UV_THREADPOOL_SIZE)`;
+            btnCreateBun.disabled = false;
+        }
     }
 
     const prof = scan.lagProfiler || { installed: false };
     const latestVer = state.toolVersion || '12.4.0';
+    const profilerBadge = $('profilerBadge');
+    const btnInstallProfiler = $('btnInstallProfiler');
+    const btnRemoveProfiler = $('btnRemoveProfiler');
     if (prof.installed && prof.unified && !(prof.legacyFolders && prof.legacyFolders.length)) {
-        $('profilerBadge').className = 'pill pill-green';
-        $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer}`;
-        $('btnInstallProfiler').textContent = 'Cập nhật lại ST-SpeedBoost & LagLog';
-        $('btnRemoveProfiler').classList.remove('hidden');
+        if (profilerBadge) {
+            profilerBadge.className = 'pill pill-green';
+            profilerBadge.textContent = `Đã gộp gọn v${prof.version || latestVer}`;
+        }
+        if (btnInstallProfiler) btnInstallProfiler.textContent = 'Cập nhật lại ST-SpeedBoost & LagLog';
+        btnRemoveProfiler?.classList.remove('hidden');
     } else if (prof.installed) {
-        $('profilerBadge').className = 'pill pill-amber';
-        $('profilerBadge').textContent = 'Bản cũ tách rời — nên gộp';
-        $('btnInstallProfiler').textContent = `Gộp ngay vào 1 thư mục (v${latestVer})`;
-        $('btnRemoveProfiler').classList.remove('hidden');
+        if (profilerBadge) {
+            profilerBadge.className = 'pill pill-amber';
+            profilerBadge.textContent = 'Bản cũ tách rời — nên gộp';
+        }
+        if (btnInstallProfiler) btnInstallProfiler.textContent = `Gộp ngay vào 1 thư mục (v${latestVer})`;
+        btnRemoveProfiler?.classList.remove('hidden');
     } else {
-        $('profilerBadge').className = 'pill pill-gray';
-        $('profilerBadge').textContent = 'Chưa cài';
-        $('btnInstallProfiler').textContent = `Cài ST-SpeedBoost & LagLog v${latestVer}`;
-        $('btnRemoveProfiler').classList.add('hidden');
+        if (profilerBadge) {
+            profilerBadge.className = 'pill pill-gray';
+            profilerBadge.textContent = 'Chưa cài';
+        }
+        if (btnInstallProfiler) btnInstallProfiler.textContent = `Cài ST-SpeedBoost & LagLog v${latestVer}`;
+        btnRemoveProfiler?.classList.add('hidden');
     }
-    if (scan.config?.port && $('shortcutPortInput')) {
-        $('shortcutPortInput').value = String(scan.config.port);
+    const shortcutPortInput = /** @type {HTMLInputElement | null} */ ($('shortcutPortInput'));
+    if (scan.config?.port && shortcutPortInput) {
+        shortcutPortInput.value = String(scan.config.port);
     }
 
     const ul = scan.ultraLite || { enabled: false };
@@ -321,45 +423,53 @@ function renderScanReport(scan) {
     const ulStatus = $('ultraLiteStatusBadge');
     const ulRec = $('ultraLiteRecBadge');
     const ulBtn = $('btnToggleUltraLite');
+    const ulDesc = $('ultraLiteDesc');
     if (ulCard && ulStatus && ulBtn) {
         ulCard.classList.toggle('is-active', Boolean(ul.enabled));
         if (ul.enabled) {
             ulStatus.className = 'pill pill-green';
             ulStatus.textContent = '🟢 ĐANG BẬT';
-            ulRec.classList.add('hidden');
+            ulRec?.classList.add('hidden');
             ulBtn.className = 'btn-ultra-off';
             ulBtn.textContent = '🔌 Tắt Chế Độ Siêu Đơn Giản (Về Bình Thường)';
         } else {
             ulStatus.className = 'pill pill-gray';
             ulStatus.textContent = '⚪ ĐANG TẮT';
-            if (ul.recommendedForHardware) {
-                ulRec.classList.remove('hidden');
-                ulRec.textContent = '💡 Khuyên bật cho cấu hình máy này';
-            } else {
-                ulRec.classList.add('hidden');
+            if (ulRec) {
+                if (ul.recommendedForHardware) {
+                    ulRec.classList.remove('hidden');
+                    ulRec.textContent = '💡 Khuyên bật cho cấu hình máy này';
+                } else {
+                    ulRec.classList.add('hidden');
+                }
             }
             ulBtn.className = 'btn-ultra-on';
             ulBtn.textContent = '🥔 Bật Chế Độ Siêu Đơn Giản';
         }
-        if (ul.recommendedForHardware && ul.reason && !ul.enabled) {
-            $('ultraLiteDesc').innerHTML = `<strong>💡 Phát hiện cấu hình máy vừa/yếu:</strong> ${esc(ul.reason)}`;
-        } else if (ul.enabled) {
-            $('ultraLiteDesc').innerHTML = `<strong>🟢 Đang chạy Chế Độ Siêu Đơn Giản:</strong> Giữ <b>12 tin/chat</b>, <b>Render Depth = 1</b>, <b>1 iframe mới nhất</b>, Server RAM nhẹ (<code>${ul.ultraRamMB || 1536} MB</code> / <code>${esc(ul.ultraCache || '128mb')}</code>), tắt hiệu ứng nặng &amp; tắt <code>compile_workers</code> chống treo 0% CPU.`;
-        } else {
-            $('ultraLiteDesc').innerHTML = 'Chế độ tối giản 1 chạm dành riêng cho máy RAM 4–8 GB / GPU onboard yếu giúp chơi mượt các card siêu nặng 30–60 MB (như <b>Luân Hồi Lạc Viên zod</b>):';
+        if (ulDesc) {
+            if (ul.recommendedForHardware && ul.reason && !ul.enabled) {
+                ulDesc.innerHTML = `<strong>💡 Phát hiện cấu hình máy vừa/yếu:</strong> ${esc(ul.reason)}`;
+            } else if (ul.enabled) {
+                ulDesc.innerHTML = `<strong>🟢 Đang chạy Chế Độ Siêu Đơn Giản:</strong> Giữ <b>12 tin/chat</b>, <b>Render Depth = 1</b>, <b>1 iframe mới nhất</b>, Server RAM nhẹ (<code>${ul.ultraRamMB || 1536} MB</code> / <code>${esc(ul.ultraCache || '128mb')}</code>), tắt hiệu ứng nặng &amp; tắt <code>compile_workers</code> chống treo 0% CPU.`;
+            } else {
+                ulDesc.innerHTML = 'Chế độ tối giản 1 chạm dành riêng cho máy RAM 4–8 GB / GPU onboard yếu giúp chơi mượt các card siêu nặng 30–60 MB (như <b>Luân Hồi Lạc Viên zod</b>):';
+            }
         }
     }
 
-    const sel = $('userHandleSelect');
-    if ((scan.userHandles || []).length > 1) {
-        sel.classList.remove('hidden');
-        sel.innerHTML = scan.userHandles.map(u => `<option value="${esc(u)}" ${u === scan.userHandle ? 'selected' : ''}>User: ${esc(u)}</option>`).join('');
-    } else {
-        sel.classList.add('hidden');
+    const sel = /** @type {HTMLSelectElement | null} */ ($('userHandleSelect'));
+    if (sel) {
+        if ((scan.userHandles || []).length > 1) {
+            sel.classList.remove('hidden');
+            sel.innerHTML = scan.userHandles.map(u => `<option value="${esc(u)}" ${u === scan.userHandle ? 'selected' : ''}>User: ${esc(u)}</option>`).join('');
+        } else {
+            sel.classList.add('hidden');
+        }
     }
     loadChatImportCharacters(ctx, scan.stPath, scan.userHandle);
     refreshTelemetrySummary(ctx);
 
+    /** @type {string[]} */
     const alerts = [];
     if (scan.gitConflicts && scan.gitConflicts.count > 0) {
         const listHtml = (scan.gitConflicts.files || []).slice(0, 8).map((f) => `<code>${esc(f.relPath)}</code>`).join(', ');
@@ -392,6 +502,7 @@ function renderScanReport(scan) {
     }
     if (scan.xray) {
         const xr = scan.xray;
+        /** @type {string[]} */
         const xrLines = [];
         if (xr.orphanedSettingsKeys?.length) {
             xrLines.push(`• <strong>Dữ liệu của extension ĐANG TẮT trong <code>settings.json</code>:</strong> ${xr.orphanedSettingsKeys.map(k => `<code>${esc(k.shortKey)}</code> (${k.mb} MB)`).join(', ')}`);
@@ -434,14 +545,18 @@ function renderScanReport(scan) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);
         }
     }
-    $('alertsBox').innerHTML = alerts.join('');
+    const alertsBox = $('alertsBox');
+    if (alertsBox) alertsBox.innerHTML = alerts.join('');
     $('btnRecoverGitConflicts')?.addEventListener('click', runRecoverGitConflicts);
 
-    $('scanMeta').textContent = `SillyTavern v${scan.stVersion} • User: ${scan.userHandle} • Quét xong trong ${scan.scanMs} ms`;
+    const scanMeta = $('scanMeta');
+    if (scanMeta) scanMeta.textContent = `SillyTavern v${scan.stVersion} • User: ${scan.userHandle} • Quét xong trong ${scan.scanMs} ms`;
     renderScore(scan.healthScore);
 
     const st = scan.stats;
-    $('metricsGrid').innerHTML = `
+    const metricsGrid = $('metricsGrid');
+    if (metricsGrid) {
+        metricsGrid.innerHTML = `
       <div class="metric-box">
         <div class="m-label">settings.json</div>
         <div class="m-val" style="color: ${st.settings.sizeMB > 40 ? '#fca5a5' : '#6ee7b7'}">${st.settings.sizeMB} MB</div>
@@ -463,33 +578,44 @@ function renderScanReport(scan) {
         <div class="m-sub">Cache: ${st.charCache.totalMB} MB • Backup: ${st.backups.totalMB} MB</div>
       </div>
     `;
+    }
 
     const rec = scan.recommendations;
     const activeTargetCache = ul.enabled ? (ul.ultraCache || rec.ultraLiteCache) : rec.memoryCacheCapacity;
-    if ([...$('optMemoryCache').options].some(o => o.value === activeTargetCache)) {
-        $('optMemoryCache').value = activeTargetCache;
+    const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+    if (optMemSel && [...optMemSel.options].some(o => o.value === activeTargetCache)) {
+        optMemSel.value = activeTargetCache;
     }
-    const srvRamIn = $('optServerMaxRam');
+    const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
     const isAndr = Boolean(state.system?.isAndroid);
     const curSrvRam = scan.currentServerRamMB || (ul.enabled ? ul.ultraRamMB : rec.v8MaxOldSpaceMB) || (isAndr ? 1024 : 4096);
     const maxSafeRam = rec.serverMaxRamSafeMB || (isAndr ? 2048 : 8192);
     const minSafeRam = rec.serverMaxRamMinMB || (isAndr ? 512 : 1024);
-    srvRamIn.min = String(minSafeRam);
-    srvRamIn.max = String(maxSafeRam);
-    srvRamIn.step = isAndr ? '128' : '512';
-    srvRamIn.value = String(Math.max(minSafeRam, Math.min(maxSafeRam, curSrvRam)));
-    $('serverRamSub').textContent = formatServerRamSub(Number(srvRamIn.value), rec, maxSafeRam, isAndr);
-    $('serverRamWarn').className = 'alert alert-amber hidden ui-s81';
-    $('recNote').textContent = '💡 Đề xuất tự động: ' + rec.cacheReason;
+    if (srvRamIn) {
+        srvRamIn.min = String(minSafeRam);
+        srvRamIn.max = String(maxSafeRam);
+        srvRamIn.step = isAndr ? '128' : '512';
+        srvRamIn.value = String(Math.max(minSafeRam, Math.min(maxSafeRam, curSrvRam)));
+    }
+    const serverRamSub = $('serverRamSub');
+    if (serverRamSub) serverRamSub.textContent = formatServerRamSub(Number(srvRamIn?.value), rec, maxSafeRam, isAndr);
+    if ($('serverRamWarn')) {
+        // @ts-expect-error Preserve exact ui-s81 reset statement verified by P193.
+        $('serverRamWarn').className = 'alert alert-amber hidden ui-s81';
+    }
+    const recNote = $('recNote');
+    if (recNote) recNote.textContent = '💡 Đề xuất tự động: ' + rec.cacheReason;
 
     const groups = groupScanChecks(scan.checks);
-    $('checklistContainer').innerHTML = groups.map(g => `
+    const checklistContainer = $('checklistContainer');
+    if (checklistContainer) {
+        checklistContainer.innerHTML = groups.map(g => `
       <div class="group-header">${g.title}</div>
       ${g.items.map(c => {
           const disabled = isCheckDisabled(c);
           const checked = isCheckDefaultChecked(c);
           const detailsHtml = (c.details || []).length
-              ? `<ul class="check-details">${c.details.slice(0, 6).map(d => `<li>${esc(d)}</li>`).join('')}${c.details.length > 6 ? `<li>... và ${c.details.length - 6} mục khác</li>` : ''}</ul>`
+              ? `<ul class="check-details">${(c.details || []).slice(0, 6).map(d => `<li>${esc(d)}</li>`).join('')}${(c.details || []).length > 6 ? `<li>... và ${(c.details || []).length - 6} mục khác</li>` : ''}</ul>`
               : '';
           return `
             <label class="check-item ${disabled ? 'is-done' : ''}">
@@ -507,68 +633,90 @@ function renderScanReport(scan) {
           `;
       }).join('')}
     `).join('');
+    }
 
     document.querySelectorAll('.fix-cb').forEach(cb => cb.addEventListener('change', updateSelectedCount));
     updateSelectedCount();
     if (state.isBusy) setBusyLock(true);
 }
 
+/**
+ * Triggers a full SillyTavern installation scan and renders the result.
+ * @returns {Promise<void>}
+ */
 async function runScan() {
-    const stPath = $('stPathInput').value.trim();
+    const stPath = /** @type {HTMLInputElement | null} */ ($('stPathInput'))?.value.trim() || '';
+    const scanError = $('scanError');
     if (!stPath) {
-        $('scanError').textContent = 'Vui lòng chọn hoặc nhập đường dẫn thư mục SillyTavern trước.';
-        $('scanError').classList.remove('hidden');
+        if (scanError) {
+            scanError.textContent = 'Vui lòng chọn hoặc nhập đường dẫn thư mục SillyTavern trước.';
+            scanError.classList.remove('hidden');
+        }
         return;
     }
-    $('scanError').classList.add('hidden');
-    $('ultraLiteMsg').classList.add('hidden');
-    $('btnScan').innerHTML = '<span class="spinner"></span> Đang quét...';
+    scanError?.classList.add('hidden');
+    $('ultraLiteMsg')?.classList.add('hidden');
+    const btnScan = $('btnScan');
+    if (btnScan) btnScan.innerHTML = '<span class="spinner"></span> Đang quét...';
     await runWithBusy(async () => {
         try {
-            const userHandle = $('userHandleSelect').classList.contains('hidden') ? '' : $('userHandleSelect').value;
+            const userSel = /** @type {HTMLSelectElement | null} */ ($('userHandleSelect'));
+            const userHandle = (!userSel || userSel.classList.contains('hidden')) ? '' : userSel.value;
             const res = await api('/api/scan', {
                 method: 'POST',
                 body: JSON.stringify({ stPath, userHandle }),
             });
             if (!res.ok) {
-                $('scanError').textContent = res.error || 'Quét thất bại.';
-                $('scanError').classList.remove('hidden');
+                if (scanError) {
+                    scanError.textContent = res.error || 'Quét thất bại.';
+                    scanError.classList.remove('hidden');
+                }
             } else {
-                renderScanReport(res);
+                renderScanReport(/** @type {NonNullable<DashboardState['scan']>} */ (/** @type {unknown} */ (res)));
             }
         } catch (err) {
-            $('scanError').textContent = 'Lỗi khi quét: ' + (err?.message || 'Không xác định');
-            $('scanError').classList.remove('hidden');
+            if (scanError) {
+                scanError.textContent = 'Lỗi khi quét: ' + (err?.message || 'Không xác định');
+                scanError.classList.remove('hidden');
+            }
         } finally {
-            $('btnScan').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-search"/></svg> Quét Chẩn Đoán';
+            if (btnScan) btnScan.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-search"/></svg> Quét Chẩn Đoán';
         }
     });
 }
 
+/**
+ * Applies selected optimization patches after backups and confirmation checks.
+ * @returns {Promise<void>}
+ */
 async function runApply() {
     if (!state.scan || state.isBusy) return;
-    if (state.scan.stRunning) {
-        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi bấm tối ưu để tránh xung đột ghi settings.json (có thể làm ST ghi đè cài đặt/Regex).\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn áp dụng', isDanger: true });
+    const scan = state.scan;
+    if (scan.stRunning) {
+        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi bấm tối ưu để tránh xung đột ghi settings.json (có thể làm ST ghi đè cài đặt/Regex).\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn áp dụng', isDanger: true });
         if (!proceed) return;
     }
-    const selectedIds = [...document.querySelectorAll('.fix-cb:checked:not(:disabled)')].map(cb => cb.dataset.id);
+    const selectedIds = [...document.querySelectorAll('.fix-cb:checked:not(:disabled)')].map(cb => /** @type {HTMLElement} */ (cb).dataset.id);
     if (!selectedIds.length) return;
 
     const autoPermEnabled = getPreferredPermanentEnabled();
     await runWithBusy(async () => {
-        $('btnApply').innerHTML = '<span class="spinner"></span> Đang sao lưu &amp; tối ưu...';
+        const btnApply = $('btnApply');
+        if (btnApply) btnApply.innerHTML = '<span class="spinner"></span> Đang sao lưu &amp; tối ưu...';
         try {
+            const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+            const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
             const res = await postMutation('/api/apply', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
                 selectedIds,
-                forceWhenRunning: Boolean(state.scan.stRunning),
+                forceWhenRunning: Boolean(scan.stRunning),
                 options: {
                     isAndroid: Boolean(state.system?.isAndroid),
-                    memoryCacheCapacity: $('optMemoryCache').value,
-                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
-                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
-                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                    memoryCacheCapacity: optMemSel?.value,
+                    v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: scan.recommendations?.renderDepth || 3,
                     skipPermanentBackup: !autoPermEnabled,
                     permanentBackupMaxMB: getPreferredPermanentCapMB(),
                     permanentBackupMaxCount: getPreferredPermanentMaxCount(),
@@ -590,13 +738,16 @@ async function runApply() {
             }
 
             const card = $('applyResultCard');
-            card.classList.remove('hidden');
-            $('applySummaryPills').innerHTML = `
+            card?.classList.remove('hidden');
+            const summaryPills = $('applySummaryPills');
+            if (summaryPills) {
+                summaryPills.innerHTML = `
               <span class="pill pill-green">Đã vá: ${res.summary.applied}</span>
               <span class="pill pill-gray">Bỏ qua: ${res.summary.skipped}</span>
               ${res.summary.incompatible ? `<span class="pill pill-amber">Lệch bản: ${res.summary.incompatible}</span>` : ''}
               ${res.summary.failed ? `<span class="pill pill-red">Lỗi: ${res.summary.failed}</span>` : ''}
             `;
+            }
             const ui = getPlatformUi(state.system);
             const launchHint = buildLaunchHint(ui);
             const pb = res.permanentBackup;
@@ -610,7 +761,9 @@ async function runApply() {
             const permSkipLine = (pb?.ok && Number(pb.skippedOversizedCount) > 0)
                 ? `<br><span style="color:#fcd34d;">⚠️ Có ${pb.skippedOversizedCount} file vượt trần bị bỏ qua — có thể tăng trần hoặc chọn ∞ Không giới hạn trong nút <b>Khôi Phục Backup</b>.</span>`
                 : '';
-            $('applyBanner').innerHTML = `<div>🎉</div><div style="flex:1;">
+            const applyBanner = $('applyBanner');
+            if (applyBanner) {
+                applyBanner.innerHTML = `<div>🎉</div><div style="flex:1;">
               <strong>Tối ưu hoàn tất!</strong>
               ${res.backupId ? `Bản sao lưu an toàn đã được lưu tại <code>_st_optimizer_backups/${esc(res.backupId)}</code>.` : ''}
               ${cleanBaseLine}${permBannerLine}${permSkipLine}
@@ -621,26 +774,35 @@ async function runApply() {
                 <button type="button" class="btn-ghost" style="padding:6px 12px; font-size:12.5px;" data-action="open-log-modal">📄 Xem Nhật Ký Log</button>
               </div>
             </div>`;
+            }
 
-            $('applyResultsList').innerHTML = (res.results || []).map(r => {
-                const badge = r.status === 'applied'
-                    ? '<span class="pill pill-green">Thành công</span>'
-                    : (r.status === 'failed' ? '<span class="pill pill-red">Lỗi</span>' : (r.status === 'incompatible' ? '<span class="pill pill-amber">Lệch bản</span>' : '<span class="pill pill-gray">Bỏ qua</span>'));
-                return `<div class="result-row">${badge}<div><strong>${esc(r.id)}</strong>: ${esc(r.message)}</div></div>`;
-            }).join('');
+            const applyResultsList = $('applyResultsList');
+            if (applyResultsList) {
+                applyResultsList.innerHTML = (res.results || []).map(r => {
+                    const badge = r.status === 'applied'
+                        ? '<span class="pill pill-green">Thành công</span>'
+                        : (r.status === 'failed' ? '<span class="pill pill-red">Lỗi</span>' : (r.status === 'incompatible' ? '<span class="pill pill-amber">Lệch bản</span>' : '<span class="pill pill-gray">Bỏ qua</span>'));
+                    return `<div class="result-row">${badge}<div><strong>${esc(r.id)}</strong>: ${esc(r.message)}</div></div>`;
+                }).join('');
+            }
 
-            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             showToast('Lỗi kết nối khi áp dụng tối ưu: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            $('btnApply').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-bolt"/></svg> Áp Dụng Tối Ưu';
+            if (btnApply) btnApply.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-bolt"/></svg> Áp Dụng Tối Ưu';
         }
     });
 }
 
+/**
+ * Restores clean SillyTavern core files and re-applies optimizations in a single pass.
+ * @returns {Promise<void>}
+ */
 async function runCleanReinstall() {
     if (!state.scan || state.isBusy) return;
-    if (state.scan.stRunning) {
+    const scan = state.scan;
+    if (scan.stRunning) {
         const proceedRun = await showConfirm('🚨 SillyTavern đang chạy!\nHãy ĐÓNG SillyTavern trước khi Cài lại sạch từ gốc ST.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
         if (!proceedRun) return;
     }
@@ -655,18 +817,20 @@ async function runCleanReinstall() {
     const autoPermEnabled = getPreferredPermanentEnabled();
     const btn = $('btnCleanReinstall');
     await runWithBusy(async () => {
-        btn.innerHTML = '<span class="spinner"></span> Đang cài lại sạch...';
+        if (btn) btn.innerHTML = '<span class="spinner"></span> Đang cài lại sạch...';
         try {
+            const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+            const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
             const res = await postMutation('/api/clean-reinstall', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
-                forceWhenRunning: Boolean(state.scan.stRunning),
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
+                forceWhenRunning: Boolean(scan.stRunning),
                 options: {
                     isAndroid: Boolean(state.system?.isAndroid),
-                    memoryCacheCapacity: $('optMemoryCache').value,
-                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
-                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
-                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                    memoryCacheCapacity: optMemSel?.value,
+                    v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: scan.recommendations?.renderDepth || 3,
                     skipPermanentBackup: !autoPermEnabled,
                     permanentBackupMaxMB: getPreferredPermanentCapMB(),
                     permanentBackupMaxCount: getPreferredPermanentMaxCount(),
@@ -683,36 +847,51 @@ async function runCleanReinstall() {
                 refreshPermanentBackupViews(ctx);
             }
             const card = $('applyResultCard');
-            card.classList.remove('hidden');
+            card?.classList.remove('hidden');
             const cbCount = res.cleanBaseReport?.counts?.reset || 0;
-            $('applySummaryPills').innerHTML = `
+            const summaryPills = $('applySummaryPills');
+            if (summaryPills) {
+                summaryPills.innerHTML = `
               <span class="pill pill-green">Đã vá: ${res.summary.applied}</span>
               <span class="pill pill-gray">Bỏ qua: ${res.summary.skipped}</span>
               ${res.summary.incompatible ? `<span class="pill pill-amber">Lệch bản: ${res.summary.incompatible}</span>` : ''}
               ${res.summary.failed ? `<span class="pill pill-red">Lỗi: ${res.summary.failed}</span>` : ''}
             `;
-            $('applyBanner').innerHTML = `<div>🧹</div><div style="flex:1;">
+            }
+            const applyBanner = $('applyBanner');
+            if (applyBanner) {
+                applyBanner.innerHTML = `<div>🧹</div><div style="flex:1;">
               <strong>Cài lại sạch từ gốc ST hoàn tất!</strong>
               Đã khôi phục gốc sạch cho <b>${cbCount}</b> file code lõi rồi áp lại 1 lượt mới nhất.
               ${res.backupId ? ` Sao lưu trước khi làm tại <code>_st_optimizer_backups/${esc(res.backupId)}</code>.` : ''}
               ${res.permanentBackup?.ok ? `<br>🛡️ Kho Backup Vĩnh Viễn: <code>_st_permanent_backups/${esc(res.permanentBackup.id)}</code>.` : ''}
             </div>`;
-            $('applyResultsList').innerHTML = (res.results || []).map(r => {
-                const badge = r.status === 'applied'
-                    ? '<span class="pill pill-green">Thành công</span>'
-                    : (r.status === 'failed' ? '<span class="pill pill-red">Lỗi</span>' : (r.status === 'incompatible' ? '<span class="pill pill-amber">Lệch bản</span>' : '<span class="pill pill-gray">Bỏ qua</span>'));
-                return `<div class="result-row">${badge}<div><strong>${esc(r.id)}</strong>: ${esc(r.message)}</div></div>`;
-            }).join('');
-            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+            const applyResultsList = $('applyResultsList');
+            if (applyResultsList) {
+                applyResultsList.innerHTML = (res.results || []).map(r => {
+                    const badge = r.status === 'applied'
+                        ? '<span class="pill pill-green">Thành công</span>'
+                        : (r.status === 'failed' ? '<span class="pill pill-red">Lỗi</span>' : (r.status === 'incompatible' ? '<span class="pill pill-amber">Lệch bản</span>' : '<span class="pill pill-gray">Bỏ qua</span>'));
+                    return `<div class="result-row">${badge}<div><strong>${esc(r.id)}</strong>: ${esc(r.message)}</div></div>`;
+                }).join('');
+            }
+            card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             showToast('Lỗi kết nối khi cài lại sạch từ gốc ST: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            btn.textContent = 'Cài lại sạch';
+            if (btn) btn.textContent = 'Cài lại sạch';
         }
     });
 }
 
+/**
+ * Fetches host hardware and runtime metadata from `/api/system`.
+ * @param {boolean} [refresh]
+ * @returns {Promise<void>}
+ */
 async function loadSystem(refresh = false) {
+    const hwGrid = $('hwGrid');
     try {
         const res = await api('/api/system' + (refresh ? '?refresh=1' : ''));
         if (res.ok) {
@@ -720,16 +899,24 @@ async function loadSystem(refresh = false) {
             state.system = res.system;
             renderHardware(res.system);
             refreshBrowserGpuPanel(ctx).catch(() => {});
-        } else {
-            $('hwGrid').innerHTML = `<div class="hw-tile"><div class="hw-label">Lỗi đọc phần cứng</div><div class="hw-val" style="color:#fca5a5;">${esc(res.error || 'Không xác định')}</div></div>`;
+        } else if (hwGrid) {
+            hwGrid.innerHTML = `<div class="hw-tile"><div class="hw-label">Lỗi đọc phần cứng</div><div class="hw-val" style="color:#fca5a5;">${esc(res.error || 'Không xác định')}</div></div>`;
         }
     } catch (err) {
-        $('hwGrid').innerHTML = `<div class="hw-tile"><div class="hw-label">Lỗi kết nối</div><div class="hw-val" style="color:#fca5a5;">${esc(err?.message || 'Không kết nối được máy chủ.')}</div></div>`;
+        if (hwGrid) {
+            hwGrid.innerHTML = `<div class="hw-tile"><div class="hw-label">Lỗi kết nối</div><div class="hw-val" style="color:#fca5a5;">${esc(err?.message || 'Không kết nối được máy chủ.')}</div></div>`;
+        }
     }
 }
 
+/**
+ * Auto-detects local SillyTavern directories and populates quick-select pills.
+ * @returns {Promise<void>}
+ */
 async function loadAutoFind() {
     const row = $('autoFindRow');
+    if (!row) return;
+    const stPathInput = /** @type {HTMLInputElement | null} */ ($('stPathInput'));
     try {
         const res = await api('/api/auto-find');
         if (res.ok && res.installs?.length) {
@@ -737,16 +924,17 @@ async function loadAutoFind() {
                 res.installs.map(ins =>
                     `<button class="autofind-pill" data-path="${esc(ins.path)}">📁 ${esc(ins.path)} (v${esc(ins.version)})</button>`,
                 ).join('');
-            row.querySelectorAll('.autofind-pill').forEach(btn => {
+            row.querySelectorAll('.autofind-pill').forEach(el => {
+                const btn = /** @type {HTMLElement} */ (el);
                 btn.addEventListener('click', () => {
-                    $('stPathInput').value = btn.dataset.path;
+                    if (stPathInput) stPathInput.value = btn.dataset.path || '';
                     runScan();
                 });
             });
-            if (!$('stPathInput').value.trim()) {
-                $('stPathInput').value = res.installs[0].path;
+            if (stPathInput && !stPathInput.value.trim()) {
+                stPathInput.value = res.installs[0].path;
             }
-            loadChatImportCharacters(ctx, $('stPathInput').value.trim());
+            loadChatImportCharacters(ctx, stPathInput?.value.trim() || '');
             await refreshPermanentBackupViews(ctx, { fetchFresh: true });
         } else if (!res.ok) {
             row.innerHTML = `<span style="font-size: 12.5px; color: #fca5a5;">❌ ${esc(res.error || 'Không tự tìm được thư mục SillyTavern.')}</span>`;
@@ -761,6 +949,7 @@ async function loadAutoFind() {
     }
 }
 
+/** @type {UiContext} */
 const ctx = {
     $,
     state,
@@ -772,60 +961,78 @@ const ctx = {
     postMutation,
 };
 
-$('btnRefreshHw').addEventListener('click', () => loadSystem(true));
-$('btnBrowse').addEventListener('click', async () => {
+$('btnRefreshHw')?.addEventListener('click', () => loadSystem(true));
+$('btnBrowse')?.addEventListener('click', async () => {
+    const stPathInput = /** @type {HTMLInputElement | null} */ ($('stPathInput'));
     if (state.system?.platform !== 'win32') {
-        openWebFolderBrowser(ctx, $('stPathInput').value.trim());
+        openWebFolderBrowser(ctx, stPathInput?.value.trim() || '');
         return;
     }
-    $('btnBrowse').disabled = true;
+    const btnBrowse = /** @type {HTMLButtonElement | null} */ ($('btnBrowse'));
+    const scanError = $('scanError');
+    if (btnBrowse) btnBrowse.disabled = true;
     try {
         const res = await api('/api/browse-folder', { method: 'POST', body: '{}' });
         if (res.ok && res.path) {
-            $('stPathInput').value = res.path;
+            if (stPathInput) stPathInput.value = res.path;
             runScan();
-        } else if (!res.ok) {
-            $('scanError').textContent = res.error || 'Không mở được hộp thoại chọn thư mục.';
-            $('scanError').classList.remove('hidden');
+        } else if (!res.ok && scanError) {
+            scanError.textContent = res.error || 'Không mở được hộp thoại chọn thư mục.';
+            scanError.classList.remove('hidden');
         }
     } catch (err) {
-        $('scanError').textContent = 'Lỗi mở hộp thoại chọn thư mục: ' + (err?.message || 'Không xác định');
-        $('scanError').classList.remove('hidden');
+        if (scanError) {
+            scanError.textContent = 'Lỗi mở hộp thoại chọn thư mục: ' + (err?.message || 'Không xác định');
+            scanError.classList.remove('hidden');
+        }
     } finally {
-        $('btnBrowse').disabled = false;
+        if (btnBrowse) btnBrowse.disabled = false;
     }
 });
-$('btnScan').addEventListener('click', runScan);
-$('stPathInput').addEventListener('change', () => {
+$('btnScan')?.addEventListener('click', runScan);
+$('stPathInput')?.addEventListener('change', () => {
     refreshPermanentBackupViews(ctx, { fetchFresh: true });
 });
-$('userHandleSelect').addEventListener('change', runScan);
-$('stPathInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
+$('userHandleSelect')?.addEventListener('change', runScan);
+$('stPathInput')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
 
-$('btnSelectRecommended').addEventListener('click', () => {
-    document.querySelectorAll('.fix-cb:not(:disabled)').forEach(cb => { cb.checked = cb.dataset.rec === '1'; });
+$('btnSelectRecommended')?.addEventListener('click', () => {
+    document.querySelectorAll('.fix-cb:not(:disabled)').forEach(el => {
+        const cb = /** @type {HTMLInputElement} */ (el);
+        cb.checked = cb.dataset.rec === '1';
+    });
     updateSelectedCount();
 });
-$('btnDeselectAll').addEventListener('click', () => {
-    document.querySelectorAll('.fix-cb:not(:disabled)').forEach(cb => { cb.checked = false; });
+$('btnDeselectAll')?.addEventListener('click', () => {
+    document.querySelectorAll('.fix-cb:not(:disabled)').forEach(el => {
+        /** @type {HTMLInputElement} */ (el).checked = false;
+    });
     updateSelectedCount();
 });
+
+/**
+ * Recovers Git merge conflicts in SillyTavern core files and re-applies ST-LagFix cleanly.
+ * @returns {Promise<void>}
+ */
 async function runRecoverGitConflicts() {
     if (!state.scan || state.isBusy) return;
+    const scan = state.scan;
     if (!(await showConfirm('🛠️ Cứu xung đột Git & Cài lại LagFix sạch:\n• Tự sao lưu các file bị lỗi trước khi sửa.\n• Trả sạch các file code lõi dính dấu <<<<<<< về bản Git HEAD chuẩn rồi cài lại LagFix.\n• Tuyệt đối KHÔNG đụng data/, chat, card, config.yaml.\n\nTiếp tục?', { title: 'Cứu xung đột Git', confirmText: 'Khôi phục & Cài lại' }))) return;
     const btn = $('btnRecoverGitConflicts');
     await runWithBusy(async () => {
         if (btn) btn.innerHTML = '<span class="spinner"></span> Đang cứu xung đột...';
         try {
+            const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+            const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
             const res = await postMutation('/api/recover-git-conflicts', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
                 options: {
                     isAndroid: Boolean(state.system?.isAndroid),
-                    memoryCacheCapacity: $('optMemoryCache').value,
-                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
-                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
-                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                    memoryCacheCapacity: optMemSel?.value,
+                    v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: scan.recommendations?.renderDepth || 3,
                 },
             });
             if (res.cancelled) return;
@@ -843,26 +1050,33 @@ async function runRecoverGitConflicts() {
     });
 }
 
+/**
+ * Runs a safe fast-forward Git update of SillyTavern and re-applies ST-LagFix cleanly.
+ * @returns {Promise<void>}
+ */
 async function runSafeStUpdateUi() {
     if (!state.scan || state.isBusy) return;
-    if (state.scan.stRunning) {
+    const scan = state.scan;
+    if (scan.stRunning) {
         showToast('🚨 SillyTavern đang chạy! Hãy đóng hẳn cửa sổ SillyTavern trước khi cập nhật an toàn.', 'warning', 6000);
         return;
     }
     if (!(await showConfirm('🔄 Cập nhật SillyTavern An Toàn:\n• Đảm bảo đã tắt hẳn cửa sổ SillyTavern.\n• Tool sẽ trả sạch file lõi → chạy git pull --ff-only (không bao giờ dính autostash xung đột) → cài lại ST-LagFix sạch.\n• Dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.\n\nTiếp tục?', { title: 'Cập nhật SillyTavern An Toàn', confirmText: 'Cập nhật ngay' }))) return;
     const btn = $('btnSafeStUpdate');
     await runWithBusy(async () => {
-        btn.innerHTML = '<span class="spinner"></span> Đang cập nhật ST...';
+        if (btn) btn.innerHTML = '<span class="spinner"></span> Đang cập nhật ST...';
         try {
+            const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+            const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
             const res = await postMutation('/api/safe-update-st', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
                 options: {
                     isAndroid: Boolean(state.system?.isAndroid),
-                    memoryCacheCapacity: $('optMemoryCache').value,
-                    v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
-                    uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
-                    renderDepth: state.scan.recommendations?.renderDepth || 3,
+                    memoryCacheCapacity: optMemSel?.value,
+                    v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                    uvThreadpoolSize: scan.recommendations?.uvThreadpoolSize || 8,
+                    renderDepth: scan.recommendations?.renderDepth || 3,
                 },
             });
             if (res.cancelled) return;
@@ -875,32 +1089,35 @@ async function runSafeStUpdateUi() {
         } catch (err) {
             showToast('Lỗi kết nối khi cập nhật ST An Toàn: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            btn.textContent = 'Cập nhật ST An Toàn';
+            if (btn) btn.textContent = 'Cập nhật ST An Toàn';
         }
     });
 }
 
-$('btnApply').addEventListener('click', runApply);
+$('btnApply')?.addEventListener('click', runApply);
 $('btnSafeStUpdate')?.addEventListener('click', runSafeStUpdateUi);
 $('btnCleanReinstall')?.addEventListener('click', runCleanReinstall);
 
-$('applyBanner').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action]');
+$('applyBanner')?.addEventListener('click', (e) => {
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const btn = /** @type {HTMLElement | null} */ (target?.closest?.('[data-action]') || null);
     if (!btn) return;
     if (btn.dataset.action === 'download-log') downloadCurrentLog(ctx);
     else if (btn.dataset.action === 'open-log-modal') openLogModal(ctx);
 });
 
-$('btnInstallBun').addEventListener('click', async () => {
+$('btnInstallBun')?.addEventListener('click', async () => {
     if (state.isBusy) return;
     const ui = getPlatformUi(state.system);
     if (!(await showConfirm('Tải và cài đặt Bun từ trang chính chủ https://bun.sh?\n(Quá trình mất khoảng 10–30 giây tùy tốc độ mạng, không ảnh hưởng gì tới Node.js đang có.)', { title: 'Cài đặt Bun', confirmText: 'Tải & Cài đặt' }))) return;
     const btn = $('btnInstallBun');
     const msg = $('bunActionMsg');
     await runWithBusy(async () => {
-        btn.innerHTML = '<span class="spinner"></span> Đang tải &amp; cài Bun...';
-        msg.style.color = 'var(--text-dim)';
-        msg.textContent = `Đang chạy trình cài đặt chính chủ ${ui.bunInstallCmd || 'bun.sh'}...`;
+        if (btn) btn.innerHTML = '<span class="spinner"></span> Đang tải &amp; cài Bun...';
+        if (msg) {
+            msg.style.color = 'var(--text-dim)';
+            msg.textContent = `Đang chạy trình cài đặt chính chủ ${ui.bunInstallCmd || 'bun.sh'}...`;
+        }
         try {
             const res = await postMutation('/api/install-bun', {});
             if (res.system) {
@@ -908,63 +1125,78 @@ $('btnInstallBun').addEventListener('click', async () => {
                 renderHardware(res.system);
             }
             if (res.ok) {
-                msg.style.color = '#6ee7b7';
-                msg.textContent = `🎉 Cài đặt thành công Bun v${res.bun?.version || ''}! Bây giờ bạn có thể tạo và chạy ${ui.bunLauncher}.`;
+                if (msg) {
+                    msg.style.color = '#6ee7b7';
+                    msg.textContent = `🎉 Cài đặt thành công Bun v${res.bun?.version || ''}! Bây giờ bạn có thể tạo và chạy ${ui.bunLauncher}.`;
+                }
             } else {
-                msg.style.color = '#fca5a5';
-                msg.textContent = '❌ ' + (res.error || 'Cài Bun thất bại (xem chi tiết trong Nhật Ký Log).');
-                btn.dataset.prevDisabled = '0';
-                btn.textContent = '⬇️ Thử cài đặt Bun lại';
+                if (msg) {
+                    msg.style.color = '#fca5a5';
+                    msg.textContent = '❌ ' + (res.error || 'Cài Bun thất bại (xem chi tiết trong Nhật Ký Log).');
+                }
+                if (btn) {
+                    btn.dataset.prevDisabled = '0';
+                    btn.textContent = '⬇️ Thử cài đặt Bun lại';
+                }
             }
         } catch (err) {
-            msg.style.color = '#fca5a5';
-            msg.textContent = '❌ Lỗi kết nối khi cài Bun: ' + (err?.message || 'Không rõ');
-            btn.dataset.prevDisabled = '0';
-            btn.textContent = '⬇️ Cài đặt Bun tự động (chính chủ bun.sh)';
+            if (msg) {
+                msg.style.color = '#fca5a5';
+                msg.textContent = '❌ Lỗi kết nối khi cài Bun: ' + (err?.message || 'Không rõ');
+            }
+            if (btn) {
+                btn.dataset.prevDisabled = '0';
+                btn.textContent = '⬇️ Cài đặt Bun tự động (chính chủ bun.sh)';
+            }
         }
     });
 });
 
-$('btnToggleUltraLite').addEventListener('click', async () => {
+$('btnToggleUltraLite')?.addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
-    if (state.scan.stRunning) {
-        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + state.scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi Bật/Tắt Chế Độ Siêu Đơn Giản để tránh ST ghi đè ngược lại settings.json.\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
+    const scan = state.scan;
+    if (scan.stRunning) {
+        const proceed = await showConfirm('🚨 CẢNH BÁO: SillyTavern đang chạy trên cổng ' + scan.config.port + '!\nHãy ĐÓNG cửa sổ SillyTavern trước khi Bật/Tắt Chế Độ Siêu Đơn Giản để tránh ST ghi đè ngược lại settings.json.\n\nBấm Hủy để tắt ST trước (Khuyên dùng), hoặc Tiếp tục nếu bạn chắc chắn.', { title: 'SillyTavern đang chạy', confirmText: 'Vẫn tiếp tục', isDanger: true });
         if (!proceed) return;
     }
-    const nextEnable = !Boolean(state.scan.ultraLite?.enabled);
+    const nextEnable = !Boolean(scan.ultraLite?.enabled);
     const btn = $('btnToggleUltraLite');
     const msg = $('ultraLiteMsg');
     await runWithBusy(async () => {
-        btn.innerHTML = `<span class="spinner"></span> Đang ${nextEnable ? 'bật' : 'tắt'} Chế Độ Siêu Đơn Giản...`;
+        if (btn) btn.innerHTML = `<span class="spinner"></span> Đang ${nextEnable ? 'bật' : 'tắt'} Chế Độ Siêu Đơn Giản...`;
         try {
             const res = await postMutation('/api/ultra-lite', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
                 enabled: nextEnable,
-                forceWhenRunning: Boolean(state.scan.stRunning),
+                forceWhenRunning: Boolean(scan.stRunning),
             });
             if (res.cancelled) return;
             if (res.ok) {
                 if (res.updatedScan) renderScanReport(res.updatedScan);
                 const ui = getPlatformUi(state.system);
                 const launcher = ui.isAndroid ? 'bash start-fast.sh' : `${ui.nodeLauncher} / ${ui.bunLauncher}`;
-                msg.className = 'alert alert-green';
-                msg.style.cssText = 'margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;';
-                msg.innerHTML = `<div>${nextEnable ? '🥔' : '✅'}</div><div><strong>${esc(res.message)}</strong><br>👉 Hãy mở lại SillyTavern bằng <code>${esc(launcher)}</code> và nhấn <strong>${esc(ui.reloadKey)}</strong> trên trình duyệt. (Có thể bật/tắt lại ngay trong <b>Extensions → ⚡ ST-SpeedBoost</b>!)</div>`;
-                msg.classList.remove('hidden');
-            } else {
+                if (msg) {
+                    msg.className = 'alert alert-green';
+                    msg.style.cssText = 'margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;';
+                    msg.innerHTML = `<div>${nextEnable ? '🥔' : '✅'}</div><div><strong>${esc(res.message)}</strong><br>👉 Hãy mở lại SillyTavern bằng <code>${esc(launcher)}</code> và nhấn <strong>${esc(ui.reloadKey)}</strong> trên trình duyệt. (Có thể bật/tắt lại ngay trong <b>Extensions → ⚡ ST-SpeedBoost</b>!)</div>`;
+                    msg.classList.remove('hidden');
+                }
+            } else if (msg) {
                 msg.className = 'alert alert-red';
                 msg.style.cssText = 'margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;';
                 msg.textContent = '❌ ' + (res.error || 'Thao tác thất bại');
                 msg.classList.remove('hidden');
             }
         } catch (err) {
-            msg.className = 'alert alert-red';
-            msg.style.cssText = 'margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;';
-            msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
-            msg.classList.remove('hidden');
+            if (msg) {
+                msg.className = 'alert alert-red';
+                msg.style.cssText = 'margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;';
+                msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+                msg.classList.remove('hidden');
+            }
         } finally {
-            if (state.scan) {
+            if (state.scan && btn) {
                 const isEn = Boolean(state.scan.ultraLite?.enabled);
                 btn.className = isEn ? 'btn-ultra-off' : 'btn-ultra-on';
                 btn.textContent = isEn ? '🔌 Tắt Chế Độ Siêu Đơn Giản (Về Bình Thường)' : '🥔 Bật Chế Độ Siêu Đơn Giản';
@@ -973,152 +1205,180 @@ $('btnToggleUltraLite').addEventListener('click', async () => {
     });
 });
 
-$('btnInstallProfiler').addEventListener('click', async () => {
+$('btnInstallProfiler')?.addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
+    const scan = state.scan;
     const msg = $('profilerMsg');
     await runWithBusy(async () => {
         try {
             const res = await postMutation('/api/profiler/install', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
             });
             if (res.ok) {
-                msg.style.color = '#6ee7b7';
-                msg.textContent = '✅ ' + res.message;
+                if (msg) {
+                    msg.style.color = '#6ee7b7';
+                    msg.textContent = '✅ ' + res.message;
+                }
                 if (res.updatedScan) renderScanReport(res.updatedScan);
-            } else {
+            } else if (msg) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Không cài được ST-SpeedBoost & LagLog');
             }
         } catch (err) {
-            msg.style.color = '#fca5a5';
-            msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+            if (msg) {
+                msg.style.color = '#fca5a5';
+                msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+            }
         }
     });
 });
 
-$('btnRemoveProfiler').addEventListener('click', async () => {
+$('btnRemoveProfiler')?.addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
+    const scan = state.scan;
     if (!(await showConfirm('Gỡ extension ST-SpeedBoost & LagLog khỏi SillyTavern?', { title: 'Gỡ extension', confirmText: 'Gỡ ngay', isDanger: true }))) return;
     const msg = $('profilerMsg');
     await runWithBusy(async () => {
         try {
             const res = await postMutation('/api/profiler/remove', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
             });
             if (res.ok) {
-                msg.style.color = '#cbd5e1';
-                msg.textContent = '🗑️ ' + res.message;
+                if (msg) {
+                    msg.style.color = '#cbd5e1';
+                    msg.textContent = '🗑️ ' + res.message;
+                }
                 if (res.updatedScan) renderScanReport(res.updatedScan);
-            } else {
+            } else if (msg) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Gỡ thất bại');
             }
         } catch (err) {
-            msg.style.color = '#fca5a5';
-            msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+            if (msg) {
+                msg.style.color = '#fca5a5';
+                msg.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+            }
         }
     });
 });
 
-$('optServerMaxRam').addEventListener('change', () => {
+$('optServerMaxRam')?.addEventListener('change', () => {
     if (!state.scan) return;
+    const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
+    if (!srvRamIn) return;
     const rec = state.scan.recommendations || {};
-    const clamped = clampServerRamInput($('optServerMaxRam').value, rec);
+    const clamped = clampServerRamInput(srvRamIn.value, rec);
     const warnEl = $('serverRamWarn');
-    $('optServerMaxRam').value = String(clamped.valueMB);
-    if (clamped.warnKind === 'min') {
-        warnEl.className = 'alert alert-amber';
-        warnEl.textContent = `⚠️ Trần RAM Server tối thiểu là ${clamped.minSafe.toLocaleString('vi-VN')} MB để SillyTavern chạy ổn định.`;
-        warnEl.classList.remove('hidden');
-    } else if (clamped.warnKind === 'max') {
-        const ui = getPlatformUi(state.system);
-        warnEl.className = 'alert alert-amber';
-        warnEl.textContent = `⚠️ Máy của bạn (${state.system?.ram?.totalGB || '?'} GB RAM) chỉ cho phép đặt Trần RAM Server ST tối đa ${clamped.maxSafe.toLocaleString('vi-VN')} MB (${(clamped.maxSafe / 1024).toFixed(1)} GB) để chừa RAM an toàn cho ${ui.osName} & trình duyệt — đã tự khóa về ${clamped.maxSafe.toLocaleString('vi-VN')} MB!`;
-        warnEl.classList.remove('hidden');
-    } else {
-        warnEl.className = 'alert alert-amber hidden';
+    srvRamIn.value = String(clamped.valueMB);
+    if (warnEl) {
+        if (clamped.warnKind === 'min') {
+            warnEl.className = 'alert alert-amber';
+            warnEl.textContent = `⚠️ Trần RAM Server tối thiểu là ${clamped.minSafe.toLocaleString('vi-VN')} MB để SillyTavern chạy ổn định.`;
+            warnEl.classList.remove('hidden');
+        } else if (clamped.warnKind === 'max') {
+            const ui = getPlatformUi(state.system);
+            warnEl.className = 'alert alert-amber';
+            warnEl.textContent = `⚠️ Máy của bạn (${state.system?.ram?.totalGB || '?'} GB RAM) chỉ cho phép đặt Trần RAM Server ST tối đa ${clamped.maxSafe.toLocaleString('vi-VN')} MB (${(clamped.maxSafe / 1024).toFixed(1)} GB) để chừa RAM an toàn cho ${ui.osName} & trình duyệt — đã tự khóa về ${clamped.maxSafe.toLocaleString('vi-VN')} MB!`;
+            warnEl.classList.remove('hidden');
+        } else {
+            warnEl.className = 'alert alert-amber hidden';
+        }
     }
     const isAndr = Boolean(state.system?.isAndroid);
-    $('serverRamSub').textContent = formatServerRamSub(clamped.valueMB, rec, clamped.maxSafe, isAndr);
+    const serverRamSub = $('serverRamSub');
+    if (serverRamSub) serverRamSub.textContent = formatServerRamSub(clamped.valueMB, rec, clamped.maxSafe, isAndr);
 });
 
-$('btnSaveServerRam').addEventListener('click', async () => {
+$('btnSaveServerRam')?.addEventListener('click', async () => {
     if (!state.scan || state.isBusy) return;
+    const scan = state.scan;
     const btn = $('btnSaveServerRam');
     const warnEl = $('serverRamWarn');
+    const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
+    const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
     await runWithBusy(async () => {
-        btn.textContent = '⏳ Đang lưu...';
+        if (btn) btn.textContent = '⏳ Đang lưu...';
         try {
             const res = await postMutation('/api/save-server-ram', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
-                v8MaxOldSpaceMB: Number($('optServerMaxRam').value),
-                memoryCacheCapacity: $('optMemoryCache').value,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
+                v8MaxOldSpaceMB: Number(srvRamIn?.value),
+                memoryCacheCapacity: optMemSel?.value,
             });
             if (res.cancelled) return;
             const ui = getPlatformUi(state.system);
             if (res.ok) {
                 if (res.updatedScan) renderScanReport(res.updatedScan);
-                warnEl.className = 'alert alert-green';
-                warnEl.style.cssText = 'width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;';
-                const restartFiles = ui.isAndroid ? 'bash start-fast.sh' : `${ui.nodeLauncher} / ${ui.bunLauncher}`;
-                warnEl.textContent = `✅ Đã lưu Trần RAM Server ST = ${res.clampedRamMB.toLocaleString('vi-VN')} MB (${(res.clampedRamMB / 1024).toFixed(1)} GB) & RAM Cache thẻ = ${$('optMemoryCache').value}! Hãy tắt rồi mở lại ST bằng ${restartFiles} để áp dụng ngay.`;
-                warnEl.classList.remove('hidden');
-            } else {
+                if (warnEl) {
+                    warnEl.className = 'alert alert-green';
+                    warnEl.style.cssText = 'width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;';
+                    const restartFiles = ui.isAndroid ? 'bash start-fast.sh' : `${ui.nodeLauncher} / ${ui.bunLauncher}`;
+                    warnEl.textContent = `✅ Đã lưu Trần RAM Server ST = ${res.clampedRamMB.toLocaleString('vi-VN')} MB (${(res.clampedRamMB / 1024).toFixed(1)} GB) & RAM Cache thẻ = ${optMemSel?.value || ''}! Hãy tắt rồi mở lại ST bằng ${restartFiles} để áp dụng ngay.`;
+                    warnEl.classList.remove('hidden');
+                }
+            } else if (warnEl) {
                 warnEl.className = 'alert alert-red';
                 warnEl.style.cssText = 'width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;';
                 warnEl.textContent = '❌ ' + (res.error || 'Lưu thất bại');
                 warnEl.classList.remove('hidden');
             }
         } catch (err) {
-            warnEl.className = 'alert alert-red';
-            warnEl.style.cssText = 'width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;';
-            warnEl.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
-            warnEl.classList.remove('hidden');
+            if (warnEl) {
+                warnEl.className = 'alert alert-red';
+                warnEl.style.cssText = 'width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;';
+                warnEl.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
+                warnEl.classList.remove('hidden');
+            }
         } finally {
-            btn.textContent = 'Lưu Trần RAM';
+            if (btn) btn.textContent = 'Lưu Trần RAM';
         }
     });
 });
 
-$('btnCreateBunBat').addEventListener('click', async () => {
+$('btnCreateBunBat')?.addEventListener('click', async () => {
     if (!state.scan) {
         showToast('Hãy chọn và quét thư mục SillyTavern trước!', 'warning');
         return;
     }
     if (state.isBusy) return;
+    const scan = state.scan;
     const ui = getPlatformUi(state.system);
     const btn = $('btnCreateBunBat');
     const msg = $('bunActionMsg');
+    const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
     let createdOk = false;
     let updatedScanPresent = false;
     await runWithBusy(async () => {
-        btn.innerHTML = `<span class="spinner"></span> Đang tạo ${esc(ui.bunLauncher)}...`;
+        if (btn) btn.innerHTML = `<span class="spinner"></span> Đang tạo ${esc(ui.bunLauncher)}...`;
         try {
             const res = await postMutation('/api/create-bun-launcher', {
-                stPath: state.scan.stPath,
-                userHandle: state.scan.userHandle,
-                v8MaxOldSpaceMB: Number($('optServerMaxRam').value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                stPath: scan.stPath,
+                userHandle: scan.userHandle,
+                v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
             });
             if (res.ok) {
                 createdOk = true;
-                msg.style.color = '#6ee7b7';
-                msg.textContent = `✅ Đã tạo / nâng cấp ${ui.bunLauncher}${ui.bunAlt ? ` & ${ui.bunAlt.replace(/^bash /, '')}` : ''} (đồng bộ 100% NODE_ENV=production + UV_THREADPOOL_SIZE + Trần RAM BUN_JSC + ST_SERVER_RAM_BUDGET_MB)! Lưu ý: luôn mở ST bằng ${ui.bunLauncher} hoặc ${ui.nodeLauncher}, không dùng ${ui.oldLauncher} cũ.`;
+                if (msg) {
+                    msg.style.color = '#6ee7b7';
+                    msg.textContent = `✅ Đã tạo / nâng cấp ${ui.bunLauncher}${ui.bunAlt ? ` & ${ui.bunAlt.replace(/^bash /, '')}` : ''} (đồng bộ 100% NODE_ENV=production + UV_THREADPOOL_SIZE + Trần RAM BUN_JSC + ST_SERVER_RAM_BUDGET_MB)! Lưu ý: luôn mở ST bằng ${ui.bunLauncher} hoặc ${ui.nodeLauncher}, không dùng ${ui.oldLauncher} cũ.`;
+                }
                 if (res.updatedScan) {
                     updatedScanPresent = true;
                     renderScanReport(res.updatedScan);
                 }
-            } else {
+            } else if (msg) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || `Không tạo được ${ui.bunLauncher}`);
             }
         } catch (err) {
-            msg.style.color = '#fca5a5';
-            msg.textContent = '❌ Lỗi kết nối khi tạo launcher Bun: ' + (err?.message || 'Không rõ');
+            if (msg) {
+                msg.style.color = '#fca5a5';
+                msg.textContent = '❌ Lỗi kết nối khi tạo launcher Bun: ' + (err?.message || 'Không rõ');
+            }
         } finally {
-            if (!updatedScanPresent) {
+            if (!updatedScanPresent && btn) {
                 btn.dataset.prevDisabled = '0';
                 btn.textContent = createdOk
                     ? `✅ Đã tạo ${ui.bunLauncher}`
@@ -1128,7 +1388,7 @@ $('btnCreateBunBat').addEventListener('click', async () => {
     });
 });
 
-$('btnShutdown').addEventListener('click', async () => {
+$('btnShutdown')?.addEventListener('click', async () => {
     if (!(await showConfirm('Tắt ứng dụng ST-LagFix Optimizer?', { title: 'Tắt Tool', confirmText: 'Tắt Tool', isDanger: true }))) return;
     await api('/api/shutdown', { method: 'POST', body: '{}' }).catch(() => {});
     document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;color:#9aa9cc;font-family:Segoe UI,sans-serif;text-align:center;"><div><h2 style="color:#eaf0ff;margin-bottom:8px;">✅ Đã tắt ST-LagFix Optimizer</h2><p>Bạn có thể đóng tab trình duyệt này.</p></div></div>';

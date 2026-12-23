@@ -19,9 +19,8 @@
     "app.mjs",
     "modules/*.mjs",
     "modules/patches/*.mjs",
-    "scripts/typecheck.mjs",
-    "scripts/lint.mjs",
-    "public/js/dashboard-model.mjs"
+    "public/js/*.mjs",
+    "scripts/*.mjs"
   ],
   "exclude": [
     "node_modules",

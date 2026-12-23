@@ -1,3 +1,4 @@
+// @ts-check
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,6 +26,10 @@ const EXPECTED_AUX_CAP = 65_536;
 
 const verifyOnly = process.argv.includes('--verify-only');
 
+/**
+ * Resolves the Cargo binary path and augmented PATH environment.
+ * @returns {{ cargoCmd: string, env: NodeJS.ProcessEnv }}
+ */
 function resolveCargoBin() {
     const cargoBinDir = path.join(os.homedir(), '.cargo', 'bin');
     const pathSep = process.platform === 'win32' ? ';' : ':';
@@ -38,6 +43,11 @@ function resolveCargoBin() {
     return { cargoCmd, env: { ...process.env, PATH: nextPath } };
 }
 
+/**
+ * Compiles and validates ABI/import invariants of the built WASM binary, returning its SHA-256 hex digest.
+ * @param {Uint8Array} bytes
+ * @returns {Promise<string>}
+ */
 async function verifyWasmBinary(bytes) {
     if (bytes.byteLength === 0) {
         throw new Error('Compiled WASM binary is empty.');
@@ -65,6 +75,12 @@ async function verifyWasmBinary(bytes) {
     return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
+/**
+ * Atomically writes binary data via a sibling temp file and rename.
+ * @param {string} targetPath
+ * @param {Uint8Array} data
+ * @returns {void}
+ */
 function writeAtomic(targetPath, data) {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
