@@ -1340,3 +1340,421 @@ function addMissingWorldInfoFields(data) {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('v13.1.1: legacy ST 1.18/1.19 & 1.20.0 saveChatConditional avoids ReferenceError and auto-repairs broken v11.9-v13.1.0 installs', async () => {
+    const { runCoalescedChatSave } = await import('../templates/st-v8-chat-io.js');
+
+    const buildLegacyScript = ({ saveMetaBlock, includeNewChat = false, includeNativeLoadState = false }) => [
+        includeNativeLoadState ? 'export let isChatLoading = false;\nexport let chatLoadFailed = false;' : '',
+        'export async function getChat() {',
+        '    try {',
+        "        const response = await fetch('/api/chats/get', {",
+        "            method: 'POST',",
+        '            headers: getRequestHeaders(),',
+        "            cache: 'no-cache',",
+        '            body: JSON.stringify({',
+        '                ch_name: characters[this_chid].name,',
+        '                file_name: characters[this_chid].chat,',
+        '                avatar_url: characters[this_chid].avatar,',
+        '            }),',
+        '        });',
+        '',
+        '        if (!response.ok) {',
+        "            throw new Error('Chat could not be loaded');",
+        '        }',
+        '',
+        '        const data = await response.json();',
+        '        if (Array.isArray(data) && data.length > 0) {',
+        '            /** @type {ChatHeader} */',
+        '            const chatHeader = data.shift();',
+        '            chat_metadata = chatHeader?.chat_metadata ?? {};',
+        '            chat.splice(0, chat.length, ...data);',
+        '            chat.forEach(ensureMessageMediaIsArray);',
+        '        } else {',
+        '            // An empty/corrupted chat file',
+        '            chat.splice(0, chat.length);',
+        '            chat_metadata = {};',
+        '        }',
+        '        if (!chat_metadata.integrity) {',
+        '            chat_metadata.integrity = uuidv4();',
+        '        }',
+        '        await getChatResult();',
+        '        eventSource.emit(event_types.CHAT_LOADED, { detail: { id: this_chid, character: characters[this_chid] } });',
+        '',
+        '        // Focus on the textarea if not already focused on a visible text input',
+        '        delay(debounce_timeout.short).then(() => {',
+        "            if ($(document.activeElement).is('input:visible, textarea:visible')) {",
+        '                return;',
+        '            }',
+        "            $('#send_textarea').trigger('click').trigger('focus');",
+        '        });',
+        '    } catch (error) {',
+        '        await getChatResult();',
+        '        console.log(error);',
+        '    }',
+        '}',
+        includeNewChat
+            ? 'export async function saveChat({ chatName, withMetadata, mesId, force = false, chatData = undefined, newChat = false } = {}) {'
+            : 'export async function saveChat({ chatName, withMetadata, mesId, force = false, chatData = undefined } = {}) {',
+        '    const trimmedChat = Array.isArray(chatData)',
+        '        ? chatData',
+        '        : (mesId !== undefined && mesId >= 0 && mesId < chat.length)',
+        '            ? chat.slice(0, Number(mesId) + 1)',
+        '            : chat.slice();',
+        '',
+        '    /** @type {ChatHeader} */',
+        '    const chatHeader = {};',
+        '    try {',
+        '        const saveChatRequest = await compressRequest({',
+        "            method: 'POST',",
+        "            cache: 'no-cache',",
+        '            headers: getRequestHeaders(),',
+        '            body: JSON.stringify({',
+        '                ch_name: characters[this_chid].name,',
+        '                file_name: fileName,',
+        '                chat: [chatHeader, ...trimmedChat],',
+        '                avatar_url: characters[this_chid].avatar,',
+        '                force: force,',
+        includeNewChat ? '                new_chat: newChat,' : null,
+        '            }),',
+        '        });',
+        "        const result = await fetch('/api/chats/save', saveChatRequest);",
+        '',
+        '        if (result.ok) {',
+        '            return;',
+        '        }',
+        '',
+        '        const errorData = await result.json();',
+        '    } catch (error) {}',
+        '}',
+        saveMetaBlock,
+    ].filter((l) => l !== null).join('\n');
+
+    const stock119Meta = [
+        'export async function saveMetadata() {',
+        '    return await saveChatConditional();',
+        '}',
+        '',
+        'export async function saveChatConditional() {',
+        '    try {',
+        '        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+        '    } catch {',
+        "        console.warn('Timeout waiting for chat to save');",
+        '        return;',
+        '    }',
+        '',
+        '    try {',
+        '        cancelDebouncedChatSave();',
+        '',
+        '        isChatSaving = true;',
+        '',
+        '        if (selected_group) {',
+        '            await saveGroupChat(selected_group, true);',
+        '        } else {',
+        '            await saveChat();',
+        '        }',
+        '',
+        '        // Save token and prompts cache to IndexedDB storage',
+        '        saveTokenCache();',
+        '        saveItemizedPrompts(getCurrentChatId());',
+        '    } catch (error) {',
+        "        console.error('Error saving chat', error);",
+        '    } finally {',
+        '        isChatSaving = false;',
+        '    }',
+        '}',
+    ].join('\n');
+
+    const stock1200Meta = [
+        'export async function saveMetadata() {',
+        '    return await saveChatConditional();',
+        '}',
+        '',
+        '/**',
+        ' * Hard ceiling on how long saveChatConditional() will hold the save lock, in ms.',
+        ' * Guards against an await inside saveChat() that never settles.',
+        ' * @type {number}',
+        ' */',
+        'const SAVE_CHAT_HARD_TIMEOUT = 60000;',
+        '',
+        'export async function saveChatConditional() {',
+        '    try {',
+        '        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+        '    } catch {',
+        "        console.warn('Timeout waiting for chat to save');",
+        '        return;',
+        '    }',
+        '',
+        '    try {',
+        '        cancelDebouncedChatSave();',
+        '',
+        '        isChatSaving = true;',
+        '',
+        '        // saveChat() can await a promise that never settles - notably the chat',
+        '        // integrity Popup.show.input(), which waits on user input with no timeout.',
+        '        // If that never resolves, the finally block below never runs, isChatSaving',
+        '        // stays true for the life of the page, and every subsequent call bails out',
+        '        // at the guard above and silently returns without saving. Race it so the',
+        '        // lock is always released.',
+        '        const savePromise = selected_group ? saveGroupChat(selected_group, true) : saveChat();',
+        '        let saveTimer;',
+        '        const saveTimeout = new Promise((_, reject) => {',
+        "            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);",
+        '        });',
+        '        try {',
+        '            await Promise.race([savePromise, saveTimeout]);',
+        '        } finally {',
+        '            clearTimeout(saveTimer);',
+        '        }',
+        '',
+        '        // Save token and prompts cache to IndexedDB storage',
+        '        saveTokenCache();',
+        '        saveItemizedPrompts(getCurrentChatId());',
+        '    } catch (error) {',
+        "        console.error('Error saving chat', error);",
+        '    } finally {',
+        '        isChatSaving = false;',
+        '    }',
+        '}',
+    ].join('\n');
+
+    const stock1201Meta = [
+        'export async function saveMetadata() {',
+        '    return await saveChatConditional();',
+        '}',
+        '',
+        '/**',
+        ' * Hard ceiling on how long saveChatConditional() will hold the save lock, in ms.',
+        ' * Guards against an await inside saveChat() that never settles.',
+        ' * @type {number}',
+        ' */',
+        'const SAVE_CHAT_HARD_TIMEOUT = 60000;',
+        '',
+        '/**',
+        ' * Saves the current chat after any save in progress has finished.',
+        " * After a chat failed to load, it saves nothing and never settles, so that the caller doesn't go on with that chat.",
+        ' * @param {object} [options] Additional options',
+        ' * @param {boolean} [options.newChat] The chat was just started, so it must not replace a chat file that has messages',
+        ' */',
+        'export async function saveChatConditional({ newChat = false } = {}) {',
+        '    const chatId = getCurrentChatId();',
+        '    const characterId = this_chid;',
+        '    const groupId = selected_group;',
+        '    const isSameChat = () => getCurrentChatId() === chatId && this_chid === characterId && selected_group === groupId;',
+        '    try {',
+        '        // A chat that fails to load ends the wait, since nothing is saved after that.',
+        '        await waitUntilCondition(() => !isChatSaving || chatLoadFailed, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+        '    } catch {',
+        '        if (!chatLoadFailed) {',
+        "            console.warn('Timeout waiting for chat to save');",
+        '            return;',
+        '        }',
+        '    }',
+        '',
+        '    if (chatLoadFailed) {',
+        '        return new Promise(() => { });',
+        '    }',
+        '',
+        '    // A save is only for the chat it was asked for. Another chat may have been opened while it waited.',
+        '    if (!isSameChat()) {',
+        '        return;',
+        '    }',
+        '',
+        '    try {',
+        '        cancelDebouncedChatSave();',
+        '',
+        '        isChatSaving = true;',
+        '',
+        '        // saveChat() can await a promise that never settles - notably the chat',
+        '        // integrity Popup.show.input(), which waits on user input with no timeout.',
+        '        // If that never resolves, the finally block below never runs, isChatSaving',
+        '        // stays true for the life of the page, and every subsequent call bails out',
+        '        // at the guard above and silently returns without saving. Race it so the',
+        '        // lock is always released.',
+        '        const savePromise = selected_group ? saveGroupChat(selected_group, true, false, newChat) : saveChat({ newChat });',
+        '        let saveTimer;',
+        '        const saveTimeout = new Promise((_, reject) => {',
+        "            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);",
+        '        });',
+        '        try {',
+        '            await Promise.race([savePromise, saveTimeout]);',
+        '        } finally {',
+        '            clearTimeout(saveTimer);',
+        '        }',
+        '',
+        '        // Save token and prompts cache to IndexedDB storage, but not under another chat or while a chat loads',
+        '        if (isSameChat() && !isChatLoading) {',
+        '            saveTokenCache();',
+        '            saveItemizedPrompts(chatId);',
+        '        }',
+        '    } catch (error) {',
+        "        console.error('Error saving chat', error);",
+        '    } finally {',
+        '        isChatSaving = false;',
+        '    }',
+        '',
+        '    // The save can end in a load error, whose popup can outlast the timeout above.',
+        '    if (chatLoadFailed) {',
+        '        return new Promise(() => { });',
+        '    }',
+        '}',
+    ].join('\n');
+
+    let chatIdSeq = 0;
+    const runPatchedSaveCond = async (patchedSrc, { includeNativeLoadState = false, stLoading = false, arg = undefined } = {}) => {
+        const start = patchedSrc.indexOf('export async function saveChatConditional(');
+        assert.ok(start >= 0, 'saveChatConditional must exist in patched script.js');
+        const snippet = patchedSrc.slice(start).replace(/^export /gm, '');
+        const curChatId = `chat-${++chatIdSeq}`;
+        const calls = [];
+        const scope = {
+            _stRunCoalescedChatSaveV12: runCoalescedChatSave,
+            _stIsChatLoading: stLoading,
+            isChatSaving: false,
+            DEFAULT_SAVE_EDIT_TIMEOUT: 200,
+            waitUntilCondition: async (fn) => { if (!fn()) throw new Error('timeout'); },
+            cancelDebouncedChatSave: () => {},
+            selected_group: null,
+            this_chid: 0,
+            chat: [{ name: 'Aria', mes: 'hi' }],
+            chat_metadata: { integrity: 'i1' },
+            getCurrentChatId: () => curChatId,
+            saveGroupChat: async (...args) => { calls.push(['group', ...args]); },
+            saveChat: async (...args) => { calls.push(['chat', ...args]); },
+            saveTokenCache: () => { calls.push(['tok']); },
+            saveItemizedPrompts: (id) => { calls.push(['prompts', id]); },
+        };
+        if (includeNativeLoadState) {
+            scope.isChatLoading = false;
+            scope.chatLoadFailed = false;
+        }
+        const fn = new Function(...Object.keys(scope), `const SAVE_CHAT_HARD_TIMEOUT = 60000;\n${snippet}\nreturn saveChatConditional;`)(...Object.values(scope));
+        await fn(arg);
+        return calls;
+    };
+
+    const dir = makeTmpDir('st-v1311-newsave-');
+    try {
+        const scriptPath = path.join(dir, 'public/script.js');
+        fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+
+        // 1. Fresh ST 1.19 (LF & CRLF)
+        for (const eol of ['\n', '\r\n']) {
+            fs.writeFileSync(scriptPath, buildLegacyScript({ saveMetaBlock: stock119Meta }).replace(/\n/g, eol), 'utf8');
+            const res = await patchChatsBufferClient(makeCtx(dir));
+            assert.equal(res.status, 'applied');
+            const patched = fs.readFileSync(scriptPath, 'utf8');
+            assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', patched), true);
+            const callsOk = await runPatchedSaveCond(patched);
+            assert.equal(callsOk.some((c) => c[0] === 'chat'), true);
+            const callsLoading = await runPatchedSaveCond(patched, { stLoading: true });
+            assert.equal(callsLoading.some((c) => c[0] === 'chat'), true);
+        }
+
+        // 2. Fresh ST 1.20.0 (pre-PR #6330, has SAVE_CHAT_HARD_TIMEOUT)
+        fs.writeFileSync(scriptPath, buildLegacyScript({ saveMetaBlock: stock1200Meta }), 'utf8');
+        const res1200 = await patchChatsBufferClient(makeCtx(dir));
+        assert.equal(res1200.status, 'applied');
+        const patched1200 = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', patched1200), true);
+        assert.doesNotMatch(patched1200, /_stSaveChatConditionalCore\(\{ newChat \}\)/);
+        const calls1200 = await runPatchedSaveCond(patched1200);
+        assert.equal(calls1200.some((c) => c[0] === 'chat'), true);
+
+        // 3. Fresh ST 1.20.1 (with newChat, isChatLoading, chatLoadFailed)
+        fs.writeFileSync(scriptPath, buildLegacyScript({ saveMetaBlock: stock1201Meta, includeNewChat: true, includeNativeLoadState: true }), 'utf8');
+        const res1201 = await patchChatsBufferClient(makeCtx(dir));
+        assert.equal(res1201.status, 'applied');
+        const patched1201 = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', patched1201), true);
+        const calls1201 = await runPatchedSaveCond(patched1201, { includeNativeLoadState: true, arg: { newChat: true } });
+        assert.deepEqual(calls1201[0], ['chat', { newChat: true }]);
+
+        // 4. Case A auto-repair: ST 1.20.0 already broken by v12.4.0-v13.1.0
+        const brokenCaseA = patched1200.replace(
+            /export async function saveChatConditional\(\) \{[\s\S]*?\n\}\r?\n\r?\n\/\/ \[ST-LagFix v11\.9\.0\] _stPreSendSaveOptV119\r?\nasync function _stSaveChatConditionalCore\(\) \{[\s\S]*?\n\}/,
+            [
+                'export async function saveChatConditional() {',
+                '    return await _stSaveChatConditionalCore({ newChat });',
+                '}',
+                '',
+                'async function _stSaveChatConditionalCore() {',
+                '    if (chatLoadFailed) {',
+                '        return new Promise(() => { });',
+                '    }',
+                '    if (!isChatLoading) {',
+                '        saveTokenCache();',
+                '    }',
+                '    if (chatLoadFailed) {',
+                '        return new Promise(() => { });',
+                '    }',
+                '}',
+            ].join('\n'),
+        );
+        fs.writeFileSync(scriptPath, brokenCaseA, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', brokenCaseA), false);
+        await assert.rejects(() => runPatchedSaveCond(brokenCaseA), ReferenceError);
+        const repA = await patchChatsBufferClient(makeCtx(dir));
+        assert.equal(repA.status, 'applied');
+        const afterA = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', afterA), true);
+        const callsA = await runPatchedSaveCond(afterA);
+        assert.equal(callsA.some((c) => c[0] === 'chat'), true);
+
+        // 5. Case B auto-repair: ST 1.18/1.19 wrapper already broken by v12.4.0-v13.1.0
+        const patched119 = (() => {
+            fs.writeFileSync(scriptPath, buildLegacyScript({ saveMetaBlock: stock119Meta }), 'utf8');
+            return scriptPath;
+        })();
+        await patchChatsBufferClient(makeCtx(dir));
+        const clean119 = fs.readFileSync(patched119, 'utf8');
+        const brokenCaseB = clean119
+            .replace("isChatLoading: (typeof isChatLoading !== 'undefined' && Boolean(isChatLoading)) || (typeof _stIsChatLoading !== 'undefined' && Boolean(_stIsChatLoading)),", 'isChatLoading,')
+            .replace("getChatLoadFailed: () => typeof chatLoadFailed !== 'undefined' && Boolean(chatLoadFailed),", 'getChatLoadFailed: () => chatLoadFailed,');
+        fs.writeFileSync(scriptPath, brokenCaseB, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', brokenCaseB), false);
+        await assert.rejects(() => runPatchedSaveCond(brokenCaseB), ReferenceError);
+        const repB = await patchChatsBufferClient(makeCtx(dir));
+        assert.equal(repB.status, 'applied');
+        const afterB = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', afterB), true);
+        await runPatchedSaveCond(afterB);
+
+        // 6. Case C auto-repair: ST 1.18/1.19 inline v11.9.0-v12.3.1 _stPreSendSaveOptV119
+        const brokenCaseC = clean119.replace(
+            /export async function saveChatConditional\(\) \{[\s\S]*?\n\}/,
+            [
+                'export async function saveChatConditional() {',
+                '    const _stFp = !isChatLoading && chat.length > 0;',
+                '    if (_stFp && !chatLoadFailed) {',
+                '        return await _stSaveChatConditionalCore();',
+                '    }',
+                '}',
+            ].join('\n'),
+        );
+        fs.writeFileSync(scriptPath, brokenCaseC, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', brokenCaseC), false);
+        await assert.rejects(() => runPatchedSaveCond(brokenCaseC), ReferenceError);
+        const repC = await patchChatsBufferClient(makeCtx(dir));
+        assert.equal(repC.status, 'applied');
+        const afterC = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', afterC), true);
+        const callsC = await runPatchedSaveCond(afterC);
+        assert.equal(callsC.some((c) => c[0] === 'chat'), true);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('v13.1.1: Safe ST Updater markers cover PNG encode, MacroParser, quick-replies, and v12 sidecars', async () => {
+    const { isLikelyStLagFixModified, isRecoverableGitCorePath } = await import('../modules/vanilla-baseline.mjs');
+    const pngEncodeSrc = fs.readFileSync(path.resolve('templates/st-png-encode.js'), 'utf8');
+    assert.equal(isLikelyStLagFixModified(pngEncodeSrc), true);
+    assert.equal(isLikelyStLagFixModified('const _macroCstCache = new Map();'), true);
+    assert.equal(isLikelyStLagFixModified("router.post('/st-list', () => {});"), true);
+    assert.equal(isLikelyStLagFixModified('export function hello() { return 1; }'), false);
+    assert.equal(isRecoverableGitCorePath('src/png/encode.js'), true);
+    assert.equal(isRecoverableGitCorePath('src/endpoints/quick-replies.js'), true);
+    assert.equal(isRecoverableGitCorePath('public/scripts/macros/engine/MacroParser.js'), true);
+    assert.equal(isRecoverableGitCorePath('public/scripts/st-v12-wasm-bridge.js'), false);
+});

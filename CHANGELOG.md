@@ -4,6 +4,22 @@
 
 ---
 
+## v13.1.1 (2026-12-24) — Sửa Lỗi Tạo/Lưu Chat Mới Trên SillyTavern Cũ (`1.18–1.20.0`) & Bổ Sung Nhận Diện Nút Cập Nhật An Toàn
+
+> Bản vá khẩn khắc phục lỗi không tạo/lưu được chat mới (`ReferenceError`) trên các bản SillyTavern `1.18.x`, `1.19.x` và `1.20.0` (trước PR #6330), đồng thời mở rộng bộ nhận diện của nút **Cập nhật ST An Toàn** để khôi phục đủ `48/48` file lõi. Giữ nguyên `0 npm install`, tương thích SillyTavern `1.18.0 – 1.20.1+`, giữ nguyên `100%` chất lượng AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Sửa lỗi `saveChatConditional` gây `ReferenceError` trên SillyTavern `1.18.x / 1.19.x / 1.20.0` ([modules/patches/chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [modules/core-patch-specs.mjs](modules/core-patch-specs.mjs)):**
+  - Tách riêng mẫu lõi `SAVE_CHAT_COND_CORE_V120` không phụ thuộc `newChat`, `isChatLoading`, `chatLoadFailed` cho SillyTavern `1.20.0` cũ (tránh sinh lời gọi `_stSaveChatConditionalCore({ newChat })` treo biến).
+  - Bọc kiểm tra `typeof !== 'undefined'` quanh `isChatLoading` và `chatLoadFailed` trong `buildSaveChatConditionalWrapper`, giữ nguyên cơ chế gộp lưu an toàn (khi `_stIsChatLoading` đang bật sẽ bỏ qua gộp lưu và chuyển tiếp cho `saveChat()` kiểm tra an toàn).
+  - Bổ sung tự sửa tại chỗ cho cả 3 dạng máy đã cài bản cũ bị lỗi (`v12.4.0–v13.1.0` trên ST `1.20.0`, wrapper `v12.4.0–v13.1.0` trên ST `1.18/1.19`, và bản inline `v11.9.0–v12.3.1`).
+- **Hoàn thiện bộ nhận diện file lõi cho nút Cập nhật ST An Toàn ([modules/vanilla-baseline.mjs](modules/vanilla-baseline.mjs)):**
+  - Mở rộng `ST_LAGFIX_CORE_MARKER_RE` để nhận diện thêm `src/png/encode.js` (`fallbackCrc32` / `hasNativeCrc32`), `public/scripts/macros/engine/MacroParser.js` (`_macroCstCache`), `src/endpoints/quick-replies.js` (`router.post('/st-list'`) và nhóm tệp phụ `st-v12-*` (loại trừ tệp phụ khỏi danh sách reset Git lõi).
+  - Đã kiểm chứng phủ kín `48/48` file lõi được Git theo dõi (`0` file bỏ sót).
+- **Kiểm thử hồi quy ([tests/st-120-compat.test.mjs](tests/st-120-compat.test.mjs)):**
+  - Kiểm thử chạy thật `saveChatConditional()` trên bản cài mới ST `1.19` (LF/CRLF), ST `1.20.0`, ST `1.20.1`, cả 3 tình huống tự sửa tại chỗ, và kiểm thử bộ nhận diện nút Cập nhật ST An Toàn.
+
+---
+
 ## v13.1.0 (2026-12-24) — Chốt Hủy Thế Hệ Chống Lẫn Tin Nhắn, Đọc PNG Phân Khối `256 KB` & Giấy Phép PolyForm Noncommercial 1.0.0
 
 > Bản cập nhật vá lỗi đồng bộ giao diện khi đổi thẻ nhanh, giảm mạnh đỉnh RAM khi quét lạnh thẻ PNG nặng (đặc biệt trên Android/Termux) và chuyển sang giấy phép **PolyForm Noncommercial License 1.0.0** kèm dòng ghi công bắt buộc (`Required Notice:`). Giữ nguyên `0 npm install`, tương thích SillyTavern `1.18.0 – 1.20.1+`, giữ nguyên `100%` chất lượng AI và `SAVE-SAFETY-INVARIANTS.md`.
