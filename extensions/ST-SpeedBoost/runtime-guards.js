@@ -218,15 +218,21 @@ const KNOWN_LLM_ORIGINS = Object.freeze({
  */
 function resolveActiveLlmOrigin(ctx) {
     if (!ctx || typeof ctx !== 'object') return null;
+    const mainApi = typeof ctx.main_api === 'string' ? ctx.main_api : '';
     const oai = ctx.oai_settings;
     const tg = ctx.textgenerationwebui_settings;
-    const candidates = [
-        oai?.chat_completion_source === 'custom' ? oai?.custom_url : '',
-        oai?.reverse_proxy,
-        oai?.custom_url,
-        tg?.type ? tg?.server_urls?.[tg.type] : '',
-        oai?.chat_completion_source ? KNOWN_LLM_ORIGINS[oai.chat_completion_source] : '',
-    ];
+    /** @type {Array<any>} */
+    let candidates;
+    if (mainApi === 'textgenerationwebui') {
+        candidates = [tg?.type ? tg?.server_urls?.[tg.type] : ''];
+    } else if (mainApi === 'openai' || !mainApi) {
+        const src = oai?.chat_completion_source;
+        candidates = src === 'custom'
+            ? [oai?.custom_url]
+            : [oai?.reverse_proxy, src ? KNOWN_LLM_ORIGINS[src] : '', oai?.custom_url];
+    } else {
+        candidates = [KNOWN_LLM_ORIGINS[mainApi] || ''];
+    }
     for (const raw of candidates) {
         if (typeof raw !== 'string' || !raw.trim()) continue;
         try {

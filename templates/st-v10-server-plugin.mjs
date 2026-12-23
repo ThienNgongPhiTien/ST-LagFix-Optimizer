@@ -96,10 +96,12 @@ export function isPrivateOrBlockedIp(address) {
         if (!g) return true;
         const isAllZero = g.every((v) => v === 0);
         if (isAllZero) return true;
-        const isLoopback = g.slice(0, 7).every((v) => v === 0) && g[7] === 1;
-        if (isLoopback) return true;
+        const isV4Compatible = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+        if (isV4Compatible) return true;
+        if (g[0] === 0x2002) return true;
         if ((g[0] & 0xfe00) === 0xfc00) return true;
         if ((g[0] & 0xffc0) === 0xfe80) return true;
+        if ((g[0] & 0xffc0) === 0xfec0) return true;
         if ((g[0] & 0xff00) === 0xff00) return true;
         const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
         if (isV4Mapped) {
@@ -192,9 +194,10 @@ export async function validatePreconnectTarget(rawTarget, lookupFn = defaultLook
 /**
  * Opens a credential-free TLS keep-alive socket pinned to the already-validated IP address.
  * @param {{ origin: string, hostname: string, port: number, address: string, family: number }} target
+ * @param {typeof https.request} [httpsRequestFn]
  * @returns {Promise<boolean>}
  */
-function defaultTlsWarmup(target) {
+export function defaultTlsWarmup(target, httpsRequestFn = https.request) {
     return new Promise((resolve) => {
         let settled = false;
         const done = (/** @type {boolean} */ ok) => {
@@ -203,10 +206,10 @@ function defaultTlsWarmup(target) {
                 resolve(ok);
             }
         };
-        const req = https.request({
+        const req = httpsRequestFn({
             method: 'HEAD',
             hostname: target.hostname,
-            servername: target.hostname,
+            servername: net.isIP(target.hostname) ? undefined : target.hostname,
             port: target.port,
             path: '/',
             agent: https.globalAgent,
@@ -991,7 +994,7 @@ export async function init(router, deps = {}) {
             if ((now - prevAt) < preconnectCooldownMs) {
                 return res.json({ ok: true, preconnected: false, cooldown: true });
             }
-            if (lastPreconnectByOrigin.size >= PRECONNECT_CACHE_MAX) {
+            if (!lastPreconnectByOrigin.has(check.origin) && lastPreconnectByOrigin.size >= PRECONNECT_CACHE_MAX) {
                 const oldestKey = lastPreconnectByOrigin.keys().next().value;
                 if (oldestKey !== undefined) lastPreconnectByOrigin.delete(oldestKey);
             }

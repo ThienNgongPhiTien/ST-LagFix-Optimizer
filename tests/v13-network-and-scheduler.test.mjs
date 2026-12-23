@@ -16,6 +16,7 @@ import {
 } from '../modules/patches/wave-http-boot-patch.mjs';
 import { BackupSession } from '../modules/patch-primitives.mjs';
 import {
+    defaultTlsWarmup,
     init as initServerPlugin,
     isPrivateOrBlockedIp,
     validatePreconnectTarget,
@@ -129,7 +130,9 @@ test('FM1: applyKeepAliveAgentPatch patches ST 1.18-1.20.1+ (LF & CRLF) idempote
     assert.ok(first.content.includes('keepAlive: true, keepAliveMsecs: 30000, maxFreeSockets: 16, timeout: 45000'));
     assert.ok(first.content.includes("import initPrivateRequestFilter from './private-request-filter.js';"));
     assert.ok(first.content.includes("import initRequestProxy from './request-proxy.js';"));
-    assert.ok(first.content.includes('enableKeepAlive: _stKeepAliveAgentV13 || cliArgs.enableKeepAlive'));
+    assert.ok(first.content.includes("enableKeepAlive: (process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false),"));
+    assert.ok(first.content.includes("initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: (process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false), privateRequestFilterEnabled });"));
+    assert.equal((first.content.match(/_stKeepAliveAgentV13/g) || []).length, 2);
 
     const second = applyKeepAliveAgentPatch(first.content);
     assert.equal(second.status, 'already_applied');
@@ -184,7 +187,7 @@ test('FM1: applyKeepAliveAgentPatch opt-out env yields cliArgs.enableKeepAlive a
         assert.equal((patched.match(/registerV8HttpOptimizer\(app,/g) || []).length, 1);
 
         // Runtime semantics check with ST_LAGFIX_DISABLE_KEEPALIVE=1 vs unset
-        const match = patched.match(/const _stKeepAliveAgentV13[\s\S]*?timeout: 45000 \}\s*: \{ keepAlive: cliArgs\.enableKeepAlive \};/);
+        const match = patched.match(/const _stKeepAliveAgentV13[\s\S]*?timeout: 45000 \}\s*: \{ keepAlive: false \};/);
         assert.ok(match, 'Expected Keep-Alive options snippet in patched server-main.js');
         const evalOpts = new Function('cliArgs', 'process', `${match[0]}\nreturn _stKeepAliveOptsV13;`);
         const onOpts = evalOpts({ enableKeepAlive: false }, { env: {} });
@@ -193,7 +196,7 @@ test('FM1: applyKeepAliveAgentPatch opt-out env yields cliArgs.enableKeepAlive a
         assert.equal(onOpts.maxFreeSockets, 16);
         assert.equal(onOpts.timeout, 45000);
 
-        const offOpts = evalOpts({ enableKeepAlive: false }, { env: { ST_LAGFIX_DISABLE_KEEPALIVE: '1' } });
+        const offOpts = evalOpts({ enableKeepAlive: true }, { env: { ST_LAGFIX_DISABLE_KEEPALIVE: '1' } });
         assert.equal(offOpts.keepAlive, false);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -333,6 +336,10 @@ test('FM1: isPrivateOrBlockedIp and validatePreconnectTarget block SSRF, non-HTT
         '::ffff:127.0.0.1',
         '::ffff:169.254.169.254',
         '::ffff:7f00:1',
+        '::127.0.0.1',
+        '::93.184.216.34',
+        '2002:7f00:0001::',
+        'fec0::1',
     ];
     for (const ip of blockedIps) {
         assert.equal(isPrivateOrBlockedIp(ip), true, `Expected ${ip} to be blocked`);
@@ -579,6 +586,169 @@ test('FM1: client preconnect trigger debounces 450ms, enforces 45s cooldown, omi
         assert.equal(calls404, 1);
     } finally {
         handle404.destroy();
+        globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
+    }
+});
+
+test('FM1: defaultTlsWarmup pins validated IP lookup, uses HEAD /, omits secrets, and sets servername safely', async () => {
+    /** @type {Array<{ opts: any, ended: boolean, wrote: boolean, destroyed: boolean, resumed: boolean }>} */
+    const captured = [];
+    const makeStub = (mode) => (opts, onResp) => {
+        /** @type {Map<string, Function>} */
+        const ev = new Map();
+        const rec = { opts, ended: false, wrote: false, destroyed: false, resumed: false };
+        captured.push(rec);
+        return {
+            on(name, fn) { ev.set(name, fn); },
+            write() { rec.wrote = true; },
+            destroy() { rec.destroyed = true; },
+            end() {
+                rec.ended = true;
+                if (mode === 'ok') {
+                    onResp({ resume() { rec.resumed = true; } });
+                } else if (mode === 'timeout') {
+                    ev.get('timeout')?.();
+                } else if (mode === 'error') {
+                    ev.get('error')?.(new Error('conn reset'));
+                }
+            },
+        };
+    };
+
+    const dnsTarget = {
+        origin: 'https://api.openai.com',
+        hostname: 'api.openai.com',
+        port: 443,
+        address: '93.184.216.34',
+        family: 4,
+    };
+    const okDns = await defaultTlsWarmup(dnsTarget, /** @type {any} */ (makeStub('ok')));
+    assert.equal(okDns, true);
+    assert.equal(captured[0].opts.method, 'HEAD');
+    assert.equal(captured[0].opts.path, '/');
+    assert.equal(captured[0].opts.servername, 'api.openai.com');
+    assert.equal(captured[0].opts.timeout, 3000);
+    assert.deepEqual(captured[0].opts.headers, {});
+    assert.equal(captured[0].wrote, false);
+    assert.equal(captured[0].ended, true);
+    assert.equal(captured[0].resumed, true);
+
+    // Custom lookup honors both opts.all=true and single-address callback signatures
+    await new Promise((resolve) => {
+        captured[0].opts.lookup('attacker.rebind', { all: true }, (err, list) => {
+            assert.equal(err, null);
+            assert.deepEqual(list, [{ address: '93.184.216.34', family: 4 }]);
+            resolve(undefined);
+        });
+    });
+    await new Promise((resolve) => {
+        captured[0].opts.lookup('attacker.rebind', {}, (err, addr, fam) => {
+            assert.equal(err, null);
+            assert.equal(addr, '93.184.216.34');
+            assert.equal(fam, 4);
+            resolve(undefined);
+        });
+    });
+
+    // IP literal omits SNI servername
+    const ipTarget = {
+        origin: 'https://93.184.216.34',
+        hostname: '93.184.216.34',
+        port: 443,
+        address: '93.184.216.34',
+        family: 4,
+    };
+    const okIp = await defaultTlsWarmup(ipTarget, /** @type {any} */ (makeStub('ok')));
+    assert.equal(okIp, true);
+    assert.equal(captured[1].opts.servername, undefined);
+
+    // Timeout destroys request and returns false; error returns false
+    const timedOut = await defaultTlsWarmup(dnsTarget, /** @type {any} */ (makeStub('timeout')));
+    assert.equal(timedOut, false);
+    assert.equal(captured[2].destroyed, true);
+
+    const errored = await defaultTlsWarmup(dnsTarget, /** @type {any} */ (makeStub('error')));
+    assert.equal(errored, false);
+});
+
+test('FM1: client preconnect origin precedence respects main_api and avoids stale custom_url', async () => {
+    const prevAvail = globalThis.__ST_V10_PLUGIN_AVAIL__;
+    globalThis.__ST_V10_PLUGIN_AVAIL__ = null;
+
+    /** @type {Map<string, Function[]>} */
+    const listeners = new Map();
+    const fakeDoc = {
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type)?.push(fn);
+        },
+        removeEventListener(type, fn) {
+            const arr = listeners.get(type) || [];
+            listeners.set(type, arr.filter((x) => x !== fn));
+        },
+    };
+    const timers = new Map();
+    let tid = 0;
+    const fakeWin = {
+        setTimeout(fn) { const id = ++tid; timers.set(id, fn); return id; },
+        clearTimeout(id) { timers.delete(id); },
+    };
+    const emitAndFlush = async () => {
+        for (const fn of listeners.get('input') || []) {
+            fn({ target: { id: 'send_textarea', value: 'hi' } });
+        }
+        const fns = [...timers.values()];
+        timers.clear();
+        for (const fn of fns) await fn();
+    };
+
+    const runCase = async (ctx) => {
+        /** @type {string[]} */
+        const origins = [];
+        const h = installLlmPreconnectTrigger({
+            targetWindow: /** @type {any} */ (fakeWin),
+            targetDocument: /** @type {any} */ (fakeDoc),
+            getContextFn: () => ctx,
+            fetchFn: async (_url, init) => {
+                origins.push(JSON.parse(String(init?.body || '{}')).origin);
+                return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            },
+        });
+        try {
+            await emitAndFlush();
+        } finally {
+            h.destroy();
+        }
+        return origins;
+    };
+
+    try {
+        // textgenerationwebui prefers active server_urls[type] over stale oai custom_url
+        assert.deepEqual(await runCase({
+            main_api: 'textgenerationwebui',
+            textgenerationwebui_settings: { type: 'ooba', server_urls: { ooba: 'https://tgw.example.com/api' } },
+            oai_settings: { chat_completion_source: 'custom', custom_url: 'https://stale-custom.example.com/v1' },
+        }), ['https://tgw.example.com']);
+
+        // openai + claude prefers reverse_proxy / known Anthropic origin over stale custom_url
+        assert.deepEqual(await runCase({
+            main_api: 'openai',
+            oai_settings: {
+                chat_completion_source: 'claude',
+                reverse_proxy: 'https://proxy.example.com/v1',
+                custom_url: 'https://stale-custom.example.com/v1',
+            },
+        }), ['https://proxy.example.com']);
+
+        assert.deepEqual(await runCase({
+            main_api: 'openai',
+            oai_settings: {
+                chat_completion_source: 'claude',
+                reverse_proxy: '',
+                custom_url: 'https://stale-custom.example.com/v1',
+            },
+        }), ['https://api.anthropic.com']);
+    } finally {
         globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
     }
 });

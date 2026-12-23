@@ -28,18 +28,18 @@ export function applyKeepAliveAgentPatch(src) {
         `${indent}const _stKeepAliveAgentV13 = process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1';`,
         `${indent}const _stKeepAliveOptsV13 = _stKeepAliveAgentV13`,
         `${indent}    ? { keepAlive: true, keepAliveMsecs: 30000, maxFreeSockets: 16, timeout: 45000 }`,
-        `${indent}    : { keepAlive: cliArgs.enableKeepAlive };`,
+        `${indent}    : { keepAlive: false };`,
         `${indent}http.globalAgent = new http.Agent(_stKeepAliveOptsV13);`,
         `${indent}https.globalAgent = new https.Agent(_stKeepAliveOptsV13);`,
     ].join(eol);
     let out = src.replace(keepAliveRe, () => replacement);
     out = out.replace(
         /^([ \t]*enableKeepAlive:\s*)cliArgs\.enableKeepAlive,/m,
-        '$1_stKeepAliveAgentV13 || cliArgs.enableKeepAlive,',
+        "$1(process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false),",
     );
     out = out.replace(
         /(initRequestProxy\(\{[^}]*\benableKeepAlive:\s*)cliArgs\.enableKeepAlive\b/,
-        '$1_stKeepAliveAgentV13 || cliArgs.enableKeepAlive',
+        "$1(process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false)",
     );
     return { status: 'applied', content: out };
 }
