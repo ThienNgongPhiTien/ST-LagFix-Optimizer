@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,8 @@ const KB = 1024;
 
 /**
  * Patches extractAndSaveReasoning ReDoS bug inside a TavernHelper script string.
+ * @param {string} content
+ * @returns {string | null}
  */
 function patchCotRedosContent(content) {
     if (!isUnpatchedCotRedos(content)) return null;
@@ -47,8 +50,18 @@ function patchCotRedosContent(content) {
 
 /**
  * Updates key/value pairs inside SillyTavern config.yaml while preserving all comments & structure.
+ * @param {string} text
+ * @param {{
+ *   memoryCacheCapacity?: string,
+ *   thumbnailQuality?: number,
+ *   exactThumbnailQuality?: boolean,
+ *   allowBackupLimitChange?: boolean,
+ *   numberOfBackups?: number,
+ *   maxTotalBackups?: number,
+ *   enableServerPlugins?: boolean,
+ * }} opts
+ * @returns {{ changes: string[], content: string }}
  */
-
 export function updateConfigYamlText(text, opts) {
     const usesCrlf = text.includes('\r\n');
     const lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -60,14 +73,14 @@ export function updateConfigYamlText(text, opts) {
         const raw = lines[i];
         const stripped = raw.replace(/#.*$/, '');
         if (!stripped.trim()) continue;
-        const indent = raw.match(/^(\s*)/)[1].length;
+        const prefix = (raw.match(/^(\s*)/) || ['', ''])[1];
+        const indent = prefix.length;
         const m = stripped.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
         if (!m) continue;
         const key = m[1];
         const val = m[2].trim();
         const commentMatch = raw.match(/(\s+#.*)$/);
         const trailingComment = commentMatch ? commentMatch[1] : '';
-        const prefix = raw.match(/^(\s*)/)[1];
 
         if (indent === 0) {
             topSection = key;
@@ -86,25 +99,26 @@ export function updateConfigYamlText(text, opts) {
                     changes.push(`useDiskCache: ${val} → true`);
                     lines[i] = `${prefix}useDiskCache: true${trailingComment}`;
                 }
-            } else if (topSection === 'thumbnails' && key === 'quality' && opts.thumbnailQuality > 0) {
+            } else if (topSection === 'thumbnails' && key === 'quality' && (opts.thumbnailQuality ?? 0) > 0) {
+                const targetQuality = /** @type {number} */ (opts.thumbnailQuality);
                 const cur = Number(val);
                 const shouldUpdate = opts.exactThumbnailQuality
-                    ? (cur !== opts.thumbnailQuality)
-                    : (cur > opts.thumbnailQuality);
+                    ? (cur !== targetQuality)
+                    : (cur > targetQuality);
                 if (shouldUpdate) {
-                    changes.push(`thumbnails.quality: ${cur} → ${opts.thumbnailQuality}`);
-                    lines[i] = `${prefix}quality: ${opts.thumbnailQuality}${trailingComment}`;
+                    changes.push(`thumbnails.quality: ${cur} → ${targetQuality}`);
+                    lines[i] = `${prefix}quality: ${targetQuality}${trailingComment}`;
                 }
             }
         } else if (opts.allowBackupLimitChange === true) {
-            if (topSection === 'backups' && subSection === 'common' && key === 'numberOfBackups' && opts.numberOfBackups > 0) {
+            if (topSection === 'backups' && subSection === 'common' && key === 'numberOfBackups' && (opts.numberOfBackups ?? 0) > 0) {
                 const cur = Number(val);
                 if (cur !== opts.numberOfBackups) {
                     changes.push(`backups.common.numberOfBackups: ${cur} → ${opts.numberOfBackups}`);
                     lines[i] = `${prefix}numberOfBackups: ${opts.numberOfBackups}${trailingComment}`;
                 }
             }
-            if (topSection === 'backups' && subSection === 'chat' && key === 'maxTotalBackups' && opts.maxTotalBackups > 0) {
+            if (topSection === 'backups' && subSection === 'chat' && key === 'maxTotalBackups' && (opts.maxTotalBackups ?? 0) > 0) {
                 const cur = Number(val);
                 if (cur !== opts.maxTotalBackups) {
                     changes.push(`backups.chat.maxTotalBackups: ${cur} → ${opts.maxTotalBackups}`);
@@ -141,6 +155,30 @@ export function updateConfigYamlText(text, opts) {
     };
 }
 
+/**
+ * Applies config.yaml, settings.json, preset/card/worldbook cleanup, launcher, and ST-SpeedBoost patches.
+ * @param {{
+ *   stPath: string,
+ *   configPath: string,
+ *   dataRootAbs?: string,
+ *   targetUser?: string,
+ *   userDir: string,
+ *   settingsPath: string,
+ *   presetsDir: string,
+ *   charsDir: string,
+ *   worldsDir: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   options: import('../patcher.mjs').ApplyOptimizationsOptions & {
+ *     renderDepth?: number,
+ *     memoryCacheCapacity?: string,
+ *     uvThreadpoolSize?: number,
+ *     v8MaxOldSpaceMB?: number,
+ *   },
+ * }} ctx
+ * @returns {Promise<{ aborted: { ok: false, backupId?: string | null, error: string } } | null>}
+ */
 export async function applyConfigAndSettingsPatches(ctx) {
     const { stPath, configPath, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir, selected, backup, results, options } = ctx;
     const needsSettings =
@@ -846,7 +884,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
             }
 
             if (!deployRes.ok) {
-                results.push({ id: 'opt_mobile_boost_ext', status: 'failed', message: deployRes.error });
+                results.push({ id: 'opt_mobile_boost_ext', status: 'failed', message: deployRes.error || 'Deploy failed' });
             } else {
                 const migNote = migrated.length ? ` (đã tự gộp & dọn thư mục cũ: ${migrated.join(', ')})` : '';
                 results.push({
@@ -934,6 +972,15 @@ export async function applyConfigAndSettingsPatches(ctx) {
     return null;
 }
 
+/**
+ * Applies optional maintenance patches such as clearing regenerable character caches.
+ * @param {{
+ *   dataRootAbs: string,
+ *   selected: Set<string>,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyMaintenancePatches(ctx) {
     const { dataRootAbs, selected, results } = ctx;
     // =========================================================================

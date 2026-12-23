@@ -1,5 +1,9 @@
+// @ts-check
 // ST-LagFix v12.0.0 Sidecar: Reusable World Info Virtualizer Core (real ESM module)
 
+/**
+ * @param {{ defaultClosedH?: number, defaultOpenH?: number }} [options]
+ */
 export function createWiHeightStore({ defaultClosedH = 56, defaultOpenH = 360 } = {}) {
     const heights = new Map();
     return {
@@ -24,6 +28,10 @@ export function createWiHeightStore({ defaultClosedH = 56, defaultOpenH = 360 } 
     };
 }
 
+/**
+ * @param {{ total?: number, scrollTop?: number, viewportHeight?: number, overscanPx?: number, getItemHeight?: (idx: number) => number, minKeep?: number }} [options]
+ * @returns {{ start: number, end: number, topPad: number, bottomPad: number, totalHeight: number }}
+ */
 export function computeWiVisibleRange({
     total = 0,
     scrollTop = 0,
@@ -68,6 +76,11 @@ export function computeWiVisibleRange({
     return { start, end, topPad, bottomPad, totalHeight: y };
 }
 
+/**
+ * @param {any} ctrl
+ * @param {Document | null} [doc]
+ * @returns {any}
+ */
 export function detectWiScrollerCached(ctrl, doc = typeof document !== 'undefined' ? document : null) {
     if (ctrl?._cachedScroller && ctrl._cachedScroller.isConnected && ctrl._cachedScroller.clientHeight > 80) {
         return ctrl._cachedScroller;
@@ -90,6 +103,12 @@ export function detectWiScrollerCached(ctrl, doc = typeof document !== 'undefine
     return chosen;
 }
 
+/**
+ * @param {any[]} items
+ * @param {(item: any, idx: number) => void} applyFn
+ * @param {{ batchSize?: number, onDone?: () => void }} [options]
+ * @returns {{ cancel: () => void }}
+ */
 export function runWiBatchedToggle(items, applyFn, { batchSize = 12, onDone } = {}) {
     if (!Array.isArray(items) || items.length === 0) {
         onDone?.();
@@ -118,6 +137,21 @@ export function runWiBatchedToggle(items, applyFn, { batchSize = 12, onDone } = 
     };
 }
 
+/**
+ * @typedef {{
+ *   realDormantTpl: any,
+ *   stateIdxMap: Map<string, number> | null,
+ *   posIdxMap: Map<string, number> | null,
+ *   defaultCommentPh: string,
+ *   dormantLangSig: string,
+ * }} WiDormantTemplateState
+ */
+
+/**
+ * @param {WiDormantTemplateState} tplState
+ * @param {any} headerEl
+ * @returns {any}
+ */
 function buildRealDormantTemplate(tplState, headerEl) {
     if (!headerEl) return null;
     const firstPosOpt = headerEl.querySelector('select[name="position"] option');
@@ -157,6 +191,15 @@ function buildRealDormantTemplate(tplState, headerEl) {
     return clone;
 }
 
+/**
+ * @param {{
+ *   getHeaderTemplate?: () => any,
+ *   getWorldEntry?: (name: string, data: any, entry: any) => Promise<any> | any,
+ *   getJQuery?: () => any,
+ *   detectScroller?: ((ctrl: any) => any) | null,
+ *   scrollerCacheTag?: string,
+ * }} [options]
+ */
 export function createWiVirtualController({
     getHeaderTemplate,
     getWorldEntry,
@@ -165,6 +208,7 @@ export function createWiVirtualController({
     scrollerCacheTag = '_stWiScrollerCacheV114',
 } = {}) {
     const resolveJq = () => (typeof getJQuery === 'function' ? getJQuery() : (globalThis.jQuery || globalThis.$));
+    /** @type {WiDormantTemplateState} */
     const tplState = {
         realDormantTpl: null,
         stateIdxMap: null,
@@ -179,22 +223,34 @@ export function createWiVirtualController({
         _tplState: tplState,
         sessionId: 0,
         active: false,
+        /** @type {any[]} */
         page: [],
         name: '',
+        /** @type {any} */
         data: null,
         isCustomOrder: false,
+        /** @type {any} */
         listEl: null,
+        /** @type {any} */
         scrollerEl: null,
+        /** @type {any} */
         _cachedScroller: null,
+        /** @type {any} */
         topSpacer: null,
+        /** @type {any} */
         bottomSpacer: null,
+        /** @type {any[]} */
         scrollTargets: [],
+        /** @type {((ev?: any) => void) | null} */
         scrollHandler: null,
+        /** @type {((ev?: any) => void) | null} */
         resizeHandler: null,
+        /** @type {((ev: any) => any) | null} */
         interactHandler: null,
         toggleBound: false,
         scrollRafId: 0,
         hydrateRafId: 0,
+        /** @type {any} */
         settleTimer: null,
         isScrolling: false,
         _lastScrollTop: -1,
@@ -202,9 +258,13 @@ export function createWiVirtualController({
         _cachedViewH: 0,
         _hydratingNow: false,
         allExpanded: false,
+        /** @type {Set<string>} */
         expandedUids: new Set(),
+        /** @type {Set<string>} */
         collapsedUids: new Set(),
+        /** @type {Map<string, number>} */
         measuredClosed: new Map(),
+        /** @type {Map<string, number>} */
         measuredOpen: new Map(),
         estClosedH: 45,
         estOpenH: 460,
@@ -213,9 +273,13 @@ export function createWiVirtualController({
         _headerOffsetH: 0,
         winStart: -1,
         winEnd: -1,
+        /** @type {Map<number, any>} */
         mountedMap: new Map(),
+        /** @type {any[]} */
         dormantPool: [],
+        /** @type {WeakMap<object, any>} */
         metaMap: new WeakMap(),
+        /** @type {Set<any>} */
         hydratedSet: new Set(),
         peakHydrated: 0,
         pageSize: 0,
@@ -350,7 +414,10 @@ export function createWiVirtualController({
                 if (pW) st.setProperty('--st-wi-pos-w', pW + 'px');
             } catch {}
         },
-        syncContainerSize() {
+        /**
+         * @param {boolean} [_force]
+         */
+        syncContainerSize(_force = false) {
             if (!this.listEl || !this.active) return;
             const ls = this.listEl.style;
             if (ls.height) ls.height = '';
@@ -448,18 +515,19 @@ export function createWiVirtualController({
                 const headerEl = typeof getHeaderTemplate === 'function' ? getHeaderTemplate() : null;
                 const tpl = buildRealDormantTemplate(tplState, headerEl);
                 if (!tpl) return null;
-                el = tpl.cloneNode(true);
-                el._stRefs = {
-                    drag: el.querySelector('.drag-handle'),
-                    icon: el.querySelector('.inline-drawer-icon'),
-                    kill: el.querySelector('.killSwitch'),
-                    comment: el.querySelector('textarea[name="comment"]'),
-                    stateSel: el.querySelector('select[name="entryStateSelector"]'),
-                    posSel: el.querySelector('select[name="position"]'),
-                    depth: el.querySelector('input[name="depth"]'),
-                    order: el.querySelector('input[name="order"]'),
-                    prob: el.querySelector('input[name="probability"]'),
+                const cloned = /** @type {any} */ (tpl.cloneNode(true));
+                cloned._stRefs = {
+                    drag: cloned.querySelector('.drag-handle'),
+                    icon: cloned.querySelector('.inline-drawer-icon'),
+                    kill: cloned.querySelector('.killSwitch'),
+                    comment: cloned.querySelector('textarea[name="comment"]'),
+                    stateSel: cloned.querySelector('select[name="entryStateSelector"]'),
+                    posSel: cloned.querySelector('select[name="position"]'),
+                    depth: cloned.querySelector('input[name="depth"]'),
+                    order: cloned.querySelector('input[name="order"]'),
+                    prob: cloned.querySelector('input[name="probability"]'),
                 };
+                el = cloned;
             }
             return this.fillDormantRow(el, entry, isExpanded);
         },
@@ -540,7 +608,7 @@ export function createWiVirtualController({
                 return curEl;
             }
             try {
-                const $block = await getWorldEntry(this.name, this.data, entry);
+                const $block = await getWorldEntry?.(this.name, this.data, entry);
                 if (!$block || !$block.length) return null;
                 if (!this.active || (expectedSession !== undefined && expectedSession !== this.sessionId)) return null;
                 if (!curEl.isConnected) return null;
@@ -697,7 +765,7 @@ export function createWiVirtualController({
                     } else {
                         el = this.acquireDormant(e, exp);
                         if (!el) continue;
-                        extraFrag.appendChild(el);
+                        extraFrag?.appendChild(el);
                     }
                     this.mountedMap.set(i, el);
                 }
@@ -921,6 +989,23 @@ export function createWiVirtualController({
     };
 }
 
+/**
+ * @param {ReturnType<typeof createWiVirtualController>} ctrl
+ * @param {{
+ *   page: any[],
+ *   name: string,
+ *   data: any,
+ *   isCustomOrder: boolean,
+ *   storageKey: string,
+ *   accountStorage: Storage,
+ *   worldEntriesList: any,
+ *   listEl: HTMLElement,
+ *   keywordHeaders: any,
+ *   navigation?: number,
+ *   getJQuery?: () => any,
+ * }} options
+ * @returns {Promise<void>}
+ */
 export async function mountWiVirtualWindow(ctrl, {
     page,
     name,
@@ -994,7 +1079,7 @@ export async function mountWiVirtualWindow(ctrl, {
     ctrl.scrollerEl = ctrl.detectScroller();
     ctrl.syncContainerSize(true);
     ctrl.refreshViewportCache();
-    const targets = [...new Set([listEl, popupEl, wiEl].filter(Boolean))];
+    const targets = /** @type {EventTarget[]} */ ([...new Set([listEl, popupEl, wiEl].filter(Boolean))]);
     ctrl.scrollTargets = targets;
     ctrl.scrollHandler = () => ctrl.onScroll(session);
     for (let i = 0; i < targets.length; i++) {
@@ -1008,13 +1093,13 @@ export async function mountWiVirtualWindow(ctrl, {
     window.addEventListener('resize', ctrl.resizeHandler, { passive: true });
 
     if ($) {
-        $(listEl).off('inline-drawer-toggle.stWiVirt').on('inline-drawer-toggle.stWiVirt', '.world_entry', function () {
+        $(listEl).off('inline-drawer-toggle.stWiVirt').on('inline-drawer-toggle.stWiVirt', '.world_entry', /** @this {HTMLElement} */ function () {
             const entryEl = this;
             const uid = entryEl.getAttribute('uid');
             if (uid == null) return;
             requestAnimationFrame(() => {
                 if (!entryEl.isConnected || session !== ctrl.sessionId) return;
-                const content = entryEl.querySelector('.inline-drawer-content');
+                const content = /** @type {HTMLElement | null} */ (entryEl.querySelector('.inline-drawer-content'));
                 const isOpen = !!(content && content.style.display && content.style.display !== 'none');
                 entryEl.classList.toggle('st-wi-open', isOpen);
                 if (ctrl.allExpanded) {
@@ -1078,7 +1163,7 @@ export async function mountWiVirtualWindow(ctrl, {
                     if (mode === 'focus') dest.focus();
                     else if (mode === 'picker') {
                         dest.focus();
-                        try { dest.showPicker?.(); } catch {}
+                        try { /** @type {any} */ (dest).showPicker?.(); } catch {}
                     } else {
                         dest.click();
                     }

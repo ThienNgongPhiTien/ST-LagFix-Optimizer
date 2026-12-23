@@ -1,3 +1,4 @@
+// @ts-check
 import { arePatchSidecarsUpToDate, isCoreHookApplied, needsSafeExtDeletePatch } from './core-patch-specs.mjs';
 
 function evalMultiFileUnit(specs, ctx) {

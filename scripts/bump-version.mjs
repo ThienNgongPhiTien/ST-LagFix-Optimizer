@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 
+/** @type {Array<{ file: string, re: RegExp }>} */
 const TARGETS = [
     { file: 'package.json', re: /("version"\s*:\s*")\d+\.\d+\.\d+(")/g },
     { file: 'extensions/ST-SpeedBoost/manifest.json', re: /("version"\s*:\s*")\d+\.\d+\.\d+(")/g },
@@ -22,6 +24,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf
 const currentVersion = String(pkg.version || '').trim();
 
 if (!arg || arg === '--check') {
+    /** @type {string[]} */
     const mismatches = [];
     for (const target of TARGETS) {
         const text = fs.readFileSync(path.join(ROOT_DIR, target.file), 'utf8');

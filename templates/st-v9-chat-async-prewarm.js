@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 
@@ -11,6 +12,11 @@ const zstdOpts = hasNativeZstd && zlib.constants?.ZSTD_c_compressionLevel !== un
     ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
     : undefined;
 
+/**
+ * @param {Buffer} rawBuf
+ * @param {number} [sliceBytes]
+ * @returns {Promise<Buffer | null>}
+ */
 export async function jsonlBufToJsonArrayBufAsync(rawBuf, sliceBytes = 4 * 1024 * 1024) {
     if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) return _B_EMPTY;
     const parts = [_B_OPEN];
@@ -44,6 +50,15 @@ export async function jsonlBufToJsonArrayBufAsync(rawBuf, sliceBytes = 4 * 1024 
     return Buffer.concat(parts);
 }
 
+/**
+ * @param {{
+ *   getCachedEntry?: ((chatFilePath: string, st: import('node:fs').Stats) => any) | null,
+ *   putCachedEntry?: ((chatFilePath: string, st: import('node:fs').Stats, jsonBuf: Buffer) => void) | null,
+ *   fallbackParseJsonl?: ((chatFilePath: string) => any[]) | null,
+ *   maxZstdEntries?: number,
+ *   maxZstdTotalBytes?: number,
+ * }} [options]
+ */
 export function createAsyncChatPrewarmerAndLanZstd({
     getCachedEntry,
     putCachedEntry,
@@ -51,9 +66,14 @@ export function createAsyncChatPrewarmerAndLanZstd({
     maxZstdEntries = 2,
     maxZstdTotalBytes = 64 * 1024 * 1024,
 } = {}) {
+    /** @type {Map<string, { mtimeMs: number, size: number, zBuf: Buffer }>} */
     const lanZstdCache = new Map();
     let lanZstdBytes = 0;
 
+    /**
+     * @param {string} chatFilePath
+     * @returns {void}
+     */
     const deleteLanZstd = (chatFilePath) => {
         const prev = lanZstdCache.get(chatFilePath);
         if (prev) {
@@ -62,6 +82,10 @@ export function createAsyncChatPrewarmerAndLanZstd({
         }
     };
 
+    /**
+     * @param {Buffer} srcBuf
+     * @returns {Promise<Buffer | null>}
+     */
     const compressZstdAsync = (srcBuf) => new Promise((resolve, reject) => {
         if (!hasNativeZstd) return resolve(null);
         zlib.zstdCompress(srcBuf, zstdOpts || {}, (err, out) => {
@@ -71,6 +95,10 @@ export function createAsyncChatPrewarmerAndLanZstd({
     });
 
     return {
+        /**
+         * @param {string} chatFilePath
+         * @returns {Promise<{ prewarmed: boolean, empty?: boolean, cached?: boolean, bytes?: number, jsonBytes?: number }>}
+         */
         async prewarmChatAsync(chatFilePath) {
             const st = await fs.promises.stat(chatFilePath);
             if (st.size === 0) return { prewarmed: false, empty: true };
@@ -88,6 +116,13 @@ export function createAsyncChatPrewarmerAndLanZstd({
             }
             return { prewarmed: true, cached: false, bytes: st.size, jsonBytes: jsonBuf.length };
         },
+        /**
+         * @param {string} chatFilePath
+         * @param {number} mtimeMs
+         * @param {number} size
+         * @param {Buffer} jsonBuf
+         * @returns {Promise<Buffer | null>}
+         */
         async getOrBuildLanZstdBufAsync(chatFilePath, mtimeMs, size, jsonBuf) {
             if (!hasNativeZstd || !Buffer.isBuffer(jsonBuf) || jsonBuf.length < 32 * 1024) return null;
             const hit = lanZstdCache.get(chatFilePath);
@@ -105,12 +140,18 @@ export function createAsyncChatPrewarmerAndLanZstd({
                 (lanZstdCache.size >= maxZstdEntries || lanZstdBytes + zBuf.length > maxZstdTotalBytes) &&
                 lanZstdCache.size > 0
             ) {
-                deleteLanZstd(lanZstdCache.keys().next().value);
+                const oldestKey = lanZstdCache.keys().next().value;
+                if (oldestKey === undefined) break;
+                deleteLanZstd(oldestKey);
             }
             lanZstdCache.set(chatFilePath, { mtimeMs, size, zBuf });
             lanZstdBytes += zBuf.length;
             return zBuf;
         },
+        /**
+         * @param {string} chatFilePath
+         * @returns {void}
+         */
         invalidate(chatFilePath) {
             deleteLanZstd(chatFilePath);
         },

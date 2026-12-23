@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -5,6 +6,7 @@ let wiShared;
 try {
     wiShared = await import('./st-v9-wi-shared.js');
 } catch {
+    // @ts-ignore Fallback path when deployed inside SillyTavern src/
     wiShared = await import('../public/scripts/st-v9-wi-shared.js');
 }
 const { buildWiSearchRecord, countWiEntryKeys, scoreWiSearchTokens, tokenizeWiQuery } = wiShared;
@@ -52,9 +54,15 @@ const DEFAULT_FIELDS = {
     characterFilter: null,
 };
 
+/**
+ * @param {Record<string, any>} raw
+ * @param {(() => any) | null} [defaultFilterFactory]
+ * @returns {Record<string, any>}
+ */
 function normalizeEntry(raw, defaultFilterFactory = null) {
+    /** @type {Record<string, any>} */
     const e = { ...raw };
-    for (const [k, def] of Object.entries(DEFAULT_FIELDS)) {
+    for (const [k, def] of /** @type {Array<[string, any]>} */ (Object.entries(DEFAULT_FIELDS))) {
         if (k === 'characterFilter') {
             // Preserve ST 1.20.0 Array ([{type,name,state}]) and ST <=1.19 Object ({isExclude,names,tags}) intact
             if (e.characterFilter === undefined || e.characterFilter === null || typeof e.characterFilter !== 'object') {
@@ -74,9 +82,15 @@ function normalizeEntry(raw, defaultFilterFactory = null) {
     return e;
 }
 
+/**
+ * @param {any} book
+ * @returns {{ entries: Array<Record<string, any>>, searchRecs: any[], sortedKeys: Array<{ id: string, text: string, count: number }> }}
+ */
 export function buildBookIndex(book) {
     const rawEntries = book?.entries && typeof book.entries === 'object' ? book.entries : {};
+    /** @type {Array<Record<string, any>>} */
     const entries = [];
+    /** @type {any[]} */
     const searchRecs = [];
     let hasObjectFilter = false;
     let hasArrayFilter = false;
@@ -101,6 +115,12 @@ export function buildBookIndex(book) {
     return { entries, searchRecs, sortedKeys };
 }
 
+/**
+ * @param {any} book
+ * @param {{ pageSize?: number, search?: string, sortField?: string, sortOrder?: string, sortRule?: string, page?: number }} [options]
+ * @param {ReturnType<typeof buildBookIndex> | null} [prebuiltIndex]
+ * @returns {{ totalEntries: number, filteredCount: number, page: number, pageSize: number, totalPages: number, entries: Array<Record<string, any>> }}
+ */
 export function queryWorldInfoPage(book, options = {}, prebuiltIndex = null) {
     const index = prebuiltIndex || buildBookIndex(book);
     const pageSize = Math.max(1, Math.min(1000, Number(options.pageSize) || 25));
@@ -109,7 +129,9 @@ export function queryWorldInfoPage(book, options = {}, prebuiltIndex = null) {
     const sortOrder = String(options.sortOrder || 'desc') === 'asc' ? 'asc' : 'desc';
     const sortRule = String(options.sortRule || '');
 
+    /** @type {Array<Record<string, any>>} */
     let working = [];
+    /** @type {Map<any, number> | null} */
     let scoreMap = null;
 
     if (!search) {
@@ -129,6 +151,7 @@ export function queryWorldInfoPage(book, options = {}, prebuiltIndex = null) {
 
     const orderSign = sortOrder === 'asc' ? 1 : -1;
     if (working.length > 1) {
+        /** @type {(a: Record<string, any>, b: Record<string, any>) => number} */
         let primarySort;
         if (sortRule === 'search' && scoreMap) {
             primarySort = (a, b) => (scoreMap.get(a.uid) ?? 1) - (scoreMap.get(b.uid) ?? 1);
@@ -167,6 +190,12 @@ export function queryWorldInfoPage(book, options = {}, prebuiltIndex = null) {
     };
 }
 
+/**
+ * @param {any} book
+ * @param {{ query?: string, limit?: number }} [options]
+ * @param {ReturnType<typeof buildBookIndex> | null} [prebuiltIndex]
+ * @returns {{ totalUniqueKeys: number, keys: Array<{ id: string, text: string, count: number }> }}
+ */
 export function queryWorldInfoKeys(book, options = {}, prebuiltIndex = null) {
     const index = prebuiltIndex || buildBookIndex(book);
     const query = String(options.query || '').trim().toLowerCase();
@@ -180,13 +209,23 @@ export function queryWorldInfoKeys(book, options = {}, prebuiltIndex = null) {
     };
 }
 
+/**
+ * @param {any} router
+ * @param {{ getParsedBook?: ((pathToFile: string) => any) | null, sanitize?: ((filename: string) => string) | null, worldsDirOf?: ((req: any) => string | undefined) | null }} [deps]
+ * @returns {boolean}
+ */
 export function registerV9WorldInfoPagerRoutes(router, { getParsedBook, sanitize, worldsDirOf } = {}) {
     if (!router || typeof router.post !== 'function' || router.__stV9PagerMounted) return false;
     router.__stV9PagerMounted = true;
 
+    /** @type {Map<string, { mtimeMs: number, size: number, index: ReturnType<typeof buildBookIndex> }>} */
     const indexCache = new Map();
     const MAX_INDEX_CACHE = 8;
 
+    /**
+     * @param {string} pathToFile
+     * @returns {{ st: import('node:fs').Stats, index: ReturnType<typeof buildBookIndex> }}
+     */
     const getBookAndIndex = (pathToFile) => {
         const st = fs.statSync(pathToFile);
         const cached = indexCache.get(pathToFile);
@@ -200,12 +239,17 @@ export function registerV9WorldInfoPagerRoutes(router, { getParsedBook, sanitize
             : JSON.parse(fs.readFileSync(pathToFile, 'utf8'));
         const index = buildBookIndex(book);
         if (indexCache.size >= MAX_INDEX_CACHE) {
-            indexCache.delete(indexCache.keys().next().value);
+            const oldestKey = indexCache.keys().next().value;
+            if (oldestKey !== undefined) indexCache.delete(oldestKey);
         }
         indexCache.set(pathToFile, { mtimeMs: st.mtimeMs, size: st.size, index });
         return { st, index };
     };
 
+    /**
+     * @param {any} req
+     * @returns {{ name: string, pathToFile: string } | null}
+     */
     const resolveBookPath = (req) => {
         const name = String(req.body?.name || '').trim();
         if (!name || name.includes('..') || /[\\/]/.test(name)) return null;

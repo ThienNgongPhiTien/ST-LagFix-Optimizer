@@ -1,3 +1,5 @@
+// @ts-check
+import { PATCH_ANCHOR_MARKERS } from './shared-constants.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +10,10 @@ import { hasGitConflictMarkers } from './vanilla-baseline.mjs';
 const OPT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const _shippedTemplateCache = new Map();
 
+/**
+ * @param {string} relPath
+ * @returns {string | Buffer | null}
+ */
 function readShippedTemplate(relPath) {
     if (_shippedTemplateCache.has(relPath)) return _shippedTemplateCache.get(relPath);
     try {
@@ -22,6 +28,11 @@ function readShippedTemplate(relPath) {
     }
 }
 
+/**
+ * @param {string | Buffer | null | undefined} installedText
+ * @param {string} templateRel
+ * @returns {boolean}
+ */
 export function sidecarUpToDate(installedText, templateRel) {
     if (!installedText) return false;
     const expected = readShippedTemplate(templateRel);
@@ -30,9 +41,15 @@ export function sidecarUpToDate(installedText, templateRel) {
         if (!Buffer.isBuffer(installedText) || !Buffer.isBuffer(expected)) return false;
         return installedText.equals(expected);
     }
-    return installedText.replace(/\r\n/g, '\n') === expected;
+    return typeof installedText === 'string' && typeof expected === 'string'
+        ? installedText.replace(/\r\n/g, '\n') === expected
+        : false;
 }
 
+/**
+ * @param {string} filePath
+ * @returns {Buffer | null}
+ */
 function readBufferSafe(filePath) {
     try {
         if (!fs.existsSync(filePath)) return null;
@@ -42,6 +59,10 @@ function readBufferSafe(filePath) {
     }
 }
 
+/**
+ * @param {string} filePath
+ * @returns {string | null}
+ */
 export function readTextSafe(filePath) {
     try {
         if (!fs.existsSync(filePath)) return null;
@@ -64,12 +85,12 @@ function inspectLaunchers(stPath, isAndroid, platform) {
         const fastSrc = readTextSafe(startFastFull) || '';
         const ramMatch = fastSrc.match(/ST_SERVER_RAM_BUDGET_MB=(\d+)/) || fastSrc.match(/--max-old-space-size=(\d+)/);
         if (ramMatch) currentServerRamMB = Number(ramMatch[1]) || null;
-        const primaryOk = fastSrc.includes('ST_SERVER_RAM_BUDGET_MB') && fastSrc.includes('NODE_COMPILE_CACHE=') &&
-            (useUnixLauncher ? (fastSrc.includes('/opt/homebrew/bin') && fastSrc.includes('BASH_SOURCE[0]')) : (fastSrc.includes('UV_THREADPOOL_SIZE') && fastSrc.includes('--max-old-space-size=')));
+        const primaryOk = fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) &&
+            (useUnixLauncher ? (fastSrc.includes('/opt/homebrew/bin') && fastSrc.includes('BASH_SOURCE[0]')) : (fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_OLD_SPACE_FLAG)));
         let cmdOk = true;
         if (isMac) {
             const cmdSrc = readTextSafe(startFastCmdFull) || '';
-            cmdOk = Boolean(cmdSrc && cmdSrc.includes('ST_SERVER_RAM_BUDGET_MB') && cmdSrc.includes('NODE_COMPILE_CACHE=') && cmdSrc.includes('/opt/homebrew/bin') && cmdSrc.includes('BASH_SOURCE[0]'));
+            cmdOk = Boolean(cmdSrc && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) && cmdSrc.includes('/opt/homebrew/bin') && cmdSrc.includes('BASH_SOURCE[0]'));
         }
         startFastStatus = (primaryOk && cmdOk) ? 'already_applied' : 'needs_patch';
     }
@@ -84,12 +105,12 @@ function inspectLaunchers(stPath, isAndroid, platform) {
             const bunRamMatch = bunSrc.match(/ST_SERVER_RAM_BUDGET_MB=(\d+)/);
             if (bunRamMatch) currentServerRamMB = Number(bunRamMatch[1]) || null;
         }
-        const bunPrimaryOk = bunSrc.includes('UV_THREADPOOL_SIZE') && bunSrc.includes('ST_SERVER_RAM_BUDGET_MB') && bunSrc.includes('BUN_JSC_gcMaxHeapSize=') &&
+        const bunPrimaryOk = bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_BUN_HEAP_ENV) &&
             (!useUnixLauncher || bunSrc.includes('BASH_SOURCE[0]'));
         let bunCmdOk = true;
         if (isMac) {
             const bunCmdSrc = readTextSafe(startBunCmdPath) || '';
-            bunCmdOk = Boolean(bunCmdSrc && bunCmdSrc.includes('UV_THREADPOOL_SIZE') && bunCmdSrc.includes('ST_SERVER_RAM_BUDGET_MB') && bunCmdSrc.includes('BUN_JSC_gcMaxHeapSize=') && bunCmdSrc.includes('BASH_SOURCE[0]'));
+            bunCmdOk = Boolean(bunCmdSrc && bunCmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && bunCmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && bunCmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_BUN_HEAP_ENV) && bunCmdSrc.includes('BASH_SOURCE[0]'));
         }
         startBunStatus = (bunPrimaryOk && bunCmdOk) ? 'already_applied' : 'needs_patch';
     }
@@ -119,7 +140,8 @@ function inspectSpeedBoostAndProfiler(stPath, read) {
         `extensions/ST-SpeedBoost/${f}`,
     ));
     const expectedMobileBoostVer = (() => {
-        try { return JSON.parse(readShippedTemplate('extensions/ST-SpeedBoost/manifest.json') || '{}').version || '10.0.0'; } catch { return '10.0.0'; }
+        const tpl = readShippedTemplate('extensions/ST-SpeedBoost/manifest.json');
+        try { return JSON.parse(typeof tpl === 'string' ? tpl : '{}').version || '10.0.0'; } catch { return '10.0.0'; }
     })();
     const mobileBoostStatus = (unifiedInstalled && mobileBoostVersion === expectedMobileBoostVer && legacyFoldersPresent.length === 0 && mobileBoostUpToDate)
         ? 'already_applied'
@@ -142,7 +164,11 @@ function inspectSpeedBoostAndProfiler(stPath, read) {
 }
 
 /**
- * Evaluates all declarative core patch units plus launcher and ST-SpeedBoost status.
+ * @param {string} stPath
+ * @param {boolean} [isAndroid]
+ * @param {string} [platform]
+ * @param {{ fileCache?: Map<string, any> | null }} [options]
+ * @returns {Record<string, any>}
  */
 export function inspectCorePatches(stPath, isAndroid = false, platform = process.platform, { fileCache = null } = {}) {
     const _fileCache = fileCache instanceof Map ? fileCache : new Map();

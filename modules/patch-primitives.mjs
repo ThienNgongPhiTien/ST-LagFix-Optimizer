@@ -1,8 +1,10 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { BACKUP_MANIFEST_KEYS } from './shared-constants.mjs';
 import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -10,7 +12,9 @@ const OPT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 export const BACKUP_ROOT_NAME = '_st_optimizer_backups';
 
 /**
- * Reads a shipped optimizer file/template relative to the optimizer root.
+ * @param {string} templateRel
+ * @param {string} [optRootDir]
+ * @returns {string | null}
  */
 export function readTemplateText(templateRel, optRootDir = OPT_ROOT_DIR) {
     try {
@@ -22,21 +26,32 @@ export function readTemplateText(templateRel, optRootDir = OPT_ROOT_DIR) {
     }
 }
 
+/** @returns {string} */
 export function makeTimestampId() {
     const d = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
+    const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
     const ms = String(d.getMilliseconds()).padStart(3, '0');
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${ms}`;
 }
 
 let _atomicSeq = 0;
 
+/**
+ * @param {string} targetPath
+ * @param {string | Uint8Array} data
+ * @returns {void}
+ */
 export function writeFileAtomic(targetPath, data) {
     const tmpPath = `${targetPath}.stopt.${process.pid}.${Date.now()}.${++_atomicSeq}.tmp`;
     fs.writeFileSync(tmpPath, data);
     fs.renameSync(tmpPath, targetPath);
 }
 
+/**
+ * @param {string} rootAbs
+ * @param {string} targetAbs
+ * @returns {void}
+ */
 export function assertInsideRoot(rootAbs, targetAbs) {
     const rel = path.relative(rootAbs, targetAbs);
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -47,7 +62,8 @@ export function assertInsideRoot(rootAbs, targetAbs) {
 const SYNTAX_CHECK_CONCURRENCY = 4;
 
 /**
- * Verifies JavaScript syntax using `node --check`.
+ * @param {string} filePath
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
  */
 export async function syntaxCheckJs(filePath) {
     try {
@@ -58,6 +74,13 @@ export async function syntaxCheckJs(filePath) {
     }
 }
 
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {(item: T) => string} getPath
+ * @param {number} [concurrency]
+ * @returns {Promise<{ item: T, error: string } | null>}
+ */
 async function runBoundedSyntaxChecks(items, getPath, concurrency = SYNTAX_CHECK_CONCURRENCY) {
     if (!items.length) return null;
     const checks = new Array(items.length);
@@ -81,9 +104,15 @@ async function runBoundedSyntaxChecks(items, getPath, concurrency = SYNTAX_CHECK
 }
 
 /**
- * Backup session tracker so each file modified in a run is backed up once cleanly.
+ * @typedef {{ usesCrlf: boolean, original: string, current: string, dirty: boolean }} StagedJsEntry
  */
+
 export class BackupSession {
+    /**
+     * @param {string} stPath
+     * @param {string} userHandle
+     * @param {string[]} selectedIds
+     */
     constructor(stPath, userHandle, selectedIds) {
         this.stPath = path.resolve(stPath);
         const baseId = makeTimestampId();
@@ -98,48 +127,60 @@ export class BackupSession {
         this.movedDir = path.join(this.dir, 'moved');
         this.userHandle = userHandle;
         this.selectedIds = selectedIds;
+        /** @type {BackupEntry[]} */
         this.entries = [];
+        /** @type {Set<string>} */
         this.backedUpRelPaths = new Set();
         this.initialized = false;
+        /** @type {Map<string, StagedJsEntry> | null} */
         this._jsBatch = null;
+        /** @type {Map<string, string | null> | null} */
         this._jsSeedCache = null;
     }
 
     /**
-     * Enables deferred Plan -> Backup -> Commit batching for `patchJsFile()` calls in this session.
-     * Multiple transforms on the same file run in memory and are written + syntax-checked once on commit.
+     * @param {Map<string, string | null> | null} [seedFileCache]
+     * @returns {void}
      */
     beginJsBatch(seedFileCache = null) {
         this._jsBatch = new Map();
         this._jsSeedCache = seedFileCache instanceof Map ? seedFileCache : null;
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {string | null}
+     */
     _readSeededText(absPath) {
         if (!this._jsSeedCache) return null;
         const relKey = path.relative(this.stPath, absPath).replace(/\\/g, '/');
-        if (this._jsSeedCache.has(relKey)) return this._jsSeedCache.get(relKey);
+        if (this._jsSeedCache.has(relKey)) return this._jsSeedCache.get(relKey) ?? null;
         return null;
     }
 
     /**
-     * Reads current text of a file, returning the in-memory staged content when JS batching is active.
+     * @param {string} absPath
+     * @returns {string}
      */
     readCurrentText(absPath) {
         const resolved = path.resolve(absPath);
-        if (this._jsBatch && this._jsBatch.has(resolved)) {
-            const entry = this._jsBatch.get(resolved);
+        const entry = this._jsBatch?.get(resolved);
+        if (entry) {
             return entry.usesCrlf ? entry.current.replace(/\n/g, '\r\n') : entry.current;
         }
         return fs.readFileSync(resolved, 'utf8');
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {void}
+     */
     invalidateStagedJs(absPath) {
         if (this._jsBatch) this._jsBatch.delete(path.resolve(absPath));
     }
 
     /**
-     * Backs up, atomically writes, and syntax-checks each uniquely modified JS file once (bounded pool).
-     * Files failing `node --check` are individually restored from backup while valid files stay applied.
+     * @returns {Promise<{ writtenCount: number, checkedCount: number, failedFiles: Array<{ absPath: string, relPath: string, error: string }> }>}
      */
     async commitJsBatch() {
         const batch = this._jsBatch;
@@ -148,6 +189,7 @@ export class BackupSession {
         if (!batch || batch.size === 0) {
             return { writtenCount: 0, checkedCount: 0, failedFiles: [] };
         }
+        /** @type {Array<{ absPath: string, relPath: string }>} */
         const dirtyEntries = [];
         for (const [absPath, entry] of batch.entries()) {
             if (!entry.dirty || entry.current === entry.original) continue;
@@ -159,6 +201,7 @@ export class BackupSession {
         if (dirtyEntries.length === 0) {
             return { writtenCount: 0, checkedCount: 0, failedFiles: [] };
         }
+        /** @type {Array<{ absPath: string, relPath: string, error: string }>} */
         const failedFiles = [];
         let nextIdx = 0;
         const workers = Math.min(SYNTAX_CHECK_CONCURRENCY, dirtyEntries.length);
@@ -179,12 +222,17 @@ export class BackupSession {
         };
     }
 
+    /** @returns {void} */
     ensureInit() {
         if (this.initialized) return;
         fs.mkdirSync(this.filesDir, { recursive: true });
         this.initialized = true;
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {string | null}
+     */
     backupFile(absPath) {
         assertInsideRoot(this.stPath, absPath);
         const relPath = path.relative(this.stPath, absPath);
@@ -196,14 +244,18 @@ export class BackupSession {
         fs.copyFileSync(absPath, dest);
         this.backedUpRelPaths.add(relPath);
         this.entries.push({
-            action: 'modified',
-            relPath,
-            backupRelPath: path.relative(this.dir, dest),
-            isDir: false,
+            [BACKUP_MANIFEST_KEYS.ACTION]: 'modified',
+            [BACKUP_MANIFEST_KEYS.REL_PATH]: relPath,
+            [BACKUP_MANIFEST_KEYS.BACKUP_REL_PATH]: path.relative(this.dir, dest),
+            [BACKUP_MANIFEST_KEYS.IS_DIR]: false,
         });
         return dest;
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {void}
+     */
     recordCreated(absPath) {
         assertInsideRoot(this.stPath, absPath);
         const relPath = path.relative(this.stPath, absPath);
@@ -211,13 +263,17 @@ export class BackupSession {
         this.ensureInit();
         this.backedUpRelPaths.add(relPath);
         this.entries.push({
-            action: 'created',
-            relPath,
-            backupRelPath: null,
-            isDir: false,
+            [BACKUP_MANIFEST_KEYS.ACTION]: 'created',
+            [BACKUP_MANIFEST_KEYS.REL_PATH]: relPath,
+            [BACKUP_MANIFEST_KEYS.BACKUP_REL_PATH]: null,
+            [BACKUP_MANIFEST_KEYS.IS_DIR]: false,
         });
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {string}
+     */
     moveToBackup(absPath) {
         assertInsideRoot(this.stPath, absPath);
         const relPath = path.relative(this.stPath, absPath);
@@ -234,14 +290,18 @@ export class BackupSession {
         }
         this.backedUpRelPaths.add(relPath);
         this.entries.push({
-            action: 'moved',
-            relPath,
-            backupRelPath: path.relative(this.dir, dest),
-            isDir,
+            [BACKUP_MANIFEST_KEYS.ACTION]: 'moved',
+            [BACKUP_MANIFEST_KEYS.REL_PATH]: relPath,
+            [BACKUP_MANIFEST_KEYS.BACKUP_REL_PATH]: path.relative(this.dir, dest),
+            [BACKUP_MANIFEST_KEYS.IS_DIR]: isDir,
         });
         return dest;
     }
 
+    /**
+     * @param {string} absPath
+     * @returns {void}
+     */
     restoreSingleFile(absPath) {
         const relPath = path.relative(this.stPath, absPath);
         const bak = path.join(this.filesDir, relPath);
@@ -250,15 +310,17 @@ export class BackupSession {
         }
     }
 
+    /** @returns {string | null} */
     saveManifest() {
         if (!this.initialized || this.entries.length === 0) return null;
+        /** @type {BackupManifest} */
         const manifest = {
-            id: this.id,
-            createdAt: new Date().toISOString(),
-            stPath: this.stPath,
-            userHandle: this.userHandle,
-            selectedIds: this.selectedIds,
-            entries: this.entries,
+            [BACKUP_MANIFEST_KEYS.ID]: this.id,
+            [BACKUP_MANIFEST_KEYS.CREATED_AT]: new Date().toISOString(),
+            [BACKUP_MANIFEST_KEYS.ST_PATH]: this.stPath,
+            [BACKUP_MANIFEST_KEYS.USER_HANDLE]: this.userHandle,
+            [BACKUP_MANIFEST_KEYS.SELECTED_IDS]: this.selectedIds,
+            [BACKUP_MANIFEST_KEYS.ENTRIES]: this.entries,
         };
         writeFileAtomic(path.join(this.dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
         return this.id;
@@ -266,7 +328,10 @@ export class BackupSession {
 }
 
 /**
- * Reads text, preserves EOL, transforms, writes atomically, and syntax-checks JS files.
+ * @param {BackupSession | null} backup
+ * @param {string} absPath
+ * @param {(content: string) => ({ status: 'applied', content: string } | { status: 'already_applied' } | { status: 'incompatible', reason?: string } | null | undefined)} transformFn
+ * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
  */
 export async function patchJsFile(backup, absPath, transformFn) {
     const resolved = path.resolve(absPath);
@@ -320,6 +385,9 @@ export async function patchJsFile(backup, absPath, transformFn) {
         return { changed: false, status: 'already_applied' };
     }
 
+    if (!backup) {
+        return { changed: false, status: 'failed', reason: 'BackupSession required' };
+    }
     backup.backupFile(resolved);
     const out = usesCrlf ? res.content.replace(/\n/g, '\r\n') : res.content;
     writeFileAtomic(resolved, out);
@@ -333,7 +401,8 @@ export async function patchJsFile(backup, absPath, transformFn) {
 }
 
 /**
- * Lists all saved optimizer backup snapshots inside <stPath>/_st_optimizer_backups.
+ * @param {string} rawStPath
+ * @returns {Array<{ id: string, createdAt: string, userHandle: string, fileCount: number, selectedIds: string[] }>}
  */
 export function listBackups(rawStPath) {
     const stPath = path.resolve(String(rawStPath || '').trim());
@@ -361,7 +430,9 @@ export function listBackups(rawStPath) {
 }
 
 /**
- * Restores a backup snapshot completely (restores modified/moved files & removes created files).
+ * @param {string} rawStPath
+ * @param {string} backupId
+ * @returns {{ ok: boolean, error?: string, backupId?: string, restoredCount?: number, restored?: string[], errors?: string[] }}
  */
 export function restoreBackup(rawStPath, backupId) {
     const stPath = path.resolve(String(rawStPath || '').trim());
@@ -440,6 +511,12 @@ export function restoreBackup(rawStPath, backupId) {
     };
 }
 
+/**
+ * @param {string} srcDir
+ * @param {string} destDir
+ * @param {{ backup?: BackupSession | null, requireAll?: boolean }} [options]
+ * @returns {Promise<{ ok: boolean, error?: string, copied: number }>}
+ */
 export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, requireAll = false } = {}) {
     if (requireAll) {
         for (const f of ST_SPEEDBOOST_FILES) {
@@ -503,8 +580,11 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
 }
 
 /**
- * Atomically deploys sidecar/template files into a SillyTavern directory with syntax checks
- * and reverse-order rollback on any error.
+ * @param {string} stPath
+ * @param {BackupSession | null} backup
+ * @param {Array<readonly [string, string, string?]>} sidecarSpecs
+ * @param {{ optRootDir?: string }} [options]
+ * @returns {Promise<{ ok: boolean, appliedLabels: string[], failedReasons: string[], changedCount: number }>}
  */
 export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { optRootDir = OPT_ROOT_DIR } = {}) {
     const appliedLabels = [];
@@ -541,7 +621,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 const desiredBuf = fs.readFileSync(srcAbs);
                 const exists = fs.existsSync(dstAbs);
                 const curBuf = exists ? fs.readFileSync(dstAbs) : null;
-                if (!exists || !curBuf.equals(desiredBuf)) {
+                if (!exists || !curBuf || !curBuf.equals(desiredBuf)) {
                     const prevBuf = (exists && !backup) ? curBuf : null;
                     if (backup) {
                         if (exists) backup.backupFile(dstAbs);

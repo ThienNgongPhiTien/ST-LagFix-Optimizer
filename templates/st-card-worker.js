@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
@@ -5,14 +6,20 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+/** @type {((buf: Uint8Array) => number) | null} */
 let fallbackCrc32 = null;
 if (!hasNativeCrc32) {
     try {
+        // @ts-ignore Sibling encode module exists when deployed inside SillyTavern src/png/
         const encMod = await import('./encode.js');
         if (typeof encMod?.fallbackCrc32 === 'function') fallbackCrc32 = encMod.fallbackCrc32;
     } catch {}
 }
 
+/**
+ * @param {string} filePath
+ * @returns {string | null}
+ */
 function readPngCardJson(filePath) {
     const buf = fs.readFileSync(filePath);
     if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
@@ -71,7 +78,9 @@ function readPngCardJson(filePath) {
     return Buffer.from(rawB64, 'base64').toString('utf8');
 }
 
+/** @type {Array<{ cacheKey: string, filePath: string }>} */
 const items = Array.isArray(workerData?.items) ? workerData.items : [];
+/** @type {Array<{ cacheKey: string, json: string }>} */
 const out = [];
 for (let i = 0; i < items.length; i++) {
     const item = items[i];

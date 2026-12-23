@@ -1,7 +1,20 @@
+// @ts-check
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 
+/**
+ * Applies the SQLite L2 persistent index, vault backup guard, and FTS5 search patch across ST endpoints.
+ * @param {{
+ *   stPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applySqliteIndexPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
     if (selected.has('patch_sqlite_index')) {

@@ -1,3 +1,4 @@
+// @ts-check
 // Integrated Steady-Read Mode for ST-SpeedBoost (adapted from ST-Stream-Steady-Read v1.0.1)
 // Zero-cost when OFF (no DOM prototype hooks, no listeners, no pill).
 // Automatically yields if the standalone TavernHelper script ST-Stream-Steady-Read is already active.
@@ -11,6 +12,21 @@ const LEAF_TAGS = new Set([
     'LI', 'TR', 'TD', 'TH', 'TABLE', 'STYLE', 'SCRIPT', 'TEXTAREA', 'HR', 'BR',
 ]);
 
+/**
+ * @typedef {{
+ *   prefs?: Record<string, any> | null,
+ *   savePrefs?: (() => void) | null,
+ *   onToggleSync?: ((next: boolean) => void) | null,
+ *   subscribeChatMutations?: ((cb: (records: MutationRecord[]) => void) => (() => void)) | null,
+ *   targetWindow?: (Window & typeof globalThis) | null,
+ *   targetDocument?: Document | null,
+ * }} StreamSteadyReadOptions
+ */
+
+/**
+ * Creates the Stream Steady-Read controller for keeping reading position stable during streaming.
+ * @param {StreamSteadyReadOptions} [options]
+ */
 export function createStreamSteadyReadController({
     prefs,
     savePrefs,
@@ -19,7 +35,9 @@ export function createStreamSteadyReadController({
     targetWindow = typeof window !== 'undefined' ? window : null,
     targetDocument = typeof document !== 'undefined' ? document : null,
 } = {}) {
+    /** @type {(Window & typeof globalThis & Record<string, any>) | null} */
     const W = targetWindow;
+    /** @type {Document | null} */
     const D = targetDocument || W?.document || null;
 
     let installed = false;
@@ -31,17 +49,29 @@ export function createStreamSteadyReadController({
     let internalScrollAdjust = false;
     let inDiffPatch = false;
 
+    /** @type {WeakMap<Node, { keys: string[], nodes: Node[] }>} */
     const slotMap = new WeakMap();
+    /** @type {HTMLElement | null} */
     let hookedChatEl = null;
+    /** @type {HTMLElement | null} */
     let pillEl = null;
+    /** @type {HTMLButtonElement | null} */
     let toggleBtnEl = null;
+    /** @type {any} */
     let pillTimer = null;
+    /** @type {any} */
     let pillWatchTimer = null;
+    /** @type {MutationObserver | null} */
     let mo = null;
+    /** @type {(() => void) | null} */
     let unsubChatMutations = null;
+    /** @type {HTMLElement | null} */
     let observedChatEl = null;
+    /** @type {{ proto: any, desc: PropertyDescriptor } | null} */
     let origInnerHTMLDesc = null;
+    /** @type {PropertyDescriptor | null} */
     let nativeScrollTopDesc = null;
+    /** @type {Array<() => void>} */
     const stops = [];
 
     function hasStandaloneScriptActive() {
@@ -52,21 +82,33 @@ export function createStreamSteadyReadController({
         return Boolean(prefs?.streamSteadyRead);
     }
 
+    /**
+     * @param {Element} el
+     * @param {string} val
+     */
     function setNativeInnerHtml(el, val) {
-        if (origInnerHTMLDesc) return origInnerHTMLDesc.desc.set.call(el, val);
+        if (origInnerHTMLDesc?.desc?.set) return origInnerHTMLDesc.desc.set.call(el, val);
         el.innerHTML = val;
     }
 
+    /**
+     * @param {Element | null} el
+     * @returns {number}
+     */
     function getNativeScrollTop(el) {
         if (!el) return 0;
-        return nativeScrollTopDesc ? nativeScrollTopDesc.get.call(el) : el.scrollTop;
+        return nativeScrollTopDesc?.get ? nativeScrollTopDesc.get.call(el) : el.scrollTop;
     }
 
+    /**
+     * @param {Element | null} chatEl
+     * @param {number} val
+     */
     function setChatScrollTopInternal(chatEl, val) {
         if (!chatEl) return;
         internalScrollAdjust = true;
         try {
-            if (nativeScrollTopDesc) nativeScrollTopDesc.set.call(chatEl, val);
+            if (nativeScrollTopDesc?.set) nativeScrollTopDesc.set.call(chatEl, val);
             else chatEl.scrollTop = val;
         } finally {
             internalScrollAdjust = false;
@@ -279,20 +321,25 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         const chatEl = D.getElementById('chat');
         if (!chatEl || hookedChatEl === chatEl) return;
         if (hookedChatEl) {
-            try { delete hookedChatEl.scrollTop; } catch {}
+            try { Reflect.deleteProperty(hookedChatEl, 'scrollTop'); } catch {}
             hookedChatEl = null;
         }
         try {
             Object.defineProperty(chatEl, 'scrollTop', {
                 configurable: true,
+                /** @this {Element} */
                 get() {
-                    return nativeScrollTopDesc.get.call(this);
+                    return nativeScrollTopDesc?.get ? nativeScrollTopDesc.get.call(this) : 0;
                 },
+                /**
+                 * @this {Element}
+                 * @param {number} v
+                 */
                 set(v) {
                     if (installed && isEnabled() && !internalScrollAdjust && isStreamingOrSettling()) {
                         return;
                     }
-                    return nativeScrollTopDesc.set.call(this, v);
+                    return nativeScrollTopDesc?.set ? nativeScrollTopDesc.set.call(this, v) : undefined;
                 },
             });
             hookedChatEl = chatEl;
@@ -361,6 +408,10 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         return (h >>> 0).toString(36);
     }
 
+    /**
+     * @param {any} n
+     * @returns {string}
+     */
     function fastNodeKey(n) {
         if (!n) return '';
         if (n.nodeType === 1) {
@@ -417,7 +468,14 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         return a >= 0 ? prevNodes[a] : null;
     }
 
+    /**
+     * @param {Node} parentEl
+     * @param {NodeListOf<ChildNode> | Node[]} newNodesRaw
+     * @returns {boolean}
+     */
     function diffChildList(parentEl, newNodesRaw) {
+        const doc = D;
+        if (!doc) return false;
         const newNodes = [...newNodesRaw];
         const newKeys = newNodes.map(nodeKey);
         let prev = slotMap.get(parentEl);
@@ -434,8 +492,8 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
             if (commonPrefix === 0
                 && newNodes.length === 1 && newNodes[0].nodeType === 1
                 && parentEl.childNodes.length === 1 && parentEl.firstChild?.nodeType === 1
-                && parentEl.firstChild.tagName === newNodes[0].tagName
-                && !LEAF_TAGS.has(newNodes[0].tagName)) {
+                && /** @type {Element} */ (parentEl.firstChild).tagName === /** @type {Element} */ (newNodes[0]).tagName
+                && !LEAF_TAGS.has(/** @type {Element} */ (newNodes[0]).tagName)) {
                 if (diffChildList(parentEl.firstChild, newNodes[0].childNodes)) {
                     slotMap.set(parentEl, { keys: newKeys, nodes: [parentEl.firstChild] });
                     return true;
@@ -447,13 +505,13 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
                     let rm = anchorNode.nextSibling;
                     while (rm) {
                         const nxt = rm.nextSibling;
-                        rm.remove();
+                        /** @type {ChildNode} */ (rm).remove();
                         rm = nxt;
                     }
-                    const frag = D.createDocumentFragment();
+                    const frag = doc.createDocumentFragment();
                     const appendedNodes = [];
                     for (let i = commonPrefix; i < newNodes.length; i++) {
-                        const imported = D.importNode ? D.importNode(newNodes[i], true) : newNodes[i].cloneNode(true);
+                        const imported = doc.importNode ? doc.importNode(newNodes[i], true) : newNodes[i].cloneNode(true);
                         appendedNodes.push(imported);
                         frag.appendChild(imported);
                     }
@@ -465,16 +523,16 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
                 }
             }
         }
-        const frag = D.createDocumentFragment();
+        const frag = doc.createDocumentFragment();
         const freshNodes = [];
         for (const n of newNodes) {
-            const imported = D.importNode ? D.importNode(n, true) : n.cloneNode(true);
+            const imported = doc.importNode ? doc.importNode(n, true) : n.cloneNode(true);
             freshNodes.push(imported);
             frag.appendChild(imported);
         }
         parentEl.textContent = '';
         parentEl.appendChild(frag);
-        if (newNodes.length === 1 && newNodes[0].nodeType === 1 && !LEAF_TAGS.has(newNodes[0].tagName) && freshNodes[0]) {
+        if (newNodes.length === 1 && newNodes[0].nodeType === 1 && !LEAF_TAGS.has(/** @type {Element} */ (newNodes[0]).tagName) && freshNodes[0]) {
             const innerKids = [...freshNodes[0].childNodes];
             slotMap.set(freshNodes[0], { keys: innerKids.map(nodeKey), nodes: innerKids });
         }
@@ -482,13 +540,20 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         return true;
     }
 
+    /**
+     * @param {Element} targetEl
+     * @param {string} htmlStr
+     * @returns {boolean}
+     */
     function applyPrefixDiff(targetEl, htmlStr) {
+        const doc = D;
+        if (!doc) return false;
         const isTail = Boolean(targetEl?.classList?.contains('st-v8-stream-tail'));
-        const chatEl = isTail ? null : D.getElementById('chat');
+        const chatEl = isTail ? null : doc.getElementById('chat');
         const anchor = (!isTail && !isUserScrollingNow() && chatEl) ? captureVisibleAnchor(chatEl) : null;
         inDiffPatch = true;
         try {
-            const tpl = D.createElement('template');
+            const tpl = doc.createElement('template');
             setNativeInnerHtml(tpl, htmlStr);
             const ok = diffChildList(targetEl, tpl.content.childNodes);
             if (ok && anchor) restoreVisibleAnchor(chatEl, anchor);
@@ -521,24 +586,32 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
     }
 
     function installInnerHtmlHook() {
-        if (!origInnerHTMLDesc) return;
+        if (!origInnerHTMLDesc?.desc?.get || !origInnerHTMLDesc?.desc?.set) return;
+        const origDesc = origInnerHTMLDesc;
+        const origGet = /** @type {() => string} */ (origDesc.desc.get);
+        const origSet = /** @type {(v: any) => void} */ (origDesc.desc.set);
         try {
-            Object.defineProperty(origInnerHTMLDesc.proto, 'innerHTML', {
+            Object.defineProperty(origDesc.proto, 'innerHTML', {
                 configurable: true,
-                enumerable: origInnerHTMLDesc.desc.enumerable,
+                enumerable: origDesc.desc.enumerable,
+                /** @this {Element} */
                 get() {
-                    return origInnerHTMLDesc.desc.get.call(this);
+                    return origGet.call(this);
                 },
+                /**
+                 * @this {Element}
+                 * @param {any} val
+                 */
                 set(val) {
                     if (inDiffPatch || !installed || !isEnabled() || !this || this.nodeType !== 1) {
-                        return origInnerHTMLDesc.desc.set.call(this, val);
+                        return origSet.call(this, val);
                     }
                     const cls = this.classList;
                     if (!cls || (!cls.contains('st-v8-stream-tail') && !cls.contains('mes_text'))) {
-                        return origInnerHTMLDesc.desc.set.call(this, val);
+                        return origSet.call(this, val);
                     }
                     if (!this.isConnected) {
-                        const ret = origInnerHTMLDesc.desc.set.call(this, val);
+                        const ret = origSet.call(this, val);
                         if (cls.contains('st-v8-stream-tail')) {
                             const kids = [...this.childNodes];
                             slotMap.set(this, { keys: kids.map(nodeKey), nodes: kids });
@@ -546,7 +619,7 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
                         return ret;
                     }
                     if (!isActivelyStreaming()) {
-                        return origInnerHTMLDesc.desc.set.call(this, val);
+                        return origSet.call(this, val);
                     }
                     lastStreamActivityAt = Date.now();
                     syncStreamingClass();
@@ -554,10 +627,10 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
                         if (applyPrefixDiff(this, String(val ?? ''))) return;
                     }
                     const isFinalUnwrap = cls.contains('mes_text') && this.closest?.('.mes')?.getAttribute('is_user') !== 'true';
-                    const chatEl = isFinalUnwrap ? D.getElementById('chat') : null;
+                    const chatEl = (isFinalUnwrap && D) ? D.getElementById('chat') : null;
                     const anchor = (chatEl && !isUserScrollingNow()) ? captureVisibleAnchor(chatEl) : null;
-                    const ret = origInnerHTMLDesc.desc.set.call(this, val);
-                    if (anchor) {
+                    const ret = origSet.call(this, val);
+                    if (anchor && chatEl) {
                         restoreVisibleAnchor(chatEl, anchor);
                         if (typeof W?.queueMicrotask === 'function') {
                             W.queueMicrotask(() => {
@@ -686,7 +759,7 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         if (mo) { try { mo.disconnect(); } catch {} mo = null; }
         observedChatEl = null;
         if (hookedChatEl) {
-            try { delete hookedChatEl.scrollTop; } catch {}
+            try { Reflect.deleteProperty(hookedChatEl, 'scrollTop'); } catch {}
             hookedChatEl = null;
         }
         if (origInnerHTMLDesc) {
@@ -701,7 +774,10 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
         pillEl = null;
         toggleBtnEl = null;
         while (stops.length) {
-            try { stops.pop()(); } catch {}
+            try {
+                const stopFn = stops.pop();
+                if (stopFn) stopFn();
+            } catch {}
         }
         if (W?.__stSteadyReadStop?.__fromSpeedBoost) {
             try { delete W.__stSteadyReadStop; } catch {}

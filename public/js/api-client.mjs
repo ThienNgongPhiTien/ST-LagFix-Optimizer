@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Escapes HTML special characters for safe template literal interpolation.
  * @param {unknown} s

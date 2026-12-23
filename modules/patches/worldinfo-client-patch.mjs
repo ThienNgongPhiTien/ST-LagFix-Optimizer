@@ -1,15 +1,18 @@
+// @ts-check
 import path from 'node:path';
 import { applyWorldInfoRuntimeHooks } from './worldinfo-runtime-hooks-patch.mjs';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements } from '../structural-patcher.mjs';
 
+/** @type {ReadonlyArray<readonly [string, string]>} */
 const WI_ENGINE_IMPORTS = [
     ['getOrBuildWiIndex', '_stGetOrBuildWiIndexV8'],
     ['hasWholeWordAscii', '_stHasWholeWord'],
     ['createWiRegexCacheController', '_stCreateWiRegexCacheV12'],
 ];
 
+/** @type {ReadonlyArray<readonly [string, string]>} */
 const WI_VIRT_IMPORTS = [
     ['createWiVirtualController', '_stCreateWiVirtualCtrlV12'],
     ['mountWiVirtualWindow', '_stMountWiVirtualWindowV12'],
@@ -18,16 +21,26 @@ const WI_VIRT_IMPORTS = [
 
 const FUSE_IMPORT_ANCHOR = "import { Fuse } from '../lib.js';";
 
+/**
+ * @param {import('../patch-primitives.mjs').BackupSession | null} backup
+ * @returns {import('../patch-primitives.mjs').BackupSession | null}
+ */
 function createSafeBackupAdapter(backup) {
     if (!backup) return null;
-    return {
+    return /** @type {import('../patch-primitives.mjs').BackupSession} */ (/** @type {unknown} */ ({
         ...backup,
         backupFile: typeof backup.backupFile === 'function' ? backup.backupFile.bind(backup) : () => {},
         recordCreated: typeof backup.recordCreated === 'function' ? backup.recordCreated.bind(backup) : () => {},
         restoreSingleFile: typeof backup.restoreSingleFile === 'function' ? backup.restoreSingleFile.bind(backup) : () => {},
-    };
+    }));
 }
 
+/**
+ * @param {string} src
+ * @param {ReadonlyArray<readonly [string, string]>} specifiers
+ * @param {string} modulePath
+ * @returns {string}
+ */
 function buildMissingImportBlock(src, specifiers, modulePath) {
     const needed = specifiers.filter(([, alias]) => {
         if (!src.includes(alias)) return false;
@@ -43,6 +56,10 @@ function buildMissingImportBlock(src, specifiers, modulePath) {
     ].join('\n');
 }
 
+/**
+ * @param {string} src
+ * @returns {string}
+ */
 function ensureWiSidecarImports(src) {
     const blocks = [
         buildMissingImportBlock(src, WI_ENGINE_IMPORTS, './st-v8-wi-engine.js'),
@@ -56,6 +73,11 @@ function ensureWiSidecarImports(src) {
     return `${joined}\n${src}`;
 }
 
+/**
+ * @param {string} src
+ * @param {boolean} wiServerReady
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoNamesList(src, wiServerReady) {
     if (!wiServerReady || src.includes('/api/worldinfo/names')) {
         return { content: src, didChange: false };
@@ -70,6 +92,10 @@ function patchWorldInfoNamesList(src, wiServerReady) {
     return patched ? { content: patched, didChange: true } : { content: src, didChange: false };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoKeyOptionsIndex(src) {
     if (src.includes('worldEntryKeyOptionsMap')) {
         return { content: src, didChange: false };
@@ -92,6 +118,10 @@ function patchWorldInfoKeyOptionsIndex(src) {
     return { content: out, didChange: true };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoRegexCache(src) {
     if (src.includes('async scanActiveKeywords()')) {
         return { content: src, didChange: false };
@@ -110,6 +140,10 @@ function patchWorldInfoRegexCache(src) {
     return { content: out, didChange: true };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoVirtualizerAndEditor(src) {
     let out = src;
     let didChange = false;
@@ -679,6 +713,10 @@ function clearEntryList($list) {
     return { content: out, didChange };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoLruAndDecorators(src) {
     let out = src;
     let didChange = false;
@@ -700,6 +738,10 @@ function patchWorldInfoLruAndDecorators(src) {
     return { content: out, didChange };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, didChange: boolean }}
+ */
 function patchWorldInfoHyperEngine(src) {
     if (src.includes('_stWiHyperEngineV6')) {
         return { content: src, didChange: false };
@@ -799,6 +841,12 @@ function _stGetWiAutomaton(sortedEntries) {
     return { content: out, didChange: true };
 }
 
+/**
+ * Patches `public/scripts/world-info.js` with Aho-Corasick scan, virtualizer, LRU, and runtime hooks.
+ * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @param {boolean} wiServerReady
+ * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
+ */
 export async function patchWorldInfoClient(ctx, wiServerReady) {
     const { stPath, backup } = ctx;
     const safeBackup = createSafeBackupAdapter(backup);

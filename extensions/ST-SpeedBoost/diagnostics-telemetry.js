@@ -1,3 +1,14 @@
+// @ts-check
+/**
+ * Installs periodic JS Heap monitoring and warns the user before tab OOM resets.
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ *   prefs?: Record<string, any> | null,
+ *   pollIntervalMs?: number,
+ *   cooldownMs?: number,
+ * }} [options]
+ */
 export function installTabRamWarning({
     targetWindow = globalThis.window,
     targetDocument = globalThis.document,
@@ -10,7 +21,14 @@ export function installTabRamWarning({
     }
     const readMemory = () => {
         const mem = targetWindow?.performance?.memory;
-        if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit) || mem.jsHeapSizeLimit <= 0) {
+        if (
+            !mem ||
+            typeof mem.usedJSHeapSize !== 'number' ||
+            typeof mem.jsHeapSizeLimit !== 'number' ||
+            !Number.isFinite(mem.usedJSHeapSize) ||
+            !Number.isFinite(mem.jsHeapSizeLimit) ||
+            mem.jsHeapSizeLimit <= 0
+        ) {
             return null;
         }
         const usedMB = +(mem.usedJSHeapSize / 1048576).toFixed(1);
@@ -80,13 +98,13 @@ export function installTabRamWarning({
         return { ...snap, notified, channel, warnCount };
     };
 
-    const timer = (supported && pollIntervalMs > 0)
+    const timer = (supported && pollIntervalMs > 0 && targetWindow)
         ? targetWindow.setInterval(() => {
             if (targetDocument?.hidden || globalThis.__ST_STREAM_ACTIVE__ === true) return;
             checkNow();
         }, pollIntervalMs)
         : null;
-    timer?.unref?.();
+    /** @type {any} */ (timer)?.unref?.();
 
     const api = {
         installed: true,
@@ -107,10 +125,18 @@ export function installTabRamWarning({
     return api;
 }
 
+/**
+ * Creates the native FPS/LongTask/DOM/Heap performance HUD overlay controller.
+ * @param {Record<string, any>} prefs
+ * @returns {{ syncPerfHud: () => void }}
+ */
 export function createPerfHudController(prefs) {
+    /** @type {HTMLElement | null} */
     let _perfHudEl = null;
     let _perfHudRaf = 0;
+    /** @type {any} */
     let _perfHudTimer = null;
+    /** @type {PerformanceObserver | null} */
     let _perfHudLtObs = null;
 
     function syncPerfHud() {
@@ -164,10 +190,20 @@ export function createPerfHudController(prefs) {
 
 /**
  * Lightweight telemetry bridge posting numeric-only FPS/boot/DOM/Heap snapshots to st-lagfix-server plugin.
+ * @param {{
+ *   stats?: Record<string, any>,
+ *   toolVersion?: string,
+ *   intervalMs?: number,
+ *   maxSamples?: number,
+ *   initialDelayMs?: number,
+ *   retryDelayMs?: number,
+ *   maxInitialRetries?: number,
+ *   v9CompatMode?: boolean,
+ * }} [options]
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '12.4.0',
+    toolVersion = '12.5.0',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
@@ -177,13 +213,22 @@ export function createTelemetryReporter({
 } = {}) {
     let disabled = false;
     let started = false;
+    /** @type {any} */
     let intervalId = null;
+    /** @type {any} */
     let initTimerId = null;
+    /** @type {any} */
     let retryTimerId = null;
     let initialRetries = 0;
     let maxLtSinceLast = 0;
+    /** @type {PerformanceObserver | null} */
     let ltObs = null;
     let samplesSent = 0;
+
+    /** @param {any} t */
+    const unrefTimer = (t) => {
+        if (typeof t?.unref === 'function') t.unref();
+    };
 
     const isCompatDisabled = () => Boolean(v9CompatMode || globalThis.__ST_V9_COMPAT_MODE__ === true);
 
@@ -221,6 +266,7 @@ export function createTelemetryReporter({
         }
     };
 
+    /** @returns {Promise<{ avgFps: number | null, p95FrameMs: number | null }>} */
     const measureFrameMetrics = () => new Promise((resolve) => {
         const doc = typeof document !== 'undefined' ? document : null;
         if (typeof requestAnimationFrame !== 'function' || doc?.hidden) {
@@ -229,12 +275,16 @@ export function createTelemetryReporter({
         }
         let settled = false;
         let frames = 0;
+        /** @type {number[]} */
         const deltas = [];
+        /** @type {number | null} */
         let rafId = null;
+        /** @type {any} */
         let hardTimer = null;
         const onVis = () => {
             if (doc?.hidden) finish({ avgFps: null, p95FrameMs: null });
         };
+        /** @param {{ avgFps: number | null, p95FrameMs: number | null }} val */
         const finish = (val) => {
             if (settled) return;
             settled = true;
@@ -255,7 +305,7 @@ export function createTelemetryReporter({
             try { doc.addEventListener('visibilitychange', onVis); } catch {}
         }
         hardTimer = setTimeout(() => finish({ avgFps: null, p95FrameMs: null }), 1200);
-        if (typeof hardTimer?.unref === 'function') hardTimer.unref();
+        unrefTimer(hardTimer);
         const t0 = performance.now();
         let prevTs = t0;
         const step = () => {
@@ -295,9 +345,11 @@ export function createTelemetryReporter({
         try {
             const { avgFps, p95FrameMs } = await measureFrameMetrics();
             if (disabled) return false;
-            const nav = typeof performance?.getEntriesByType === 'function'
-                ? performance.getEntriesByType('navigation')?.[0]
-                : null;
+            const nav = /** @type {PerformanceNavigationTiming | null} */ (
+                typeof performance?.getEntriesByType === 'function'
+                    ? performance.getEntriesByType('navigation')?.[0] || null
+                    : null
+            );
             const bootMs = nav && nav.loadEventEnd > 0
                 ? Math.round(nav.loadEventEnd - nav.startTime)
                 : null;
@@ -314,6 +366,7 @@ export function createTelemetryReporter({
             const jsHeapMB = performance?.memory?.usedJSHeapSize
                 ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1)
                 : null;
+            /** @type {(Window & typeof globalThis & Record<string, any>) | null} */
             const winObj = typeof window !== 'undefined' ? window : null;
             const tel = winObj?.__ST_V9_TELEMETRY__ || {};
             const baseHeaders = typeof winObj?.SillyTavern?.getContext === 'function'
@@ -364,7 +417,7 @@ export function createTelemetryReporter({
             retryTimerId = null;
             void runInitialAttempt();
         }, retryDelayMs);
-        if (typeof retryTimerId?.unref === 'function') retryTimerId.unref();
+        unrefTimer(retryTimerId);
     };
 
     const runInitialAttempt = async () => {
@@ -387,16 +440,26 @@ export function createTelemetryReporter({
             initTimerId = null;
             void runInitialAttempt();
         }, initialDelayMs);
-        if (typeof initTimerId?.unref === 'function') initTimerId.unref();
+        unrefTimer(initTimerId);
         intervalId = setInterval(() => {
             if (!document?.hidden) void sendOnce();
         }, intervalMs);
-        if (typeof intervalId?.unref === 'function') intervalId.unref();
+        unrefTimer(intervalId);
     }
 
     return { sendOnce, schedule, destroy: stopReporting };
 }
 
+/**
+ * Classifies whether the current page load was caused by tab discard, renderer crash, or reload.
+ * @param {{
+ *   wasDiscarded?: boolean,
+ *   navType?: string,
+ *   prevRecord?: Record<string, any> | null,
+ *   now?: number,
+ * }} [options]
+ * @returns {{ wasReset: boolean, reasonCode: string, titleVi: string, detailVi: string }}
+ */
 export function classifyTabResetEvent({
     wasDiscarded = false,
     navType = 'unknown',
@@ -413,7 +476,7 @@ export function classifyTabResetEvent({
         };
     }
     const recentPrev = Boolean(prevRecord && Number.isFinite(prevRecord.ts) && (now - prevRecord.ts) < 30 * 60 * 1000);
-    if (recentPrev && !prevRecord.hadPagehide && !prevRecord.hadBeforeUnload && navType !== 'reload') {
+    if (recentPrev && prevRecord && !prevRecord.hadPagehide && !prevRecord.hadBeforeUnload && navType !== 'reload') {
         const hiddenSec = prevRecord.hiddenAt ? Math.max(0, Math.round((now - prevRecord.hiddenAt) / 1000)) : null;
         const heapTxt = prevRecord.heapMB ? `${prevRecord.heapMB} MB` : 'không rõ';
         return {
@@ -442,6 +505,12 @@ export function classifyTabResetEvent({
 
 /**
  * Black-box forensic tracker recording tab discard/crash/reload signals across Alt-Tab resets.
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ *   storageKey?: string,
+ *   v9CompatMode?: boolean,
+ * }} [options]
  */
 export function installTabResetForensics({
     targetWindow = typeof window !== 'undefined' ? window : null,
@@ -461,6 +530,10 @@ export function installTabResetForensics({
     }
     if (targetWindow.__ST_TAB_RESET_FORENSICS__) return targetWindow.__ST_TAB_RESET_FORENSICS__;
 
+    /**
+     * @param {Storage | null} store
+     * @returns {Record<string, any> | null}
+     */
     const readJson = (store) => {
         try {
             const raw = store?.getItem?.(storageKey);
@@ -469,6 +542,10 @@ export function installTabResetForensics({
             return null;
         }
     };
+    /**
+     * @param {Storage | null} store
+     * @param {Record<string, any>} obj
+     */
     const writeJson = (store, obj) => {
         try {
             store?.setItem?.(storageKey, JSON.stringify(obj));
@@ -477,7 +554,7 @@ export function installTabResetForensics({
     const getHeapMB = () => {
         try {
             const u = targetWindow.performance?.memory?.usedJSHeapSize;
-            return Number.isFinite(u) && u > 0 ? Math.round(u / 1048576) : null;
+            return typeof u === 'number' && Number.isFinite(u) && u > 0 ? Math.round(u / 1048576) : null;
         } catch {
             return null;
         }
@@ -487,10 +564,11 @@ export function installTabResetForensics({
     const locStore = (() => { try { return targetWindow.localStorage; } catch { return null; } })();
     const activeStore = sessStore || locStore;
 
-    const wasDiscarded = Boolean(targetDocument.wasDiscarded);
+    const wasDiscarded = Boolean(/** @type {any} */ (targetDocument).wasDiscarded);
     const navType = (() => {
         try {
-            return targetWindow.performance?.getEntriesByType?.('navigation')?.[0]?.type || 'unknown';
+            const navEntry = /** @type {PerformanceNavigationTiming | undefined} */ (targetWindow.performance?.getEntriesByType?.('navigation')?.[0]);
+            return navEntry?.type || 'unknown';
         } catch {
             return 'unknown';
         }
@@ -553,6 +631,7 @@ export function installTabResetForensics({
     let activeReport = initialReport;
     const api = {
         installed: true,
+        /** @param {boolean} flag */
         setV9CompatMode(flag) {
             sessionState.v9CompatMode = Boolean(flag);
             persistState();

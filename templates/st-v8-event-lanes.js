@@ -1,5 +1,10 @@
+// @ts-check
 const LANE1_RX = /wordcount|vibrant|coloriz|pipeline.?profiler|userStats|chatStats/i;
 
+/**
+ * @param {unknown} fn
+ * @returns {0 | 1}
+ */
 export function classifyChatChangedListener(fn) {
     if (typeof fn !== 'function') return 0;
     try {
@@ -11,6 +16,11 @@ export function classifyChatChangedListener(fn) {
     return 0;
 }
 
+/**
+ * @param {any} eventSource
+ * @param {Record<string, any> | null | undefined} eventTypes
+ * @returns {boolean}
+ */
 export function installEventLaneScheduler(eventSource, eventTypes) {
     if (!eventSource || typeof eventSource.emit !== 'function' || eventSource.__stV8LaneInstalled) {
         return false;
@@ -19,6 +29,9 @@ export function installEventLaneScheduler(eventSource, eventTypes) {
     const origEmit = eventSource.emit.bind(eventSource);
     eventSource.__stV8LaneInstalled = true;
 
+    /**
+     * @param {() => void} fn
+     */
     const scheduleDeferred = (fn) => {
         if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(() => setTimeout(fn, 0));

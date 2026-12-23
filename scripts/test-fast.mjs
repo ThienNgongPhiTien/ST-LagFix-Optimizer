@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,6 +52,11 @@ const BUG_HUNTER_HINTS = [
     { match: /^public\//, cases: '04' },
 ];
 
+/**
+ * Converts an input path to a repository-relative POSIX path, or null if outside the repo.
+ * @param {string} input
+ * @returns {string | null}
+ */
 function toPosixRel(input) {
     const abs = path.isAbsolute(input) ? path.resolve(input) : path.resolve(REPO_ROOT, input);
     const rel = path.relative(REPO_ROOT, abs);
@@ -58,6 +64,10 @@ function toPosixRel(input) {
     return rel.split(path.sep).join('/');
 }
 
+/**
+ * Locates a usable Git CLI executable.
+ * @returns {string | null}
+ */
 function findGitExecutable() {
     const candidates = [
         'git',
@@ -76,6 +86,10 @@ function findGitExecutable() {
     return null;
 }
 
+/**
+ * Collects modified and untracked repository-relative file paths from git status.
+ * @returns {{ ok: true, files: string[] } | { ok: false, error: string }}
+ */
 function detectChangedFiles() {
     const git = findGitExecutable();
     if (!git) {
@@ -86,10 +100,11 @@ function detectChangedFiles() {
         encoding: 'utf8',
     });
     if (res.status !== 0) {
-        return { ok: false, error: (res.stderr || 'git status failed').trim() };
+        return { ok: false, error: String(res.stderr || 'git status failed').trim() };
     }
+    /** @type {string[]} */
     const files = [];
-    for (const line of (res.stdout || '').split(/\r?\n/)) {
+    for (const line of String(res.stdout || '').split(/\r?\n/)) {
         if (!line || line.length < 4) continue;
         let p = line.slice(3).trim();
         const arrow = p.indexOf(' -> ');
@@ -101,6 +116,10 @@ function detectChangedFiles() {
     return { ok: true, files: [...new Set(files)] };
 }
 
+/**
+ * Loads all test suite files and their contents for target-to-test matching.
+ * @returns {Array<{ name: string, rel: string, content: string }>}
+ */
 function loadTestIndex() {
     const names = fs.readdirSync(TESTS_DIR)
         .filter((f) => f.endsWith('.test.mjs'))
@@ -112,11 +131,25 @@ function loadTestIndex() {
     }));
 }
 
+/**
+ * Maps changed source files to matching test files.
+ * @param {string[]} targetRels
+ * @param {Array<{ name: string, rel: string, content: string }>} testIndex
+ * @returns {{ testFiles: string[], reasons: Map<string, string>, unmapped: string[] }}
+ */
 function mapTargetsToTests(targetRels, testIndex) {
+    /** @type {Set<string>} */
     const selected = new Set();
+    /** @type {Map<string, string>} */
     const reasons = new Map();
+    /** @type {string[]} */
     const unmapped = [];
 
+    /**
+     * @param {string} testRel
+     * @param {string} reason
+     * @returns {void}
+     */
     const add = (testRel, reason) => {
         selected.add(testRel);
         if (!reasons.has(testRel)) reasons.set(testRel, reason);
@@ -169,7 +202,13 @@ function mapTargetsToTests(targetRels, testIndex) {
     };
 }
 
+/**
+ * Suggests relevant Bug Hunter case numbers for the given target files.
+ * @param {string[]} targetRels
+ * @returns {string[]}
+ */
 function suggestBugHunterCases(targetRels) {
+    /** @type {Set<string>} */
     const nums = new Set();
     for (const rel of targetRels) {
         for (const rule of BUG_HUNTER_HINTS) {
@@ -181,8 +220,14 @@ function suggestBugHunterCases(targetRels) {
     return [...nums].sort((a, b) => Number(a) - Number(b));
 }
 
+/**
+ * Parses CLI options and positional file arguments.
+ * @param {string[]} argv
+ * @returns {{ files: string[], changed: boolean, all: boolean, dryRun: boolean, checkOnly: boolean, verbose: boolean, ciEnv: boolean, pattern: string, help: boolean }}
+ */
 function parseArgs(argv) {
     const opts = {
+        /** @type {string[]} */
         files: [],
         changed: false,
         all: false,
@@ -216,11 +261,17 @@ function parseArgs(argv) {
     return opts;
 }
 
+/**
+ * Runs `node --check` on checkable target files and collects syntax failures.
+ * @param {string[]} targetRels
+ * @returns {{ checked: number, failures: Array<{ rel: string, output: string }> }}
+ */
 function runSyntaxChecks(targetRels) {
     const checkable = targetRels.filter((rel) => {
         if (!CHECKABLE_EXTS.has(path.posix.extname(rel))) return false;
         return fs.existsSync(path.join(REPO_ROOT, rel));
     });
+    /** @type {Array<{ rel: string, output: string }>} */
     const failures = [];
     for (const rel of checkable) {
         const res = spawnSync(process.execPath, ['--check', path.join(REPO_ROOT, rel)], {
@@ -228,15 +279,23 @@ function runSyntaxChecks(targetRels) {
             encoding: 'utf8',
         });
         if (res.status !== 0) {
-            failures.push({ rel, output: (res.stderr || res.stdout || 'Syntax check failed').trim() });
+            failures.push({ rel, output: String(res.stderr || res.stdout || 'Syntax check failed').trim() });
         }
     }
     return { checked: checkable.length, failures };
 }
 
+/**
+ * Extracts TAP test counts and failure blocks from test runner output.
+ * @param {string | Buffer | null | undefined} stdout
+ * @param {string | Buffer | null | undefined} stderr
+ * @returns {{ stats: { tests: number, pass: number, fail: number, skipped: number, durationMs: number | null }, failureLines: string[], errText: string }}
+ */
 function summarizeTapOutput(stdout, stderr) {
     const lines = String(stdout || '').split(/\r?\n/);
+    /** @type {{ tests: number, pass: number, fail: number, skipped: number, durationMs: number | null }} */
     const stats = { tests: 0, pass: 0, fail: 0, skipped: 0, durationMs: null };
+    /** @type {string[]} */
     const failureLines = [];
     let inFailureBlock = false;
     let failBlockDepth = 0;
@@ -301,6 +360,7 @@ function main() {
         process.exit(0);
     }
 
+    /** @type {string[]} */
     const targetRels = [];
     for (const f of opts.files) {
         const rel = toPosixRel(f);

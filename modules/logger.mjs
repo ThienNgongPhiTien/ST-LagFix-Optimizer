@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -202,6 +203,11 @@ export class SessionLogger {
         this.appendRaw(`[${formatLocalTime()}] [${tag}] ${message}`);
     }
 
+    /**
+     * @param {string} tag
+     * @param {string} message
+     * @param {Error | null} [err]
+     */
     error(tag, message, err = null) {
         const stack = err?.stack ? `\n${err.stack}` : '';
         this.appendRaw(`[${formatLocalTime()}] [ERROR:${tag}] ${message}${stack}`);
@@ -259,6 +265,14 @@ export class SessionLogger {
         this.appendRaw(lines.join('\n'));
     }
 
+    /**
+     * @param {string} stPath
+     * @param {string} userHandle
+     * @param {string[]} selectedIds
+     * @param {Record<string, any>} options
+     * @param {Record<string, any>} applyRes
+     * @param {Record<string, any> | null} [updatedScan]
+     */
     logApply(stPath, userHandle, selectedIds, options, applyRes, updatedScan = null) {
         const lines = [
             `[${formatLocalTime()}] [APPLY] Bắt đầu / Kết quả áp dụng tối ưu`,

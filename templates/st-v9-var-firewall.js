@@ -1,9 +1,14 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const FOREIGN_CHAT_TS_BROAD_RE = /\d{4}-\d{1,2}-\d{1,2}\s*@\s*\d{1,2}h\s*\d{1,2}m\s*\d{1,2}s/i;
 
+/**
+ * @param {any} val
+ * @returns {boolean}
+ */
 export function hasForeignTmnSchema(val) {
     return Boolean(
         val &&
@@ -13,6 +18,13 @@ export function hasForeignTmnSchema(val) {
     );
 }
 
+/**
+ * @param {string} key
+ * @param {any} val
+ * @param {string} currentChatStem
+ * @param {{ minTimestampBytes?: number }} [options]
+ * @returns {{ isForeign: boolean, reason: 'tmn_foreign_chat_dump' | 'foreign_chat_timestamp' | null, bytes: number }}
+ */
 export function classifyForeignChatVarKey(key, val, currentChatStem, { minTimestampBytes = 16384 } = {}) {
     const k = String(key ?? '');
     if (!k || k === currentChatStem) {
@@ -36,10 +48,24 @@ export function classifyForeignChatVarKey(key, val, currentChatStem, { minTimest
     return { isForeign: false, reason: null, bytes: 0 };
 }
 
+/**
+ * @param {string} key
+ * @param {any} val
+ * @param {string} currentChatStem
+ * @param {{ minTimestampBytes?: number }} [opts]
+ * @returns {boolean}
+ */
 export function isForeignChatVarKey(key, val, currentChatStem, opts = {}) {
     return classifyForeignChatVarKey(key, val, currentChatStem, opts).isForeign;
 }
 
+/**
+ * @param {string} quarantineDir
+ * @param {string} currentChatStem
+ * @param {string} key
+ * @param {string} serializedJson
+ * @returns {void}
+ */
 function writeQuarantineCopyOnce(quarantineDir, currentChatStem, key, serializedJson) {
     if (!quarantineDir || !serializedJson) return;
     try {
@@ -56,6 +82,12 @@ function writeQuarantineCopyOnce(quarantineDir, currentChatStem, key, serialized
     } catch {}
 }
 
+/**
+ * @param {any} headerObj
+ * @param {string} currentChatStem
+ * @param {{ quarantineDir?: string | null, forceEnable?: boolean }} [options]
+ * @returns {{ strippedKeys: string[], strippedBytes: number }}
+ */
 export function sanitizeChatHeaderVariables(headerObj, currentChatStem, { quarantineDir = null, forceEnable = false } = {}) {
     if (!forceEnable && process.env.ST_V9_ENABLE_VAR_FIREWALL !== '1') {
         return { strippedKeys: [], strippedBytes: 0 };
@@ -68,6 +100,7 @@ export function sanitizeChatHeaderVariables(headerObj, currentChatStem, { quaran
         return { strippedKeys: [], strippedBytes: 0 };
     }
 
+    /** @type {string[]} */
     const strippedKeys = [];
     let strippedBytes = 0;
 

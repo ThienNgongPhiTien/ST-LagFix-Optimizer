@@ -1,7 +1,13 @@
+// @ts-check
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 
+/**
+ * Patches `src/endpoints/worldinfo.js` with `/names`, server-ram endpoints, and atomic delta saves.
+ * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @returns {Promise<{ changed?: boolean, status: string, reason?: string }>}
+ */
 export async function patchWorldInfoServer(ctx) {
     const { stPath, backup } = ctx;
     const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_worldinfo_perf);

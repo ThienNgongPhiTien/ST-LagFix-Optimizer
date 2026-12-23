@@ -1,10 +1,13 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Parses core SillyTavern settings from config.yaml without YAML dependencies.
+ * @param {string} configPath
+ * @returns {ParsedStConfig}
  */
 export function parseConfigYaml(configPath) {
+    /** @type {ParsedStConfig} */
     const result = {
         exists: false,
         port: 8000,
@@ -31,7 +34,8 @@ export function parseConfigYaml(configPath) {
     for (const rawLine of lines) {
         const stripped = rawLine.replace(/#.*$/, '');
         if (!stripped.trim()) continue;
-        const indent = rawLine.match(/^(\s*)/)[1].length;
+        const indentMatch = rawLine.match(/^(\s*)/);
+        const indent = indentMatch ? indentMatch[1].length : 0;
         const listMatch = stripped.trim().match(/^-\s+(.+)$/);
         if (listMatch) {
             const item = listMatch[1].trim().replace(/^['"]|['"]$/g, '');

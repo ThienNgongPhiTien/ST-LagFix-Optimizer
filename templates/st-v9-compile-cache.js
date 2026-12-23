@@ -1,7 +1,12 @@
+// @ts-check
 import fs from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 
+/**
+ * @param {string} [baseDir]
+ * @returns {{ enabled: boolean, reason?: string, status?: number, directory?: string }}
+ */
 export function enableV9CompileCache(baseDir) {
     if (process.env.ST_V9_DISABLE_COMPILE_CACHE === '1') {
         return { enabled: false, reason: 'disabled_by_env' };
@@ -18,8 +23,9 @@ export function enableV9CompileCache(baseDir) {
         fs.mkdirSync(cacheDir, { recursive: true });
         const res = module.enableCompileCache(cacheDir);
         const status = res?.status ?? 1;
+        const compileCacheStatus = /** @type {any} */ (module).constants?.compileCacheStatus;
         return {
-            enabled: status === 1 || status === 2 || status === module.constants?.compileCacheStatus?.ENABLED || status === module.constants?.compileCacheStatus?.ALREADY_ENABLED,
+            enabled: status === 1 || status === 2 || status === compileCacheStatus?.ENABLED || status === compileCacheStatus?.ALREADY_ENABLED,
             status,
             directory: res?.directory || cacheDir,
         };

@@ -1,27 +1,52 @@
+// @ts-check
 import { api, esc } from './api-client.mjs';
 
+/** @typedef {import('./main.mjs').UiContext} UiContext */
+
+/**
+ * Opens a `<dialog>` element cleanly with fallback for non-dialog elements.
+ * @param {HTMLDialogElement | HTMLElement | null | undefined} el
+ * @returns {void}
+ */
 export function openDialog(el) {
     if (!el) return;
-    if (typeof el.showModal === 'function') {
+    if ('showModal' in el && typeof el.showModal === 'function') {
         if (!el.open) el.showModal();
     } else {
         el.setAttribute('open', '');
     }
 }
 
+/**
+ * Closes an open `<dialog>` element cleanly with fallback for non-dialog elements.
+ * @param {HTMLDialogElement | HTMLElement | null | undefined} el
+ * @returns {void}
+ */
 export function closeDialog(el) {
     if (!el) return;
-    if (typeof el.close === 'function' && el.open) {
+    if ('close' in el && typeof el.close === 'function' && 'open' in el && el.open) {
         el.close();
     } else {
         el.removeAttribute('open');
     }
 }
 
+/**
+ * Checks whether a modal dialog element is currently open.
+ * @param {HTMLDialogElement | HTMLElement | null | undefined} el
+ * @returns {boolean}
+ */
 export function isDialogOpen(el) {
-    return Boolean(el && (el.open || el.hasAttribute?.('open')));
+    return Boolean(el && (('open' in el && el.open) || el.hasAttribute?.('open')));
 }
 
+/**
+ * Displays a transient toast notification in the bottom-right container.
+ * @param {unknown} message
+ * @param {string} [variant]
+ * @param {number} [durationMs]
+ * @returns {void}
+ */
 export function showToast(message, variant = 'info', durationMs = 4500) {
     const container = document.getElementById('toastContainer');
     const text = String(message ?? '').trim();
@@ -51,8 +76,14 @@ export function showToast(message, variant = 'info', durationMs = 4500) {
     }
 }
 
+/**
+ * Opens an accessible confirmation dialog and resolves to true only if confirmed.
+ * @param {unknown} message
+ * @param {{ title?: string, cancelText?: string, confirmText?: string, isDanger?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
 export function showConfirm(message, options = {}) {
-    const dialog = document.getElementById('confirmDialog');
+    const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById('confirmDialog'));
     const titleEl = document.getElementById('confirmDialogTitle');
     const msgEl = document.getElementById('confirmDialogMessage');
     const cancelBtn = document.getElementById('confirmDialogCancel');
@@ -74,6 +105,7 @@ export function showConfirm(message, options = {}) {
             dialog.returnValue = 'confirm';
             closeDialog(dialog);
         };
+        /** @param {MouseEvent} e */
         const onBackdrop = (e) => {
             if (e.target === dialog) closeDialog(dialog);
         };
@@ -95,6 +127,10 @@ const PERM_CAP_STORAGE_KEY = 'st_lagfix_perm_cap_mb';
 const PERM_COUNT_STORAGE_KEY = 'st_lagfix_perm_max_count';
 const PERM_ENABLED_STORAGE_KEY = 'st_lagfix_perm_enabled';
 
+/**
+ * Reads whether auto Permanent Backup creation before apply is enabled.
+ * @returns {boolean}
+ */
 export function getPreferredPermanentEnabled() {
     try {
         const raw = localStorage.getItem(PERM_ENABLED_STORAGE_KEY);
@@ -103,12 +139,21 @@ export function getPreferredPermanentEnabled() {
     return true;
 }
 
+/**
+ * Persists the auto Permanent Backup enabled preference.
+ * @param {unknown} enabled
+ * @returns {boolean}
+ */
 export function setPreferredPermanentEnabled(enabled) {
     const norm = Boolean(enabled);
     try { localStorage.setItem(PERM_ENABLED_STORAGE_KEY, norm ? '1' : '0'); } catch {}
     return norm;
 }
 
+/**
+ * Reads the preferred per-snapshot Permanent Backup size cap in MB (0 = unlimited).
+ * @returns {number}
+ */
 export function getPreferredPermanentCapMB() {
     try {
         const raw = localStorage.getItem(PERM_CAP_STORAGE_KEY);
@@ -119,6 +164,11 @@ export function getPreferredPermanentCapMB() {
     return 500;
 }
 
+/**
+ * Persists the preferred per-snapshot Permanent Backup size cap in MB.
+ * @param {unknown} val
+ * @returns {number}
+ */
 export function setPreferredPermanentCapMB(val) {
     const n = Number(val);
     const normalized = (val === 'unlimited' || val === 0 || val === '0' || (Number.isFinite(n) && n === 0))
@@ -128,6 +178,10 @@ export function setPreferredPermanentCapMB(val) {
     return normalized;
 }
 
+/**
+ * Reads the preferred maximum retained Permanent Backup count (0 = unlimited).
+ * @returns {number}
+ */
 export function getPreferredPermanentMaxCount() {
     try {
         const raw = localStorage.getItem(PERM_COUNT_STORAGE_KEY);
@@ -138,6 +192,11 @@ export function getPreferredPermanentMaxCount() {
     return 0;
 }
 
+/**
+ * Persists the preferred maximum retained Permanent Backup count.
+ * @param {unknown} val
+ * @returns {number}
+ */
 export function setPreferredPermanentMaxCount(val) {
     const n = Number(val);
     const normalized = (val === 'unlimited' || val === 0 || val === '0' || !Number.isFinite(n) || n <= 0)
@@ -147,21 +206,35 @@ export function setPreferredPermanentMaxCount(val) {
     return normalized;
 }
 
+/**
+ * @param {UiContext} ctx
+ * @returns {string}
+ */
 function getActiveStPath(ctx) {
-    return ctx.state?.scan?.stPath || ctx.$('stPathInput')?.value?.trim() || '';
+    const stInput = /** @type {HTMLInputElement | null} */ (ctx.$('stPathInput'));
+    return ctx.state?.scan?.stPath || stInput?.value?.trim() || '';
 }
 
+/**
+ * @param {UiContext} ctx
+ * @returns {string}
+ */
 function getActiveUserHandle(ctx) {
-    const sel = ctx.$('userHandleSelect');
+    const sel = /** @type {HTMLSelectElement | null} */ (ctx.$('userHandleSelect'));
     const selectedHandle = (sel && !sel.classList.contains('hidden')) ? sel.value : '';
     return ctx.state?.scan?.userHandle || selectedHandle || 'default-user';
 }
 
+/**
+ * @param {UiContext} ctx
+ * @returns {void}
+ */
 function updatePermanentHeaderPills(ctx) {
     const { $, state } = ctx;
     const permCount = (state.permanentBackups || []).length;
     const totalCount = (state.backups || []).length + permCount;
-    if ($('backupBadge')) $('backupBadge').textContent = totalCount;
+    const backupBadge = $('backupBadge');
+    if (backupBadge) backupBadge.textContent = String(totalCount);
     const pill = $('permBackupCountPill');
     if (pill) {
         const enabled = getPreferredPermanentEnabled();
@@ -170,6 +243,10 @@ function updatePermanentHeaderPills(ctx) {
     }
 }
 
+/**
+ * @param {UiContext} ctx
+ * @returns {{ runWithBusy: UiContext['runWithBusy'], postMutation: UiContext['postMutation'] }}
+ */
 function getModalRunners(ctx) {
     const runWithBusy = typeof ctx?.runWithBusy === 'function' ? ctx.runWithBusy : (fn) => fn();
     const postMutation = typeof ctx?.postMutation === 'function'
@@ -180,6 +257,10 @@ function getModalRunners(ctx) {
 
 /**
  * Restores a selected backup snapshot and refreshes the diagnostic dashboard.
+ * @param {UiContext} ctx
+ * @param {string} backupId
+ * @param {HTMLButtonElement} btn
+ * @returns {Promise<void>}
  */
 export async function runRestore(ctx, backupId, btn) {
     const { $, renderScanReport } = ctx;
@@ -214,6 +295,12 @@ export async function runRestore(ctx, backupId, btn) {
     });
 }
 
+/**
+ * Creates a manual Permanent Backup snapshot under the active SillyTavern directory.
+ * @param {UiContext} ctx
+ * @param {HTMLButtonElement} btn
+ * @returns {Promise<void>}
+ */
 export async function runPermanentCreate(ctx, btn) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
@@ -255,6 +342,13 @@ export async function runPermanentCreate(ctx, btn) {
     });
 }
 
+/**
+ * Restores settings, recent chats, and worldbooks from a Permanent Backup snapshot.
+ * @param {UiContext} ctx
+ * @param {string} backupId
+ * @param {HTMLButtonElement} btn
+ * @returns {Promise<void>}
+ */
 export async function runPermanentRestore(ctx, backupId, btn) {
     const { $, state, renderScanReport } = ctx;
     const stPath = getActiveStPath(ctx);
@@ -289,6 +383,13 @@ export async function runPermanentRestore(ctx, backupId, btn) {
     });
 }
 
+/**
+ * Manually deletes a user-selected Permanent Backup snapshot after confirmation.
+ * @param {UiContext} ctx
+ * @param {string} backupId
+ * @param {HTMLButtonElement} btn
+ * @returns {Promise<void>}
+ */
 export async function runPermanentDelete(ctx, backupId, btn) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
@@ -318,6 +419,11 @@ export async function runPermanentDelete(ctx, backupId, btn) {
     });
 }
 
+/**
+ * @param {UiContext} ctx
+ * @param {{ includeRefresh?: boolean }} [options]
+ * @returns {string}
+ */
 function buildPermanentSectionHtml(ctx, { includeRefresh = false } = {}) {
     const { state } = ctx;
     const stPath = getActiveStPath(ctx);
@@ -408,9 +514,14 @@ function buildPermanentSectionHtml(ctx, { includeRefresh = false } = {}) {
     `;
 }
 
+/**
+ * @param {UiContext} ctx
+ * @param {HTMLElement | null} rootEl
+ * @returns {void}
+ */
 function bindPermanentSectionEvents(ctx, rootEl) {
     if (!rootEl) return;
-    const autoCb = rootEl.querySelector('.perm-auto-enabled-cb');
+    const autoCb = /** @type {HTMLInputElement | null} */ (rootEl.querySelector('.perm-auto-enabled-cb'));
     if (autoCb) {
         autoCb.addEventListener('change', () => {
             setPreferredPermanentEnabled(autoCb.checked);
@@ -421,44 +532,52 @@ function bindPermanentSectionEvents(ctx, rootEl) {
     if (btnRefresh) {
         btnRefresh.addEventListener('click', () => refreshPermanentBackupViews(ctx, { fetchFresh: true }));
     }
-    const btnCreatePerm = rootEl.querySelector('.btn-perm-create');
+    const btnCreatePerm = /** @type {HTMLButtonElement | null} */ (rootEl.querySelector('.btn-perm-create'));
     if (btnCreatePerm) {
         btnCreatePerm.addEventListener('click', () => runPermanentCreate(ctx, btnCreatePerm));
     }
-    rootEl.querySelectorAll('.perm-cap-chip').forEach(chip => {
+    rootEl.querySelectorAll('.perm-cap-chip').forEach(el => {
+        const chip = /** @type {HTMLElement} */ (el);
         chip.addEventListener('click', () => {
             setPreferredPermanentCapMB(chip.dataset.cap);
             refreshPermanentBackupViews(ctx);
         });
     });
-    const customCapInput = rootEl.querySelector('.perm-cap-custom-input');
+    const customCapInput = /** @type {HTMLInputElement | null} */ (rootEl.querySelector('.perm-cap-custom-input'));
     if (customCapInput) {
         customCapInput.addEventListener('change', () => {
             setPreferredPermanentCapMB(customCapInput.value);
             refreshPermanentBackupViews(ctx);
         });
     }
-    rootEl.querySelectorAll('.perm-count-chip').forEach(chip => {
+    rootEl.querySelectorAll('.perm-count-chip').forEach(el => {
+        const chip = /** @type {HTMLElement} */ (el);
         chip.addEventListener('click', () => {
             setPreferredPermanentMaxCount(chip.dataset.count);
             refreshPermanentBackupViews(ctx);
         });
     });
-    const customCountInput = rootEl.querySelector('.perm-max-count-custom-input');
+    const customCountInput = /** @type {HTMLInputElement | null} */ (rootEl.querySelector('.perm-max-count-custom-input'));
     if (customCountInput) {
         customCountInput.addEventListener('change', () => {
             setPreferredPermanentMaxCount(customCountInput.value);
             refreshPermanentBackupViews(ctx);
         });
     }
-    rootEl.querySelectorAll('.btn-perm-restore').forEach(btn => {
-        btn.addEventListener('click', () => runPermanentRestore(ctx, btn.dataset.id, btn));
+    rootEl.querySelectorAll('.btn-perm-restore').forEach(el => {
+        const btn = /** @type {HTMLButtonElement} */ (el);
+        btn.addEventListener('click', () => runPermanentRestore(ctx, btn.dataset.id || '', btn));
     });
-    rootEl.querySelectorAll('.btn-perm-delete').forEach(btn => {
-        btn.addEventListener('click', () => runPermanentDelete(ctx, btn.dataset.id, btn));
+    rootEl.querySelectorAll('.btn-perm-delete').forEach(el => {
+        const btn = /** @type {HTMLButtonElement} */ (el);
+        btn.addEventListener('click', () => runPermanentDelete(ctx, btn.dataset.id || '', btn));
     });
 }
 
+/**
+ * @param {UiContext} ctx
+ * @returns {void}
+ */
 function renderModalBackupList(ctx) {
     const { $, state } = ctx;
     const container = $('backupListContainer');
@@ -480,13 +599,17 @@ function renderModalBackupList(ctx) {
         `).join('');
     container.innerHTML = permHtml + optHtml;
     bindPermanentSectionEvents(ctx, container);
-    container.querySelectorAll('.btn-restore-one').forEach(btn => {
-        btn.addEventListener('click', () => runRestore(ctx, btn.dataset.id, btn));
+    container.querySelectorAll('.btn-restore-one').forEach(el => {
+        const btn = /** @type {HTMLButtonElement} */ (el);
+        btn.addEventListener('click', () => runRestore(ctx, btn.dataset.id || '', btn));
     });
 }
 
 /**
  * Syncs the inline Permanent Backup Vault panel and open Backup Modal from shared state/preferences.
+ * @param {UiContext} ctx
+ * @param {{ fetchFresh?: boolean }} [options]
+ * @returns {Promise<void>}
  */
 export async function refreshPermanentBackupViews(ctx, { fetchFresh = false } = {}) {
     const { $, state } = ctx;
@@ -516,6 +639,9 @@ export async function refreshPermanentBackupViews(ctx, { fetchFresh = false } = 
 
 /**
  * Opens the Restore Backup modal populated with Permanent Vault & Optimizer code backups.
+ * @param {UiContext} ctx
+ * @param {{ skipFetch?: boolean }} [options]
+ * @returns {Promise<void>}
  */
 export async function openBackupModal(ctx, { skipFetch = false } = {}) {
     const { $ } = ctx;
@@ -525,44 +651,53 @@ export async function openBackupModal(ctx, { skipFetch = false } = {}) {
 
 /**
  * Opens the cross-platform touch-friendly folder picker modal.
+ * @param {UiContext} ctx
+ * @param {string} [dir]
+ * @returns {Promise<void>}
  */
 export async function openWebFolderBrowser(ctx, dir = '') {
     const { $, runScan } = ctx;
     openDialog($('folderModal'));
+    const listContainer = $('folderListContainer');
     let res;
     try {
         res = await api('/api/list-dirs', { method: 'POST', body: JSON.stringify({ dir }) });
     } catch (err) {
-        $('folderListContainer').innerHTML = `<div style="color:#fca5a5;">Lỗi kết nối khi đọc thư mục: ${esc(err?.message || 'Không rõ')}</div>`;
+        if (listContainer) listContainer.innerHTML = `<div style="color:#fca5a5;">Lỗi kết nối khi đọc thư mục: ${esc(err?.message || 'Không rõ')}</div>`;
         return;
     }
     if (!res.ok) {
-        $('folderListContainer').innerHTML = `<div style="color:#fca5a5;">Không đọc được thư mục: ${esc(res.error)}</div>`;
+        if (listContainer) listContainer.innerHTML = `<div style="color:#fca5a5;">Không đọc được thư mục: ${esc(res.error)}</div>`;
         return;
     }
     ctx.browseState.currentDir = res.current;
     ctx.browseState.parentDir = res.parent;
-    $('folderCurrentPath').textContent = res.current;
-    $('btnDirUp').disabled = !res.parent;
-    $('btnUseCurrentDir').classList.toggle('hidden', !res.isCurrentST);
+    const currentPathEl = $('folderCurrentPath');
+    if (currentPathEl) currentPathEl.textContent = res.current;
+    const btnDirUp = /** @type {HTMLButtonElement | null} */ ($('btnDirUp'));
+    if (btnDirUp) btnDirUp.disabled = !res.parent;
+    $('btnUseCurrentDir')?.classList.toggle('hidden', !res.isCurrentST);
 
+    if (!listContainer) return;
     if (!res.dirs.length) {
-        $('folderListContainer').innerHTML = '<div style="color:var(--text-dim); padding:10px 0;">Không có thư mục con nào.</div>';
+        listContainer.innerHTML = '<div style="color:var(--text-dim); padding:10px 0;">Không có thư mục con nào.</div>';
     } else {
-        $('folderListContainer').innerHTML = res.dirs.map(d => `
+        listContainer.innerHTML = res.dirs.map(d => `
           <button type="button" class="dir-row ${d.isST ? 'is-st' : ''}" data-path="${esc(d.path)}" data-st="${d.isST ? '1' : '0'}">
             <span>${d.isST ? '⚡' : '📁'} ${esc(d.name)}</span>
             ${d.isST ? '<span class="pill pill-green">Thư mục ST ✅ (Chạm chọn)</span>' : '<span style="color:var(--text-dim);" aria-hidden="true">›</span>'}
           </button>
         `).join('');
-        $('folderListContainer').querySelectorAll('.dir-row').forEach(row => {
+        listContainer.querySelectorAll('.dir-row').forEach(el => {
+            const row = /** @type {HTMLElement} */ (el);
             row.addEventListener('click', () => {
                 if (row.dataset.st === '1') {
-                    $('stPathInput').value = row.dataset.path;
+                    const stInput = /** @type {HTMLInputElement | null} */ ($('stPathInput'));
+                    if (stInput) stInput.value = row.dataset.path || '';
                     closeDialog($('folderModal'));
                     runScan();
                 } else {
-                    openWebFolderBrowser(ctx, row.dataset.path);
+                    openWebFolderBrowser(ctx, row.dataset.path || '');
                 }
             });
         });
@@ -571,28 +706,36 @@ export async function openWebFolderBrowser(ctx, dir = '') {
 
 /**
  * Fetches log file list and content into the Log Viewer modal.
+ * @param {UiContext} ctx
+ * @param {string} [selectedFile]
+ * @returns {Promise<void>}
  */
 export async function loadLogModal(ctx, selectedFile = '') {
     const { $ } = ctx;
+    const logPre = $('logContentPre');
     const q = selectedFile ? ('?file=' + encodeURIComponent(selectedFile)) : '';
     try {
         const res = await api('/api/logs' + q);
         if (!res.ok) {
-            $('logContentPre').textContent = `❌ Không tải được nhật ký: ${res.error || 'Lỗi không rõ'}`;
+            if (logPre) logPre.textContent = `❌ Không tải được nhật ký: ${res.error || 'Lỗi không rõ'}`;
             return;
         }
-        const sel = $('logFileSelect');
-        sel.innerHTML = (res.files || []).map(f =>
-            `<option value="${esc(f.name)}" ${f.name === res.selectedFile ? 'selected' : ''}>${esc(f.name)} (${f.sizeKB} KB)${f.isCurrent ? ' — Phiên hiện tại' : ''}</option>`,
-        ).join('');
-        $('logContentPre').textContent = res.content || '(Chưa có nhật ký)';
+        const sel = /** @type {HTMLSelectElement | null} */ ($('logFileSelect'));
+        if (sel) {
+            sel.innerHTML = (res.files || []).map(f =>
+                `<option value="${esc(f.name)}" ${f.name === res.selectedFile ? 'selected' : ''}>${esc(f.name)} (${f.sizeKB} KB)${f.isCurrent ? ' — Phiên hiện tại' : ''}</option>`,
+            ).join('');
+        }
+        if (logPre) logPre.textContent = res.content || '(Chưa có nhật ký)';
     } catch (err) {
-        $('logContentPre').textContent = `❌ Lỗi kết nối khi tải nhật ký: ${err?.message || 'Không rõ'}`;
+        if (logPre) logPre.textContent = `❌ Lỗi kết nối khi tải nhật ký: ${err?.message || 'Không rõ'}`;
     }
 }
 
 /**
  * Opens the Log Viewer modal and loads the active session log.
+ * @param {UiContext} ctx
+ * @returns {Promise<void>}
  */
 export async function openLogModal(ctx) {
     const { $ } = ctx;
@@ -602,36 +745,44 @@ export async function openLogModal(ctx) {
 
 /**
  * Triggers download of the currently selected log file.
+ * @param {UiContext} ctx
+ * @returns {void}
  */
 export function downloadCurrentLog(ctx) {
     const { $ } = ctx;
-    const f = $('logFileSelect').value;
+    const f = /** @type {HTMLSelectElement | null} */ ($('logFileSelect'))?.value || '';
     window.location.href = '/api/logs/download' + (f ? ('?file=' + encodeURIComponent(f)) : '');
 }
 
 /**
  * Binds event listeners for backup, folder browser, and log viewer modals.
+ * @param {UiContext} ctx
+ * @returns {void}
  */
 export function initModals(ctx) {
     const { $, runScan } = ctx;
 
-    $('btnCloseFolderModal').addEventListener('click', () => closeDialog($('folderModal')));
-    $('folderModal').addEventListener('click', (e) => { if (e.target === $('folderModal')) closeDialog($('folderModal')); });
-    $('btnDirUp').addEventListener('click', () => {
+    $('btnCloseFolderModal')?.addEventListener('click', () => closeDialog($('folderModal')));
+    $('folderModal')?.addEventListener('click', (e) => { if (e.target === $('folderModal')) closeDialog($('folderModal')); });
+    $('btnDirUp')?.addEventListener('click', () => {
         if (ctx.browseState.parentDir) openWebFolderBrowser(ctx, ctx.browseState.parentDir);
     });
-    $('btnUseCurrentDir').addEventListener('click', () => {
-        $('stPathInput').value = ctx.browseState.currentDir;
+    $('btnUseCurrentDir')?.addEventListener('click', () => {
+        const stInput = /** @type {HTMLInputElement | null} */ ($('stPathInput'));
+        if (stInput) stInput.value = ctx.browseState.currentDir;
         closeDialog($('folderModal'));
         runScan();
     });
 
-    $('btnOpenLogs').addEventListener('click', () => openLogModal(ctx));
-    $('btnCloseLogModal').addEventListener('click', () => closeDialog($('logModal')));
-    $('logModal').addEventListener('click', (e) => { if (e.target === $('logModal')) closeDialog($('logModal')); });
-    $('logFileSelect').addEventListener('change', () => loadLogModal(ctx, $('logFileSelect').value));
-    $('btnDownloadLog').addEventListener('click', () => downloadCurrentLog(ctx));
-    $('btnOpenLogFolder').addEventListener('click', async () => {
+    $('btnOpenLogs')?.addEventListener('click', () => openLogModal(ctx));
+    $('btnCloseLogModal')?.addEventListener('click', () => closeDialog($('logModal')));
+    $('logModal')?.addEventListener('click', (e) => { if (e.target === $('logModal')) closeDialog($('logModal')); });
+    $('logFileSelect')?.addEventListener('change', () => {
+        const logSel = /** @type {HTMLSelectElement | null} */ ($('logFileSelect'));
+        loadLogModal(ctx, logSel?.value || '');
+    });
+    $('btnDownloadLog')?.addEventListener('click', () => downloadCurrentLog(ctx));
+    $('btnOpenLogFolder')?.addEventListener('click', async () => {
         try {
             const res = await api('/api/logs/open-folder', { method: 'POST', body: '{}' });
             if (!res.ok) showToast('Không mở được thư mục logs: ' + (res.error || 'Lỗi không rõ'), 'error', 6000);
@@ -639,21 +790,29 @@ export function initModals(ctx) {
             showToast('Lỗi kết nối khi mở thư mục logs: ' + (err?.message || 'Không rõ'), 'error', 6000);
         }
     });
-    $('btnCopyLog').addEventListener('click', async () => {
+    $('btnCopyLog')?.addEventListener('click', async () => {
+        const copyBtn = $('btnCopyLog');
         try {
-            await navigator.clipboard.writeText($('logContentPre').textContent || '');
-            $('btnCopyLog').textContent = 'Đã copy';
-            setTimeout(() => { $('btnCopyLog').innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg> Copy Log'; }, 1600);
+            await navigator.clipboard.writeText($('logContentPre')?.textContent || '');
+            if (copyBtn) {
+                copyBtn.textContent = 'Đã copy';
+                setTimeout(() => { copyBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg> Copy Log'; }, 1600);
+            }
         } catch {
             showToast('Không tự copy được, bạn hãy bấm nút Tải file .log nhé.', 'warning', 5000);
         }
     });
 
-    $('btnOpenBackups').addEventListener('click', () => openBackupModal(ctx));
-    $('btnCloseModal').addEventListener('click', () => closeDialog($('backupModal')));
-    $('backupModal').addEventListener('click', (e) => { if (e.target === $('backupModal')) closeDialog($('backupModal')); });
+    $('btnOpenBackups')?.addEventListener('click', () => openBackupModal(ctx));
+    $('btnCloseModal')?.addEventListener('click', () => closeDialog($('backupModal')));
+    $('backupModal')?.addEventListener('click', (e) => { if (e.target === $('backupModal')) closeDialog($('backupModal')); });
 
+    /** @type {Array<Record<string, any>> | null} */
     let cachedGlossaryTerms = null;
+    /**
+     * @param {string} [query]
+     * @returns {void}
+     */
     const renderGlossaryRows = (query = '') => {
         const box = $('glossaryListContainer');
         if (!box || !Array.isArray(cachedGlossaryTerms)) return;
@@ -681,24 +840,29 @@ export function initModals(ctx) {
     if (btnOpenGlossary && $('glossaryModal')) {
         btnOpenGlossary.addEventListener('click', async () => {
             openDialog($('glossaryModal'));
+            const glossaryBox = $('glossaryListContainer');
             if (!cachedGlossaryTerms) {
-                $('glossaryListContainer').innerHTML = '<div style="color:var(--text-dim);">Đang tải danh sách giải thích...</div>';
+                if (glossaryBox) glossaryBox.innerHTML = '<div style="color:var(--text-dim);">Đang tải danh sách giải thích...</div>';
                 try {
                     const res = await api('/api/glossary');
                     if (!res.ok || !Array.isArray(res.terms)) {
-                        $('glossaryListContainer').innerHTML = `<div style="color:#fca5a5;">❌ Không tải được thuật ngữ: ${esc(res.error || 'Lỗi không rõ')}</div>`;
+                        if (glossaryBox) glossaryBox.innerHTML = `<div style="color:#fca5a5;">❌ Không tải được thuật ngữ: ${esc(res.error || 'Lỗi không rõ')}</div>`;
                         return;
                     }
                     cachedGlossaryTerms = res.terms;
                 } catch (err) {
-                    $('glossaryListContainer').innerHTML = `<div style="color:#fca5a5;">❌ Lỗi kết nối khi tải thuật ngữ: ${esc(err?.message || 'Không rõ')}</div>`;
+                    if (glossaryBox) glossaryBox.innerHTML = `<div style="color:#fca5a5;">❌ Lỗi kết nối khi tải thuật ngữ: ${esc(err?.message || 'Không rõ')}</div>`;
                     return;
                 }
             }
-            renderGlossaryRows($('glossarySearchInput')?.value || '');
+            const searchIn = /** @type {HTMLInputElement | null} */ ($('glossarySearchInput'));
+            renderGlossaryRows(searchIn?.value || '');
         });
         $('btnCloseGlossaryModal')?.addEventListener('click', () => closeDialog($('glossaryModal')));
         $('glossaryModal')?.addEventListener('click', (e) => { if (e.target === $('glossaryModal')) closeDialog($('glossaryModal')); });
-        $('glossarySearchInput')?.addEventListener('input', () => renderGlossaryRows($('glossarySearchInput').value));
+        $('glossarySearchInput')?.addEventListener('input', () => {
+            const searchIn = /** @type {HTMLInputElement | null} */ ($('glossarySearchInput'));
+            renderGlossaryRows(searchIn?.value || '');
+        });
     }
 }

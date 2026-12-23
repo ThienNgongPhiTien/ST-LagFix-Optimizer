@@ -1,3 +1,4 @@
+// @ts-check
 import {
     buildWiSearchRecord,
     countWiEntryKeys,
@@ -17,12 +18,33 @@ const stats = typeof globalThis !== 'undefined'
     })
     : { pageHits: 0, pageBytes: 0, lazyKeyBuilds: 0, lazyKeySkips: 0, bgHydrations: 0 };
 
+/**
+ * @typedef {import('./st-v9-wi-shared.js').WiSearchRecord & {
+ *   _rawUid?: string,
+ *   _rawComment?: string,
+ *   _rawGroup?: string,
+ *   _rawContent?: string,
+ *   _rawAutoId?: string,
+ *   _rawKeySnap?: string[] | string,
+ *   _rawSecSnap?: string[] | string,
+ * }} CachedWiSearchRecord
+ */
+
+/** @type {WeakMap<object, CachedWiSearchRecord>} */
 const entryIndexCache = new WeakMap();
+/** @type {Record<string, any> | null} */
 let cachedTemplateRef = null;
+/** @type {Array<[string, any, boolean]> | null} */
 let cachedTemplateCols = null;
+/** @type {any[] | null} */
 let pendingEntriesRef = null;
 let keyCacheDirty = false;
 
+/**
+ * @param {string[] | string | undefined} snap
+ * @param {any} raw
+ * @returns {boolean}
+ */
 function sameKeyValues(snap, raw) {
     if (!Array.isArray(raw)) return snap === String(raw || '');
     if (!Array.isArray(snap) || snap.length !== raw.length) return false;
@@ -32,6 +54,10 @@ function sameKeyValues(snap, raw) {
     return true;
 }
 
+/**
+ * @param {Record<string, any>} entry
+ * @returns {CachedWiSearchRecord}
+ */
 function getCachedEntryRecord(entry) {
     const prev = entryIndexCache.get(entry);
     const comment = String(entry.comment || '');
@@ -51,6 +77,7 @@ function getCachedEntryRecord(entry) {
     ) {
         return prev;
     }
+    /** @type {CachedWiSearchRecord} */
     const rec = buildWiSearchRecord(entry);
     rec._rawUid = uid;
     rec._rawComment = comment;
@@ -63,11 +90,20 @@ function getCachedEntryRecord(entry) {
     return rec;
 }
 
+/**
+ * @returns {void}
+ */
 export function clearWiUiSearchCache() {
     cachedTemplateRef = null;
     cachedTemplateCols = null;
 }
 
+/**
+ * @param {any[]} entries
+ * @param {unknown} rawTerm
+ * @param {((list: any[], term: any) => Array<{ item: any, score: number }>) | null} [fallbackFuzzyFn]
+ * @returns {{ filteredData: any[], scoreMap: Map<any, number> }}
+ */
 export function fastSearchWorldInfoUI(entries, rawTerm, fallbackFuzzyFn = null) {
     const list = Array.isArray(entries) ? entries : [];
     const term = String(rawTerm || '').trim();
@@ -120,6 +156,16 @@ export function fastSearchWorldInfoUI(entries, rawTerm, fallbackFuzzyFn = null) 
     };
 }
 
+/**
+ * @param {{
+ *   worldNames: string[],
+ *   selectedWorldInfo?: string[],
+ *   editorSelected?: string,
+ *   worldInfoEl?: HTMLSelectElement | null,
+ *   worldEditorEl?: HTMLSelectElement | null,
+ * }} options
+ * @returns {void}
+ */
 export function batchPopulateWorldInfoSelects({
     worldNames,
     selectedWorldInfo,
@@ -166,6 +212,12 @@ function cloneDefaultVal(v) {
     return Array.isArray(v) ? [] : { ...v };
 }
 
+/**
+ * @param {any[]} entries
+ * @param {Record<string, any> | null | undefined} template
+ * @param {((entry: any) => void) | null} [migrateCfFn]
+ * @returns {any[]}
+ */
 export function fastBackfillWorldInfoFields(entries, template, migrateCfFn = null) {
     if (!Array.isArray(entries)) return entries;
     if (template && template !== cachedTemplateRef) {
@@ -201,16 +253,30 @@ export function fastBackfillWorldInfoFields(entries, template, migrateCfFn = nul
     return entries;
 }
 
+/**
+ * @param {any[]} entriesArray
+ * @returns {void}
+ */
 export function markWorldEntryKeyOptionsPending(entriesArray) {
     pendingEntriesRef = Array.isArray(entriesArray) ? entriesArray : [];
     keyCacheDirty = true;
     stats.lazyKeySkips++;
 }
 
+/**
+ * @returns {boolean}
+ */
 export function isWorldEntryKeyOptionsPending() {
     return keyCacheDirty;
 }
 
+/**
+ * @param {Array<{ id: string, text: string, count: number }>} cacheArr
+ * @param {Map<string, { id: string, text: string, count: number }>} cacheMap
+ * @param {Intl.Collator | null} [collator]
+ * @param {((x: any) => string) | null} [getOptionId]
+ * @returns {Array<{ id: string, text: string, count: number }>}
+ */
 export function ensureWorldEntryKeyOptionsCache(cacheArr, cacheMap, collator, getOptionId) {
     if (!keyCacheDirty || !pendingEntriesRef) return cacheArr;
     keyCacheDirty = false;
@@ -221,6 +287,13 @@ export function ensureWorldEntryKeyOptionsCache(cacheArr, cacheMap, collator, ge
     return cacheArr;
 }
 
+/**
+ * @param {Record<string, any> | null | undefined} partialData
+ * @param {Record<string, any>} fullData
+ * @param {Set<any> | null} [dirtyUids]
+ * @param {Iterable<any> | null} [deletedUids]
+ * @returns {Record<string, any>}
+ */
 export function mergePartialWorldEditsIntoFull(partialData, fullData, dirtyUids = null, deletedUids = null) {
     if (!fullData || typeof fullData !== 'object') return fullData;
     if (!fullData.entries || typeof fullData.entries !== 'object') fullData.entries = {};
@@ -249,6 +322,13 @@ export function mergePartialWorldEditsIntoFull(partialData, fullData, dirtyUids 
     return fullData;
 }
 
+/**
+ * @param {string} name
+ * @param {Record<string, any> | null | undefined} data
+ * @param {Set<any> | null | undefined} dirtyUids
+ * @param {((name: string) => Promise<any>) | null | undefined} loadFullFn
+ * @returns {Promise<{ mode: 'full', data: any } | { mode: 'delta', patches: Record<string, any> }>}
+ */
 export async function guardPartialWorldSave(name, data, dirtyUids, loadFullFn) {
     if (!data || data.__stV9PagedPartial !== true) {
         return { mode: 'full', data };
@@ -256,6 +336,7 @@ export async function guardPartialWorldSave(name, data, dirtyUids, loadFullFn) {
     const hasDeleted = data.__stV9DeletedUids && (data.__stV9DeletedUids.size > 0 || data.__stV9DeletedUids.length > 0);
     const uidList = dirtyUids ? Array.from(dirtyUids) : [];
     if (!hasDeleted && uidList.length > 0 && uidList.length <= 25 && data.entries) {
+        /** @type {Record<string, any>} */
         const patches = {};
         let missing = false;
         for (let i = 0; i < uidList.length; i++) {
@@ -277,6 +358,12 @@ export async function guardPartialWorldSave(name, data, dirtyUids, loadFullFn) {
     };
 }
 
+/**
+ * @param {string} name
+ * @param {Record<string, string>} [headers]
+ * @param {{ page?: number, pageSize?: number, search?: string, sortField?: string, sortOrder?: string, sortRule?: string }} [opts]
+ * @returns {Promise<{ ok: boolean, pagedData?: Record<string, any>, meta?: Record<string, any>, payloadBytes?: number }>}
+ */
 export async function fetchWorldInfoPage(name, headers, opts = {}) {
     if (!name) return { ok: false };
     try {
@@ -289,6 +376,7 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
             sortOrder: opts.sortOrder || 'desc',
             sortRule: opts.sortRule || '',
         });
+        /** @type {RequestInit} */
         const reqInit = {
             method: 'POST',
             headers: { ...headers, 'Content-Type': 'application/json' },
@@ -333,6 +421,9 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
     }
 }
 
+/**
+ * @returns {void}
+ */
 export function recordV9BgHydration() {
     stats.bgHydrations++;
 }
@@ -506,6 +597,10 @@ function getCachedEntitySearchRecord(entity, getTagNamesFn) {
 /**
  * O(N) accent-folded character/group/tag search with WeakMap caching, field caps, and bounded typo fallback.
  * Falls back to Fuse.js only when explicitly disabled or when Fuse extended-search operators are used.
+ * @param {any[]} entities
+ * @param {unknown} rawTerm
+ * @param {{ getTagNamesFn?: ((entity: any) => string[]) | null, fallbackFuzzyFn?: (() => { filteredData: any[], scoreMap: Map<any, number> }) | null }} [options]
+ * @returns {{ filteredData: any[], scoreMap: Map<any, number> }}
  */
 export function fastSearchEntitiesUI(entities, rawTerm, { getTagNamesFn = null, fallbackFuzzyFn = null } = {}) {
     const list = Array.isArray(entities) ? entities : [];

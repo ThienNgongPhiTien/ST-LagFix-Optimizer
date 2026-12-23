@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -36,10 +37,15 @@ function collectHashSheetsUids(hashSheets, targetSet) {
     }
 }
 
+/**
+ * @param {any} rl
+ * @param {any} rs
+ * @returns {Promise<void>}
+ */
 async function closeReadStreamAndWait(rl, rs) {
     try { rl?.close(); } catch {}
     if (!rs || rs.closed) return;
-    await new Promise((resolve) => {
+    await new Promise(/** @param {(value?: void) => void} resolve */ (resolve) => {
         let done = false;
         const finish = () => {
             if (done) return;
@@ -50,7 +56,7 @@ async function closeReadStreamAndWait(rl, rs) {
             resolve();
         };
         const timer = setTimeout(finish, 2000);
-        timer.unref?.();
+        /** @type {any} */ (timer).unref?.();
         rs.once('close', finish);
         rs.once('error', finish);
         try { rs.destroy(); } catch { finish(); }
@@ -970,7 +976,7 @@ export async function cleanForeignChatMetadata(rawFilePath, keysToRemove, opts =
             await once(ws, 'drain');
         }
         if (newlineOffset >= 0 && expectedTailBytes > 0) {
-            await new Promise((resolve, reject) => {
+            await new Promise(/** @param {(value?: void) => void} resolve */ (resolve, reject) => {
                 const rsTail = fs.createReadStream(filePath, { start: newlineOffset + 1, highWaterMark: CLEAN_STREAM_HWM });
                 let settled = false;
                 const cleanup = () => {

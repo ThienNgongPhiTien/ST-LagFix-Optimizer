@@ -1,3 +1,8 @@
+// @ts-check
+/**
+ * @param {{ totalItems?: number, scrollTop?: number, viewportHeight?: number, itemHeight?: number, cols?: number, overscanRows?: number }} [options]
+ * @returns {{ startIdx: number, endIdx: number, topPadPx: number, botPadPx: number, totalHeightPx: number, mountedCount: number }}
+ */
 export function computeCharVirtualWindow({
     totalItems = 0,
     scrollTop = 0,
@@ -34,6 +39,11 @@ export function computeCharVirtualWindow({
     };
 }
 
+/**
+ * @param {number} padPx
+ * @param {boolean} isRowFlex
+ * @returns {{ display: string, width: string, height: string, minHeight: string, flex: string, pointerEvents: string }}
+ */
 export function computeSpacerCss(padPx, isRowFlex) {
     const px = Math.max(0, Math.round(Number(padPx) || 0));
     return {
@@ -46,6 +56,10 @@ export function computeSpacerCss(padPx, isRowFlex) {
     };
 }
 
+/**
+ * @param {Element | null | undefined} el
+ * @returns {boolean}
+ */
 function isRowFlexLayout(el) {
     if (typeof document !== 'undefined' && document.body?.classList?.contains('charListGrid')) {
         return true;
@@ -58,6 +72,12 @@ function isRowFlexLayout(el) {
     }
 }
 
+/**
+ * @param {HTMLElement | null | undefined} spacerEl
+ * @param {number} padPx
+ * @param {boolean} isRowFlex
+ * @returns {void}
+ */
 function applySpacerStyle(spacerEl, padPx, isRowFlex) {
     if (!spacerEl || !spacerEl.style) return;
     const css = computeSpacerCss(padPx, isRowFlex);
@@ -69,29 +89,46 @@ function applySpacerStyle(spacerEl, padPx, isRowFlex) {
     spacerEl.style.pointerEvents = css.pointerEvents;
 }
 
+/**
+ * @param {{ threshold?: number }} [options]
+ */
 export function createCharListVirtualController({ threshold = 48 } = {}) {
     let active = false;
+    /** @type {any[]} */
     let itemsRef = [];
+    /** @type {((item: any, idx: number) => any) | null} */
     let renderFn = null;
+    /** @type {any} */
     let listElRef = null;
+    /** @type {HTMLElement | null} */
     let topSpacer = null;
+    /** @type {HTMLElement | null} */
     let botSpacer = null;
+    /** @type {any[]} */
     let leadNodes = [];
+    /** @type {any[]} */
     let tailNodes = [];
     let colCount = 1;
     let itemHeight = 76;
+    /** @type {any} */
     let cachedScrollHost = null;
     let cachedIsRow = false;
     let geomDirty = true;
     let lastWin = { startIdx: 0, endIdx: -1 };
     let rafPending = false;
+    /** @type {Array<{ el: any, fn: () => void }>} */
     let scrollTargets = [];
+    /** @type {MutationObserver | null} */
     let panelObserver = null;
+    /** @type {MutationObserver | null} */
     let bodyObserver = null;
+    /** @type {MutationObserver | null} */
     let listClassObserver = null;
+    /** @type {ResizeObserver | null} */
     let resizeObserver = null;
     let hiddenCount = 0;
     let pinnedIdx = -1;
+    /** @type {any} */
     let pinnedNode = null;
     let pinnedUntil = 0;
 
@@ -222,12 +259,14 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             applySpacerStyle(topSpacer, topPadPx, isRow);
             frag.appendChild(topSpacer);
         }
+        const activeRenderFn = renderFn;
+        if (!activeRenderFn) return null;
         for (let i = startIdx; i <= endIdx; i++) {
             if (keepPin && i === pinnedIdx) {
                 frag.appendChild(pinnedNode);
                 if (i === captureIdx) captured = pinnedNode;
             } else {
-                const rendered = renderFn(itemsRef[i], i);
+                const rendered = activeRenderFn(itemsRef[i], i);
                 appendRenderedNode(frag, rendered);
                 if (i === captureIdx) captured = resolvePrimaryElement(rendered);
             }
@@ -315,6 +354,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const totalRows = Math.ceil(itemsRef.length / safeCols);
         const row = Math.floor(idx / safeCols);
         const targetTop = row * itemHeight;
+        /** @type {{ startIdx: number, endIdx: number, topPadPx: number, botPadPx: number }} */
         let win = computeCharVirtualWindow({
             totalItems: itemsRef.length,
             scrollTop: targetTop,
@@ -393,12 +433,14 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
 
             const isRow = isRowFlexLayout(listEl);
             const doc = listEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
-            topSpacer = doc.createElement('div');
-            topSpacer.className = 'st-v9-char-spacer-top';
-            applySpacerStyle(topSpacer, 0, isRow);
-            botSpacer = doc.createElement('div');
-            botSpacer.className = 'st-v9-char-spacer-bot';
-            applySpacerStyle(botSpacer, 0, isRow);
+            const nextTopSpacer = doc.createElement('div');
+            nextTopSpacer.className = 'st-v9-char-spacer-top';
+            applySpacerStyle(nextTopSpacer, 0, isRow);
+            topSpacer = nextTopSpacer;
+            const nextBotSpacer = doc.createElement('div');
+            nextBotSpacer.className = 'st-v9-char-spacer-bot';
+            applySpacerStyle(nextBotSpacer, 0, isRow);
+            botSpacer = nextBotSpacer;
 
             const firstEnd = Math.min(items.length - 1, 27);
             commitSlice(0, firstEnd, 0, 0);

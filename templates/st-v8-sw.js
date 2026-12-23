@@ -1,19 +1,33 @@
+// @ts-check
 const CACHE_PREFIX = 'st-v9-assets-';
 const LEGACY_PREFIX = 'st-v8-assets-';
 const META_URL = '/__st_v9_sw_meta__';
 const SW_REV = 'v11.5.2-nav-sync';
 const MANIFEST_FRESH_MS = 15000;
 let activeBucket = `${CACHE_PREFIX}init`;
+/** @type {Set<string>} */
 let manifestSet = new Set();
+/** @type {Promise<void> | null} */
 let hydratePromise = null;
 let lastManifestSyncAt = 0;
+/** @type {Promise<boolean> | null} */
 let manifestSyncPromise = null;
 let manifestVerified = false;
 
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
 function isOldOrForeignCache(key) {
     return (key.startsWith(CACHE_PREFIX) || key.startsWith(LEGACY_PREFIX)) && key !== activeBucket;
 }
 
+/**
+ * @param {string} bucketName
+ * @param {string} versionHash
+ * @param {string[]} filePaths
+ * @returns {Promise<void>}
+ */
 async function persistManifestMeta(bucketName, versionHash, filePaths) {
     try {
         const cache = await caches.open(bucketName);
@@ -26,6 +40,11 @@ async function persistManifestMeta(bucketName, versionHash, filePaths) {
     } catch {}
 }
 
+/**
+ * @param {string} versionHash
+ * @param {Record<string, any>} filesObj
+ * @returns {Promise<void>}
+ */
 async function applyManifestUpdate(versionHash, filesObj) {
     const nextBucket = `${CACHE_PREFIX}${versionHash}`;
     const fileList = Object.keys(filesObj);
@@ -40,6 +59,9 @@ async function applyManifestUpdate(versionHash, filesObj) {
     );
 }
 
+/**
+ * @returns {Promise<boolean>}
+ */
 function syncManifestFromServer() {
     if (manifestSyncPromise) return manifestSyncPromise;
     manifestSyncPromise = (async () => {
@@ -49,6 +71,7 @@ function syncManifestFromServer() {
         ];
         for (const ep of endpoints) {
             try {
+                /** @type {RequestInit} */
                 const init = { cache: 'no-store' };
                 if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
                     init.signal = AbortSignal.timeout(2500);
@@ -97,11 +120,13 @@ function ensureHydrated() {
 }
 
 self.addEventListener('install', (event) => {
-    event.waitUntil(self.skipWaiting());
+    const ev = /** @type {ExtendableEvent} */ (event);
+    ev.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
-    event.waitUntil((async () => {
+    const ev = /** @type {ExtendableEvent} */ (event);
+    ev.waitUntil((async () => {
         await ensureHydrated();
         if (lastManifestSyncAt === 0) {
             try { await syncManifestFromServer(); } catch {}
@@ -115,16 +140,17 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-    const msg = event?.data;
+    const ev = /** @type {ExtendableMessageEvent} */ (event);
+    const msg = ev?.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ST_V8_SYNC_MANIFEST' && msg.versionHash && msg.files) {
-        event.waitUntil(applyManifestUpdate(msg.versionHash, msg.files));
+        ev.waitUntil(applyManifestUpdate(msg.versionHash, msg.files));
     } else if (msg.type === 'ST_V8_CLEAR_CACHE') {
         manifestSet = new Set();
         activeBucket = `${CACHE_PREFIX}init`;
         lastManifestSyncAt = 0;
         manifestVerified = false;
-        event.waitUntil((async () => {
+        ev.waitUntil((async () => {
             const keys = await caches.keys();
             await Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) || k.startsWith(LEGACY_PREFIX)).map((k) => caches.delete(k)));
         })());
@@ -132,13 +158,14 @@ self.addEventListener('message', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-    const req = event.request;
+    const ev = /** @type {FetchEvent} */ (event);
+    const req = ev.request;
     if (!req || req.method !== 'GET') return;
     if (req.mode === 'navigate' || req.destination === 'document') {
         if (Date.now() - lastManifestSyncAt > MANIFEST_FRESH_MS) {
             const syncJob = syncManifestFromServer();
-            if (typeof event.waitUntil === 'function') {
-                event.waitUntil(syncJob);
+            if (typeof ev.waitUntil === 'function') {
+                ev.waitUntil(syncJob);
             }
         }
         return;
@@ -167,7 +194,7 @@ self.addEventListener('fetch', (event) => {
     ) return;
     if (manifestSet.size > 0 && !manifestSet.has(p)) return;
 
-    event.respondWith((async () => {
+    ev.respondWith((async () => {
         try {
             if (manifestVerified && manifestSet.has(p) && lastManifestSyncAt > 0 && (Date.now() - lastManifestSyncAt) < MANIFEST_FRESH_MS) {
                 const fastCache = await caches.open(activeBucket);

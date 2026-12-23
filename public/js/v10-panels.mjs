@@ -1,5 +1,14 @@
+// @ts-check
 import { api, esc } from './api-client.mjs';
 
+/** @typedef {import('./main.mjs').UiContext} UiContext */
+
+/**
+ * Formats a percentage delta pill badge.
+ * @param {number | null | undefined} pct
+ * @param {boolean} [higherIsBetter]
+ * @returns {string}
+ */
 function fmtDeltaBadge(pct, higherIsBetter = false) {
     if (pct === null || pct === undefined || !Number.isFinite(pct)) return '';
     if (pct === 0) return '<span class="pill pill-gray">0%</span>';
@@ -8,11 +17,23 @@ function fmtDeltaBadge(pct, higherIsBetter = false) {
     return `<span class="pill ${good ? 'pill-green' : 'pill-amber'}">${sign}${pct}%</span>`;
 }
 
+/**
+ * Formats a numeric telemetry metric with an optional unit suffix.
+ * @param {number | null | undefined} val
+ * @param {string} [unit]
+ * @returns {string}
+ */
 function fmtMetricVal(val, unit = '') {
     if (val === null || val === undefined || !Number.isFinite(val)) return 'Chưa có';
     return `${val}${unit}`;
 }
 
+/**
+ * Renders dry-run preflight compatibility and parity check results.
+ * @param {UiContext} ctx
+ * @param {{ ok?: boolean, status?: string | number, durationMs?: number, error?: string, summary?: Record<string, number>, items?: Array<Record<string, any>>, incompatibleFiles?: Array<Record<string, any>>, parityFailures?: Array<Record<string, any>> } | null | undefined} res
+ * @returns {void}
+ */
 export function renderPreflightResult(ctx, res) {
     const { $ } = ctx;
     const box = $('preflightResultBox');
@@ -28,6 +49,7 @@ export function renderPreflightResult(ctx, res) {
     const incompatFiles = Array.isArray(res.incompatibleFiles) ? res.incompatibleFiles : [];
     const parityFailures = Array.isArray(res.parityFailures) ? res.parityFailures : [];
     const issueCount = Math.max(s.incompatible || 0, incompatFiles.length, parityFailures.length) + (s.failed || 0);
+    /** @type {Record<'green' | 'yellow' | 'red', { cls: string, icon: string, title: string }>} */
     const statusMap = {
         green: {
             cls: 'alert-green',
@@ -45,7 +67,9 @@ export function renderPreflightResult(ctx, res) {
             title: `Đỏ — Phát hiện ${s.failed || issueCount || 1} lỗi khi chạy thử (không ghi gì ra ổ đĩa)`,
         },
     };
-    const meta = statusMap[res.status] || statusMap.yellow;
+    const meta = (typeof res.status === 'string' && res.status in statusMap)
+        ? statusMap[/** @type {'green'|'yellow'|'red'} */ (res.status)]
+        : statusMap.yellow;
 
     const itemLines = (res.items || [])
         .filter(i => i.status === 'incompatible' || i.status === 'failed')
@@ -76,11 +100,17 @@ export function renderPreflightResult(ctx, res) {
     box.classList.remove('hidden');
 }
 
+/**
+ * Renders the 3-second Save-Safety audit checklist and status banner.
+ * @param {UiContext} ctx
+ * @param {SaveSafetyAuditResult | { ok: false, error?: string } | null | undefined} res
+ * @returns {void}
+ */
 export function renderSaveSafetyAudit(ctx, res) {
     const { $ } = ctx;
     const box = $('saveSafetyResultBox');
     if (!box) return;
-    if (!res || (!res.ok && res.error)) {
+    if (!res || !('checks' in res) || (!res.ok && res.error)) {
         box.className = 'alert alert-red';
         box.innerHTML = `<div>❌</div><div><strong>Lỗi kiểm tra an toàn Save:</strong> ${esc(res?.error || 'Không rõ')}</div>`;
         box.classList.remove('hidden');
@@ -112,6 +142,13 @@ export function renderSaveSafetyAudit(ctx, res) {
     box.classList.remove('hidden');
 }
 
+/**
+ * Renders Before/After technical telemetry metrics collected from SillyTavern.
+ * @param {UiContext} ctx
+ * @param {{ ok?: boolean, count?: number, latest?: TelemetrySnapshot | null, baseline?: TelemetrySnapshot | null, deltas?: Record<string, number | null>, surfaceMismatch?: boolean } | null | undefined} summary
+ * @param {{ manual?: boolean, isUnchanged?: boolean }} [options]
+ * @returns {void}
+ */
 export function renderTelemetrySummary(ctx, summary, { manual = false, isUnchanged = false } = {}) {
     const { $, state } = ctx;
     const card = $('telemetryCard');
@@ -139,6 +176,7 @@ export function renderTelemetrySummary(ctx, summary, { manual = false, isUnchang
     const d = summary.deltas || {};
     const timeStr = new Date(cur.timestamp).toLocaleString('vi-VN');
     note.dataset.lastKey = `${summary.count}:${cur.timestamp || 0}`;
+    /** @param {string} s @returns {string} */
     const surfaceLabel = (s) => (s === 'chat' ? 'Đang mở chat' : (s === 'home' ? 'Màn hình chính' : 'Chưa rõ ngữ cảnh'));
     const curSurf = surfaceLabel(cur.surface);
     const baseSurf = surfaceLabel(base.surface);
@@ -187,6 +225,12 @@ export function renderTelemetrySummary(ctx, summary, { manual = false, isUnchang
     `;
 }
 
+/**
+ * Fetches latest telemetry summary from `/api/telemetry/summary` and updates the card.
+ * @param {UiContext} ctx
+ * @param {{ manual?: boolean }} [options]
+ * @returns {Promise<void>}
+ */
 export async function refreshTelemetrySummary(ctx, { manual = false } = {}) {
     const { $, state } = ctx;
     if (!state.scan?.stPath) return;
@@ -208,12 +252,18 @@ export async function refreshTelemetrySummary(ctx, { manual = false } = {}) {
     }
 }
 
+/**
+ * Binds event listeners for dry-run preflight, Save-Safety audit, and telemetry controls.
+ * @param {UiContext} ctx
+ * @returns {void}
+ */
 export function initV10Panels(ctx) {
     const { $, state } = ctx;
 
     $('btnPreflight')?.addEventListener('click', async () => {
         if (!state.scan) return;
-        const selectedIds = [...document.querySelectorAll('.fix-cb:checked:not(:disabled)')].map(cb => cb.dataset.id);
+        const scan = state.scan;
+        const selectedIds = [...document.querySelectorAll('.fix-cb:checked:not(:disabled)')].map(cb => /** @type {HTMLElement} */ (cb).dataset.id);
         if (selectedIds.length === 0) {
             renderPreflightResult(ctx, {
                 ok: true,
@@ -225,22 +275,26 @@ export function initV10Panels(ctx) {
             });
             return;
         }
-        const btn = $('btnPreflight');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Đang chạy thử...';
+        const btn = /** @type {HTMLButtonElement | null} */ ($('btnPreflight'));
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner"></span> Đang chạy thử...';
+        }
         try {
+            const optMemSel = /** @type {HTMLSelectElement | null} */ ($('optMemoryCache'));
+            const srvRamIn = /** @type {HTMLInputElement | null} */ ($('optServerMaxRam'));
             const res = await api('/api/preflight', {
                 method: 'POST',
                 body: JSON.stringify({
-                    stPath: state.scan.stPath,
-                    userHandle: state.scan.userHandle,
+                    stPath: scan.stPath,
+                    userHandle: scan.userHandle,
                     selectedIds,
                     options: {
                         isAndroid: Boolean(state.system?.isAndroid),
-                        memoryCacheCapacity: $('optMemoryCache')?.value,
-                        v8MaxOldSpaceMB: Number($('optServerMaxRam')?.value) || state.scan.recommendations?.v8MaxOldSpaceMB || 4096,
-                        uvThreadpoolSize: state.scan.recommendations?.uvThreadpoolSize || 8,
-                        renderDepth: state.scan.recommendations?.renderDepth || 3,
+                        memoryCacheCapacity: optMemSel?.value,
+                        v8MaxOldSpaceMB: Number(srvRamIn?.value) || scan.recommendations?.v8MaxOldSpaceMB || 4096,
+                        uvThreadpoolSize: scan.recommendations?.uvThreadpoolSize || 8,
+                        renderDepth: scan.recommendations?.renderDepth || 3,
                     },
                 }),
             });
@@ -248,35 +302,42 @@ export function initV10Panels(ctx) {
         } catch (err) {
             renderPreflightResult(ctx, { ok: false, error: err?.message || 'Lỗi kết nối chạy thử' });
         } finally {
-            btn.disabled = false;
-            btn.textContent = '🧪 Chạy thử trong RAM';
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '🧪 Chạy thử trong RAM';
+            }
         }
     });
 
     $('btnSaveSafetyAudit')?.addEventListener('click', async () => {
         if (!state.scan) return;
-        const btn = $('btnSaveSafetyAudit');
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Đang kiểm định...';
+        const scan = state.scan;
+        const btn = /** @type {HTMLButtonElement | null} */ ($('btnSaveSafetyAudit'));
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner"></span> Đang kiểm định...';
+        }
         try {
             const res = await api('/api/save-safety-audit', {
                 method: 'POST',
                 body: JSON.stringify({
-                    stPath: state.scan.stPath,
-                    userHandle: state.scan.userHandle,
+                    stPath: scan.stPath,
+                    userHandle: scan.userHandle,
                 }),
             });
-            renderSaveSafetyAudit(ctx, res);
+            renderSaveSafetyAudit(ctx, /** @type {SaveSafetyAuditResult | { ok: false, error?: string }} */ (res));
         } catch (err) {
             renderSaveSafetyAudit(ctx, { ok: false, error: err?.message || 'Lỗi kết nối kiểm định save' });
         } finally {
-            btn.disabled = false;
-            btn.textContent = '🛡️ Kiểm tra An toàn Save (3 giây)';
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '🛡️ Kiểm tra An toàn Save (3 giây)';
+            }
         }
     });
 
     $('btnRefreshTelemetry')?.addEventListener('click', async () => {
-        const btn = $('btnRefreshTelemetry');
+        const btn = /** @type {HTMLButtonElement | null} */ ($('btnRefreshTelemetry'));
         if (btn) {
             btn.disabled = true;
             btn.textContent = 'Đang làm mới...';
@@ -293,7 +354,7 @@ export function initV10Panels(ctx) {
 
     $('btnPinTelemetryBaseline')?.addEventListener('click', async () => {
         if (!state.scan?.stPath) return;
-        const btn = $('btnPinTelemetryBaseline');
+        const btn = /** @type {HTMLButtonElement | null} */ ($('btnPinTelemetryBaseline'));
         const note = $('telemetryStatusNote');
         if (btn) btn.disabled = true;
         try {
@@ -315,7 +376,7 @@ export function initV10Panels(ctx) {
 
     $('btnClearTelemetry')?.addEventListener('click', async () => {
         if (!state.scan?.stPath) return;
-        const btn = $('btnClearTelemetry');
+        const btn = /** @type {HTMLButtonElement | null} */ ($('btnClearTelemetry'));
         const note = $('telemetryStatusNote');
         if (btn) btn.disabled = true;
         try {

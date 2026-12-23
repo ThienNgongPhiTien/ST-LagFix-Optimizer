@@ -1,3 +1,4 @@
+// @ts-check
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1039,13 +1040,14 @@ export function createOptimizerController(deps = {}) {
 }
 
 /**
- * Wraps createOptimizerController in a Node http.Server.
+ * @param {Record<string, any>} [deps]
+ * @returns {import('node:http').Server & { controller: ReturnType<typeof createOptimizerController> }}
  */
 export function createOptimizerServer(deps = {}) {
     const controller = createOptimizerController(deps);
-    const server = http.createServer((req, res) => {
+    const server = /** @type {import('node:http').Server & { controller: ReturnType<typeof createOptimizerController> }} */ (http.createServer((req, res) => {
         controller.handleRequest(req, res);
-    });
+    }));
     server.controller = controller;
     return server;
 }

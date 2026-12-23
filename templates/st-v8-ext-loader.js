@@ -1,18 +1,31 @@
+// @ts-check
 import { fetchPluginFirst } from './st-v10-plugin-client.js';
 
 export const SERIAL_SENSITIVE_EXT_RE = /(?:^|\/)(?:JS-Slash-Runner|TavernHelper|LittleWhiteBox|ST-Prompt-template|st-memory-enhancement)$/i;
 
+/**
+ * @param {any} item
+ * @returns {boolean}
+ */
 export function isSerialSensitiveExtension(item) {
     const name = String(item?.name || '').trim();
     if (!name) return false;
     return SERIAL_SENSITIVE_EXT_RE.test(name);
 }
 
+/**
+ * @param {any} manifest
+ * @returns {number}
+ */
 function sortOrderValue(manifest) {
     const n = Number.parseInt(manifest?.loading_order, 10);
     return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
 }
 
+/**
+ * @param {any[]} candidates
+ * @returns {any[][]}
+ */
 export function planExtensionActivationTiers(candidates) {
     const list = Array.isArray(candidates) ? [...candidates] : [];
     list.sort((a, b) => {
@@ -89,6 +102,12 @@ export function planExtensionActivationTiers(candidates) {
     return tiers;
 }
 
+/**
+ * @param {any[]} candidates
+ * @param {(item: any) => Promise<any>} activateOneFn
+ * @param {{ concurrency?: number }} [options]
+ * @returns {Promise<any[]>}
+ */
 export async function activateExtensionsParallel(candidates, activateOneFn, { concurrency = 6 } = {}) {
     const list = Array.isArray(candidates) ? candidates : [];
     if (list.length === 0) return [];
@@ -132,6 +151,10 @@ export async function activateExtensionsParallel(candidates, activateOneFn, { co
 
 /**
  * Fetches bundled extension manifests from v10 server plugin first with core route fallback.
+ * @param {typeof fetch} [fetchFn]
+ * @param {HeadersInit} [headers]
+ * @param {string} [fallbackUrl]
+ * @returns {Promise<any>}
  */
 export async function fetchExtensionsBundleWithFallback(fetchFn = globalThis.fetch, headers = {}, fallbackUrl = '/api/extensions/st-v8-manifests') {
     if (typeof fetchFn !== 'function') return null;

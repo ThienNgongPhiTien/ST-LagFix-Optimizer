@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ST-LagFix Optimizer — Unified Persistent L2 SQLite Index Store (v4.2.0 — Phase 1, 2 & 3 Hardened)
  * Author: Thiên Ngỗng Phi Tiên
@@ -29,11 +30,19 @@ const MAX_WI_ENTRY_BODY_CHARS = 8192;
 const VAULT_MIN_INTERVAL_MS = 300000;
 const VAULT_AUTO_MAX_RAW_FACTOR = 1048576;
 
+/**
+ * @param {string} p
+ * @returns {boolean}
+ */
 function isAndroidFusePath(p) {
     const norm = String(p || '').replace(/\\/g, '/').toLowerCase();
     return /^(\/sdcard\b|\/storage\/emulated\b|\/storage\/self\b|\/mnt\/runtime\b|.*\/storage\/shared\b)/.test(norm);
 }
 
+/**
+ * @param {{ dbPath?: string, dataDir?: string, homeDir?: string, cwd?: string, isAndroid?: boolean }} [opts]
+ * @returns {string}
+ */
 function resolveDbPath(opts = {}) {
     if (opts.dbPath) {
         return path.resolve(String(opts.dbPath));
@@ -67,6 +76,11 @@ function resolveDbPath(opts = {}) {
     return defaultPath;
 }
 
+/**
+ * @param {string} dbDir
+ * @param {{ isAndroid?: boolean, cwd?: string, totalRamGB?: number, freeDiskGB?: number | null }} [opts]
+ * @returns {{ autoEnabled: boolean, isAndroid: boolean, strongAndroid: boolean, totalRamGB: number, freeDiskGB: number | null, reason: string }}
+ */
 function detectFts5HardwareDefault(dbDir, opts = {}) {
     const isAndroid = Boolean(opts.isAndroid);
     const cwd = opts.cwd ? path.resolve(String(opts.cwd)) : process.cwd();
@@ -116,6 +130,18 @@ function detectFts5HardwareDefault(dbDir, opts = {}) {
 /**
  * Independent chat size-drop safety backup guard (works with or without SQLite).
  * Protects against catastrophic wipe/shrink by writing copies to both _safety_protected/ and backupDir.
+ * @param {string} filePath
+ * @param {string | null | undefined} newJsonlData
+ * @param {any[]} newChatArray
+ * @param {string} backupDir
+ * @param {string} backupKey
+ * @param {string | number} [timestampStr]
+ * @param {{
+ *   newBytes?: number,
+ *   getLastKnownChatMeta?: (fp: string) => { size?: number, chat_items?: number } | null,
+ *   onBackupCreated?: (info: { protectedPath: string, uiPath: string, filePath: string, safeKey: string, prevItems: number }) => void,
+ * }} [hooks]
+ * @returns {string | null}
  */
 export function guardChatSizeDropFile(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, hooks = {}) {
     try {
@@ -126,7 +152,7 @@ export function guardChatSizeDropFile(filePath, newJsonlData, newChatArray, back
         const hasByteHint = typeof hooks.newBytes === 'number' && Number.isFinite(hooks.newBytes);
         const hasJsonl = typeof newJsonlData === 'string' && newJsonlData.length > 0;
         if (newChatArray.length > 2 && !hasByteHint && !hasJsonl) return null;
-        const newBytes = hasByteHint ? hooks.newBytes : Buffer.byteLength(String(newJsonlData || ''), 'utf8');
+        const newBytes = hasByteHint ? /** @type {number} */ (hooks.newBytes) : Buffer.byteLength(String(newJsonlData || ''), 'utf8');
 
         let prevItems = typeof hooks.getLastKnownChatMeta === 'function'
             ? (hooks.getLastKnownChatMeta(filePath)?.chat_items ?? -1)
@@ -175,6 +201,12 @@ export function guardChatSizeDropFile(filePath, newJsonlData, newChatArray, back
     }
 }
 
+/**
+ * @param {string} str
+ * @param {string} openTag
+ * @param {string} closeTag
+ * @returns {string}
+ */
 function stripTagBlock(str, openTag, closeTag) {
     let out = '';
     let pos = 0;
@@ -201,6 +233,10 @@ function stripTagBlock(str, openTag, closeTag) {
     return out;
 }
 
+/**
+ * @param {string} str
+ * @returns {string}
+ */
 function stripNoisyMarkup(str) {
     if (!str || typeof str !== 'string') return '';
     let out = str.replace(/data:[a-z0-9+/.-]+;base64,[a-z0-9+/=\s]+/gi, ' ');
@@ -212,6 +248,10 @@ function stripNoisyMarkup(str) {
         .trim();
 }
 
+/**
+ * @param {string[]} fragments
+ * @returns {string | null}
+ */
 function buildFts5MatchExpr(fragments) {
     if (!Array.isArray(fragments) || fragments.length === 0) return null;
     const parts = [];
@@ -227,6 +267,10 @@ function buildFts5MatchExpr(fragments) {
 }
 
 // [ST-LagFix v5.2.0] _stChunkedFtsExtractV52
+/**
+ * @param {string} filePath
+ * @returns {string}
+ */
 function extractChatTextForFts(filePath) {
     const CHUNK_SIZE = 262144;
     const MAX_LINE_BYTES = 8 * 1024 * 1024;
@@ -322,7 +366,7 @@ if (process.env.ST_SQLITE_DISABLE !== '1') {
         } catch {}
     } else {
         try {
-            const mod = await import('node:sqlite');
+            const mod = /** @type {any} */ (await import('node:sqlite'));
             const Ctor = mod.DatabaseSync || mod.Database;
             if (typeof Ctor === 'function') {
                 DefaultDriverClass = Ctor;
@@ -333,6 +377,9 @@ if (process.env.ST_SQLITE_DISABLE !== '1') {
 }
 
 class StSqliteStore {
+    /**
+     * @param {Record<string, any>} [deps]
+     */
     constructor(deps = {}) {
         this.deps = deps;
         this.isAndroid = deps.isAndroid !== undefined ? Boolean(deps.isAndroid) : DEFAULT_IS_ANDROID;
@@ -443,6 +490,10 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} [mode]
+     * @returns {boolean}
+     */
     checkpointWal(mode = 'PASSIVE') {
         if (!this.available || !this.db || this.journalMode !== 'wal') return false;
         const safeMode = mode === 'TRUNCATE' || mode === 'RESTART' ? mode : 'PASSIVE';
@@ -933,6 +984,13 @@ class StSqliteStore {
     }
 
     // --- 1. chat_meta ---
+    /**
+     * @param {string} filePath
+     * @param {number} mtimeMs
+     * @param {number} size
+     * @param {boolean} [needMetadata]
+     * @returns {Record<string, any> | null}
+     */
     getChatMeta(filePath, mtimeMs, size, needMetadata = false) {
         if (!this.available || !filePath) return null;
         if (this.pending.chatDeletes.has(filePath)) return null;
@@ -970,6 +1028,10 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} filePath
+     * @returns {{ size: number, chat_items: number } | null}
+     */
     getLastKnownChatMeta(filePath) {
         if (!this.available || !filePath) return null;
         const pend = this.pending.chatUpserts.get(filePath);
@@ -982,6 +1044,13 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} filePath
+     * @param {number} mtimeMs
+     * @param {number} size
+     * @param {Record<string, any>} info
+     * @param {boolean} [hasMetadata]
+     */
     putChatMeta(filePath, mtimeMs, size, info, hasMetadata = false) {
         if (!this.available || !filePath || !info) return;
         this.pending.chatDeletes.delete(filePath);
@@ -1009,6 +1078,12 @@ class StSqliteStore {
     }
 
     // --- 2. worldinfo_meta ---
+    /**
+     * @param {string} filePath
+     * @param {number} mtimeMs
+     * @param {number} size
+     * @returns {{ file_id: string, name: string, extensions: Record<string, any> } | null}
+     */
     getWorldInfoMeta(filePath, mtimeMs, size) {
         if (!this.available || !filePath) return null;
         if (this.pending.wiDeletes.has(filePath)) return null;
@@ -1031,6 +1106,13 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} filePath
+     * @param {number} mtimeMs
+     * @param {number} size
+     * @param {Record<string, any>} meta
+     * @param {boolean} [hasThScript]
+     */
     putWorldInfoMeta(filePath, mtimeMs, size, meta, hasThScript = false) {
         if (!this.available || !filePath || !meta) return;
         this.pending.wiDeletes.delete(filePath);
@@ -1056,6 +1138,10 @@ class StSqliteStore {
     }
 
     // --- 3. token_cache ---
+    /**
+     * @param {string} cacheKey
+     * @returns {number | undefined}
+     */
     getTokenCount(cacheKey) {
         if (!this.available || !cacheKey) return undefined;
         if (this.pending.tokUpserts.has(cacheKey)) {
@@ -1076,6 +1162,10 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} cacheKey
+     * @param {number} count
+     */
     putTokenCount(cacheKey, count) {
         if (!this.available || !cacheKey || typeof count !== 'number' || !Number.isFinite(count)) return;
         this.pending.tokUpserts.set(cacheKey, Math.round(count));
@@ -1087,6 +1177,12 @@ class StSqliteStore {
     }
 
     // --- 4. char_shallow (Phase 2) ---
+    /**
+     * @param {string} filePath
+     * @param {number} mtimeMs
+     * @param {number} size
+     * @returns {any}
+     */
     getCharShallow(filePath, mtimeMs, size) {
         if (!this.available || !filePath) return null;
         if (this.pending.charDeletes.has(filePath)) return null;
@@ -1130,6 +1226,16 @@ class StSqliteStore {
     }
 
     // --- 5. Chat Size-Drop Safety Backup Guard (Phase 2, hardened v9.0.8) ---
+    /**
+     * @param {string} filePath
+     * @param {string | null | undefined} newJsonlData
+     * @param {any[]} newChatArray
+     * @param {string} backupDir
+     * @param {string} backupKey
+     * @param {string | number} [timestampStr]
+     * @param {Record<string, any>} [opts]
+     * @returns {string | null}
+     */
     guardChatSizeDrop(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, opts = {}) {
         const extraOpts = (opts && typeof opts === 'object') ? opts : {};
         return guardChatSizeDropFile(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, {
@@ -1230,6 +1336,15 @@ class StSqliteStore {
         return info;
     }
 
+    /**
+     * @param {string} filePath
+     * @param {string} chatKey
+     * @param {string | Buffer} jsonlData
+     * @param {number} msgCount
+     * @param {string} [reason]
+     * @param {string} [userHandle]
+     * @returns {Record<string, any>}
+     */
     saveVaultSnapshot(filePath, chatKey, jsonlData, msgCount, reason = 'auto', userHandle = '') {
         if (!this.available || !this.db || !filePath || !jsonlData) return { ok: false, skipped: 'unavailable' };
         try {
@@ -1282,6 +1397,14 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {string} filePath
+     * @param {string} chatKey
+     * @param {string | Buffer} jsonlData
+     * @param {number} msgCount
+     * @param {string} [reason]
+     * @param {string} [userHandle]
+     */
     saveVaultSnapshotAsync(filePath, chatKey, jsonlData, msgCount, reason = 'auto', userHandle = '') {
         if (!this.available || !this.db || !filePath || !jsonlData) return;
         try {
@@ -1333,6 +1456,11 @@ class StSqliteStore {
         } catch {}
     }
 
+    /**
+     * @param {number} [limit]
+     * @param {string | null} [userHandle]
+     * @returns {Array<Record<string, any>>}
+     */
     listVaultSnapshots(limit = 30, userHandle = null) {
         if (!this.available || !this.db) return [];
         try {
@@ -1357,6 +1485,12 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {number | string} id
+     * @param {string} backupDir
+     * @param {string | null} [userHandle]
+     * @returns {Record<string, any>}
+     */
     restoreVaultSnapshotToBackupDir(id, backupDir, userHandle = null) {
         if (!this.available || !this.db || !backupDir) return { ok: false, error: 'SQLite Vault không khả dụng.' };
         try {
@@ -1500,16 +1634,20 @@ class StSqliteStore {
             }
             if (this._bgChatFtsQueue.length > 0 && this.available && this.fts5Enabled) {
                 this._bgChatFtsTimer = setTimeout(tick, 25);
-                this._bgChatFtsTimer.unref?.();
+                /** @type {any} */ (this._bgChatFtsTimer).unref?.();
             }
         };
         this._bgChatFtsTimer = setTimeout(tick, 25);
-        this._bgChatFtsTimer.unref?.();
+        /** @type {any} */ (this._bgChatFtsTimer).unref?.();
     }
 
     /**
      * Lazily indexes any unindexed/modified chat files in `chatFiles` (bounded per call) and executes an FTS5 MATCH query.
      * Returns a Set<string> of matching filePaths, or `null` if FTS5 is off, cold budget was exceeded, or query requires fallback.
+     * @param {string[]} chatFiles
+     * @param {string[]} fragments
+     * @param {{ maxIndexFiles?: number, maxIndexMs?: number }} [options]
+     * @returns {Set<string> | null}
      */
     syncAndSearchChats(chatFiles, fragments, { maxIndexFiles = 40, maxIndexMs = 250 } = {}) {
         if (!this.available || !this.fts5Enabled || !Array.isArray(chatFiles) || chatFiles.length === 0) {
@@ -1618,6 +1756,10 @@ class StSqliteStore {
     /**
      * Lazily indexes all Worldbook JSON files in `worldsDir` into Contentless FTS5
      * and searches across ALL books in < 5ms.
+     * @param {string} worldsDir
+     * @param {string} rawQuery
+     * @param {number} [limit]
+     * @returns {Record<string, any>}
      */
     syncAndSearchWorldbooks(worldsDir, rawQuery, limit = 50) {
         if (!this.available || !this.fts5Enabled || !worldsDir || !fs.existsSync(worldsDir)) {
@@ -1765,6 +1907,9 @@ class StSqliteStore {
     }
 
     // --- 7. Stats & Clear ---
+    /**
+     * @returns {Record<string, any>}
+     */
     getStats() {
         let dbSizeBytes = 0;
         let tables = {
@@ -1881,6 +2026,8 @@ class StSqliteStore {
 
 /**
  * Creates an isolated SQLite L2 cache/vault instance with injectable paths and runtime options.
+ * @param {Record<string, any>} [deps]
+ * @returns {StSqliteStore}
  */
 export function createSqliteStore(deps = {}) {
     return new StSqliteStore(deps);

@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
@@ -6,6 +7,11 @@ import { applyAnchorReplacements, findFunctionBlock } from '../structural-patche
 
 export { applyAnchorReplacements };
 
+/**
+ * Finds the `saveSettings` try-block fetching `/api/settings/save` for delta-save wrapping.
+ * @param {string} src
+ * @returns {string | null}
+ */
 function findSaveSettingsTryBlock(src) {
     const fn = findFunctionBlock(src, 'saveSettings');
     const scope = fn ? fn.bodyText : src;
@@ -16,6 +22,19 @@ function findSaveSettingsTryBlock(src) {
     return block;
 }
 
+/**
+ * Applies Wave 8 sidecar and boot/HTTP pipeline patches (Waves 1–4).
+ * @param {{
+ *   stPath: string,
+ *   configPath?: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyWave8Patches(ctx) {
     const { stPath, configPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
     // =========================================================================
@@ -584,7 +603,7 @@ export async function applyWave8Patches(ctx) {
                 const legacyFetchBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetch('/api/extensions/st-v8-manifests');\n            if (_v8Res.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
                 const pluginFirstBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        try {\n            const _v8Res = await fetchPluginFirst(\n                '/api/plugins/st-lagfix-server/extensions-bundle',\n                '/api/extensions/st-v8-manifests',\n                { method: 'GET', cache: 'no-cache' },\n                { checkOk: (r) => Boolean(r && r.ok) },\n            );\n            if (_v8Res?.ok) {\n                const _v8Json = await _v8Res.json();\n                if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n                    extensions = _v8Json.extensions;\n                    _v8Manifests = _v8Json.manifests;\n                }\n            }\n        } catch {}\n    }`;
                 const bundleLoaderBlock = `    if (!globalThis.__ST_V8_DISABLE_BOOT_OPT__) {\n        const _v8Json = await fetchExtensionsBundleWithFallback(globalThis.fetch, {}, '/api/extensions/st-v8-manifests');\n        if (_v8Json?.ok && Array.isArray(_v8Json.extensions) && _v8Json.manifests) {\n            extensions = _v8Json.extensions;\n            _v8Manifests = _v8Json.manifests;\n        }\n    }`;
-                const upgradeManifestFetch = (text) => {
+                const upgradeManifestFetch = (/** @type {string} */ text) => {
                     let next = text;
                     let didUpgrade = false;
                     if (next.includes(pluginFirstBlock)) {

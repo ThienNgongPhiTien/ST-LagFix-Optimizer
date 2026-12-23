@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,11 @@ import {
     writeFileAtomic,
 } from '../patch-primitives.mjs';
 
+/**
+ * Installs or updates the unified ST-SpeedBoost & LagLog extension inside SillyTavern.
+ * @param {string} rawStPath
+ * @returns {Promise<{ ok: boolean, error?: string | null, backupId?: string | null, destDir?: string, message?: string }>}
+ */
 export async function installLagProfiler(rawStPath) {
     const stPath = path.resolve(String(rawStPath || '').trim());
     if (!fs.existsSync(path.join(stPath, 'server.js'))) {
@@ -59,6 +65,12 @@ export async function installLagProfiler(rawStPath) {
 
 /**
  * Updates Node/Bun launcher files inside ST root with the given RAM cap & UV threadpool size.
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {string} stPath
+ * @param {number} ramMB
+ * @param {number} uvThreads
+ * @param {{ platform?: string, isAndroid?: boolean, createNodeIfMissing?: boolean }} [opts]
+ * @returns {string[]}
  */
 function syncLaunchersForMode(backup, stPath, ramMB, uvThreads, opts = {}) {
     const platform = opts.platform || process.platform;
@@ -126,6 +138,21 @@ function syncLaunchersForMode(backup, stPath, ramMB, uvThreads, opts = {}) {
 /**
  * Toggles 1-Click Ultra-Lite ("Chế Độ Siêu Đơn Giản / Máy Cực Yếu") ON or OFF safely,
  * saving a reversible per-user snapshot and preserving all user chats, cards & Regex entries.
+ * @param {string} rawStPath
+ * @param {string} userHandle
+ * @param {boolean} enabled
+ * @param {{
+ *   currentServerRamMB?: number | null,
+ *   normalServerRamMB?: number | null,
+ *   ultraLiteCache?: string,
+ *   isAndroid?: boolean,
+ *   ultraLiteRamMB?: number,
+ *   platform?: string,
+ *   normalMemoryCache?: string,
+ *   normalThumbnailQuality?: number,
+ *   normalUvThreads?: number,
+ * }} [options]
+ * @returns {Promise<{ ok: boolean, error?: string | null, backupId?: string | null, enabled?: boolean, changes?: string[], message?: string }>}
  */
 export async function toggleUltraLiteMode(rawStPath, userHandle, enabled, options = {}) {
     let ws;
@@ -370,6 +397,8 @@ export async function toggleUltraLiteMode(rawStPath, userHandle, enabled, option
 
 /**
  * Removes the unified ST-SpeedBoost & LagLog extension (and any legacy folders) cleanly.
+ * @param {string} rawStPath
+ * @returns {{ ok: boolean, error?: string, removed?: boolean, message?: string }}
  */
 export function removeLagProfiler(rawStPath) {
     const stPath = path.resolve(String(rawStPath || '').trim());

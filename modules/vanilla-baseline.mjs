@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -265,8 +266,14 @@ export function resolveCleanCoreSource(stPath, relPath, { preferGitHead = true, 
 }
 
 /**
- * Restores requested core code files in `targetRoot` back to pristine vanilla SillyTavern before applying patches,
- * always backing up existing modified files first so rollback remains 100% lossless.
+ * @param {{
+ *   targetRoot?: string,
+ *   sourceStPath?: string,
+ *   backup?: import('./patch-primitives.mjs').BackupSession | null,
+ *   relPaths?: string[],
+ *   readOnlySource?: boolean,
+ *   forceReset?: boolean,
+ * }} [options]
  */
 export function prepareCleanCoreFiles({
     targetRoot,
@@ -322,7 +329,7 @@ export function prepareCleanCoreFiles({
         if (backup) {
             backup.backupFile(targetAbs);
         }
-        const normBody = resolved.content.replace(/\r\n/g, '\n');
+        const normBody = String(resolved.content ?? '').replace(/\r\n/g, '\n');
         const outText = usesCrlf ? normBody.replace(/\n/g, '\r\n') : normBody;
         writeFileAtomic(targetAbs, outText);
         resetFiles.push({
@@ -392,6 +399,10 @@ function parseGitUnmergedPaths(porcelainOutput) {
     return out;
 }
 
+/**
+ * @param {string} stPath
+ * @param {{ fileCache?: Map<string, string | null> | null, extraRelPaths?: string[] }} [options]
+ */
 export function inspectGitConflicts(stPath, { fileCache = null, extraRelPaths = [] } = {}) {
     const absRoot = path.resolve(String(stPath || ''));
     const hasGit = hasGitRepo(absRoot);
@@ -449,6 +460,11 @@ export function inspectGitConflicts(stPath, { fileCache = null, extraRelPaths = 
     };
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('./patch-primitives.mjs').BackupSession | null} [backup]
+ * @param {string[]} [relPaths]
+ */
 export function recoverGitConflictedCoreFiles(stPath, backup = null, relPaths = []) {
     const absRoot = path.resolve(String(stPath || ''));
     const safeTargets = [];
@@ -510,7 +526,7 @@ export function recoverGitConflictedCoreFiles(stPath, backup = null, relPaths = 
                 }
                 if (cleanText === null) {
                     const resolved = resolveCleanCoreSource(absRoot, norm, { preferGitHead: true, readOnly: true });
-                    if (resolved.ok) cleanText = resolved.content;
+                    if (resolved.ok) cleanText = resolved.content ?? null;
                 }
                 if (cleanText === null || hasGitConflictMarkers(cleanText)) {
                     failed.push({ relPath: norm, error: 'no_clean_head' });

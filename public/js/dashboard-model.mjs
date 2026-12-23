@@ -18,15 +18,8 @@ import { esc } from './api-client.mjs';
  */
 
 /**
- * @typedef {object} DiagnosticCheckLike
- * @property {string} [category]
- * @property {string} [status]
- * @property {boolean} [defaultSelected]
- */
-
-/**
  * Computes OS-specific launcher names, reload shortcuts, and Bun instructions.
- * @param {{ isAndroid?: boolean, platform?: string } | null | undefined} sys
+ * @param {Partial<SystemInfoSnapshot> | null | undefined} sys
  * @returns {PlatformUiInfo}
  */
 export function getPlatformUi(sys) {
@@ -78,11 +71,20 @@ export function getPlatformUi(sys) {
     };
 }
 
+/** @type {{ android: Record<'chats'|'worldinfo'|'thumbnails'|'presets'|'tokenizers', [number, number, number]>, desktop: Record<'chats'|'worldinfo'|'thumbnails'|'presets'|'tokenizers', [number, number, number]> }} */
 const DEFAULT_POLICY_TUPLES = {
     android: { chats: [0.12, 16, 256], worldinfo: [0.06, 30, 200], thumbnails: [0.03, 12, 64], presets: [0.04, 16, 96], tokenizers: [4, 3000, 16000] },
     desktop: { chats: [0.25, 64, 4096], worldinfo: [0.08, 60, 1500], thumbnails: [0.04, 16, 512], presets: [0.06, 32, 1024], tokenizers: [6, 4000, 100000] },
 };
 
+/**
+ * Computes a clamped sub-cache cap from a Server RAM value and policy bounds.
+ * @param {number} val
+ * @param {number} ratio
+ * @param {number} minCap
+ * @param {number} maxCap
+ * @returns {number}
+ */
 function computeCap(val, ratio, minCap, maxCap) {
     return Math.max(minCap, Math.min(maxCap, Math.round(val * ratio)));
 }
@@ -90,7 +92,7 @@ function computeCap(val, ratio, minCap, maxCap) {
 /**
  * Formats the live sub-cache breakdown line under the Server RAM input.
  * @param {number|string} valMB
- * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number, cachePolicy?: { ratios?: Record<string, number>, minCaps?: Record<string, number>, autoMaxCaps?: Record<string, number> } }} [recObj]
+ * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number, cachePolicy?: Partial<ServerRamPolicy> }} [recObj]
  * @param {number} [maxSafeMB]
  * @param {boolean} [isAndroid]
  * @returns {string}
@@ -101,22 +103,20 @@ export function formatServerRamSub(valMB, recObj = {}, maxSafeMB = 8192, isAndro
     const maxVal = Number(maxSafeMB) || Number(recObj?.serverMaxRamSafeMB) || 8192;
     const pol = recObj?.cachePolicy;
     const fallback = isAndroid ? DEFAULT_POLICY_TUPLES.android : DEFAULT_POLICY_TUPLES.desktop;
-    const hasPol = Boolean(pol?.ratios && pol?.minCaps && pol?.autoMaxCaps);
-    const chatMB = hasPol
-        ? computeCap(numVal, pol.ratios.chats, pol.minCaps.chatsMB, pol.autoMaxCaps.chatsMB)
-        : computeCap(numVal, ...fallback.chats);
-    const wiBooks = hasPol
-        ? computeCap(numVal, pol.ratios.worldinfo, pol.minCaps.worldinfoBooks, pol.autoMaxCaps.worldinfoBooks)
-        : computeCap(numVal, ...fallback.worldinfo);
-    const thumbMB = hasPol
-        ? computeCap(numVal, pol.ratios.thumbnails, pol.minCaps.thumbnailsMB, pol.autoMaxCaps.thumbnailsMB)
-        : computeCap(numVal, ...fallback.thumbnails);
-    const oaiMB = hasPol
-        ? computeCap(numVal, pol.ratios.presets, pol.minCaps.presetsMB, pol.autoMaxCaps.presetsMB)
-        : computeCap(numVal, ...fallback.presets);
-    const tokMax = hasPol
-        ? computeCap(numVal, pol.ratios.tokenizers, pol.minCaps.tokenizersMax, pol.autoMaxCaps.tokenizersMax)
-        : computeCap(numVal, ...fallback.tokenizers);
+    let chatMB, wiBooks, thumbMB, oaiMB, tokMax;
+    if (pol?.ratios && pol.minCaps && pol.autoMaxCaps) {
+        chatMB = computeCap(numVal, pol.ratios.chats, pol.minCaps.chatsMB, pol.autoMaxCaps.chatsMB);
+        wiBooks = computeCap(numVal, pol.ratios.worldinfo, pol.minCaps.worldinfoBooks, pol.autoMaxCaps.worldinfoBooks);
+        thumbMB = computeCap(numVal, pol.ratios.thumbnails, pol.minCaps.thumbnailsMB, pol.autoMaxCaps.thumbnailsMB);
+        oaiMB = computeCap(numVal, pol.ratios.presets, pol.minCaps.presetsMB, pol.autoMaxCaps.presetsMB);
+        tokMax = computeCap(numVal, pol.ratios.tokenizers, pol.minCaps.tokenizersMax, pol.autoMaxCaps.tokenizersMax);
+    } else {
+        chatMB = computeCap(numVal, ...fallback.chats);
+        wiBooks = computeCap(numVal, ...fallback.worldinfo);
+        thumbMB = computeCap(numVal, ...fallback.thumbnails);
+        oaiMB = computeCap(numVal, ...fallback.presets);
+        tokMax = computeCap(numVal, ...fallback.tokenizers);
+    }
     return `≈ ${(numVal / 1024).toFixed(1)} GB (Đề xuất ${(recVal / 1024).toFixed(1)} GB • Tối đa ${(maxVal / 1024).toFixed(1)} GB) • Tự chia: Chat ${chatMB.toLocaleString('vi-VN')} MB • WB ${wiBooks.toLocaleString('vi-VN')} cuốn • Ảnh ${thumbMB} MB • Preset ${oaiMB} MB • Token ${tokMax.toLocaleString('vi-VN')}`;
 }
 
@@ -159,7 +159,7 @@ export function getScorePresentation(score) {
 
 /**
  * Returns HTML badge markup for a diagnostic check status.
- * @param {string|undefined} status
+ * @param {ScanChecklistItem['status'] | string | undefined} status
  * @returns {string}
  */
 export function statusBadge(status) {
@@ -175,7 +175,7 @@ export function statusBadge(status) {
 
 /**
  * Determines whether a diagnostic check checkbox is non-interactive.
- * @param {DiagnosticCheckLike|null|undefined} check
+ * @param {Partial<ScanChecklistItem> | null | undefined} check
  * @returns {boolean}
  */
 export function isCheckDisabled(check) {
@@ -185,7 +185,7 @@ export function isCheckDisabled(check) {
 
 /**
  * Determines whether a diagnostic check should start checked by default.
- * @param {DiagnosticCheckLike|null|undefined} check
+ * @param {Partial<ScanChecklistItem> | null | undefined} check
  * @returns {boolean}
  */
 export function isCheckDefaultChecked(check) {
@@ -194,8 +194,9 @@ export function isCheckDefaultChecked(check) {
 
 /**
  * Partitions scan checks into the three UI checklist groups.
- * @param {DiagnosticCheckLike[]} [checks]
- * @returns {Array<{ key: 'data'|'core'|'optional', title: string, items: DiagnosticCheckLike[] }>}
+ * @template {Partial<ScanChecklistItem>} T
+ * @param {T[]} [checks]
+ * @returns {Array<{ key: 'data'|'core'|'optional', title: string, items: T[] }>}
  */
 export function groupScanChecks(checks = []) {
     const list = Array.isArray(checks) ? checks : [];
@@ -208,7 +209,7 @@ export function groupScanChecks(checks = []) {
 
 /**
  * Derives UI badges and suggested launcher flags from server classifyLiveBrowserProbe output.
- * @param {{ status?: string, gpuMode?: string, findings?: Array<{ code?: string }> }} [classification]
+ * @param {{ status?: string | number, gpuMode?: string, findings?: Array<{ code?: string }> }} [classification]
  * @param {{ browserName?: string }} [probe]
  * @returns {{ pillClass: string, pillText: string, gpuRoleLabel: string, suggestSkia: boolean, suggestSmooth: boolean }}
  */
@@ -269,5 +270,5 @@ export function guessCharacterDirFromPath(filePath, characters = []) {
     const guess = base.split(' - ')[0].trim().toLowerCase();
     if (!guess) return '';
     const hit = characters.find(c => String(c?.dirName || '').toLowerCase() === guess);
-    return hit ? hit.dirName : '';
+    return hit?.dirName || '';
 }

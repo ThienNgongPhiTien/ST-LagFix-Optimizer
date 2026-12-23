@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (A2): O(T) Incremental Block + rAF-Coalesced AI Stream Renderer
 
 const VOID_HTML_TAGS = new Set([
@@ -27,6 +28,7 @@ const HEAVY_HOLD_TAGS = new Set([
 
 const HTML_FADE_BYPASS_RE = /<(?:style|script|iframe|svg|div|section|article|details|table|link|form|canvas)\b/i;
 
+/** @type {Map<string, any>} */
 const streamStates = new Map();
 
 function syncGlobalStreamActiveFlag() {
@@ -52,6 +54,8 @@ function isTagNameChar(ch) {
 /**
  * Splits streaming markdown/HTML text into frozen top-level blocks + active tail.
  * Never splits inside open code fences (``` / ~~~) or unclosed HTML/RPG tags.
+ * @param {unknown} text
+ * @returns {{ committed: Array<{ start: number, end: number, sep: string, text: string }>, tail: string, tailStart: number }}
  */
 export function splitSafeStreamBlocks(text) {
     if (typeof text !== 'string' || text.length === 0) {
@@ -267,6 +271,10 @@ function cancelScheduledFrame(handle) {
 const HEAVY_HTML_DEDUP_BYTES = 131072;
 const STREAM_SPACING_STYLE_ID = 'st-v8-stream-spacing-css';
 
+/**
+ * @param {unknown} text
+ * @returns {{ index: number, tag: string } | null}
+ */
 export function detectUnclosedHeavyHtmlStart(text) {
     if (typeof text !== 'string' || text.length === 0) return null;
     if (text.indexOf('<') === -1) return null;
@@ -419,11 +427,19 @@ export function detectUnclosedHeavyHtmlStart(text) {
     return openStack.length > 0 ? openStack[0] : null;
 }
 
+/**
+ * @param {unknown} html
+ * @returns {boolean}
+ */
 export function containsHtmlForFadeBypass(html) {
     if (typeof html !== 'string' || html.length === 0) return false;
     return HTML_FADE_BYPASS_RE.test(html);
 }
 
+/**
+ * @param {Document | null | undefined} doc
+ * @returns {boolean}
+ */
 export function ensureStreamBlockSpacingStyle(doc) {
     if (!doc || !doc.head || typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') {
         return false;
@@ -499,6 +515,10 @@ function formatTailWithHeavyGuard(tail, formatFn) {
     };
 }
 
+/**
+ * @param {string | number} messageId
+ * @returns {{ mode: string, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null } | null}
+ */
 export function flushStreamStateNow(messageId) {
     const key = String(messageId);
     const st = streamStates.get(key);
@@ -689,6 +709,10 @@ export function flushStreamStateNow(messageId) {
     }
 }
 
+/**
+ * @param {string | number} messageId
+ * @returns {void}
+ */
 export function clearStreamState(messageId) {
     const key = String(messageId);
     const st = streamStates.get(key);
@@ -704,6 +728,17 @@ export function clearStreamState(messageId) {
 
 /**
  * Drop-in replacement for ST's onProgressStreaming formatting + DOM assignment.
+ * @param {{
+ *   dom: any,
+ *   messageId: string | number,
+ *   processedText: unknown,
+ *   isFinal?: boolean,
+ *   streamFadeIn?: boolean,
+ *   formatFn: (text: string) => string,
+ *   applyFadeInFn?: ((dom: any, html: string) => void) | null,
+ *   syncFlush?: boolean,
+ * }} options
+ * @returns {{ mode: string, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null, waitMs?: number } | null}
  */
 export function renderStreamIncremental({
     dom,

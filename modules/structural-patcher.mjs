@@ -1,3 +1,4 @@
+// @ts-check
 const REGEX_PRECEDING_KEYWORDS = new Set([
     'return', 'throw', 'case', 'delete', 'void', 'typeof',
     'in', 'instanceof', 'of', 'new', 'else', 'do', 'await', 'yield',
@@ -365,7 +366,9 @@ export function findFunctionBlock(src, fnName, { preTokens = null, occurrence = 
 }
 
 /**
- * Finds a token sequence anchor ignoring whitespace and comments in both source and pattern.
+ * @param {string} src
+ * @param {string} patternSnippet
+ * @param {{ preTokens?: JsToken[] | null, fromIndex?: number }} [options]
  */
 export function findStatementAnchor(src, patternSnippet, { preTokens = null, fromIndex = 0 } = {}) {
     const text = String(src || '');
@@ -468,6 +471,15 @@ export function replaceTokenSequence(src, patternSnippet, marker, replacement, {
     };
 }
 
+/**
+ * @typedef {{ type: string, value: string, start: number, end: number }} JsToken
+ */
+/**
+ * @param {string} src
+ * @param {string} anchor
+ * @param {JsToken[] | null} [preTokens]
+ * @returns {{ start: number, end: number, text: string } | null}
+ */
 function findAnchorRange(src, anchor, preTokens = null) {
     const exactIdx = src.indexOf(anchor);
     if (exactIdx !== -1) {

@@ -1,3 +1,8 @@
+// @ts-check
+/**
+ * @param {any} val
+ * @returns {string}
+ */
 function escHtml(val) {
     return String(val ?? '').replace(/[&<>"']/g, (c) => ({
         '&': '&amp;',
@@ -5,14 +10,22 @@ function escHtml(val) {
         '>': '&gt;',
         '"': '&quot;',
         "'": '&#39;',
-    }[c]));
+    }[c] || c));
 }
 
+/**
+ * @param {any} v
+ * @returns {number}
+ */
 function toPosNum(v) {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/**
+ * @param {any} raw
+ * @returns {string}
+ */
 function sanitizeSourceLabel(raw) {
     const s = String(raw ?? '').trim();
     if (!s) return '(không rõ nguồn)';
@@ -22,8 +35,11 @@ function sanitizeSourceLabel(raw) {
 /**
  * Pure diagnostic aggregator ("Bác Sĩ Soi Thủ Phạm Lag").
  * Never inspects or emits chat text, prompts, worldbook content, or secrets.
+ * @param {Record<string, any>} [snapshot]
+ * @returns {{ severity: 'ok' | 'warn' | 'crit', score: number, culprits: Array<Record<string, any>>, summaryLine: string, wasmStats: Record<string, any> | null }}
  */
 export function analyzeLagDiagnosis(snapshot = {}) {
+    /** @type {Record<string, any>} */
     const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
     const preSendTraces = Array.isArray(snap.preSendTraces) ? snap.preSendTraces : [];
     const freezes = Array.isArray(snap.freezes) ? snap.freezes : [];
@@ -204,6 +220,10 @@ export function analyzeLagDiagnosis(snapshot = {}) {
     };
 }
 
+/**
+ * @param {Record<string, any> | null | undefined} diagnosis
+ * @returns {string}
+ */
 export function renderLagDoctorHtml(diagnosis) {
     if (!diagnosis || typeof diagnosis !== 'object') {
         return '<div style="opacity:0.8;">🩺 Bấm <b>Khám Nhanh Thủ Phạm Lag</b> để kiểm tra script/extension chậm, iframe, RAM &amp; SQLite WAL.</div>';

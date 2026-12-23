@@ -1,3 +1,4 @@
+// @ts-check
 import { CORE_PATCH_SIDECARS } from './core-patch-specs.mjs';
 import { CORE_PATCH_UNITS } from './patch-units.mjs';
 import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
@@ -459,9 +460,6 @@ export function getPatchDescriptor(id) {
 }
 
 /**
- * Topologically orders requested patch IDs according to `dependsOn` while preserving relative order.
- */
-/**
  * Topologically orders selected patch IDs respecting `dependsOn` links.
  * @param {string[]} [selectedIds]
  * @returns {string[]}
@@ -496,6 +494,11 @@ export function resolvePatchOrder(selectedIds = []) {
     return ordered;
 }
 
+/**
+ * @param {string[]} [selectedIds]
+ * @param {Map<string, string> | null} [statusById]
+ * @returns {string[]}
+ */
 export function findMissingDependencies(selectedIds = [], statusById = null) {
     const requested = Array.isArray(selectedIds) ? selectedIds : [];
     const selectedSet = new Set(requested);
@@ -526,6 +529,11 @@ export function findMissingDependencies(selectedIds = [], statusById = null) {
     return missing;
 }
 
+/**
+ * @param {string[]} [selectedIds]
+ * @param {Map<string, string> | null} [statusById]
+ * @returns {string[]}
+ */
 export function expandPatchDependencies(selectedIds = [], statusById = null) {
     const requested = Array.isArray(selectedIds) ? [...selectedIds] : [];
     const missing = findMissingDependencies(requested, statusById);

@@ -1,30 +1,51 @@
+// @ts-check
 export * from './diagnostics-telemetry.js';
 
+/**
+ * Prevents redundant style mutations when `textContent` or `innerHTML` is unchanged.
+ * @returns {void}
+ */
 export function installStyleNoopGuard() {
     try {
-        if (!window.__ST_STYLE_NOOP_GUARD__ && typeof HTMLStyleElement !== 'undefined') {
-            window.__ST_STYLE_NOOP_GUARD__ = true;
+        /** @type {Window & typeof globalThis & Record<string, any>} */
+        const win = window;
+        if (!win.__ST_STYLE_NOOP_GUARD__ && typeof HTMLStyleElement !== 'undefined') {
+            win.__ST_STYLE_NOOP_GUARD__ = true;
             const descTc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
             if (descTc && typeof descTc.get === 'function' && typeof descTc.set === 'function') {
+                const getTc = descTc.get;
+                const setTc = descTc.set;
                 Object.defineProperty(HTMLStyleElement.prototype, 'textContent', {
                     configurable: true,
                     enumerable: descTc.enumerable ?? true,
-                    get() { return descTc.get.call(this); },
+                    /** @this {HTMLStyleElement} */
+                    get() { return getTc.call(this); },
+                    /**
+                     * @this {HTMLStyleElement}
+                     * @param {any} val
+                     */
                     set(val) {
-                        if (this.isConnected && typeof val === 'string' && descTc.get.call(this) === val) return;
-                        return descTc.set.call(this, val);
+                        if (this.isConnected && typeof val === 'string' && getTc.call(this) === val) return;
+                        return setTc.call(this, val);
                     },
                 });
             }
             const descIh = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
             if (descIh && typeof descIh.get === 'function' && typeof descIh.set === 'function') {
+                const getIh = descIh.get;
+                const setIh = descIh.set;
                 Object.defineProperty(HTMLStyleElement.prototype, 'innerHTML', {
                     configurable: true,
                     enumerable: descIh.enumerable ?? true,
-                    get() { return descIh.get.call(this); },
+                    /** @this {HTMLStyleElement} */
+                    get() { return getIh.call(this); },
+                    /**
+                     * @this {HTMLStyleElement}
+                     * @param {any} val
+                     */
                     set(val) {
-                        if (this.isConnected && typeof val === 'string' && descIh.get.call(this) === val) return;
-                        return descIh.set.call(this, val);
+                        if (this.isConnected && typeof val === 'string' && getIh.call(this) === val) return;
+                        return setIh.call(this, val);
                     },
                 });
             }
@@ -37,6 +58,15 @@ const WORLDBOOK_MAX_LOG_CHARS = 50000;
 const GENERIC_MAX_LOG_CHARS = 262144;
 const GENERIC_LOG_PREVIEW_CHARS = 240;
 
+/**
+ * Truncates oversized console.log payloads to protect browser tab memory.
+ * @param {{
+ *   targetConsole?: Console | null,
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   prefs?: Record<string, any> | null,
+ *   stats?: Record<string, any> | null,
+ * }} [options]
+ */
 export function installConsoleLogShield({
     targetConsole = globalThis.console,
     targetWindow = globalThis.window,
@@ -84,10 +114,18 @@ export function installConsoleLogShield({
         return { suppress: false, args: nextArgs || args };
     };
 
+    /**
+     * @param {any} fn
+     * @returns {any}
+     */
     const wrapFn = (fn) => {
         if (typeof fn !== 'function') return fn;
         if (fn.__stConsoleShieldV115) return fn;
         shieldStats.wrapCount++;
+        /**
+         * @this {any}
+         * @param {...any} args
+         */
         const wrapped = function (...args) {
             if (inShield || !isEnabled()) {
                 return fn.apply(this, args);
@@ -142,7 +180,7 @@ export function installConsoleLogShield({
                     if (origDesc) {
                         Object.defineProperty(targetConsole, 'log', origDesc);
                     } else {
-                        delete targetConsole.log;
+                        Reflect.deleteProperty(targetConsole, 'log');
                     }
                 } else {
                     targetConsole.log = rawFn;
@@ -159,10 +197,17 @@ export function installConsoleLogShield({
     return api;
 }
 
+/**
+ * Installs runtime guards for third-party scripts (console shield, DNA observer debounce, MVU stop guard).
+ * @param {Record<string, any> | null} [prefs]
+ * @returns {void}
+ */
 export function installThirdPartyRuntimeGuards(prefs = null) {
     try {
-        if (window.__ST_SB_3P_GUARDS_V905__) return;
-        window.__ST_SB_3P_GUARDS_V905__ = true;
+        /** @type {Window & typeof globalThis & Record<string, any>} */
+        const win = window;
+        if (win.__ST_SB_3P_GUARDS_V905__) return;
+        win.__ST_SB_3P_GUARDS_V905__ = true;
 
         installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
 
@@ -170,17 +215,28 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
         if (typeof window.MutationObserver === 'function') {
             const OrigMO = window.MutationObserver;
             const fnToStr = Function.prototype.toString;
+            /** @param {Node} n */
             const hasBubbleNode = (n) => {
                 if (!(n instanceof Element)) return false;
                 return n.classList.contains('st-chatu8-click-trigger-bubble') || (n.childElementCount > 0 && !!n.querySelector('.st-chatu8-click-trigger-bubble'));
             };
-            const GuardedMO = function MutationObserver(cb, ...rest) {
+            /**
+             * @param {MutationCallback} cb
+             * @param {...any} _rest
+             */
+            const GuardedMO = function MutationObserver(cb, ..._rest) {
                 let wrappedCb = cb;
                 if (typeof cb === 'function') {
                     let src = '';
                     try { src = fnToStr.call(cb); } catch {}
                     if (src.includes('st-chatu8-click-trigger-bubble') && src.includes('ensureClickTriggerDnaButton')) {
+                        /** @type {any} */
                         let timer = 0;
+                        /**
+                         * @this {any}
+                         * @param {MutationRecord[]} mutations
+                         * @param {globalThis.MutationObserver} observer
+                         */
                         wrappedCb = function (mutations, observer) {
                             let found = false;
                             for (let i = 0; i < mutations.length && !found; i++) {
@@ -198,11 +254,11 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
                         };
                     }
                 }
-                return new OrigMO(wrappedCb, ...rest);
+                return new OrigMO(wrappedCb);
             };
             GuardedMO.prototype = OrigMO.prototype;
             try { Object.setPrototypeOf(GuardedMO, OrigMO); } catch {}
-            window.MutationObserver = GuardedMO;
+            win.MutationObserver = /** @type {any} */ (GuardedMO);
         }
 
         // _stMvuStopGuardV906: keep #mes_stop active while TavernHelper/MVU background generation runs
@@ -221,6 +277,11 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
             for (const method of ['generate', 'generateRaw']) {
                 if (typeof th[method] !== 'function') continue;
                 const orig = th[method];
+                /**
+                 * @this {any}
+                 * @param {any} opts
+                 * @param {...any} rest
+                 */
                 th[method] = function (opts, ...rest) {
                     const silence = Boolean(opts && opts.should_silence === true);
                     const tok = silence ? null : `thwrap_${++_thSeq}_${Date.now()}`;
@@ -264,12 +325,12 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
                     _activeThGens.clear();
                 }
             });
-            evSrc.on('global_TavernHelper_initialized', () => wrapTavernHelper(globalThis.TavernHelper));
-            evSrc.on(readyEvt, () => wrapTavernHelper(globalThis.TavernHelper));
+            evSrc.on('global_TavernHelper_initialized', () => wrapTavernHelper(/** @type {any} */ (globalThis).TavernHelper));
+            evSrc.on(readyEvt, () => wrapTavernHelper(/** @type {any} */ (globalThis).TavernHelper));
             return true;
         };
         const tryAttach = () => {
-            wrapTavernHelper(globalThis.TavernHelper);
+            wrapTavernHelper(/** @type {any} */ (globalThis).TavernHelper);
             const ctx = window.SillyTavern?.getContext?.();
             return attachMvuListeners(ctx?.eventSource, ctx?.eventTypes);
         };
@@ -286,9 +347,10 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
             if (!tryAttach()) {
             Promise.resolve().then(() => {
                 if (!tryAttach() && /^https?:$/i.test(window.location?.protocol || '')) {
+                    // @ts-ignore Runtime SillyTavern root script.js module when deployed under third-party extensions
                     import('../../../../script.js').then((mod) => {
                         attachMvuListeners(mod?.eventSource, mod?.event_types);
-                        wrapTavernHelper(globalThis.TavernHelper);
+                        wrapTavernHelper(/** @type {any} */ (globalThis).TavernHelper);
                     }).catch(() => {});
                 }
             });
@@ -296,6 +358,11 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
     } catch {}
 }
 
+/**
+ * Creates a callback that switches toastr animations off when smooth GPU or ultra-lite mode is active.
+ * @param {Record<string, any>} prefs
+ * @returns {() => void}
+ */
 export function createToastrPerfSync(prefs) {
     const origToastrDefaults = { saved: false, showDuration: 300, hideDuration: 1000, showMethod: 'fadeIn', hideMethod: 'fadeOut' };
     return function syncToastrPerfMode() {
@@ -322,12 +389,24 @@ export function createToastrPerfSync(prefs) {
     };
 }
 
+/**
+ * Guards Popper.js updates on disconnected or hidden popper elements.
+ * @returns {void}
+ */
 export function installHiddenPopperGuard() {
     try {
-        const P = window.Popper;
+        /** @type {Window & typeof globalThis & Record<string, any>} */
+        const win = window;
+        const P = win.Popper;
         if (!P || P.__stHiddenPopperGuardV7 || P.createPopper?.__stHiddenPopperGuardV7) return;
         const origCreate = P.createPopper;
         if (typeof origCreate !== 'function') return;
+        /**
+         * @this {any}
+         * @param {any} reference
+         * @param {any} popper
+         * @param {Record<string, any>} [options]
+         */
         const wrappedCreate = function stGuardedCreatePopper(reference, popper, options = {}) {
             const inst = origCreate.call(this, reference, popper, options);
             if (inst && !inst.__stHiddenWrapped) {
@@ -379,6 +458,10 @@ export function installHiddenPopperGuard() {
     } catch {}
 }
 
+/**
+ * @param {string} str
+ * @returns {string}
+ */
 export function fastStringFingerprint(str) {
     const len = str.length;
     let h = 2166136261 ^ len;
@@ -390,6 +473,10 @@ export function fastStringFingerprint(str) {
     return `s:${len}:${h >>> 0}`;
 }
 
+/**
+ * @param {Uint8Array} u8
+ * @returns {string}
+ */
 export function fastBytesFingerprint(u8) {
     const len = u8.byteLength;
     let h = 2166136261 ^ len;
@@ -401,6 +488,11 @@ export function fastBytesFingerprint(u8) {
     return `b:${len}:${h >>> 0}`;
 }
 
+/**
+ * @param {string | Uint8Array | null | undefined} a
+ * @param {string | Uint8Array | null | undefined} b
+ * @returns {boolean}
+ */
 export function bodiesEqualExact(a, b) {
     if (a === b) return true;
     if (typeof a === 'string' && typeof b === 'string') return a === b;
@@ -414,11 +506,18 @@ export function bodiesEqualExact(a, b) {
     return false;
 }
 
+/**
+ * Deduplicates identical rapid POST /api/settings/save requests within a short TTL window.
+ * @param {{ prefs: Record<string, any>, stats: Record<string, any>, updateStatsUi?: (() => void) | null, targetWindow?: any }} options
+ * @returns {boolean}
+ */
 export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow = globalThis }) {
     const SAVE_GUARD_TTL_MS = 15000;
+    /** @type {string | Uint8Array | null} */
     let lastSavedSettingsBody = null;
     let lastSavedSettingsHash = '';
     let lastSavedSettingsAt = 0;
+    /** @type {any} */
     let clearSavedTimer = null;
     const pendingRequests = new Map();
     let saveReqSeq = 0;
@@ -436,10 +535,15 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
     if (!targetWindow || typeof targetWindow.fetch !== 'function') return false;
     targetWindow.__ST_V8_TRIM_SAVE_GUARD__ = clearLastSaved;
     const origFetch = targetWindow.fetch;
+    /**
+     * @this {any}
+     * @param {RequestInfo | URL} input
+     * @param {RequestInit} [init]
+     */
     targetWindow.fetch = function stSpeedBoostFetch(input, init) {
         if (prefs.saveSettingsGuard) {
-            const url = typeof input === 'string' ? input : (input?.url || '');
-            const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+            const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && typeof input === 'object' && 'url' in input ? String(input.url || '') : ''));
+            const method = (init?.method || (input && typeof input === 'object' && 'method' in input ? String(input.method || '') : '') || 'GET').toUpperCase();
             if (method === 'POST' && /(?:^|\/)api\/settings\/st-v8-patch(?:\?|$)/i.test(url)) {
                 saveReqSeq++;
                 clearLastSaved();
@@ -452,7 +556,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
             const isBytes = !isStr && (rawBody instanceof Uint8Array || rawBody instanceof ArrayBuffer);
             if (method === 'POST' && /(?:^|\/)api\/settings\/save(?:\?|$)/i.test(url) && (isStr || isBytes)) {
                 const bodyVal = isStr ? rawBody : (rawBody instanceof Uint8Array ? rawBody : new Uint8Array(rawBody));
-                const fp = isStr ? fastStringFingerprint(bodyVal) : fastBytesFingerprint(bodyVal);
+                const fp = isStr ? fastStringFingerprint(/** @type {string} */ (bodyVal)) : fastBytesFingerprint(/** @type {Uint8Array} */ (bodyVal));
                 const now = Date.now();
                 let isSameInFlight = false;
                 for (const pending of pendingRequests.values()) {
@@ -475,7 +579,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
                         headers: { 'Content-Type': 'application/json' },
                     }));
                 }
-                const snapshotBody = isStr ? bodyVal : bodyVal.slice();
+                const snapshotBody = isStr ? bodyVal : /** @type {Uint8Array} */ (bodyVal).slice();
                 const mySeq = ++saveReqSeq;
                 pendingRequests.set(mySeq, { body: snapshotBody, hash: fp });
                 clearLastSaved();
@@ -504,6 +608,11 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
  * so Chromium avoids aggressively freezing or urgently discarding active SillyTavern sessions.
  * On desktop PCs (>= 8 GB RAM), hot regex/media caches stay warm during short Alt-Tabs and are
  * only trimmed after remaining continuously hidden for `heavyTrimDelayMs` (default 5 min).
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ *   heavyTrimDelayMs?: number | null,
+ * }} [options]
  */
 export function installTabAntiResetGuard({
     targetWindow = typeof window !== 'undefined' ? window : null,
@@ -536,7 +645,9 @@ export function installTabAntiResetGuard({
         heavyTrimDelayMs: effectiveHeavyDelayMs,
         lockHeld: false,
     };
+    /** @type {((value?: any) => void) | null} */
     let lockRelease = null;
+    /** @type {any} */
     let heavyTrimTimer = null;
     let destroyed = false;
 
@@ -618,14 +729,28 @@ export function installTabAntiResetGuard({
     return api;
 }
 
+/**
+ * Allows free aspect-ratio avatar cropping without forcing resize when enabled.
+ * @param {Record<string, any>} prefs
+ * @returns {void}
+ */
 export function installFreeCropHook(prefs) {
     const jq = globalThis.window?.jQuery || globalThis.window?.$;
     if (!jq || !jq.fn || typeof jq.fn.cropper !== 'function' || jq.fn.cropper.__stFreeCropWrapped) return;
     const origCropper = jq.fn.cropper;
+    /**
+     * @this {any}
+     * @param {any} [option]
+     * @param {...any} rest
+     */
     const wrappedCropper = function stSpeedBoostCropper(option, ...rest) {
         if (prefs.freeCropAvatar && option && typeof option === 'object') {
             const nextOpt = { ...option, aspectRatio: NaN };
             const origCropCb = option.crop;
+            /**
+             * @this {any}
+             * @param {any} event
+             */
             nextOpt.crop = function stFreeCropCb(event) {
                 const ret = typeof origCropCb === 'function' ? origCropCb.apply(this, arguments) : undefined;
                 if (event && event.detail) {

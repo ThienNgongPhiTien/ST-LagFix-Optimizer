@@ -1,8 +1,10 @@
+// @ts-check
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 
+/** @type {Readonly<{ android: ServerRamPolicy, desktop: ServerRamPolicy }>} */
 export const SERVER_CACHE_POLICY_TABLE = Object.freeze({
     android: Object.freeze({
         isAndroid: true,
@@ -28,10 +30,18 @@ export const SERVER_CACHE_POLICY_TABLE = Object.freeze({
     }),
 });
 
+/**
+ * @param {boolean} [isAndroid]
+ * @returns {ServerRamPolicy}
+ */
 export function getServerCachePolicy(isAndroid = false) {
     return isAndroid ? SERVER_CACHE_POLICY_TABLE.android : SERVER_CACHE_POLICY_TABLE.desktop;
 }
 
+/**
+ * @param {{ totalRamGB?: number, isAndroid?: boolean }} [options]
+ * @returns {{ isAndroid: boolean, totalRamGB: number, tierRamGB: number, minMB: number, recMB: number, maxSafeMB: number, stepMB: number }}
+ */
 export function computeServerRamBounds({ totalRamGB = 8, isAndroid = false } = {}) {
     const rawRamGB = Number(totalRamGB);
     const tierRamGB = Math.max(1, Math.round(Number.isFinite(rawRamGB) && rawRamGB > 0 ? rawRamGB : 8));
@@ -75,6 +85,9 @@ export function computeServerRamBounds({ totalRamGB = 8, isAndroid = false } = {
     };
 }
 
+/**
+ * @returns {{ isAndroid: boolean, totalRamGB: number, freeRamGB: number, minMB: number, recMB: number, maxSafeMB: number, stepMB: number }}
+ */
 export function getLiveServerRamBounds() {
     const isAndroid = process.platform === 'android';
     const totalRamGB = Math.max(1, Math.round(os.totalmem() / 1073741824));
@@ -91,6 +104,11 @@ export function getLiveServerRamBounds() {
     };
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {boolean} [isAndroid]
+ * @returns {{ chatsMB: number, worldinfoBooks: number, thumbnailsMB: number, presetsMB: number, tokenizersMax: number }}
+ */
 export function computeSubCacheCaps(budgetMB, isAndroid = false) {
     const b = Math.max(isAndroid ? 512 : 1024, Number(budgetMB) || (isAndroid ? 1024 : 4096));
     const pol = getServerCachePolicy(isAndroid);
@@ -103,6 +121,11 @@ export function computeSubCacheCaps(budgetMB, isAndroid = false) {
     };
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {boolean} [isAndroid]
+ * @returns {{ chatsMB: number, worldinfoBooks: number, thumbnailsMB: number, presetsMB: number, tokenizersMax: number }}
+ */
 export function getSubCacheMaxLimits(budgetMB, isAndroid = false) {
     const b = Math.max(512, Number(budgetMB) || (isAndroid ? 1024 : 4096));
     const pol = getServerCachePolicy(isAndroid);
@@ -115,9 +138,21 @@ export function getSubCacheMaxLimits(budgetMB, isAndroid = false) {
     };
 }
 
+/**
+ * @param {Record<string, any>} [rawCaps]
+ * @param {number} [budgetMB]
+ * @param {boolean} [isAndroid]
+ * @returns {{ chatsMB: number, worldinfoBooks: number, thumbnailsMB: number, presetsMB: number, tokenizersMax: number }}
+ */
 export function clampCustomSubCacheCaps(rawCaps = {}, budgetMB = 4096, isAndroid = false) {
     const limits = getSubCacheMaxLimits(budgetMB, isAndroid);
     const defaults = computeSubCacheCaps(budgetMB, isAndroid);
+    /**
+     * @param {any} val
+     * @param {number} maxCap
+     * @param {number} fallback
+     * @returns {number}
+     */
     const clampInt = (val, maxCap, fallback) => {
         const n = Math.round(Number(val));
         return Number.isFinite(n) ? Math.max(0, Math.min(maxCap, n)) : Math.min(maxCap, fallback);
@@ -131,12 +166,20 @@ export function clampCustomSubCacheCaps(rawCaps = {}, budgetMB = 4096, isAndroid
     };
 }
 
+/**
+ * @param {string} filePath
+ * @param {string} content
+ */
 function defaultWriteAtomic(filePath, content) {
     const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     fs.writeFileSync(tmp, content, 'utf8');
     fs.renameSync(tmp, filePath);
 }
 
+/**
+ * @param {string} [stRoot]
+ * @returns {Record<string, any> | null | undefined}
+ */
 export function loadSavedServerRamConfig(stRoot = process.cwd()) {
     if (globalThis.__ST_SERVER_RAM_CFG__ !== undefined) return globalThis.__ST_SERVER_RAM_CFG__;
     try {
@@ -148,6 +191,12 @@ export function loadSavedServerRamConfig(stRoot = process.cwd()) {
     return globalThis.__ST_SERVER_RAM_CFG__;
 }
 
+/**
+ * @param {any} cfgObj
+ * @param {string} [stRoot]
+ * @param {{ writeAtomicFn?: ((p: string, data: string, encoding?: string) => void) | null }} [options]
+ * @returns {boolean}
+ */
 export function saveServerRamConfig(cfgObj, stRoot = process.cwd(), { writeAtomicFn = null } = {}) {
     const root = path.resolve(String(stRoot || process.cwd()));
     if (!fs.existsSync(path.join(root, 'server.js'))) return false;
@@ -167,6 +216,9 @@ export function saveServerRamConfig(cfgObj, stRoot = process.cwd(), { writeAtomi
     }
 }
 
+/**
+ * @returns {number}
+ */
 export function getStartupCeilingMB() {
     const isBun = typeof process.versions?.bun === 'string';
     const envBudget = Number(process.env.ST_SERVER_RAM_BUDGET_MB);
@@ -180,8 +232,12 @@ export function getStartupCeilingMB() {
     return getLiveServerRamBounds().recMB;
 }
 
+/**
+ * @returns {Record<string, any>}
+ */
 export function snapshotServerCaches() {
     const bus = globalThis.__ST_SERVER_RAM_BUS__;
+    /** @type {Record<string, any>} */
     const out = {};
     if (bus && bus.caches) {
         for (const [k, ctrl] of Object.entries(bus.caches)) {
@@ -191,6 +247,10 @@ export function snapshotServerCaches() {
     return out;
 }
 
+/**
+ * @param {{ stRoot?: string, sqliteStore?: { getStats?: () => any } | null }} [options]
+ * @returns {Record<string, any>}
+ */
 export function buildServerRamPayload({ stRoot = process.cwd(), sqliteStore = null } = {}) {
     const mem = process.memoryUsage();
     const isBun = typeof process.versions?.bun === 'string';
@@ -228,6 +288,12 @@ export function buildServerRamPayload({ stRoot = process.cwd(), sqliteStore = nu
     };
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {string} [stRoot]
+ * @param {{ writeAtomicFn?: ((p: string, data: string, encoding?: string) => void) | null }} [options]
+ * @returns {string[]}
+ */
 export function syncLauncherRamFiles(budgetMB, stRoot = process.cwd(), { writeAtomicFn = null } = {}) {
     const updated = [];
     const root = path.resolve(String(stRoot || process.cwd()));
@@ -254,6 +320,11 @@ export function syncLauncherRamFiles(budgetMB, stRoot = process.cwd(), { writeAt
     return updated;
 }
 
+/**
+ * @param {Record<string, any>} body
+ * @param {{ stRoot?: string, sqliteStore?: { getStats?: () => any } | null, writeAtomicFn?: ((p: string, data: string, encoding?: string) => void) | null }} [options]
+ * @returns {{ status: number, body: Record<string, any> }}
+ */
 export function applyServerRamUpdate(body, { stRoot = process.cwd(), sqliteStore = null, writeAtomicFn = null } = {}) {
     const bounds = getLiveServerRamBounds();
     const raw = Math.round(Number(body?.budget_mb));
@@ -298,6 +369,12 @@ export function applyServerRamUpdate(body, { stRoot = process.cwd(), sqliteStore
     };
 }
 
+/**
+ * @param {string} dirPath
+ * @param {number} [maxDepth]
+ * @param {Set<string> | null} [extFilter]
+ * @returns {Promise<{ count: number, bytes: number, mb: number }>}
+ */
 export async function statDirRecursive(dirPath, maxDepth = 2, extFilter = null) {
     let count = 0;
     let bytes = 0;
@@ -323,6 +400,10 @@ export async function statDirRecursive(dirPath, maxDepth = 2, extFilter = null) 
     return { count, bytes, mb: +(bytes / 1048576).toFixed(2) };
 }
 
+/**
+ * @param {Record<string, any>} [dirs]
+ * @returns {Promise<Record<string, any>>}
+ */
 export async function scanServerRamDirs(dirs = {}) {
     const bounds = getLiveServerRamBounds();
     const pol = getServerCachePolicy(bounds.isAndroid);
@@ -370,6 +451,10 @@ export async function scanServerRamDirs(dirs = {}) {
     };
 }
 
+/**
+ * @param {{ stRoot?: string, sqliteStore?: { getStats?: () => any } | null }} [options]
+ * @returns {Record<string, any>}
+ */
 export function clearServerRamCaches({ stRoot = process.cwd(), sqliteStore = null } = {}) {
     const bus = globalThis.__ST_SERVER_RAM_BUS__;
     if (bus && bus.caches) {

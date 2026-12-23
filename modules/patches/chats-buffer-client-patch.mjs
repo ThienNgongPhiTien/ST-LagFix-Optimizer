@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
@@ -12,6 +13,10 @@ const CHAT_IO_IMPORTS = [
     ['runCoalescedChatSave', '_stRunCoalescedChatSaveV12'],
 ];
 
+/**
+ * @param {string} src
+ * @returns {string}
+ */
 function ensureChatIoImports(src) {
     const needed = CHAT_IO_IMPORTS.filter(([, alias]) => {
         if (!src.includes(alias)) return false;
@@ -193,16 +198,24 @@ const OLD_SAVE_META_V120 = `export async function saveMetadata() {\n    return a
 
 const OLD_SAVE_META_STOCK = `export async function saveMetadata() {\n    return await saveChatConditional();\n}\n\nexport async function saveChatConditional() {\n    try {\n        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);\n    } catch {\n        console.warn('Timeout waiting for chat to save');\n        return;\n    }\n\n    try {\n        cancelDebouncedChatSave();\n\n        isChatSaving = true;\n\n        if (selected_group) {\n            await saveGroupChat(selected_group, true);\n        } else {\n            await saveChat();\n        }\n\n        // Save token and prompts cache to IndexedDB storage\n        saveTokenCache();\n        saveItemizedPrompts(getCurrentChatId());\n    } catch (error) {\n        console.error('Error saving chat', error);\n    } finally {\n        isChatSaving = false;\n    }\n}`;
 
+/**
+ * @param {import('../patch-primitives.mjs').BackupSession | null} backup
+ * @returns {import('../patch-primitives.mjs').BackupSession | null}
+ */
 function createSafeBackupAdapter(backup) {
     if (!backup) return null;
-    return {
+    return /** @type {import('../patch-primitives.mjs').BackupSession} */ (/** @type {unknown} */ ({
         ...backup,
         backupFile: typeof backup.backupFile === 'function' ? backup.backupFile.bind(backup) : () => {},
         recordCreated: typeof backup.recordCreated === 'function' ? backup.recordCreated.bind(backup) : () => {},
         restoreSingleFile: typeof backup.restoreSingleFile === 'function' ? backup.restoreSingleFile.bind(backup) : () => {},
-    };
+    }));
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function wrapClearChatWithFlag(src) {
     if (src.includes("if (clearData && typeof _stIsClearingChat !== 'undefined') _stIsClearingChat = true;")) {
         return { content: src, changed: false };
@@ -225,6 +238,10 @@ function wrapClearChatWithFlag(src) {
     };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function wrapSaveChatNetworkQueue(src) {
     if (src.includes('_stEnqueueClientChatSave(_stSaveQueueKey,')) {
         return { content: src, changed: false };
@@ -244,7 +261,7 @@ function wrapSaveChatNetworkQueue(src) {
     const catchTailIdx = src.indexOf(saveCatchTail, errJsonIdx);
     if (catchTailIdx < 0 || catchTailIdx > saveFn.end) return { content: src, changed: false };
     const saveTryMatch = src.slice(saveFn.start, errJsonIdx).match(saveTryOpenRe);
-    if (!saveTryMatch) return { content: src, changed: false };
+    if (!saveTryMatch || saveTryMatch.index === undefined) return { content: src, changed: false };
     const tryStartAbs = saveFn.start + saveTryMatch.index;
     const tryOpenReplaced = saveTryMatch[0].replace(
         /^    try \{/,
@@ -259,6 +276,10 @@ function wrapSaveChatNetworkQueue(src) {
     return { content: beforeErr + queueClose + afterErr, changed: true };
 }
 
+/**
+ * @param {boolean} isV120
+ * @returns {string}
+ */
 function buildSaveChatConditionalWrapper(isV120) {
     const fnSig = isV120
         ? 'export async function saveChatConditional({ newChat = false } = {}) {'
@@ -285,6 +306,10 @@ function buildSaveChatConditionalWrapper(isV120) {
     ].join('\n');
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function applySafeGuardMarkers(src) {
     let out = src;
     let changed = false;
@@ -309,6 +334,10 @@ function applySafeGuardMarkers(src) {
     return { content: out, changed };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function upgradeLegacyClientBlocks(src) {
     let out = src;
     let changed = false;
@@ -383,6 +412,10 @@ function upgradeLegacyClientBlocks(src) {
     return { content: out, changed };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function patchGetChatAndSaveChat(src) {
     let out = src;
     let changed = false;
@@ -535,6 +568,10 @@ function patchGetChatAndSaveChat(src) {
     return { content: out, changed };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function patchIntegrityAndSwitchGuards(src) {
     let out = src;
     let changed = false;
@@ -681,6 +718,10 @@ function patchIntegrityAndSwitchGuards(src) {
     return { content: out, changed };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function patchPreSendSpeedups(src) {
     let out = src;
     let changed = false;
@@ -730,6 +771,15 @@ function patchPreSendSpeedups(src) {
     return { content: out, changed };
 }
 
+/**
+ * Patches `public/script.js` with NDJSON streaming chat load, chunked stream save, and integrity shields.
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
+ */
 export async function patchChatsBufferClient(ctx) {
     const { stPath, backup, incompatibleFiles } = ctx;
     const chatScriptPath = path.join(stPath, 'public/script.js');
@@ -779,7 +829,7 @@ export async function patchChatsBufferClient(ctx) {
             : { status: 'incompatible' };
     });
 
-    if (rChatClient.status === 'incompatible') {
+    if (rChatClient.status === 'incompatible' && incompatibleFiles) {
         incompatibleFiles.push({ checkId: 'patch_chats_buffer', rel: 'public/script.js', needle: 'export async function getChat' });
     }
     return rChatClient;

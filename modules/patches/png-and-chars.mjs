@@ -1,7 +1,19 @@
+// @ts-check
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile, readTemplateText } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 
+/**
+ * Applies PNG SIMD encoder/parser, Quick Replies st-list, character caches, and multi-core PNG card worker patches.
+ * @param {{
+ *   stPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyPngAndCharsPatches(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     // =========================================================================
@@ -35,7 +47,7 @@ export async function applyPngAndCharsPatches(ctx) {
             if (r1.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_png_simd', rel: 'src/png/encode.js', needle: 'export default function encode' });
             if (r2.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_png_simd', rel: 'src/character-card-parser.js', needle: 'export const read / write' });
             if (failed) {
-                results.push({ id: 'patch_png_simd', status: 'failed', message: failed.reason });
+                results.push({ id: 'patch_png_simd', status: 'failed', message: failed.reason || 'Patch failed' });
             } else if (r1.changed || r2.changed) {
                 results.push({ id: 'patch_png_simd', status: 'applied', message: 'Đã nâng cấp PNG encoder & parser sang SIMD zlib.crc32 + zero-copy Buffer.' });
             } else if (r1.status === 'incompatible' || r2.status === 'incompatible') {
@@ -90,7 +102,7 @@ export async function applyPngAndCharsPatches(ctx) {
         const failed = [rSrv, rCli].find(r => r.status === 'failed');
         if (rSrv.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_quickreply_list', rel: 'src/endpoints/quick-replies.js', needle: 'export const router = express.Router()' });
         if (rCli.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_quickreply_list', rel: 'public/scripts/extensions/quick-reply/index.js', needle: 'loadSets' });
-        if (failed) results.push({ id: 'patch_quickreply_list', status: 'failed', message: failed.reason });
+        if (failed) results.push({ id: 'patch_quickreply_list', status: 'failed', message: failed.reason || 'Patch failed' });
         else if (rSrv.changed || rCli.changed) results.push({ id: 'patch_quickreply_list', status: 'applied', message: 'Đã tách API /api/quick-replies/st-list (không xung đột ST, tự fallback an toàn).' });
         else results.push({ id: 'patch_quickreply_list', status: 'skipped', message: 'Quick Reply list đã tối ưu sẵn hoặc phiên bản khác chuẩn.' });
     }
@@ -270,7 +282,7 @@ export async function applyPngAndCharsPatches(ctx) {
             id: 'patch_characters_cache',
             status: r.status === 'failed' ? 'failed' : (r.changed ? 'applied' : 'skipped'),
             message: r.status === 'failed'
-                ? r.reason
+                ? (r.reason || 'Patch failed')
                 : (r.changed ? 'Đã vá memoryCache và shallowCache trong characters.js.' : 'characters.js đã tối ưu sẵn hoặc phiên bản khác chuẩn.'),
         });
     }
@@ -327,7 +339,7 @@ export async function applyPngAndCharsPatches(ctx) {
                     incompatibleFiles.push({ checkId: 'patch_png_workers', rel: 'src/endpoints/characters.js', needle: "router.post('/all'" });
                 }
                 if (rChars.status === 'failed') {
-                    results.push({ id: 'patch_png_workers', status: 'failed', message: rChars.reason });
+                    results.push({ id: 'patch_png_workers', status: 'failed', message: rChars.reason || 'Patch failed' });
                 } else if (workerChanged || rChars.changed) {
                     results.push({
                         id: 'patch_png_workers',

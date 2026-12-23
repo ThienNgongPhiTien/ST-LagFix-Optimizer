@@ -1,8 +1,14 @@
+// @ts-check
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
+/** @type {Uint32Array | null} */
 let _crcTable = null;
+/**
+ * @param {Uint8Array} buf
+ * @returns {number}
+ */
 export function fallbackCrc32(buf) {
     if (!_crcTable) {
         _crcTable = new Uint32Array(256);

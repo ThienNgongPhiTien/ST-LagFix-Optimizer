@@ -1,8 +1,27 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 
+/**
+ * @typedef {object} StaticRamCacheEntry
+ * @property {string} rel
+ * @property {string} ext
+ * @property {string} contentType
+ * @property {Buffer} rawBuf
+ * @property {number} size
+ * @property {number} mtimeMs
+ * @property {string} etag
+ * @property {number} checkedAt
+ * @property {Buffer | false | null} zstdBuf
+ * @property {Promise<{ encoding: 'zstd', buf: Buffer } | null> | null} zstdPromise
+ * @property {Buffer | false | null} gzipBuf
+ * @property {Promise<{ encoding: 'gzip', buf: Buffer } | null> | null} gzipPromise
+ * @property {number} memBytes
+ */
+
+/** @type {Record<string, string>} */
 const MIME_MAP = {
     '.js': 'application/javascript; charset=utf-8',
     '.mjs': 'application/javascript; charset=utf-8',
@@ -18,29 +37,47 @@ const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefi
     ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
     : undefined;
 
+/**
+ * @param {string | undefined} ip
+ * @param {string | string[] | undefined} xForwardedFor
+ * @returns {boolean}
+ */
 export function isLoopbackIp(ip, xForwardedFor) {
     if (xForwardedFor) return false;
     const raw = String(ip || '');
     return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
 }
 
+/**
+ * @param {number} size
+ * @param {number} mtimeMs
+ * @returns {string}
+ */
 export function buildWeakEtag(size, mtimeMs) {
     const sHex = Math.max(0, Math.trunc(Number(size) || 0)).toString(16);
     const mHex = Math.max(0, Math.trunc(Number(mtimeMs) || 0)).toString(16);
     return `W/"${sHex}-${mHex}"`;
 }
 
+/**
+ * @param {{ publicRoot: string, maxBytes?: number, statTtlMs?: number, maxFileBytes?: number }} options
+ */
 export function createStaticRamCache({
     publicRoot,
     maxBytes = 32 * 1024 * 1024,
     statTtlMs = 1500,
     maxFileBytes = DEFAULT_MAX_FILE_BYTES,
-} = {}) {
+} = /** @type {any} */ ({})) {
     const resolvedRoot = path.resolve(publicRoot);
     const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+    /** @type {Map<string, StaticRamCacheEntry>} */
     const cache = new Map();
     let totalBytes = 0;
 
+    /**
+     * @param {string} relKey
+     * @returns {void}
+     */
     function deleteEntry(relKey) {
         const hit = cache.get(relKey);
         if (!hit) return;
@@ -51,10 +88,15 @@ export function createStaticRamCache({
     function evictToBudget() {
         while (totalBytes > maxBytes && cache.size > 0) {
             const oldestKey = cache.keys().next().value;
+            if (oldestKey === undefined) break;
             deleteEntry(oldestKey);
         }
     }
 
+    /**
+     * @param {string | undefined} rawUrlPath
+     * @returns {StaticRamCacheEntry | null}
+     */
     function resolveAsset(rawUrlPath) {
         if (typeof rawUrlPath !== 'string' || !rawUrlPath.startsWith('/')) return null;
         if (rawUrlPath.includes('\0')) return null;
@@ -104,6 +146,7 @@ export function createStaticRamCache({
         }
 
         const rawBuf = fs.readFileSync(absPath);
+        /** @type {StaticRamCacheEntry} */
         const entry = {
             rel,
             ext,
@@ -126,6 +169,11 @@ export function createStaticRamCache({
         return entry;
     }
 
+    /**
+     * @param {StaticRamCacheEntry | null} entry
+     * @param {string | string[] | undefined} acceptEncoding
+     * @returns {{ encoding: 'zstd' | 'gzip', buf: Buffer } | null}
+     */
     function getCompressedBuffer(entry, acceptEncoding) {
         if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return null;
         const ae = String(acceptEncoding || '');
@@ -164,6 +212,11 @@ export function createStaticRamCache({
         return null;
     }
 
+    /**
+     * @param {StaticRamCacheEntry | null} entry
+     * @param {string | string[] | undefined} acceptEncoding
+     * @returns {Promise<{ encoding: 'zstd' | 'gzip', buf: Buffer } | null>}
+     */
     function getCompressedBufferAsync(entry, acceptEncoding) {
         if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return Promise.resolve(null);
         const ae = String(acceptEncoding || '');
@@ -239,9 +292,15 @@ export function createStaticRamCache({
     };
 }
 
+/** @type {{ publicRoot: string, data: { versionHash: string, count: number, files: Record<string, string> } } | null} */
 let cachedManifest = null;
 let cachedManifestAt = 0;
 
+/**
+ * @param {string} publicRoot
+ * @param {{ statTtlMs?: number }} [options]
+ * @returns {{ versionHash: string, count: number, files: Record<string, string> }}
+ */
 export function buildAssetManifest(publicRoot, { statTtlMs = 1500 } = {}) {
     const now = Date.now();
     if (cachedManifest && statTtlMs > 0 && (now - cachedManifestAt) < statTtlMs && cachedManifest.publicRoot === publicRoot) {
@@ -302,6 +361,10 @@ export function buildAssetManifest(publicRoot, { statTtlMs = 1500 } = {}) {
     return data;
 }
 
+/**
+ * @param {string} publicRoot
+ * @returns {(req: any, res: any) => any}
+ */
 export function createAssetManifestHandler(publicRoot) {
     return (_req, res) => {
         try {
@@ -314,6 +377,11 @@ export function createAssetManifestHandler(publicRoot) {
     };
 }
 
+/**
+ * @param {any} app
+ * @param {{ serverDirectory?: string }} [options]
+ * @returns {void}
+ */
 export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
     if (!app || typeof app.use !== 'function' || !serverDirectory) return;
     if (process.env.ST_V8_DISABLE_HTTP_OPT === '1') return;

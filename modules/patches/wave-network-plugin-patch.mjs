@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-primitives.mjs';
@@ -6,6 +7,19 @@ import { updateConfigYamlText } from './config-and-settings.mjs';
 import { applyAnchorReplacements } from './wave-http-boot-patch.mjs';
 import { findFunctionBlock } from '../structural-patcher.mjs';
 
+/**
+ * Applies Wave 9 & Wave 10 patches (var firewall, CDN cache, fetch shield, virtualization, server plugin).
+ * @param {{
+ *   stPath: string,
+ *   configPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyWave9And10Patches(ctx) {
     const { stPath, configPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
     // =========================================================================
@@ -457,7 +471,6 @@ installV9SelectionGuard();`);
                 const matchedUnblock = src.includes(unblockAnchor)
                     ? unblockAnchor
                     : (unblockAnchorV120.test(src) ? unblockAnchorV120 : null);
-                const canPatchMvuStop = Boolean(matchedUnblock);
                 const hasStopBtnSync = src.includes('_stStopBtnSyncV1201');
                 const hasFastCharSearch = !src.includes('function initCharacterSearch()') || src.includes('_stFastCharSearchV1149');
 
@@ -652,7 +665,7 @@ installV9SelectionGuard();`);
                 if (!hasStopBtnSync && showStopAnchorRe.test(out)) {
                     out = out.replace(showStopAnchorRe, () => `function showStopButton() {\n    $('#mes_stop').css({ 'display': 'flex' });\n    /* _stStopBtnSyncV1201 */\n    if (typeof document !== 'undefined' && document.body?.dataset) {\n        document.body.dataset.generating = 'true';\n    }\n}`);
                 }
-                if (!hasMvuStopGuard && canPatchMvuStop) {
+                if (!hasMvuStopGuard && matchedUnblock) {
                     if (quietDeactAnchorRe.test(out) && !out.includes('_stActiveQuietGens++')) {
                         out = out.replace(quietDeactAnchorRe, () => `    if (!dryRun) {\n        if (type === 'quiet') _stActiveQuietGens++;\n        deactivateSendButtons();\n    }`);
                     }

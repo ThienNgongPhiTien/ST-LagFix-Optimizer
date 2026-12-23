@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v12.0.0 / v12.2.0 Sidecar: Reusable Regex Plan Compiler, Shared AC Batch Prefilter & Window Range Math
 import {
     isWasmCoreReady,
@@ -8,11 +9,22 @@ import {
     wasmAcScan,
 } from './st-v12-wasm-bridge.js';
 
+/**
+ * @typedef {{ t: 0, v: string } | { t: 1, v: number } | { t: 2, v: string }} RegexPlanPart
+ * @typedef {{ base: string, staticOnly: boolean, hasMacro: boolean, parts: RegexPlanPart[] | null }} RegexReplacePlan
+ * @typedef {{ offsets: number[], totalH: number, gap: number }} RegexSectionMetrics
+ */
+
 const MAX_REPL_PLAN_CACHE = 500;
+/** @type {Map<string, RegexReplacePlan>} */
 const _replPlanCache = new Map();
 const _groupTokenRe = /\$(\d+)|\$<([^>]+)>/g;
 const _escapeLiterals = new Set(['/', '<', '>', '-', '.', ':', '_', '`', '+', '*', '?', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\', '"', "'", '!', '=', ',']);
 
+/**
+ * @param {unknown} rawRepl
+ * @returns {RegexReplacePlan}
+ */
 export function compileRegexReplacePlan(rawRepl) {
     const key = String(rawRepl ?? '');
     const cached = _replPlanCache.get(key);
@@ -20,6 +32,7 @@ export function compileRegexReplacePlan(rawRepl) {
 
     const base = key.replace(/\{\{match\}\}/gi, '$0');
     const staticOnly = !base.includes('$') && !base.includes('{{');
+    /** @type {RegexPlanPart[] | null} */
     let parts = null;
     if (!staticOnly) {
         parts = [];
@@ -36,12 +49,19 @@ export function compileRegexReplacePlan(rawRepl) {
     }
     const plan = { base, staticOnly, hasMacro: base.includes('{{'), parts };
     if (_replPlanCache.size >= MAX_REPL_PLAN_CACHE) {
-        _replPlanCache.delete(_replPlanCache.keys().next().value);
+        const oldestKey = _replPlanCache.keys().next().value;
+        if (oldestKey !== undefined) _replPlanCache.delete(oldestKey);
     }
     _replPlanCache.set(key, plan);
     return plan;
 }
 
+/**
+ * @param {RegexReplacePlan | null | undefined} plan
+ * @param {any[]} args
+ * @param {((out: string) => string) | null} [postSubFn]
+ * @returns {string}
+ */
 export function runCompiledRegexPlan(plan, args, postSubFn = null) {
     if (!plan) return '';
     if (plan.staticOnly) return plan.base;
@@ -59,6 +79,10 @@ export function runCompiledRegexPlan(plan, args, postSubFn = null) {
     return plan.hasMacro && typeof postSubFn === 'function' ? postSubFn(out) : out;
 }
 
+/**
+ * @param {string} pat
+ * @returns {string[]}
+ */
 export function splitRegexTopLevelAlts(pat) {
     const out = [];
     let depth = 0;
@@ -116,6 +140,11 @@ function readRegexQuantifier(pat, idx) {
     return { endIdx: qEnd, optional };
 }
 
+/**
+ * @param {string} branch
+ * @param {string} [flags]
+ * @returns {string}
+ */
 export function extractRegexRequiredLiteral(branch, flags = '') {
     const f = typeof flags === 'string' ? flags : '';
     if (typeof branch !== 'string' || !branch || f.includes('v')) return '';
@@ -269,7 +298,12 @@ function parseFindRegexFallback(raw) {
     }
 }
 
+/**
+ * @param {Array<{ lit: string, eIdx: number }>} patterns
+ * @returns {(text: string, hitOut: Uint8Array) => void}
+ */
 function buildJsAcScanner(patterns) {
+    /** @type {Array<{ next: Map<number, number>, fail: number, out: number[] }>} */
     const nodes = [{ next: new Map(), fail: 0, out: [] }];
     for (let i = 0; i < patterns.length; i++) {
         const { lit, eIdx } = patterns[i];
@@ -286,6 +320,7 @@ function buildJsAcScanner(patterns) {
         }
         nodes[cur].out.push(eIdx);
     }
+    /** @type {number[]} */
     const queue = [];
     for (const nxt of nodes[0].next.values()) queue.push(nxt);
     for (let qi = 0; qi < queue.length; qi++) {
@@ -461,10 +496,18 @@ export function createRegexBatchPrefilter() {
 
 const _sharedRegexPrefilter = createRegexBatchPrefilter();
 
+/**
+ * @param {any[]} scripts
+ * @param {unknown} text
+ * @param {((raw: string) => RegExp | null) | undefined} [parseRegexFn]
+ */
 export function prefilterRegexBatch(scripts, text, parseRegexFn) {
     return _sharedRegexPrefilter.run(scripts, text, parseRegexFn);
 }
 
+/**
+ * @returns {{ passes: number, totalScripts: number, skippedScripts: number, rescans: number, skipRatio: number }}
+ */
 export function getRegexPrefilterStats() {
     return {
         ..._prefilterStats,
@@ -474,6 +517,9 @@ export function getRegexPrefilterStats() {
     };
 }
 
+/**
+ * @returns {void}
+ */
 export function resetRegexPrefilterStats() {
     _prefilterStats.passes = 0;
     _prefilterStats.totalScripts = 0;
@@ -482,6 +528,10 @@ export function resetRegexPrefilterStats() {
     _sharedRegexPrefilter.reset();
 }
 
+/**
+ * @param {{ total?: number, top?: number, scrollTop?: number, viewportHeight?: number, rowHeight?: number, gap?: number, overscan?: number, maxMounted?: number }} [options]
+ * @returns {{ start: number, end: number, stride: number }}
+ */
 export function computeRegexWindowRange({
     total = 0,
     top = 0,
@@ -508,6 +558,10 @@ export function computeRegexWindowRange({
     return { start, end: Math.min(n, start + cap), stride };
 }
 
+/**
+ * @param {{ total?: number, start?: number, end?: number, stride?: number, gap?: number }} [options]
+ * @returns {{ topPx: number, bottomPx: number }}
+ */
 export function computeRegexSpacerHeights({ total = 0, start = 0, end = 0, stride = 46, gap = 0 } = {}) {
     const n = Math.max(0, Math.floor(total));
     const s = Math.max(0, Math.min(n, start));
@@ -559,6 +613,9 @@ function extractTailGuardBranch(branch, flags) {
     return { closeLit, capCount: countCaptureGroups(branch) };
 }
 
+/**
+ * @param {RegExp | null | undefined} findRegex
+ */
 export function getRegexAccel(findRegex) {
     if (!findRegex || findRegex.sticky) return null;
     const key = `${findRegex.source}\0${findRegex.flags}`;
@@ -661,6 +718,7 @@ export function runFastRegexReplace(rawString, findRegex, plan, hasTrim, trimStr
             if (plan.staticOnly) return rawString.replace(tg.strippedRegex, plan.base);
             return rawString.replace(tg.strippedRegex, function () {
                 const groups = arguments[arguments.length - 1];
+                /** @type {any[] & { groups?: Record<string, any> }} */
                 const matches = Array.from(arguments);
                 if (groups && typeof groups === 'object') matches.groups = groups;
                 return evalMatch(matches);
@@ -800,12 +858,15 @@ export function ensureRegexLayoutLockCss() {
     document.head.appendChild(st);
 }
 
+/**
+ * @returns {boolean}
+ */
 export function isRegexDrawerVisible() {
     const drawer = document.getElementById('rm_extensions_block');
     if (drawer && !drawer.classList.contains('openDrawer')) return false;
     const box = document.getElementById('regex_container');
     if (!box) return false;
-    const inner = box.querySelector(':scope > .inline-drawer > .inline-drawer-content, .inline-drawer-content');
+    const inner = /** @type {HTMLElement | null} */ (box.querySelector(':scope > .inline-drawer > .inline-drawer-content, .inline-drawer-content'));
     if (inner) {
         if (inner.style.display === 'none') return false;
         try {
@@ -816,6 +877,9 @@ export function isRegexDrawerVisible() {
     return Boolean(box.offsetParent !== null);
 }
 
+/**
+ * @param {any} el
+ */
 export function getRegexRowRefs(el) {
     if (el._stRefs) return el._stRefs;
     const nameEl = el.querySelector('.regex_script_name');
@@ -835,6 +899,12 @@ export function getRegexRowRefs(el) {
     return el._stRefs;
 }
 
+/**
+ * @param {any} el
+ * @param {Record<string, any>} script
+ * @param {Set<string> | null | undefined} bulkSelectedIds
+ * @returns {any}
+ */
 export function patchRegexRowInPlace(el, script, bulkSelectedIds) {
     const id = script.id;
     if (el.id !== id) el.id = id;
@@ -854,13 +924,29 @@ export function patchRegexRowInPlace(el, script, bulkSelectedIds) {
     return el;
 }
 
+/**
+ * @param {Element} tplEl
+ * @param {Record<string, any>} script
+ * @param {Set<string> | null | undefined} bulkSelectedIds
+ * @returns {any}
+ */
 export function buildRegexRow(tplEl, script, bulkSelectedIds) {
     const el = tplEl.cloneNode(true);
     return patchRegexRowInPlace(el, script, bulkSelectedIds);
 }
 
+/**
+ * @param {any} el
+ * @param {any[]} scripts
+ * @param {number} start
+ * @param {number} end
+ * @param {boolean} isFullMode
+ * @param {RegexSectionMetrics | null} [metrics]
+ * @param {{ rowHeight?: number, buildRow?: (script: any) => any, patchRow?: (rowEl: any, script: any) => any }} [opts]
+ * @returns {void}
+ */
 export function syncRegexWindowRange(el, scripts, start, end, isFullMode, metrics = null, opts = {}) {
-    const { rowHeight = 42, buildRow, patchRow } = opts;
+    const { rowHeight = 42, buildRow, patchRow } = /** @type {any} */ (opts);
     const totalH = metrics ? metrics.totalH : Math.round(scripts.length * rowHeight);
     const gap = metrics ? metrics.gap : 0;
     const sIdx = isFullMode ? 0 : start;
@@ -939,6 +1025,13 @@ export function syncRegexWindowRange(el, scripts, start, end, isFullMode, metric
     }
 }
 
+/**
+ * @param {any} container
+ * @param {any[]} scripts
+ * @param {any} clickedRow
+ * @param {(script: any) => any} buildRow
+ * @returns {void}
+ */
 export function materializeRegexSectionForDrag(container, scripts, clickedRow, buildRow) {
     if (!container || !clickedRow || !Array.isArray(scripts)) return;
     if (container.style.minHeight) container.style.minHeight = '';
@@ -967,6 +1060,11 @@ export function materializeRegexSectionForDrag(container, scripts, clickedRow, b
     }
 }
 
+/**
+ * @param {Record<string, any>} state
+ * @param {boolean} [shouldForceMeasure]
+ * @returns {void}
+ */
 export function renderRegexWindows(state, shouldForceMeasure = false) {
     const ensureCss = state.ensureLayoutLockCss || ensureRegexLayoutLockCss;
     ensureCss();
@@ -1315,17 +1413,27 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
     }
 }
 
+/**
+ * @param {{
+ *   onSchedule: () => void,
+ *   onSyncIfOpen: () => void,
+ *   onPendingOpen: () => void,
+ *   isDrawerVisible?: () => boolean,
+ * }} [options]
+ * @returns {void}
+ */
 export function bindRegexDrawerObservers({
     onSchedule,
     onSyncIfOpen,
     onPendingOpen,
     isDrawerVisible = isRegexDrawerVisible,
-} = {}) {
+} = /** @type {any} */ ({})) {
     const drawer = document.getElementById('rm_extensions_block');
     if (drawer) {
         drawer.addEventListener('scroll', onSchedule, { passive: true });
         drawer.addEventListener('click', (ev) => {
-            if (ev.target && ev.target.nodeType === 1 && ev.target.closest('.inline-drawer-toggle')) {
+            const target = /** @type {any} */ (ev.target);
+            if (target && target.nodeType === 1 && target.closest('.inline-drawer-toggle')) {
                 const syncIfOpen = () => {
                     if (isDrawerVisible()) onSyncIfOpen();
                 };
@@ -1334,11 +1442,11 @@ export function bindRegexDrawerObservers({
             }
         }, { passive: true });
         if (typeof ResizeObserver === 'function') {
-            const roTargets = [
+            const roTargets = /** @type {Element[]} */ ([
                 document.getElementById('extensions_settings'),
                 document.getElementById('extensions_settings2'),
                 drawer.querySelector('.extensions_block'),
-            ].filter(Boolean);
+            ].filter(Boolean));
             if (roTargets.length) {
                 const ro = new ResizeObserver(() => onSchedule());
                 for (let i = 0; i < roTargets.length; i++) ro.observe(roTargets[i]);

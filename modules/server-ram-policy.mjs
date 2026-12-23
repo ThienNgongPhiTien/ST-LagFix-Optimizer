@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -106,7 +107,10 @@ export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096) {
 }
 
 /**
- * Builds start-fast.sh / Start-Fast-Node.command for macOS, Linux, and Android Termux.
+ * @param {number | null} [v8MaxOldSpaceMB]
+ * @param {number} [uvThreads]
+ * @param {{ isMac?: boolean, isAndroid?: boolean, isCommand?: boolean }} [opts]
+ * @returns {string}
  */
 export function buildStartFastSh(v8MaxOldSpaceMB = null, uvThreads = 4, opts = {}) {
     const isMac = Boolean(opts.isMac);

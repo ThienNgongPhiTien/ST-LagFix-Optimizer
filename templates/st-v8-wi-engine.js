@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (S1): Multi-world LRU Aho-Corasick + Memoized World Info Engine
 import {
     hashStrPair,
@@ -9,10 +10,19 @@ import {
     wasmAcScan,
 } from './st-v12-wasm-bridge.js';
 
+/**
+ * @param {number} ch
+ * @returns {boolean}
+ */
 function _isAsciiWord(ch) {
     return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95;
 }
 
+/**
+ * @param {number} h
+ * @param {string} s
+ * @returns {number}
+ */
 function _hashStr(h, s) {
     const len = s.length;
     for (let i = 0; i < len; i++) {
@@ -24,16 +34,27 @@ function _hashStr(h, s) {
 
 export class StV8AhoCorasick {
     constructor() {
+        /** @type {Int32Array | null} */
         this.rootLut = null;
+        /** @type {number[] | null} */
         this.firstChar = null;
+        /** @type {number[] | null} */
         this.firstChild = null;
+        /** @type {Array<Map<number, number> | null> | null} */
         this.multiMap = null;
+        /** @type {number[] | null} */
         this.fail = null;
+        /** @type {number[] | null} */
         this.outPat = null;
+        /** @type {number[] | null} */
         this.dictFail = null;
+        /** @type {number[] | null} */
         this.patLens = null;
+        /** @type {Array<number[] | null> | null} */
         this.subTargets = null;
+        /** @type {Array<number[] | null> | null} */
         this.wordTargets = null;
+        /** @type {Array<[string, number, 0 | 1]>} */
         this._wasmPats = [];
         this._jsBuilt = false;
         this.built = false;
@@ -43,6 +64,12 @@ export class StV8AhoCorasick {
         return this._wasmPats.length;
     }
 
+    /**
+     * @param {string} pat
+     * @param {number} slotCode
+     * @param {boolean} isWholeWord
+     * @returns {void}
+     */
     addPattern(pat, slotCode, isWholeWord) {
         this.built = false;
         this._jsBuilt = false;
@@ -53,13 +80,18 @@ export class StV8AhoCorasick {
         const rootLut = new Int32Array(65536);
         const firstChar = [-1];
         const firstChild = [0];
+        /** @type {Array<Map<number, number> | null>} */
         const multiMap = [null];
         const fail = [0];
         const outPat = [-1];
         const dictFail = [-1];
+        /** @type {number[]} */
         const patLens = [];
+        /** @type {Array<number[] | null>} */
         const subTargets = [];
+        /** @type {Array<number[] | null>} */
         const wordTargets = [];
+        /** @type {Map<string, number>} */
         const patMap = new Map();
 
         for (let idx = 0; idx < this._wasmPats.length; idx++) {
@@ -115,7 +147,7 @@ export class StV8AhoCorasick {
                             firstChar[node] = -2;
                             multiMap[node] = m;
                         } else {
-                            const m = multiMap[node];
+                            const m = /** @type {Map<number, number>} */ (multiMap[node]);
                             next = m.get(ch) || 0;
                             if (next === 0) {
                                 next = firstChar.length;
@@ -134,11 +166,19 @@ export class StV8AhoCorasick {
                 outPat[node] = pid;
             }
             if (isWholeFlag) {
-                if (!wordTargets[pid]) wordTargets[pid] = [];
-                wordTargets[pid].push(slotCode);
+                let wt = wordTargets[pid];
+                if (!wt) {
+                    wt = [];
+                    wordTargets[pid] = wt;
+                }
+                wt.push(slotCode);
             } else {
-                if (!subTargets[pid]) subTargets[pid] = [];
-                subTargets[pid].push(slotCode);
+                let st = subTargets[pid];
+                if (!st) {
+                    st = [];
+                    subTargets[pid] = st;
+                }
+                st.push(slotCode);
             }
         }
 
@@ -154,12 +194,17 @@ export class StV8AhoCorasick {
                 q[tail++] = child;
             }
         }
+        /**
+         * @param {number} state
+         * @param {number} ch
+         * @returns {number}
+         */
         const step = (state, ch) => {
             while (state !== 0) {
                 const fc = firstChar[state];
                 if (fc === ch) return firstChild[state];
                 if (fc === -2) {
-                    const nxt = multiMap[state].get(ch);
+                    const nxt = /** @type {Map<number, number>} */ (multiMap[state]).get(ch);
                     if (nxt !== undefined) return nxt;
                 }
                 state = fail[state];
@@ -176,7 +221,7 @@ export class StV8AhoCorasick {
                 dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
                 q[tail++] = v;
             } else if (fc === -2) {
-                for (const [ch, v] of multiMap[u]) {
+                for (const [ch, v] of /** @type {Map<number, number>} */ (multiMap[u])) {
                     const f = step(fail[u], ch);
                     fail[v] = f;
                     dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
@@ -202,9 +247,21 @@ export class StV8AhoCorasick {
         this.built = true;
     }
 
+    /**
+     * @param {string} text
+     * @param {Uint8Array | Uint32Array} priHit
+     * @param {Int32Array | Uint32Array} secCount
+     * @param {Int32Array | Uint32Array | null} [priCount]
+     * @returns {void}
+     */
     scan(text, priHit, secCount, priCount = null) {
         if (this._wasmPats.length === 0 || !text) return;
         if (!this._jsBuilt) this._buildJsTrie();
+        if (
+            !this.patLens || !this.rootLut || !this.firstChar || !this.firstChild ||
+            !this.multiMap || !this.fail || !this.outPat || !this.dictFail ||
+            !this.subTargets || !this.wordTargets
+        ) return;
         const patCount = this.patLens.length;
         if (patCount === 0) return;
         const seen = new Uint8Array(patCount);
@@ -232,7 +289,7 @@ export class StV8AhoCorasick {
                     const fc = fcArr[s];
                     if (fc === ch) { next = fnArr[s]; break; }
                     if (fc === -2) {
-                        const hit = mmArr[s].get(ch);
+                        const hit = /** @type {Map<number, number>} */ (mmArr[s]).get(ch);
                         if (hit !== undefined) { next = hit; break; }
                     }
                     s = failArr[s];
@@ -355,6 +412,12 @@ function _computeEntriesKeySig(sortedEntries, defCs, defWw) {
     return `${n}:${defCs ? 1 : 0}:${defWw ? 1 : 0}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
+/**
+ * @param {any[]} sortedEntries
+ * @param {boolean} defCs
+ * @param {boolean} defWw
+ * @param {((raw: string) => RegExp | null) | null | undefined} parseRegexFn
+ */
 export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
     const n = sortedEntries.length;
     const sig = _computeEntriesKeySig(sortedEntries, !!defCs, !!defWw);
@@ -531,12 +594,20 @@ export function getOrBuildWiIndex(sortedEntries, defCs, defWw, parseRegexFn) {
     };
 
     if (indexLru.size >= INDEX_LRU_MAX) {
-        indexLru.delete(indexLru.keys().next().value);
+        const oldestKey = indexLru.keys().next().value;
+        if (oldestKey !== undefined) indexLru.delete(oldestKey);
     }
     indexLru.set(sig, idxObj);
     return idxObj;
 }
 
+/**
+ * @param {ReturnType<typeof getOrBuildWiIndex>} index
+ * @param {string} text
+ * @param {string | null} [textLower]
+ * @param {boolean} [isEmpty]
+ * @returns {{ priHit: Uint8Array, priCount: Int32Array, secCount: Int32Array }}
+ */
 export function scanTextWithCache(index, text, textLower = null, isEmpty = false) {
     const n = index.n;
     if (isEmpty || !text) {
@@ -567,12 +638,22 @@ export function scanTextWithCache(index, text, textLower = null, isEmpty = false
     }
     const vec = { priHit, priCount, secCount };
     if (scanLru.size >= SCAN_LRU_MAX) {
-        scanLru.delete(scanLru.keys().next().value);
+        const oldestKey = scanLru.keys().next().value;
+        if (oldestKey !== undefined) scanLru.delete(oldestKey);
     }
     scanLru.set(cacheKey, vec);
     return vec;
 }
 
+/**
+ * @param {ReturnType<typeof getOrBuildWiIndex> | null | undefined} index
+ * @param {Record<string, any> | null | undefined} entry
+ * @param {{ priHit: Uint8Array, priCount: Int32Array, secCount: Int32Array } | null | undefined} scanVec
+ * @param {string} bufferStateText
+ * @param {(text: string, needle: string, entry: any) => boolean} matchFallbackFn
+ * @param {{ AND_ANY: any, AND_ALL: any }} logicConstants
+ * @returns {number | null}
+ */
 export function computeEntryScoreFast(index, entry, scanVec, bufferStateText, matchFallbackFn, logicConstants) {
     if (!index || !entry || !scanVec) return null;
     const eIdx = index.entryIndexMap.get(entry);
@@ -623,6 +704,12 @@ export function computeEntryScoreFast(index, entry, scanVec, bufferStateText, ma
     return primaryScore;
 }
 
+/**
+ * @param {ReturnType<typeof getOrBuildWiIndex> | null | undefined} index
+ * @param {Array<Record<string, any>>} bundles
+ * @param {any} [workerClient]
+ * @returns {Promise<any>}
+ */
 export async function prewarmBundlesInWorker(index, bundles, workerClient = null) {
     const client = workerClient || (typeof globalThis !== 'undefined' ? globalThis.__ST_V12_COMPUTE_WORKER__ : null);
     if (!index || !Array.isArray(bundles) || !bundles.length || typeof client?.prewarmWorldInfoBundles !== 'function') {
@@ -641,6 +728,9 @@ export async function prewarmBundlesInWorker(index, bundles, workerClient = null
     return await client.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
 }
 
+/**
+ * @returns {void}
+ */
 export function clearWiV8Caches() {
     indexLru.clear();
     scanLru.clear();
@@ -648,6 +738,11 @@ export function clearWiV8Caches() {
     activeWasmExactId = -1;
 }
 
+/**
+ * @param {string} haystack
+ * @param {string} needle
+ * @returns {boolean}
+ */
 export function hasWholeWordAscii(haystack, needle) {
     const nLen = needle.length;
     if (nLen === 0) return true;
@@ -664,6 +759,9 @@ export function hasWholeWordAscii(haystack, needle) {
     return false;
 }
 
+/**
+ * @param {number | null} [hostRamGB]
+ */
 function computeRegexCacheHardware(hostRamGB = null) {
     const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
     const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);
@@ -706,7 +804,16 @@ function readSavedRegexCacheMax(maxSafe, fallback) {
     return fallback;
 }
 
+/**
+ * @param {{
+ *   parseRegexFromString: (raw: string) => RegExp | null,
+ *   escapeRegex: (s: string) => string,
+ *   loadWorldInfo: (name: string) => Promise<any>,
+ *   getContext?: () => Record<string, any>,
+ * }} options
+ */
 export function createWiRegexCacheController({ parseRegexFromString, escapeRegex, loadWorldInfo, getContext }) {
+    /** @type {Map<string, RegExp | null>} */
     const cache = new Map();
     let hw = computeRegexCacheHardware(readSavedHostRamGB());
     let limit = readSavedRegexCacheMax(hw.maxSafe, hw.recommended);
@@ -719,7 +826,9 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
             return;
         }
         while (cache.size > limit) {
-            cache.delete(cache.keys().next().value);
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey === undefined) break;
+            cache.delete(oldestKey);
         }
     };
 
@@ -728,7 +837,7 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
         if (limit <= 0) return parseRegexFromString(needle);
         const k = 'r:' + needle;
         if (cache.has(k)) {
-            const re = cache.get(k);
+            const re = cache.get(k) ?? null;
             if (cache.size >= limit * 0.9) {
                 cache.delete(k);
                 cache.set(k, re);
@@ -749,15 +858,15 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
             return new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
         }
         const k = 'w:' + transformed;
-        if (cache.has(k)) {
-            const re = cache.get(k);
+        const cachedRe = cache.get(k);
+        if (cachedRe) {
             if (cache.size >= limit * 0.9) {
                 cache.delete(k);
-                cache.set(k, re);
+                cache.set(k, cachedRe);
             }
             hits++;
-            re.lastIndex = 0;
-            return re;
+            cachedRe.lastIndex = 0;
+            return cachedRe;
         }
         misses++;
         const re = new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);

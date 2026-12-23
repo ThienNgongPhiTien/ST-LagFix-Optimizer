@@ -1,3 +1,4 @@
+// @ts-check
 export const RECENT_UNVIRTUALIZED_MES_COUNT = 2;
 export const CV_VIRT_MIN_MES_COUNT = 12;
 export const CV_VIRT_KEEP_RECENT = 6;
@@ -12,6 +13,15 @@ const PANEL_SCROLL_LOCK_IDS = new Set([
     'right-nav-panel',
 ]);
 
+/**
+ * @typedef {HTMLElement & { _stHasIframeWrap?: boolean }} MesHtmlElement
+ */
+
+/**
+ * @param {Element | null | undefined} el
+ * @param {number} [keepCount]
+ * @returns {boolean}
+ */
 export function isInNewestMessages(el, keepCount = RECENT_UNVIRTUALIZED_MES_COUNT) {
     const mes = el?.classList?.contains('mes') ? el : el?.closest?.('#chat .mes');
     if (!mes) return true;
@@ -27,6 +37,10 @@ export function isInNewestMessages(el, keepCount = RECENT_UNVIRTUALIZED_MES_COUN
     return true;
 }
 
+/**
+ * @param {string} str
+ * @returns {string}
+ */
 function hashCssTextFast(str) {
     let h1 = (2166136261 ^ str.length) | 0;
     let h2 = Math.imul(3735928559 ^ str.length, 2654435761) | 0;
@@ -38,6 +52,13 @@ function hashCssTextFast(str) {
     return `${str.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
 }
 
+/**
+ * @typedef {{ containerId: string, byHash: Map<string, { css: string, styleEl: HTMLStyleElement, replacedEls: Set<HTMLStyleElement> }> }} ChatStyleDedupeState
+ */
+
+/**
+ * @returns {ChatStyleDedupeState}
+ */
 export function createChatStyleDedupeState() {
     return {
         containerId: 'st-v12-shared-mes-styles',
@@ -45,6 +66,12 @@ export function createChatStyleDedupeState() {
     };
 }
 
+/**
+ * @param {Element | null} chatEl
+ * @param {ChatStyleDedupeState | null | undefined} styleState
+ * @param {{ keepRecent?: number, minCssChars?: number }} [options]
+ * @returns {number}
+ */
 export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, minCssChars = 128 } = {}) {
     if (!chatEl || !styleState || !chatEl.children) return 0;
     const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
@@ -126,6 +153,11 @@ export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, mi
     return dedupedCount;
 }
 
+/**
+ * @param {Element | null} chatEl
+ * @param {ChatStyleDedupeState | null | undefined} styleState
+ * @returns {number}
+ */
 export function restoreChatMessageStyles(chatEl, styleState) {
     if (!styleState) return 0;
     const doc = chatEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
@@ -150,6 +182,13 @@ export function restoreChatMessageStyles(chatEl, styleState) {
     return restored;
 }
 
+/**
+ * @param {MesHtmlElement | null | undefined} mesEl
+ * @param {boolean} hibernate
+ * @param {Map<Element, number> | null} [knownWrapHeights]
+ * @param {number} [keepCount]
+ * @returns {void}
+ */
 export function toggleInChatIframeHibernation(
     mesEl,
     hibernate,
@@ -164,7 +203,7 @@ export function toggleInChatIframeHibernation(
     const wraps = mesEl.querySelectorAll('.TH-render, .st-has-iframe');
     let sawIframeWrap = false;
     for (let i = 0; i < wraps.length; i++) {
-        const w = wraps[i];
+        const w = /** @type {HTMLElement} */ (wraps[i]);
         const firstIframe = w.querySelector('iframe');
         if (!firstIframe) continue;
         sawIframeWrap = true;
@@ -196,6 +235,10 @@ export function toggleInChatIframeHibernation(
     mesEl._stHasIframeWrap = sawIframeWrap;
 }
 
+/**
+ * @param {Element | Document | null} [rootEl]
+ * @returns {void}
+ */
 export function applyLazyChatMedia(rootEl) {
     const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
     const scope = rootEl || chatEl || (typeof document !== 'undefined' ? document : null);
@@ -217,7 +260,7 @@ export function applyLazyChatMedia(rootEl) {
             }
         }
         for (let i = 0; i < imgs.length; i++) {
-            const img = imgs[i];
+            const img = /** @type {HTMLImageElement} */ (imgs[i]);
             img.setAttribute('data-st-lazy-media', '1');
             img.decoding = 'async';
             const parentMes = img.closest?.('.mes');
@@ -230,40 +273,68 @@ export function applyLazyChatMedia(rootEl) {
     }
 }
 
+/**
+ * Coordinates UI/heavy scroll locks and defers non-critical work until scroll settles.
+ * @param {{
+ *   uiLockMs?: number,
+ *   heavySettleMs?: number,
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ * }} [options]
+ */
 export function createScrollActivityScheduler({
     uiLockMs = UI_SCROLL_LOCK_MS,
     heavySettleMs = HEAVY_IDLE_SETTLE_MS,
     targetWindow = typeof window !== 'undefined' ? window : null,
     targetDocument = typeof document !== 'undefined' ? document : null,
 } = {}) {
+    /** @type {(Window & typeof globalThis & Record<string, any>) | null} */
+    const win = targetWindow;
     let uiChatScrolling = false;
     let uiPanelScrolling = false;
     let heavyScrolling = false;
+    /** @type {any} */
     let uiTimer = null;
+    /** @type {any} */
     let heavyTimer = null;
     let lastChatScrollAt = 0;
     let heavyGen = 0;
 
+    /** @type {Map<string, any>} */
     const jobs = new Map();
+    /** @type {Map<string, any>} */
     const pendingWhenIdle = new Map();
+    /** @type {Array<() => void>} */
     const waiters = [];
+    /** @type {Set<any>} */
     const waiterFlushTimers = new Set();
+    /** @type {Set<(snap: any) => void>} */
     const listeners = new Set();
     const ROOT_SCAN_TTL_MS = 5000;
     const DIRECT_BODY_SHADOW_CAP = 500;
     const BODY_SCAN_CAP = 2000;
     const CHAT_SCAN_CAP = 4000;
     const IFRAME_SCAN_CAP = 500;
+    /** @type {Animation[]} */
     let pausedAnims = [];
+    /** @type {Element[]} */
     let knownShadowHosts = [];
     let lastRootScanAt = 0;
+    /** @type {any} */
     let shadowScanTimer = null;
     let shadowScanUsesRic = false;
 
+    /**
+     * @param {Element | null | undefined} el
+     * @param {Element[]} foundHosts
+     * @param {Set<ShadowRoot>} seenRoots
+     * @param {{ left: number }} budget
+     * @param {boolean} skipChat
+     */
     const walkForShadowHosts = (el, foundHosts, seenRoots, budget, skipChat) => {
         if (!el || budget.left <= 0) return;
         if (skipChat && el.id === 'chat') return;
-        if (el.style?.contentVisibility === 'auto') return;
+        if (/** @type {HTMLElement} */ (el).style?.contentVisibility === 'auto') return;
         budget.left--;
         const sr = el.shadowRoot;
         if (sr && !seenRoots.has(sr)) {
@@ -285,14 +356,16 @@ export function createScrollActivityScheduler({
     };
 
     const scanShadowHosts = () => {
+        /** @type {Element[]} */
         const foundHosts = [];
+        /** @type {Set<ShadowRoot>} */
         const seenRoots = new Set();
         const bodyKids = targetDocument?.body?.children;
         if (bodyKids) {
             // Check direct body shadow hosts first so large earlier siblings cannot exhaust BODY_SCAN_CAP.
             const directBudget = { left: DIRECT_BODY_SHADOW_CAP };
             for (let i = 0; i < bodyKids.length; i++) {
-                const kid = bodyKids[i];
+                const kid = /** @type {HTMLElement} */ (bodyKids[i]);
                 if (!kid || kid.id === 'chat' || kid.style?.contentVisibility === 'auto') continue;
                 const sr = kid.shadowRoot;
                 if (!sr || seenRoots.has(sr)) continue;
@@ -315,7 +388,7 @@ export function createScrollActivityScheduler({
         if (mesList) {
             const chatBudget = { left: CHAT_SCAN_CAP };
             for (let i = 0; i < mesList.length && chatBudget.left > 0; i++) {
-                const mes = mesList[i];
+                const mes = /** @type {HTMLElement} */ (mesList[i]);
                 if (!mes || mes.style?.contentVisibility === 'auto') continue;
                 walkForShadowHosts(mes, foundHosts, seenRoots, chatBudget, false);
             }
@@ -439,9 +512,9 @@ export function createScrollActivityScheduler({
 
     const syncGlobals = () => {
         const anyScrolling = Boolean(uiChatScrolling || uiPanelScrolling || heavyScrolling);
-        if (targetWindow) {
-            targetWindow.__ST_IS_SCROLLING__ = anyScrolling;
-            targetWindow.__ST_HEAVY_SCROLL_BUSY__ = heavyScrolling;
+        if (win) {
+            win.__ST_IS_SCROLLING__ = anyScrolling;
+            win.__ST_HEAVY_SCROLL_BUSY__ = heavyScrolling;
         }
         const clsList = targetDocument?.documentElement?.classList;
         if (typeof targetDocument?.getAnimations === 'function') {
@@ -627,9 +700,13 @@ export function createScrollActivityScheduler({
         startJob(key, spec);
     };
 
+    /**
+     * @param {number} [maxWaitMs]
+     * @returns {Promise<void>}
+     */
     const waitIdle = (maxWaitMs = 900) => {
         if (!uiChatScrolling && !uiPanelScrolling && !heavyScrolling) return Promise.resolve();
-        return new Promise((resolve) => {
+        return /** @type {Promise<void>} */ (new Promise((resolve) => {
             let done = false;
             const finish = () => {
                 if (done) return;
@@ -638,7 +715,7 @@ export function createScrollActivityScheduler({
             };
             waiters.push(finish);
             setTimeout(finish, Math.max(50, Math.min(2000, Number(maxWaitMs) || 900)));
-        });
+        }));
     };
 
     const resetForChatChange = () => {
@@ -666,10 +743,10 @@ export function createScrollActivityScheduler({
         emitState();
     };
 
-    if (targetWindow) {
-        targetWindow.__ST_IS_SCROLLING__ = false;
-        targetWindow.__ST_HEAVY_SCROLL_BUSY__ = false;
-        targetWindow.__ST_WAIT_SCROLL_IDLE__ = waitIdle;
+    if (win) {
+        win.__ST_IS_SCROLLING__ = false;
+        win.__ST_HEAVY_SCROLL_BUSY__ = false;
+        win.__ST_WAIT_SCROLL_IDLE__ = waitIdle;
     }
 
     return {
@@ -694,31 +771,50 @@ export function createScrollActivityScheduler({
     };
 }
 
+/**
+ * Creates the main chat viewport virtualization, lazy iframe, and media observer controller.
+ * @param {{ prefs: Record<string, any>, stats: Record<string, any>, updateStatsUi?: (() => void) | null }} options
+ */
 export function createChatViewportController({ prefs, stats, updateStatsUi }) {
+    /** @type {MutationObserver | null} */
     let _chatMediaObs = null;
+    /** @type {any} */
     let _chatMediaTimer = null;
+    /** @type {IntersectionObserver | null} */
     let iframeLifeObs = null;
+    /** @type {number | null} */
     let iframeLifeMargin = null;
+    /** @type {Element | null} */
     let iframeLifeRoot = null;
+    /** @type {MutationObserver | null} */
     let mo = null;
+    /** @type {Element | null} */
     let observedMoChatEl = null;
     let observedByLife = new WeakSet();
+    /** @type {Set<HTMLIFrameElement>} */
     const pendingRestoreSet = new Set();
+    /** @type {Map<MesHtmlElement, boolean>} */
     const pendingHibernationMap = new Map();
+    /** @type {Set<HTMLElement>} */
     const dirtyVirtSet = new Set();
+    /** @type {Set<(records: MutationRecord[]) => void>} */
     const chatMutationListeners = new Set();
     let chatChangeEpoch = 0;
+    /** @type {Set<any>} */
     const chatChangeTimers = new Set();
     const chatStyleState = createChatStyleDedupeState();
     let chatHoverLockInstalled = false;
     let panelHoverLockInstalled = false;
+    /** @type {any} */
     let panelScrollLockTimer = null;
     let textareaSpellcheckInstalled = false;
     let imgLoadWatchInstalled = false;
     let pendingStreamRescan = false;
     let mesVirtDeferRetries = 0;
     let resizeVirtInstalled = false;
+    /** @type {ResizeObserver | null} */
     let chatResizeObs = null;
+    /** @type {Element | null} */
     let observedChatResizeEl = null;
     let lastChatWidth = 0;
     let lastWindowWidth = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
@@ -836,7 +932,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (textareaSpellcheckInstalled) return;
         textareaSpellcheckInstalled = true;
         document.addEventListener('focusin', (e) => {
-            const t = e.target;
+            const t = /** @type {Element | null} */ (e.target);
             if (t?.nodeType === 1 && t.tagName === 'TEXTAREA' && (t.id === 'curEditTextarea' || t.id === 'send_textarea')) {
                 t.setAttribute('spellcheck', 'false');
             }
@@ -866,7 +962,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             scheduler.setPanelScrolling(false);
         };
         document.addEventListener('scroll', (e) => {
-            const target = e.target;
+            const target = /** @type {Element | null} */ (e.target);
             if (!target || target.id === 'chat' || target.nodeType !== 1) return;
             if (!isScrollablePanelTarget(target)) return;
             if (!activeScrollingPanels.has(target)) {
@@ -893,9 +989,9 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!imgLoadWatchInstalled) {
             imgLoadWatchInstalled = true;
             chatEl.addEventListener('load', (e) => {
-                const t = e.target;
+                const t = /** @type {Element | null} */ (e.target);
                 if (t?.nodeType !== 1 || t.tagName !== 'IMG') return;
-                const mes = t.closest?.('.mes');
+                const mes = /** @type {HTMLElement | null} */ (t.closest?.('.mes'));
                 if (mes && mes.classList?.contains('st-mes-cv-virt')) {
                     markMessageHeightDirty(mes);
                 }
@@ -971,7 +1067,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduler.cancelJob('restore-drain');
         pendingRestoreSet.clear();
         document.querySelectorAll('iframe[data-st-lazy-deferred="1"]').forEach((f) => {
-            restoreIframe(f);
+            restoreIframe(/** @type {HTMLIFrameElement} */ (f));
         });
     }
 
@@ -1145,10 +1241,11 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
         const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
+        /** @type {MesHtmlElement[]} */
         const mesList = [];
         const rows = chatEl.children;
         for (let i = 0; i < rows.length; i++) {
-            if (rows[i].classList?.contains('mes')) mesList.push(rows[i]);
+            if (rows[i].classList?.contains('mes')) mesList.push(/** @type {MesHtmlElement} */ (rows[i]));
         }
         const recentStart = Math.max(0, mesList.length - keepCount);
         for (let i = 0; i < mesList.length; i++) {
@@ -1181,7 +1278,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!chatEl) return;
         const rows = chatEl.children;
         for (let i = 0; i < rows.length; i++) {
-            const m = rows[i];
+            const m = /** @type {HTMLElement} */ (rows[i]);
             if (!m.classList?.contains('mes')) continue;
             m.classList.remove('st-mes-cv-virt');
             if (m.dataset.stMeasH) {
@@ -1226,14 +1323,16 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             return;
         }
         const rows = chatEl.children;
+        /** @type {MesHtmlElement[]} */
         const mesList = [];
         for (let i = 0; i < rows.length; i++) {
-            if (rows[i].classList?.contains('mes')) mesList.push(rows[i]);
+            if (rows[i].classList?.contains('mes')) mesList.push(/** @type {MesHtmlElement} */ (rows[i]));
         }
 
         const minMes = prefs.ultraLiteMode ? 6 : CV_VIRT_MIN_MES_COUNT;
         if (mesList.length <= minMes) {
             // Single read pass for iframe wrap heights before any writes
+            /** @type {HTMLElement[]} */
             const shortWraps = [];
             for (let i = 0; i < mesList.length; i++) {
                 const m = mesList[i];
@@ -1241,7 +1340,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 const wraps = m.querySelectorAll?.('.TH-render, .st-has-iframe');
                 if (!wraps) continue;
                 for (let j = 0; j < wraps.length; j++) {
-                    const w = wraps[j];
+                    const w = /** @type {HTMLElement} */ (wraps[j]);
                     if (!w.classList?.contains('st-iframe-hibernated-wrap') && w.querySelector?.('iframe')) {
                         shortWraps.push(w);
                     }
@@ -1263,9 +1362,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         const olderEnd = Math.max(0, mesList.length - keepRecent);
 
         // Phase 1: Pure READ/classify pass (no DOM writes before measuring offsetHeight)
+        /** @type {HTMLElement[]} */
         const wrapsToMeasure = [];
+        /** @type {MesHtmlElement[]} */
         const unvirtMes = [];
+        /** @type {MesHtmlElement[]} */
         const candidates = [];
+        /** @type {MesHtmlElement[]} */
         const heavyRegexMes = [];
         let deferredRawPre = false;
 
@@ -1275,7 +1378,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 const wraps = m.querySelectorAll?.('.TH-render, .st-has-iframe');
                 if (wraps) {
                     for (let j = 0; j < wraps.length; j++) {
-                        const w = wraps[j];
+                        const w = /** @type {HTMLElement} */ (wraps[j]);
                         if (!w.classList?.contains('st-iframe-hibernated-wrap') && w.querySelector?.('iframe')) {
                             wrapsToMeasure.push(w);
                         }
@@ -1440,29 +1543,30 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];
-                const target = e.target;
+                const target = /** @type {MesHtmlElement} */ (e.target);
                 if (!target || !target.isConnected) {
                     unobserveWithLifecycle(target);
                     continue;
                 }
                 if (target.tagName === 'IFRAME') {
-                    if (!prefs.lazyIframes || target.dataset.stLazyDeferred !== '1') {
-                        pendingRestoreSet.delete(target);
-                        unobserveWithLifecycle(target);
+                    const iframeTarget = /** @type {HTMLIFrameElement} */ (e.target);
+                    if (!prefs.lazyIframes || iframeTarget.dataset.stLazyDeferred !== '1') {
+                        pendingRestoreSet.delete(iframeTarget);
+                        unobserveWithLifecycle(iframeTarget);
                         continue;
                     }
                     if (e.isIntersecting) {
-                        if (isInNewestMessages(target, keepCount)) {
-                            pendingRestoreSet.delete(target);
-                            unobserveWithLifecycle(target);
-                            restoreIframe(target);
+                        if (isInNewestMessages(iframeTarget, keepCount)) {
+                            pendingRestoreSet.delete(iframeTarget);
+                            unobserveWithLifecycle(iframeTarget);
+                            restoreIframe(iframeTarget);
                             continue;
                         }
-                        pendingRestoreSet.add(target);
+                        pendingRestoreSet.add(iframeTarget);
                         const restoreDelay = scheduler.isHeavyScrolling() ? 0 : ((Date.now() - lastChatLoadAt < 900) ? 650 : 220);
                         scheduleRestoreDrain(restoreDelay);
                     } else {
-                        pendingRestoreSet.delete(target);
+                        pendingRestoreSet.delete(iframeTarget);
                     }
                     continue;
                 }
@@ -1495,7 +1599,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!obs) return;
         const rows = chatEl.children;
         for (let i = 0; i < rows.length; i++) {
-            const r = rows[i];
+            const r = /** @type {HTMLElement} */ (rows[i]);
             if (r.classList?.contains('mes') && !r.dataset.stVpObserved) {
                 r.dataset.stVpObserved = '1';
                 observeWithLifecycle(r);
@@ -1534,12 +1638,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             let sawMediaNode = false;
             for (const rec of records) {
                 if (rec.target === chatEl) sawTopLevelChatMsg = true;
-                for (const node of rec.addedNodes) {
-                    if (node.nodeType !== 1) continue;
+                for (const rawNode of rec.addedNodes) {
+                    if (rawNode.nodeType !== 1) continue;
+                    const node = /** @type {MesHtmlElement} */ (rawNode);
                     if (node.tagName === 'IMG') {
                         sawMediaNode = true;
                     } else if (node.tagName === 'IFRAME') {
-                        const hostMes = node.closest?.('.mes');
+                        const hostMes = /** @type {MesHtmlElement | null} */ (node.closest?.('.mes'));
                         if (hostMes) hostMes._stHasIframeWrap = true;
                         if (node.dataset?.stLazyDeferred === '1') {
                             tagIframeBlockAncestor(node);
@@ -1562,7 +1667,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                         if (node.childElementCount > 0 && node.querySelectorAll) {
                             const frames = node.querySelectorAll('iframe');
                             if (frames.length > 0) {
-                                const hostMes = node.closest?.('.mes');
+                                const hostMes = /** @type {MesHtmlElement | null} */ (node.closest?.('.mes'));
                                 if (hostMes) hostMes._stHasIframeWrap = true;
                                 for (let fi = 0; fi < frames.length; fi++) {
                                     if (frames[fi].dataset?.stLazyDeferred === '1') {
@@ -1581,8 +1686,9 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     }
                 }
                 if (rec.removedNodes && rec.removedNodes.length > 0) {
-                    for (const node of rec.removedNodes) {
-                        if (node.nodeType !== 1) continue;
+                    for (const rawNode of rec.removedNodes) {
+                        if (rawNode.nodeType !== 1) continue;
+                        const node = /** @type {HTMLElement} */ (rawNode);
                         if (node.tagName === 'IFRAME') {
                             unobserveWithLifecycle(node);
                             needRescan = true;
@@ -1675,7 +1781,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             if (chatEl) {
                 const rows = chatEl.children;
                 for (let i = 0; i < rows.length; i++) {
-                    if (rows[i]?.dataset?.stVpObserved) delete rows[i].dataset.stVpObserved;
+                    const row = /** @type {HTMLElement} */ (rows[i]);
+                    if (row?.dataset?.stVpObserved) delete row.dataset.stVpObserved;
                 }
             }
             scheduleChatChangeTimer(syncChatMesViewportObserver, 60);

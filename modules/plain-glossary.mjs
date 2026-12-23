@@ -1,3 +1,17 @@
+// @ts-check
+/**
+ * @typedef {object} PerfMetricsInput
+ * @property {number} [bootMs]
+ * @property {number} [scrollFpsMed]
+ * @property {number} [medFrameMs]
+ * @property {number} [p95FrameMs]
+ * @property {number} [tbtMs]
+ * @property {number} [longTaskCount]
+ * @property {number} [heapMB]
+ * @property {number} [domNodes]
+ * @property {string} [gpuType]
+ */
+
 export const GLOSSARY_TERMS = [
     {
         id: 'fps',
@@ -166,10 +180,15 @@ export const GLOSSARY_TERMS = [
     },
 ];
 
+/**
+ * @param {PerfMetricsInput | null} [perf]
+ * @returns {{ grade: string, label: string, metrics: Record<string, { status: string, detail: string }> }}
+ */
 export function gradePerformanceMetrics(perf = null) {
     if (!perf || typeof perf !== 'object') {
         return { grade: 'unknown', label: 'Chưa đo', metrics: {} };
     }
+    /** @type {Record<string, { status: string, detail: string }>} */
     const metrics = {};
     let failCount = 0;
     let warnCount = 0;
@@ -226,6 +245,10 @@ export function gradePerformanceMetrics(perf = null) {
     return { grade, label, metrics };
 }
 
+/**
+ * @param {{ perfMetrics?: PerfMetricsInput | null, results?: Array<Record<string, any>> }} [report]
+ * @returns {Array<Record<string, any>>}
+ */
 export function buildAutoFixSuggestions(report = {}) {
     const suggestions = [];
     const perf = report.perfMetrics || null;

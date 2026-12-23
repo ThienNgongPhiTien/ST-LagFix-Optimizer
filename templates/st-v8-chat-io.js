@@ -1,6 +1,20 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (S3 Frontend): Chat Delta-Save Tracker (Noop / Append / Replace-Tail)
 import { getHashBackend, hashStrPair } from './st-v12-wasm-bridge.js';
 
+/**
+ * @typedef {{
+ *   chatKey: string | null,
+ *   diskSize: number,
+ *   totalLines: number,
+ *   headerSig: string | null,
+ *   hashBackend: 'wasm' | 'js' | null,
+ *   lineSigs: string[],
+ *   lineMeta: Array<Record<string, any> | null>,
+ * }} DeltaChatState
+ */
+
+/** @type {DeltaChatState} */
 const state = {
     chatKey: null,
     diskSize: -1,
@@ -11,6 +25,11 @@ const state = {
     lineMeta: [],
 };
 
+/**
+ * @param {any} metadata
+ * @param {{ forceJs?: boolean } | null} [hashOpts]
+ * @returns {string}
+ */
 function computeMetadataSigFast(metadata, hashOpts = null) {
     if (!metadata || typeof metadata !== 'object') return 'empty';
     try {
@@ -20,6 +39,11 @@ function computeMetadataSigFast(metadata, hashOpts = null) {
     }
 }
 
+/**
+ * @param {any} msg
+ * @param {string | null} [sig]
+ * @returns {Record<string, any> | null}
+ */
 function makeMsgMeta(msg, sig = null) {
     if (!msg || typeof msg !== 'object') return null;
     return {
@@ -44,6 +68,12 @@ function makeMsgMeta(msg, sig = null) {
     };
 }
 
+/**
+ * @param {any} msg
+ * @param {Record<string, any> | null | undefined} meta
+ * @param {{ forceJs?: boolean } | null} [hashOpts]
+ * @returns {boolean}
+ */
 function canSkipStringifyOldMsg(msg, meta, hashOpts = null) {
     if (!msg || !meta || msg !== meta.ref) return false;
     const shallowMatch = (
@@ -74,8 +104,12 @@ function canSkipStringifyOldMsg(msg, meta, hashOpts = null) {
 }
 
 let syncEpoch = 0;
+/** @type {Promise<void> | null} */
 let pendingSyncPromise = null;
 
+/**
+ * @returns {void}
+ */
 export function invalidateDeltaChatState() {
     syncEpoch++;
     pendingSyncPromise = null;
@@ -88,6 +122,18 @@ export function invalidateDeltaChatState() {
     state.lineMeta = [];
 }
 
+/**
+ * @param {{
+ *   avatarUrl: string,
+ *   fileName: string,
+ *   metadata: any,
+ *   trimmedChat: any[],
+ *   diskSize?: number | null,
+ *   totalLines?: number | null,
+ *   getHeadersFn?: (() => Record<string, string>) | null,
+ * }} options
+ * @returns {Promise<void>}
+ */
 export async function recordFullChatSynced({
     avatarUrl,
     fileName,
@@ -183,6 +229,17 @@ export async function recordFullChatSynced({
     }
 }
 
+/**
+ * @param {{
+ *   avatarUrl: string,
+ *   fileName: string,
+ *   metadata: any,
+ *   trimmedChat: any[],
+ *   force?: boolean,
+ *   getHeadersFn?: (() => Record<string, string>) | null,
+ * }} options
+ * @returns {Promise<{ handled: boolean, op?: string, linesSent?: number, integrityError?: boolean }>}
+ */
 export async function tryDeltaSaveChat({
     avatarUrl,
     fileName,
@@ -370,13 +427,23 @@ export async function tryDeltaSaveChat({
     return { handled: false };
 }
 
+/** @type {Map<string, number>} */
 const loadedChatBytesByFile = new Map();
+/** @type {Map<string, Promise<any>>} */
 const clientSaveQueues = new Map();
+/** @type {string | null} */
 let lastSaveFingerprint = null;
 let lastSaveCompletedAt = 0;
+/** @type {string | null} */
 let inFlightSaveFingerprint = null;
+/** @type {Promise<any> | null} */
 let inFlightSavePromise = null;
 
+/**
+ * @param {string} fileKey
+ * @param {number} bytes
+ * @returns {void}
+ */
 export function recordLoadedChatBytes(fileKey, bytes) {
     const key = String(fileKey || '');
     const count = Number(bytes) || 0;
@@ -389,10 +456,20 @@ export function recordLoadedChatBytes(fileKey, bytes) {
     loadedChatBytesByFile.set(key, count);
 }
 
+/**
+ * @param {string} fileKey
+ * @returns {number}
+ */
 export function getLoadedChatBytes(fileKey) {
     return loadedChatBytesByFile.get(String(fileKey || '')) || 0;
 }
 
+/**
+ * @param {any} root
+ * @param {number} [limit]
+ * @param {number} [maxNodes]
+ * @returns {number}
+ */
 export function estimateJsonBytes(root, limit = 12 * 1024 * 1024, maxNodes = 6000) {
     if (root == null) return 4;
     const rt = typeof root;
@@ -444,6 +521,12 @@ export function estimateJsonBytes(root, limit = 12 * 1024 * 1024, maxNodes = 600
     return bytes;
 }
 
+/**
+ * @param {string} fileName
+ * @param {any} chatHeader
+ * @param {any[]} trimmedChat
+ * @returns {number}
+ */
 export function estimateChatSaveBytes(fileName, chatHeader, trimmedChat) {
     let approxBytes = getLoadedChatBytes(fileName);
     if (approxBytes >= 12 * 1024 * 1024) return approxBytes;
@@ -470,6 +553,11 @@ export function estimateChatSaveBytes(fileName, chatHeader, trimmedChat) {
     return approxBytes;
 }
 
+/**
+ * @param {string} key
+ * @param {() => Promise<any> | any} taskFn
+ * @returns {Promise<any>}
+ */
 export function enqueueClientChatSave(key, taskFn) {
     const prev = clientSaveQueues.get(key) || Promise.resolve();
     const next = prev.catch(() => {}).then(taskFn);
@@ -480,17 +568,27 @@ export function enqueueClientChatSave(key, taskFn) {
     return next;
 }
 
+/**
+ * @param {Response} response
+ * @param {string} [fileKey]
+ * @returns {Promise<any>}
+ */
 export async function readNdjsonChatResponse(response, fileKey = '') {
     const ct = (response.headers?.get?.('content-type') || '').toLowerCase();
     if (!ct.includes('application/x-ndjson') || !response.body?.getReader) {
         return await response.json();
     }
+    /** @type {any[]} */
     const items = [];
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
+    /** @type {string[]} */
     const pendingParts = [];
     let readBytes = 0;
     let t0 = performance.now();
+    /**
+     * @param {string} rawLine
+     */
     const pushLine = (rawLine) => {
         const trimmed = rawLine.trim();
         if (!trimmed) return;
@@ -539,11 +637,19 @@ export async function readNdjsonChatResponse(response, fileKey = '') {
     return items;
 }
 
+/**
+ * @param {any[]} items
+ * @param {{ BlobCtor?: typeof Blob }} [options]
+ * @returns {Promise<Blob>}
+ */
 export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.Blob } = {}) {
     const allItems = Array.isArray(items) ? items : [];
+    /** @type {Blob[]} */
     const blobParts = [];
+    /** @type {string[]} */
     let chunkParts = [];
     let chunkChars = 0;
+    /** @type {string[]} */
     let smallParts = [];
     let smallChars = 0;
     let t0 = performance.now();
@@ -696,6 +802,11 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
     return new BlobCtor(blobParts, { type: 'application/x-ndjson; charset=utf-8' });
 }
 
+/**
+ * @param {number[]} h
+ * @param {string} s
+ * @returns {number[]}
+ */
 function updateFingerprintHash(h, s) {
     if (typeof s !== 'string') return h;
     let a = h[0];
@@ -710,12 +821,20 @@ function updateFingerprintHash(h, s) {
     return h;
 }
 
+/**
+ * @param {any[] | null | undefined} messages
+ * @param {any} chatMetadata
+ * @param {any} chatId
+ * @param {any} characterId
+ * @param {any} groupId
+ * @returns {string | null}
+ */
 export function computeLosslessSaveFingerprint(messages, chatMetadata, chatId, characterId, groupId) {
     try {
         const len = Array.isArray(messages) ? messages.length : 0;
         const h = [2166136261, 0x9e3779b9];
         for (let i = 0; i < len; i++) {
-            const msg = messages[i];
+            const msg = /** @type {any[]} */ (messages)[i];
             if (!msg) {
                 updateFingerprintHash(h, '\0');
                 continue;
@@ -730,6 +849,17 @@ export function computeLosslessSaveFingerprint(messages, chatMetadata, chatId, c
     }
 }
 
+/**
+ * @param {{
+ *   newChat?: boolean,
+ *   isChatLoading?: boolean,
+ *   isChatSaving?: boolean,
+ *   getChatLoadFailed?: () => boolean,
+ *   getState: () => { hasChatId?: boolean, messages?: any[], chatMetadata?: any, chatId?: any, characterId?: any, groupId?: any } | null,
+ *   coreSaveFn: () => Promise<any>,
+ * }} options
+ * @returns {Promise<any>}
+ */
 export async function runCoalescedChatSave({
     newChat = false,
     isChatLoading = false,

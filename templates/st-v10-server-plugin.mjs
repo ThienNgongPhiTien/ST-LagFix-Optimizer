@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +41,11 @@ const TOKENIZER_ASSET_MAP = new Map([
     ['nemo.json', { cacheFile: 'nemo.json', fromDataCache: true, contentType: 'application/json; charset=utf-8' }],
 ]);
 
+/**
+ * @param {string} serverDirectory
+ * @param {string | null} [explicitDataRoot]
+ * @returns {string}
+ */
 function resolveStDataCacheDir(serverDirectory, explicitDataRoot = null) {
     if (explicitDataRoot) {
         return path.resolve(explicitDataRoot, '_cache');
@@ -74,13 +80,22 @@ const NUMERIC_FIELDS = [
     'blockedDupSaves',
 ];
 
+/**
+ * @param {any} rawVal
+ * @returns {number | null}
+ */
 function toNonNegFinite(rawVal) {
     if (rawVal === null || rawVal === undefined || rawVal === '' || typeof rawVal === 'boolean') return null;
     const val = Number(rawVal);
     return Number.isFinite(val) && val >= 0 ? val : null;
 }
 
+/**
+ * @param {Record<string, any>} [raw]
+ * @returns {Record<string, any>}
+ */
 export function sanitizeTelemetrySnapshot(raw = {}) {
+    /** @type {Record<string, any>} */
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const tsVal = toNonNegFinite(src.timestamp);
     const rawSurface = typeof src.surface === 'string' ? src.surface.trim().toLowerCase() : '';
@@ -107,6 +122,10 @@ export function sanitizeTelemetrySnapshot(raw = {}) {
     return out;
 }
 
+/**
+ * @param {string} relFromPluginsDir
+ * @returns {Promise<any>}
+ */
 async function importOptionalSidecar(relFromPluginsDir) {
     try {
         return await import(new URL(relFromPluginsDir, import.meta.url).href);
@@ -115,10 +134,15 @@ async function importOptionalSidecar(relFromPluginsDir) {
     }
 }
 
+/**
+ * @param {any} req
+ * @returns {Promise<Record<string, any>>}
+ */
 async function ensureBodyParsed(req) {
     if (req.body && typeof req.body === 'object') return req.body;
     if (typeof req.on !== 'function') return {};
     return await new Promise((resolve) => {
+        /** @type {Buffer[]} */
         const chunks = [];
         let size = 0;
         let settled = false;
@@ -148,6 +172,11 @@ async function ensureBodyParsed(req) {
     });
 }
 
+/**
+ * @param {string} filePath
+ * @param {any} fallback
+ * @returns {any}
+ */
 function readJsonSafe(filePath, fallback) {
     try {
         if (!fs.existsSync(filePath)) return fallback;
@@ -157,6 +186,10 @@ function readJsonSafe(filePath, fallback) {
     }
 }
 
+/**
+ * @param {string} filePath
+ * @param {any} doc
+ */
 function writeJsonAtomic(filePath, doc) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.${++_atomicSeq}.tmp`;
@@ -164,6 +197,11 @@ function writeJsonAtomic(filePath, doc) {
     fs.renameSync(tmp, filePath);
 }
 
+/**
+ * @param {string} publicRoot
+ * @param {string | null} [userExtDir]
+ * @returns {{ extensions: Array<{ type: string, name: string }>, manifests: Record<string, any> }}
+ */
 function collectFallbackManifests(publicRoot, userExtDir = null) {
     const extRoot = path.join(publicRoot, 'scripts', 'extensions');
     const globalExtDir = path.join(extRoot, 'third-party');
@@ -208,6 +246,9 @@ function collectFallbackManifests(publicRoot, userExtDir = null) {
     return { extensions, manifests };
 }
 
+/**
+ * @returns {string}
+ */
 function resolveDefaultServerDir() {
     try {
         return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -216,6 +257,11 @@ function resolveDefaultServerDir() {
     }
 }
 
+/**
+ * @param {string} serverDirectory
+ * @param {Record<string, any>} [deps]
+ * @returns {boolean}
+ */
 function resolveEnableUserAccounts(serverDirectory, deps = {}) {
     if (typeof deps.enableUserAccounts === 'boolean') return deps.enableUserAccounts;
     if (typeof globalThis.__ST_ENABLE_USER_ACCOUNTS__ === 'boolean') return globalThis.__ST_ENABLE_USER_ACCOUNTS__;
@@ -229,6 +275,11 @@ function resolveEnableUserAccounts(serverDirectory, deps = {}) {
     return false;
 }
 
+/**
+ * @param {string} serverDirectory
+ * @param {Record<string, any>} [deps]
+ * @returns {string}
+ */
 function resolveTelemetryPath(serverDirectory, deps = {}) {
     if (deps.telemetryPath) return path.resolve(deps.telemetryPath);
     const baseData = deps.dataRoot || globalThis.DATA_ROOT || path.join(serverDirectory, 'data');
@@ -237,6 +288,9 @@ function resolveTelemetryPath(serverDirectory, deps = {}) {
 
 /**
  * Initializes the zero-core-edit SillyTavern server plugin routes under /api/plugins/st-lagfix-server.
+ * @param {{ get: Function, post: Function }} router
+ * @param {Record<string, any>} [deps]
+ * @returns {Promise<boolean>}
  */
 export async function init(router, deps = {}) {
     if (!router || typeof router.get !== 'function' || typeof router.post !== 'function') {
@@ -313,7 +367,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '12.4.0',
+            version: '12.5.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -359,7 +413,7 @@ export async function init(router, deps = {}) {
             }
             cacheControl = 'public, max-age=86400';
         } else {
-            absPath = path.resolve(serverDirectory, ...spec.rel);
+            absPath = path.resolve(serverDirectory, ...(spec.rel || []));
             cacheControl = 'public, max-age=31536000, immutable';
         }
         if (!fs.existsSync(absPath)) {
@@ -695,6 +749,9 @@ export async function init(router, deps = {}) {
     return true;
 }
 
+/**
+ * @returns {Promise<boolean>}
+ */
 export async function exit() {
     return true;
 }
