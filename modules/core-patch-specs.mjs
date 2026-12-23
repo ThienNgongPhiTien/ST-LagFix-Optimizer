@@ -245,7 +245,9 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
         && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119)),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
-        src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
+        src.includes('renderStreamIncremental(')
+        && src.includes('syncFlush: false')
+        && (!src.includes('applyFadeInFn: applyStreamFadeIn,') || src.includes('formatFragmentFn:')),
     'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FADE_IN_SAFE_HTML_V121),
 
@@ -462,6 +464,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes(PATCH_ANCHOR_MARKERS.PROGRESSIVE_PRINT_V7)
         && src.includes(PATCH_ANCHOR_MARKERS.HYPER_V7)
         && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SHOW_MORE_V114)
+        && (!src.includes('export function messageFormatting(') || src.includes('_stFormatFragmentV13'))
+        && !src.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
         && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)

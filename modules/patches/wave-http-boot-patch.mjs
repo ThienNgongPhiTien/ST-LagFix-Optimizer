@@ -248,43 +248,57 @@ export async function applyWave8Patches(ctx) {
             const scriptCliAbs = path.join(stPath, 'public/script.js');
             const rStreamHook = await patchJsFile(backup, scriptCliAbs, (src) => {
                 if (isCoreHookApplied('patch_v8_wave1_pipeline', 'public/script.js', src)) return { status: 'already_applied' };
+                const fragPropLines = (indent) => [
+                    `${indent}formatFragmentFn: typeof _stMessageFormattingToFragment === 'function'`,
+                    `${indent}    ? (chunkText) => _stMessageFormattingToFragment(`,
+                    `${indent}        chunkText,`,
+                    `${indent}        chat[messageId].name,`,
+                    `${indent}        chat[messageId].is_system,`,
+                    `${indent}        chat[messageId].is_user,`,
+                    `${indent}        messageId,`,
+                    `${indent}        {},`,
+                    `${indent}        false,`,
+                    `${indent}    )`,
+                    `${indent}    : null,`,
+                ].join('\n');
                 if (src.includes('renderStreamIncremental(')) {
+                    let out = src;
+                    let changed = false;
                     const oldSyncTrue = '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: true,\n                });';
-                    if (src.includes(oldSyncTrue)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(oldSyncTrue, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });'),
-                        };
-                    }
                     const flexSyncTrue = /applyFadeInFn:\s*applyStreamFadeIn,?\s*\n(\s*)syncFlush:\s*true,?\s*\n(\s*)\}\);/;
-                    if (flexSyncTrue.test(src)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(flexSyncTrue, (_m, indent1, indent2) => `applyFadeInFn: applyStreamFadeIn,\n${indent1}syncFlush: false,\n${indent2}});`),
-                        };
-                    }
                     const upgradeAnchor = '                    applyFadeInFn: applyStreamFadeIn,\n                });';
-                    if (src.includes(upgradeAnchor)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(upgradeAnchor, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });'),
-                        };
-                    }
                     const flexSyncAnchor = /applyFadeInFn:\s*applyStreamFadeIn,?\s*\n(\s*)\}\);/;
-                    if (flexSyncAnchor.test(src)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(flexSyncAnchor, (_m, indent) => `applyFadeInFn: applyStreamFadeIn,\n${indent}    syncFlush: false,\n${indent}});`),
-                        };
+                    if (out.includes(oldSyncTrue)) {
+                        out = out.replace(oldSyncTrue, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });');
+                        changed = true;
+                    } else if (flexSyncTrue.test(out)) {
+                        out = out.replace(flexSyncTrue, (_m, indent1, indent2) => `applyFadeInFn: applyStreamFadeIn,\n${indent1}syncFlush: false,\n${indent2}});`);
+                        changed = true;
+                    } else if (out.includes(upgradeAnchor)) {
+                        out = out.replace(upgradeAnchor, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });');
+                        changed = true;
+                    } else if (flexSyncAnchor.test(out)) {
+                        out = out.replace(flexSyncAnchor, (_m, indent) => `applyFadeInFn: applyStreamFadeIn,\n${indent}    syncFlush: false,\n${indent}});`);
+                        changed = true;
                     }
-                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false' };
+                    if (!out.includes('formatFragmentFn:')) {
+                        const applyLineRe = /^([ \t]*)applyFadeInFn:\s*applyStreamFadeIn,/m;
+                        if (applyLineRe.test(out)) {
+                            out = out.replace(applyLineRe, (line, indent) => `${fragPropLines(indent)}\n${line}`);
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        return { status: 'applied', content: out };
+                    }
+                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false / formatFragmentFn' };
                 }
                 const impAnchor = "import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';";
                 const streamAnchor = `            const formattedText = messageFormatting(\n                processedText,\n                chat[messageId].name,\n                chat[messageId].is_system,\n                chat[messageId].is_user,\n                messageId,\n                {},\n                false,\n            );\n            if (this.messageTextDom instanceof HTMLElement) {\n                if (power_user.stream_fade_in) {\n                    applyStreamFadeIn(this.messageTextDom, formattedText);\n                } else {\n                    this.messageTextDom.innerHTML = formattedText;\n                }\n            }`;
                 if (!src.includes(impAnchor) || !src.includes(streamAnchor)) return { status: 'incompatible' };
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { renderStreamIncremental } from './scripts/st-v8-stream-renderer.js';`);
-                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
+                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n${fragPropLines('                    ')}\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/script.js', rStreamHook, 'hook public/script.js (A2)', appliedParts, failedParts);

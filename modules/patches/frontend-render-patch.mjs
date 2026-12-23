@@ -636,6 +636,59 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
             }
         }
 
+        if (!out.includes('_stFormatFragmentV13')) {
+            const msgFmtDeclRe = /export function messageFormatting\([^)]*\)\s*\{/;
+            const declMatch = out.match(msgFmtDeclRe);
+            if (declMatch && declMatch.index !== undefined) {
+                const bodyStart = declMatch.index + declMatch[0].length;
+                const patchedSanitizeBlock = [
+                    '    const _stHasStyle = /<style/i.test(mes);',
+                    '    if (_stHasStyle) mes = encodeStyleTags(mes);',
+                    '    mes = DOMPurify.sanitize(mes, config);',
+                    "    if (_stHasStyle || /<custom-style/i.test(mes)) mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
+                ].join('\n');
+                const vanillaSanitizeBlock = [
+                    '    mes = encodeStyleTags(mes);',
+                    '    mes = DOMPurify.sanitize(mes, config);',
+                    "    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
+                ].join('\n');
+                const v13SanitizeBlock = [
+                    '    const _stHasStyle = /<style/i.test(mes);',
+                    '    if (_stHasStyle) mes = encodeStyleTags(mes);',
+                    '    if (_stReturnFrag && !_stHasStyle && !/<custom-style/i.test(mes)) {',
+                    '        return DOMPurify.sanitize(mes, { ...config, RETURN_DOM: false, RETURN_DOM_FRAGMENT: true, RETURN_TRUSTED_TYPE: false });',
+                    '    }',
+                    '    mes = DOMPurify.sanitize(mes, config);',
+                    "    if (_stHasStyle || /<custom-style/i.test(mes)) mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
+                ].join('\n');
+                const tail = out.slice(bodyStart);
+                const targetBlock = tail.includes(patchedSanitizeBlock)
+                    ? patchedSanitizeBlock
+                    : (tail.includes(vanillaSanitizeBlock) ? vanillaSanitizeBlock : null);
+                if (targetBlock) {
+                    const fragHelperDecl = [
+                        '// [ST-LagFix v13.0.0] _stFormatFragmentV13',
+                        'let _stFmtWantFragment = false;',
+                        'export function _stMessageFormattingToFragment(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {',
+                        "    if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function') return null;",
+                        '    const prev = _stFmtWantFragment;',
+                        '    _stFmtWantFragment = true;',
+                        '    try {',
+                        '        const res = messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides, isReasoning);',
+                        "        return res && typeof res === 'object' && res.nodeType === 11 ? res : null;",
+                        '    } finally {',
+                        '        _stFmtWantFragment = prev;',
+                        '    }',
+                        '}',
+                        '',
+                    ].join('\n');
+                    const nextTail = `\n    const _stReturnFrag = _stFmtWantFragment;\n    _stFmtWantFragment = false;${tail.replace(targetBlock, () => v13SanitizeBlock)}`;
+                    out = out.slice(0, declMatch.index) + fragHelperDecl + declMatch[0] + nextTail;
+                    didChange = true;
+                }
+            }
+        }
+
         if (!out.includes('_stCharFragV6')) {
             const oldCharLoop = [
                 '            let displayCount = 0;',
@@ -695,12 +748,39 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
         if (!out.includes('_stProgressivePrintV7')) {
             const oldRedisplayLoop = `    if (messages.length > 0) {\n        const newMessageElements = messages.map((message, offset) => {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(message, { messageId: i });\n\n            return messageElement[0];\n        });`;
             const v62RedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v6.2.0] _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 14) {\n                await new Promise((r) => setTimeout(r, 0));\n                _stPrT0 = performance.now();\n            }\n        }`;
-            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYieldFallback = () => {\n            if (typeof MessageChannel === 'function') {\n                try {\n                    const ch = new MessageChannel();\n                    return new Promise((r) => {\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };\n                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}\n            }\n            return _stYieldFallback();\n        };\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                _stPrT0 = performance.now();\n            }\n        }`;
+            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62 + _stProgressivePrintYieldV13\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYieldFallback = () => {\n            if (typeof MessageChannel === 'function') {\n                try {\n                    const ch = new MessageChannel();\n                    return new Promise((r) => {\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };\n                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}\n            }\n            return _stYieldFallback();\n        };\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                _stPrT0 = performance.now();\n            }\n        }`;
             if (out.includes(v62RedisplayLoop)) {
                 out = out.replace(v62RedisplayLoop, () => newRedisplayLoop);
                 didChange = true;
             } else if (out.includes(oldRedisplayLoop)) {
                 out = out.replace(oldRedisplayLoop, () => newRedisplayLoop);
+                didChange = true;
+            }
+        } else if (!out.includes('_stProgressivePrintYieldV13')) {
+            const legacyYieldLine = "        const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));";
+            const hardenedYieldBlock = [
+                '        // [ST-LagFix v13.0.0] _stProgressivePrintYieldV13',
+                '        const _stYieldFallback = () => {',
+                "            if (typeof MessageChannel === 'function') {",
+                '                try {',
+                '                    const ch = new MessageChannel();',
+                '                    return new Promise((r) => {',
+                '                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };',
+                '                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }',
+                '                    });',
+                '                } catch {}',
+                '            }',
+                '            return new Promise((r) => setTimeout(r, 0));',
+                '        };',
+                '        const _stYield = () => {',
+                "            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {",
+                '                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}',
+                '            }',
+                '            return _stYieldFallback();',
+                '        };',
+            ].join('\n');
+            if (out.includes(legacyYieldLine)) {
+                out = out.replace(legacyYieldLine, () => hardenedYieldBlock);
                 didChange = true;
             }
         }
