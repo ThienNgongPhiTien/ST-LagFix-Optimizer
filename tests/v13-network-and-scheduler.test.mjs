@@ -1126,8 +1126,183 @@ test('1.3: frontend-render-patch.mjs upgrades _stYield to scheduler.yield() -> M
         assert.ok(patched.includes('_stSlicedShowMoreV114'));
         assert.equal((patched.match(/new MessageChannel\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must include MessageChannel fallback');
         assert.equal((patched.match(/scheduler\.yield\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must prefer scheduler.yield');
-        assert.equal((patched.match(/ch\.port2\.close\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must close MessageChannel ports');
+        assert.equal((patched.match(/ch\.port2\.close\(\)/g) || []).length, 4, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must close MessageChannel ports on message & throw');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('1.3: yieldToMain() handles sync throws & async rejections in scheduler.yield(), and throws in new MessageChannel() / port2.postMessage()', async () => {
+    const yieldFns = [
+        ['st-v8-chat-io', chatIoYieldToMain],
+        ['st-v8-event-lanes', eventLanesYieldToMain],
+        ['st-v8-settings-client', settingsYieldToMain],
+        ['st-v8-token-client', tokenYieldToMain],
+        ['st-v12-wasm-bridge', wasmBridgeYieldToMain],
+    ];
+
+    const origSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+    const origMcDesc = Object.getOwnPropertyDescriptor(globalThis, 'MessageChannel');
+    const origSetTimeout = globalThis.setTimeout;
+
+    const restoreGlobals = () => {
+        if (origSchedulerDesc) Object.defineProperty(globalThis, 'scheduler', origSchedulerDesc);
+        else delete /** @type {any} */ (globalThis).scheduler;
+        if (origMcDesc) Object.defineProperty(globalThis, 'MessageChannel', origMcDesc);
+        else delete /** @type {any} */ (globalThis).MessageChannel;
+        globalThis.setTimeout = origSetTimeout;
+    };
+
+    const makeTrackedMc = (logs, { throwOnPost = false } = {}) => function TrackedMC() {
+        const log = { p1Closed: false, p2Closed: false, handlerCleared: false };
+        logs.push(log);
+        /** @type {((ev: any) => void) | null} */
+        let onmsg = null;
+        const port1 = {
+            set onmessage(h) {
+                if (h === null && onmsg !== null) log.handlerCleared = true;
+                onmsg = h;
+            },
+            get onmessage() { return onmsg; },
+            close() { log.p1Closed = true; },
+        };
+        const port2 = {
+            postMessage(val) {
+                if (throwOnPost) throw new Error('postMessage failed');
+                queueMicrotask(() => { if (onmsg) onmsg({ data: val }); });
+            },
+            close() { log.p2Closed = true; },
+        };
+        return { port1, port2 };
+    };
+
+    try {
+        for (const [label, fn] of yieldFns) {
+            // 1. scheduler.yield() throws synchronously -> falls back to MessageChannel
+            /** @type {Array<{ p1Closed: boolean, p2Closed: boolean, handlerCleared: boolean }>} */
+            const syncLogs = [];
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: {
+                    yield() { throw new Error('sync yield error'); },
+                },
+            });
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: makeTrackedMc(syncLogs),
+            });
+            await fn();
+            assert.equal(syncLogs.length, 1, `${label}: sync scheduler.yield throw must fall back to MessageChannel`);
+            assert.equal(syncLogs[0].p1Closed && syncLogs[0].p2Closed, true, `${label}: must close ports after sync throw fallback`);
+
+            // 2. scheduler.yield() returns a rejected Promise -> falls back to MessageChannel
+            /** @type {Array<{ p1Closed: boolean, p2Closed: boolean, handlerCleared: boolean }>} */
+            const asyncLogs = [];
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: {
+                    yield() { return Promise.reject(new Error('async yield abort')); },
+                },
+            });
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: makeTrackedMc(asyncLogs),
+            });
+            await fn();
+            assert.equal(asyncLogs.length, 1, `${label}: rejected scheduler.yield must fall back to MessageChannel`);
+            assert.equal(asyncLogs[0].p1Closed && asyncLogs[0].p2Closed, true, `${label}: must close ports after async rejection fallback`);
+
+            // 3. new MessageChannel() throws -> falls back cleanly to setTimeout(..., 0)
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: undefined,
+            });
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: function ThrowingMC() { throw new Error('MessageChannel blocked'); },
+            });
+            /** @type {number[]} */
+            const ctorDelays = [];
+            globalThis.setTimeout = /** @type {any} */ ((cb, ms) => {
+                ctorDelays.push(ms);
+                return origSetTimeout(cb, ms);
+            });
+            await fn();
+            assert.deepEqual(ctorDelays, [0], `${label}: new MessageChannel() throw must fall back to setTimeout(..., 0)`);
+
+            // 4. ch.port2.postMessage() throws -> closes ports, clears handler, falls back to setTimeout(..., 0)
+            /** @type {Array<{ p1Closed: boolean, p2Closed: boolean, handlerCleared: boolean }>} */
+            const postLogs = [];
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: makeTrackedMc(postLogs, { throwOnPost: true }),
+            });
+            /** @type {number[]} */
+            const postDelays = [];
+            globalThis.setTimeout = /** @type {any} */ ((cb, ms) => {
+                postDelays.push(ms);
+                return origSetTimeout(cb, ms);
+            });
+            await fn();
+            assert.equal(postLogs.length, 1);
+            assert.equal(postLogs[0].handlerCleared, true, `${label}: port1.onmessage must be cleared when postMessage throws`);
+            assert.equal(postLogs[0].p1Closed && postLogs[0].p2Closed, true, `${label}: ports must be closed when postMessage throws`);
+            assert.deepEqual(postDelays, [0], `${label}: port2.postMessage throw must fall back to setTimeout(..., 0)`);
+        }
+
+        // Also verify emitted _stYield in frontend-render-patch.mjs handles rejected scheduler.yield & postMessage throw
+        const feDir = makeTempDir('st-v13-fe-err-');
+        try {
+            const scriptAbs = path.join(feDir, 'public/script.js');
+            fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
+            fs.writeFileSync(scriptAbs, [
+                '    if (messages.length > 0) {',
+                '        const newMessageElements = messages.map((message, offset) => {',
+                '            const i = startIndex + offset;',
+                '            const messageElement = updateMessageElement(message, { messageId: i });',
+                '',
+                '            return messageElement[0];',
+                '        });',
+                '    }',
+            ].join('\n'), 'utf8');
+            const backup = new BackupSession(feDir, 'default-user', ['patch_frontend_render_perf']);
+            await applyFrontendRenderPatch({
+                stPath: feDir,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup,
+                results: [],
+                incompatibleFiles: [],
+                recordHookOutcome: () => {},
+            });
+            const patched = fs.readFileSync(scriptAbs, 'utf8');
+            const match = patched.match(/const _stYieldFallback = [\s\S]*?return _stYieldFallback\(\);\s*\};/);
+            assert.ok(match, 'Expected _stYieldFallback + _stYield snippet in patched script.js');
+            const makeYield = new Function('scheduler', 'MessageChannel', 'setTimeout', `${match[0]}\nreturn _stYield;`);
+
+            /** @type {Array<{ p1Closed: boolean, p2Closed: boolean, handlerCleared: boolean }>} */
+            const feLogs = [];
+            /** @type {number[]} */
+            const feDelays = [];
+            const feYield = makeYield(
+                { yield: () => Promise.reject(new Error('abort')) },
+                makeTrackedMc(feLogs, { throwOnPost: true }),
+                (cb, ms) => { feDelays.push(ms); return origSetTimeout(cb, ms); },
+            );
+            await feYield();
+            assert.equal(feLogs.length, 1);
+            assert.equal(feLogs[0].p1Closed && feLogs[0].p2Closed && feLogs[0].handlerCleared, true);
+            assert.deepEqual(feDelays, [0]);
+        } finally {
+            fs.rmSync(feDir, { recursive: true, force: true });
+        }
+    } finally {
+        restoreGlobals();
     }
 });

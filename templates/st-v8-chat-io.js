@@ -28,26 +28,42 @@ const state = {
 /**
  * @returns {Promise<void>}
  */
-export function yieldToMain() {
-    const sch = /** @type {any} */ (globalThis).scheduler;
-    if (sch && typeof sch.yield === 'function') {
-        try { return sch.yield(); } catch {}
-    }
+function yieldFallback() {
     if (typeof MessageChannel === 'function') {
         try {
+            const ch = new MessageChannel();
             return new Promise((resolve) => {
-                const ch = new MessageChannel();
                 ch.port1.onmessage = () => {
                     ch.port1.onmessage = null;
-                    ch.port1.close();
-                    ch.port2.close();
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
                     resolve(undefined);
                 };
-                ch.port2.postMessage(null);
+                try {
+                    ch.port2.postMessage(null);
+                } catch {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    setTimeout(resolve, 0);
+                }
             });
         } catch {}
     }
     return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try {
+            return Promise.resolve(sch.yield()).catch(() => yieldFallback());
+        } catch {}
+    }
+    return yieldFallback();
 }
 
 /**

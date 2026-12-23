@@ -695,7 +695,7 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
         if (!out.includes('_stProgressivePrintV7')) {
             const oldRedisplayLoop = `    if (messages.length > 0) {\n        const newMessageElements = messages.map((message, offset) => {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(message, { messageId: i });\n\n            return messageElement[0];\n        });`;
             const v62RedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v6.2.0] _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 14) {\n                await new Promise((r) => setTimeout(r, 0));\n                _stPrT0 = performance.now();\n            }\n        }`;
-            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return scheduler.yield(); } catch {}\n            }\n            if (typeof MessageChannel === 'function') {\n                try {\n                    return new Promise((r) => {\n                        const ch = new MessageChannel();\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; ch.port1.close(); ch.port2.close(); r(undefined); };\n                        ch.port2.postMessage(null);\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                _stPrT0 = performance.now();\n            }\n        }`;
+            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYieldFallback = () => {\n            if (typeof MessageChannel === 'function') {\n                try {\n                    const ch = new MessageChannel();\n                    return new Promise((r) => {\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };\n                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}\n            }\n            return _stYieldFallback();\n        };\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                _stPrT0 = performance.now();\n            }\n        }`;
             if (out.includes(v62RedisplayLoop)) {
                 out = out.replace(v62RedisplayLoop, () => newRedisplayLoop);
                 didChange = true;
@@ -798,20 +798,37 @@ export async function showMoreMessages(messagesToLoad = null) {
         const firstId = clamp(messageId - count, 0, Infinity);
         const slice = chat.slice(firstId, messageId);
         const frag = document.createDocumentFragment();
-        const _stYield = () => {
-            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {
-                try { return scheduler.yield(); } catch {}
-            }
+        const _stYieldFallback = () => {
             if (typeof MessageChannel === 'function') {
                 try {
+                    const ch = new MessageChannel();
                     return new Promise((r) => {
-                        const ch = new MessageChannel();
-                        ch.port1.onmessage = () => { ch.port1.onmessage = null; ch.port1.close(); ch.port2.close(); r(undefined); };
-                        ch.port2.postMessage(null);
+                        ch.port1.onmessage = () => {
+                            ch.port1.onmessage = null;
+                            try { ch.port1.close(); } catch {}
+                            try { ch.port2.close(); } catch {}
+                            r(undefined);
+                        };
+                        try {
+                            ch.port2.postMessage(null);
+                        } catch {
+                            ch.port1.onmessage = null;
+                            try { ch.port1.close(); } catch {}
+                            try { ch.port2.close(); } catch {}
+                            setTimeout(r, 0);
+                        }
                     });
                 } catch {}
             }
             return new Promise((r) => setTimeout(r, 0));
+        };
+        const _stYield = () => {
+            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {
+                try {
+                    return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback());
+                } catch {}
+            }
+            return _stYieldFallback();
         };
         let _stSliceT0 = performance.now();
         for (let id = 0; id < slice.length; id++) {
