@@ -774,10 +774,11 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         bodyEditorMo = new MutationObserver((records) => {
             for (const rec of records) {
                 for (const node of rec.addedNodes) {
-                    if (!(node instanceof Element)) continue;
-                    const isThPopup = node.classList?.contains('TH-popup');
-                    if (isThPopup || (!hasNativePopupEvents && (node.tagName === 'DIALOG' || node.classList?.contains('popup')))) {
-                        enhancePopupElement(node);
+                    if (!node || node.nodeType !== 1) continue;
+                    const el = /** @type {Element} */ (node);
+                    const isThPopup = el.classList?.contains('TH-popup');
+                    if (isThPopup || (!hasNativePopupEvents && (el.tagName === 'DIALOG' || el.classList?.contains('popup')))) {
+                        enhancePopupElement(el);
                     }
                 }
                 for (const node of rec.removedNodes) {

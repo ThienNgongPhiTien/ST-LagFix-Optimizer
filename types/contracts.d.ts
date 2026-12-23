@@ -127,6 +127,9 @@ interface BackupManifest {
     fingerprint?: string;
     totalBytes?: number;
     totalMB?: number;
+    capMB?: number;
+    fileCount?: number;
+    skippedOversizedCount?: number;
     entries: BackupEntry[];
 }
 

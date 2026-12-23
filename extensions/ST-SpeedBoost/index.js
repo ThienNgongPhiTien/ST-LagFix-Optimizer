@@ -289,7 +289,7 @@ import { createDrawerUi } from './drawer-ui.js';
             wiMassOpenGuardInstalled = true;
             document.addEventListener('click', (e) => {
                 if (!prefs.worldbookUiBoost) return;
-                const clickTarget = e.target instanceof Element ? e.target : null;
+                const clickTarget = e.target && /** @type {Node} */ (e.target).nodeType === 1 ? /** @type {Element} */ (e.target) : null;
                 const openBtn = clickTarget ? clickTarget.closest('#OpenAllWIEntries') : null;
                 const closeBtn = !openBtn && clickTarget ? clickTarget.closest('#CloseAllWIEntries') : null;
                 if (!openBtn && !closeBtn) return;

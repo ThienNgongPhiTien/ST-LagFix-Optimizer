@@ -224,10 +224,32 @@ test('BACKUP_MANIFEST_KEYS matches per-key ownership in patch-primitives.mjs, pe
     assert.ok(manifestMatch, 'BackupManifest interface must exist in types/contracts.d.ts');
     assert.ok(entryMatch, 'BackupEntry interface must exist in types/contracts.d.ts');
     const contractBlocks = `${manifestMatch[1]}\n${entryMatch[1]}`;
-    for (const contractField of [...contractBlocks.matchAll(/^\s*([A-Za-z0-9_]+)\??:/gm)].map((m) => m[1])) {
+    const contractFields = new Set(
+        [...contractBlocks.matchAll(/^\s*([A-Za-z0-9_]+)\??:/gm)].map((m) => m[1]),
+    );
+    const manifestFields = new Set(
+        [...manifestMatch[1].matchAll(/^\s*([A-Za-z0-9_]+)\??:/gm)].map((m) => m[1]),
+    );
+    for (const contractField of contractFields) {
         assert.ok(
             keyValues.includes(contractField),
             `BackupManifest/BackupEntry field "${contractField}" in types/contracts.d.ts missing from BACKUP_MANIFEST_KEYS`,
+        );
+    }
+    for (const key of keyValues) {
+        assert.ok(
+            contractFields.has(key),
+            `BACKUP_MANIFEST_KEYS key "${key}" missing from BackupManifest/BackupEntry in types/contracts.d.ts`,
+        );
+    }
+    for (const manifestKey of [
+        BACKUP_MANIFEST_KEYS.CAP_MB,
+        BACKUP_MANIFEST_KEYS.FILE_COUNT,
+        BACKUP_MANIFEST_KEYS.SKIPPED_OVERSIZED_COUNT,
+    ]) {
+        assert.ok(
+            manifestFields.has(manifestKey),
+            `BackupManifest missing "${manifestKey}" in types/contracts.d.ts`,
         );
     }
 });
@@ -279,4 +301,20 @@ test('FM3: pack-release-zip.py excludes types/ and jsconfig.json while keeping m
 
     const sharedConstSrc = readRepoFile('modules/shared-constants.mjs');
     assert.equal(/^\s*import\s+/m.test(sharedConstSrc), false, 'modules/shared-constants.mjs must have zero runtime imports');
+
+    const standaloneFiles = [
+        ...listJsFilesRecursive(path.join(REPO_ROOT, 'templates')),
+        ...listJsFilesRecursive(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost')),
+    ];
+    assert.ok(standaloneFiles.length > 0, 'Expected standalone JS/MJS files under templates/ and extensions/ST-SpeedBoost/');
+    const sharedConstImportRe = /(?:(?:import|from)\s+['"`][^'"`]*shared-constants\.mjs['"`]|(?:import|require)\s*\(\s*['"`][^'"`]*shared-constants\.mjs['"`]\s*\))/;
+    for (const absFile of standaloneFiles) {
+        const relFile = path.relative(REPO_ROOT, absFile).replace(/\\/g, '/');
+        const src = fs.readFileSync(absFile, 'utf8');
+        assert.equal(
+            sharedConstImportRe.test(src),
+            false,
+            `${relFile} must deploy standalone and never import shared-constants.mjs`,
+        );
+    }
 });
