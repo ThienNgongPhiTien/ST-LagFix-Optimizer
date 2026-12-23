@@ -1,3 +1,8 @@
+// @ts-check
+/**
+ * Installs the streaming large-chat import button next to SillyTavern's native import button.
+ * @returns {boolean}
+ */
 export function installLargeChatImportButton() {
     if (document.getElementById('st_import_large_chat_btn')) return true;
     const importBtn = document.getElementById('chat_import_button');
@@ -21,11 +26,12 @@ export function installLargeChatImportButton() {
     let isUploading = false;
     const defaultBtnHtml = '<i class="fa-solid fa-bolt"></i><span>Import &gt;500MB</span>';
 
+    /** @returns {{ isGroup: boolean, avatarUrl: string, ctx?: any }} */
     const resolveActiveAvatarUrl = () => {
         const ctx = window.SillyTavern?.getContext?.();
         if (ctx?.groupId) return { isGroup: true, avatarUrl: '' };
         const charAvatar = ctx?.characters?.[ctx?.characterId]?.avatar || '';
-        const domAvatar = document.getElementById('chat_import_avatar_url')?.value || '';
+        const domAvatar = /** @type {HTMLInputElement | null} */ (document.getElementById('chat_import_avatar_url'))?.value || '';
         return { isGroup: false, avatarUrl: String(charAvatar || domAvatar || '').trim(), ctx };
     };
 
@@ -117,13 +123,17 @@ export function installLargeChatImportButton() {
             }
 
             const data = await resp.json().catch(() => null);
+            /**
+             * @param {any} s
+             * @returns {string}
+             */
             const escMsg = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({
                 '&': '&amp;',
                 '<': '&lt;',
                 '>': '&gt;',
                 '"': '&quot;',
                 "'": '&#39;',
-            }[ch]));
+            }[ch] || ch));
             if (!resp.ok || !data?.ok) {
                 window.toastr?.error?.(
                     escMsg(data?.error || `Nhập save thất bại (HTTP ${resp.status})`),
@@ -140,6 +150,7 @@ export function installLargeChatImportButton() {
             );
 
             try {
+                // @ts-ignore Runtime SillyTavern root script.js module when deployed under third-party extensions
                 const stScript = await import('../../../../script.js');
                 if (typeof stScript.displayPastChats === 'function') {
                     await stScript.displayPastChats([data.fileName]);

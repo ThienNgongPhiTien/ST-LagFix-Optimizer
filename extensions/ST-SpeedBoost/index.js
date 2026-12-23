@@ -1,3 +1,4 @@
+// @ts-check
 import { initLagProfiler } from './profiler.js';
 import {
     createPerfHudController, createTelemetryReporter, createToastrPerfSync,
@@ -12,8 +13,9 @@ import { installLargeChatImportButton } from './large-import.js';
 import { createDrawerUi } from './drawer-ui.js';
 
 (() => {
-    if (window.__ST_SPEEDBOOST_LOADED__) return;
-    window.__ST_SPEEDBOOST_LOADED__ = true;
+    /** @type {Window & typeof globalThis & Record<string, any>} */ const win = window;
+    if (win.__ST_SPEEDBOOST_LOADED__) return;
+    win.__ST_SPEEDBOOST_LOADED__ = true;
 
     installStyleNoopGuard();
 
@@ -26,7 +28,7 @@ import { createDrawerUi } from './drawer-ui.js';
             return Number.isFinite(v) && v > 0 ? v : null;
         } catch { return null; }
     })();
-    let detectedServerRam = null;
+    /** @type {Record<string, any> | null} */ let detectedServerRam = null;
 
     function detectWiCacheHardware() {
         const bridgeHw = window.__ST_WI_REGEX_CACHE__?.getHardwareProfile?.();
@@ -151,14 +153,14 @@ import { createDrawerUi } from './drawer-ui.js';
     const streamSteadyRead = createStreamSteadyReadController({
         prefs, savePrefs, subscribeChatMutations: viewport.onChatMutations,
         onToggleSync: (next) => {
-            const cb = document.getElementById('st_sb_stream_steady_read');
+            const cb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_stream_steady_read'));
             if (cb) cb.checked = Boolean(next);
         },
     });
     const editorBooster = createEditorBooster({ prefs, stats, updateStatsUi });
 
-    let charImportFlashObserver = null;
-    function installCharImportScrollHelper(listEl) {
+    /** @type {MutationObserver | null} */ let charImportFlashObserver = null;
+    /** @param {Element | null} listEl */ function installCharImportScrollHelper(listEl) {
         if (!listEl || charImportFlashObserver) return;
         const lastHandled = new WeakMap();
         charImportFlashObserver = new MutationObserver((mutations) => {
@@ -187,7 +189,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     function applyCharListLazyImages() {
         const enabled = !!prefs.charListBoost;
-        const setImgAttrs = (root) => {
+        /** @param {Element | DocumentFragment | null} root */ const setImgAttrs = (root) => {
             root?.querySelectorAll?.('img').forEach((img) => {
                 if (enabled) {
                     img.setAttribute('loading', 'lazy');
@@ -199,7 +201,7 @@ import { createDrawerUi } from './drawer-ui.js';
             });
         };
         for (const id of ['character_template', 'group_select_template', 'group_member_template']) {
-            const tpl = document.getElementById(id);
+            const tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById(id));
             if (tpl) setImgAttrs(tpl.content || tpl);
         }
         const listEl = document.getElementById('rm_print_characters_block');
@@ -230,7 +232,7 @@ import { createDrawerUi } from './drawer-ui.js';
         const jq = window.jQuery || window.$;
         if (jq && jq.fn && typeof jq.fn.slideToggle === 'function' && !jq.fn.slideToggle.__stWiInstantWrapped) {
             const origSlideToggle = jq.fn.slideToggle;
-            const wrappedSlideToggle = function stInstantWiSlideToggle(options, ...rest) {
+            /** @this {any} @param {any} [options] @param {...any} rest */ const wrappedSlideToggle = function stInstantWiSlideToggle(options, ...rest) {
                 if ((prefs.worldbookUiBoost || prefs.smoothGpuBoost) && this.length === 1) {
                     const el = this[0];
                     if (
@@ -287,7 +289,7 @@ import { createDrawerUi } from './drawer-ui.js';
             wiMassOpenGuardInstalled = true;
             document.addEventListener('click', (e) => {
                 if (!prefs.worldbookUiBoost) return;
-                const clickTarget = e.target && e.target.nodeType === 1 ? e.target : null;
+                const clickTarget = e.target instanceof Element ? e.target : null;
                 const openBtn = clickTarget ? clickTarget.closest('#OpenAllWIEntries') : null;
                 const closeBtn = !openBtn && clickTarget ? clickTarget.closest('#CloseAllWIEntries') : null;
                 if (!openBtn && !closeBtn) return;
@@ -316,7 +318,7 @@ import { createDrawerUi } from './drawer-ui.js';
                     while (idx < drawers.length && count < (expand ? 3 : 20)) {
                         const drawer = drawers[idx++];
                         if (!drawer.isConnected) continue;
-                        const content = drawer.querySelector(':scope > .inline-drawer-content');
+                        const content = /** @type {HTMLElement | null} */ (drawer.querySelector(':scope > .inline-drawer-content'));
                         const icon = drawer.querySelector(':scope > .inline-drawer-header .inline-drawer-icon');
                         const entryEl = drawer.closest('.world_entry');
                         if (!content) continue;
@@ -381,7 +383,7 @@ import { createDrawerUi } from './drawer-ui.js';
                     const curText = String($editorSel.find('option:selected').text() || '');
                     if (curText === name) return;
                     let matchVal = null;
-                    $editorSel.find('option').each(function () {
+                    $editorSel.find('option').each(/** @this {HTMLOptionElement} */ function () {
                         if (String(this.textContent || '') === name) {
                             matchVal = this.value;
                             return false;
@@ -403,7 +405,7 @@ import { createDrawerUi } from './drawer-ui.js';
         }
     }
 
-    let drawerUi = null;
+    /** @type {{ mountNativeDrawer: () => boolean, refreshDrawerAllUi: (msgText?: string) => void } | null} */ let drawerUi = null;
 
     function setUltraLiteMode(enable, { syncStSettings = true } = {}) {
         const next = Boolean(enable);
@@ -484,7 +486,7 @@ import { createDrawerUi } from './drawer-ui.js';
                         }
                         es.st_speedboost_ultra_lite = true;
                     } else {
-                        const prev = (es.st_speedboost_ultra_lite_prev && typeof es.st_speedboost_ultra_lite_prev === 'object')
+                        /** @type {Record<string, any>} */ const prev = (es.st_speedboost_ultra_lite_prev && typeof es.st_speedboost_ultra_lite_prev === 'object')
                             ? es.st_speedboost_ultra_lite_prev
                             : {};
                         pu.fast_ui_mode = prev.fast_ui_mode !== undefined ? Boolean(prev.fast_ui_mode) : false;
@@ -553,7 +555,7 @@ import { createDrawerUi } from './drawer-ui.js';
         },
     });
 
-    let bootDone = false, bootAppEventBound = false, bootFallbackTimer = null, bootLateTimer = null, bootAttempt = 0;
+    let bootDone = false, bootAppEventBound = false, bootAttempt = 0, /** @type {any} */ bootFallbackTimer = null, /** @type {any} */ bootLateTimer = null;
     const bootBackoffDelays = [300, 600, 1200, 2000, 3000, 4000, 4000];
     const getCtx = () => { try { return window.SillyTavern?.getContext?.() || null; } catch { return null; } };
     const attachBootEvents = () => {
@@ -568,14 +570,14 @@ import { createDrawerUi } from './drawer-ui.js';
     const attachLayoutEvents = () => {
         const ctx = getCtx();
         if (!ctx?.eventSource?.on || !ctx?.eventTypes) return;
-        if (!window.__ST_SB_CHAT_CLEANUP_HOOK__ && ctx.eventTypes.CHAT_CHANGED) {
-            window.__ST_SB_CHAT_CLEANUP_HOOK__ = true;
+        if (!win.__ST_SB_CHAT_CLEANUP_HOOK__ && ctx.eventTypes.CHAT_CHANGED) {
+            win.__ST_SB_CHAT_CLEANUP_HOOK__ = true;
             ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => viewport.handleChatChanged());
         }
-        if (!window.__ST_SB_THEME_HOOK__) {
+        if (!win.__ST_SB_THEME_HOOK__) {
             const evs = [ctx.eventTypes.THEME_UPDATED, ctx.eventTypes.BACKGROUND_CHANGED].filter(Boolean);
             if (evs.length) {
-                window.__ST_SB_THEME_HOOK__ = true;
+                win.__ST_SB_THEME_HOOK__ = true;
                 evs.forEach((ev) => ctx.eventSource.on(ev, () => viewport.handleLayoutThemeChanged?.()));
             }
         }
@@ -625,9 +627,9 @@ import { createDrawerUi } from './drawer-ui.js';
         editorBooster.syncRegexEditorObserver();
         attachBootEvents();
         syncPerfHud();
-        if (drawerUi.mountNativeDrawer() && document.getElementById('chat')) { finishBootReady(); return; }
+        if (drawerUi?.mountNativeDrawer() && document.getElementById('chat')) { finishBootReady(); return; }
         if (source === 'event') {
-            setTimeout(() => { if (!bootDone && drawerUi.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 150);
+            setTimeout(() => { if (!bootDone && drawerUi?.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 150);
             return;
         }
         if (bootAttempt < bootBackoffDelays.length) {
@@ -637,7 +639,7 @@ import { createDrawerUi } from './drawer-ui.js';
             viewport.installChatMediaLazyObserver();
             viewport.syncLazyIframeObservers();
             setTimeout(syncMobileWorldSelect2, 500);
-            if (!bootLateTimer) { let tries = 0; bootLateTimer = setInterval(() => { if (bootDone || ++tries > 40) { clearInterval(bootLateTimer); bootLateTimer = null; return; } if (drawerUi.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 3000); }
+            if (!bootLateTimer) { let tries = 0; bootLateTimer = setInterval(() => { if (bootDone || ++tries > 40) { clearInterval(bootLateTimer); bootLateTimer = null; return; } if (drawerUi?.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 3000); }
         }
     }
     applyCssModes();

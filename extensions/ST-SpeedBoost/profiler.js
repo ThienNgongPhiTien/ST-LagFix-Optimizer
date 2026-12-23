@@ -1,20 +1,34 @@
+// @ts-check
 // ST-LagProfiler v1.4.4 (Integrated module inside unified ST-SpeedBoost & LagLog)
 // Author: Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)
 // Privacy-safe: NEVER records chat text, prompts, lorebook text, or secrets/API keys.
+
+/**
+ * Initializes the integrated lag profiler and optional PreSendTracer on `window.__ST_LAG_PROFILER__`.
+ * @param {{ enabled?: boolean, preSendTracer?: boolean }} [options]
+ */
 export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) {
-    if (window.__ST_LAG_PROFILER_LOADED__) return;
-    window.__ST_LAG_PROFILER_LOADED__ = true;
+    /** @type {Window & typeof globalThis & Record<string, any>} */
+    const win = window;
+    if (win.__ST_LAG_PROFILER_LOADED__) return;
+    win.__ST_LAG_PROFILER_LOADED__ = true;
 
     const VERSION = '1.5.1';
     let profilerEnabled = !!enabled;
     let preSendTracerEnabled = !!preSendTracer;
     const MAX_PRESEND_TRACES = 10;
+    /** @type {Array<Record<string, any>>} */
     const preSendTraces = [];
+    /** @type {Record<string, any> | null} */
     let activePreSend = null;
     let preSendBound = false;
+    /** @type {Array<[any, string, (...args: any[]) => void]>} */
     let preSendEventHandlers = [];
+    /** @type {any} */
     let preSendStHookTimer = null;
+    /** @type {PerformanceObserver | null} */
     let preSendLoafObs = null;
+    /** @type {any} */
     let preSendTimeoutId = null;
     const MICRO_STALL_MIN_MS = 100;    // Quietly log 100-349ms pauses in report without toast alert
     const FREEZE_LOG_MIN_MS = 350;     // Only log meaningful pauses into report
@@ -29,6 +43,26 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
     const bootPerfMs = performance.now();
 
+    /** @type {{
+     *   bootAt: string,
+     *   gpu: { vendor: string, renderer: string, warning: string },
+     *   env: Record<string, any>,
+     *   appReadyMs: number | null,
+     *   activeCard: string,
+     *   lastCardClickAt: number,
+     *   lastCardClickLabel: string,
+     *   events: Array<Record<string, any>>,
+     *   microStalls: Array<Record<string, any>>,
+     *   freezes: Array<Record<string, any>>,
+     *   slowApis: Array<Record<string, any>>,
+     *   scrollJanks: Array<Record<string, any>>,
+     *   errors: Array<Record<string, any>>,
+     *   domSnapshots: Array<Record<string, any>>,
+     *   maxFreezeMs: number,
+     *   realFreezeCount: number,
+     *   lastScrollFps: number | null,
+     *   stHooked: boolean,
+     * }} */
     const state = {
         bootAt: new Date().toISOString(),
         gpu: { vendor: 'unknown', renderer: 'unknown', warning: '' },
@@ -92,7 +126,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         let warning = '';
         try {
             const canvas = document.createElement('canvas');
-            const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+            const gl = /** @type {WebGLRenderingContext | null} */ (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
             if (gl) {
                 const dbg = gl.getExtension('WEBGL_debug_renderer_info');
                 if (dbg) {
@@ -133,7 +167,14 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
     function getHeapSnapshot() {
         const mem = performance.memory;
-        if (!mem) return null;
+        if (
+            !mem ||
+            typeof mem.usedJSHeapSize !== 'number' ||
+            typeof mem.totalJSHeapSize !== 'number' ||
+            typeof mem.jsHeapSizeLimit !== 'number'
+        ) {
+            return null;
+        }
         return {
             usedMB: +(mem.usedJSHeapSize / 1048576).toFixed(1),
             totalMB: +(mem.totalJSHeapSize / 1048576).toFixed(1),
@@ -172,10 +213,15 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
 
     let observersActive = false;
+    /** @type {PerformanceObserver | null} */
     let loafObs = null;
+    /** @type {PerformanceObserver | null} */
     let ltObs = null;
+    /** @type {PerformanceObserver | null} */
     let resObs = null;
+    /** @type {any} */
     let heartbeatTimer = null;
+    /** @type {(() => void) | null} */
     let heartbeatResetFn = null;
 
     function startRuntimeObservers({ buffered = true } = {}) {
@@ -189,7 +235,8 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             if (supported.includes('long-animation-frame')) {
                 try {
                     loafObs = new PerformanceObserver((list) => {
-                        for (const e of list.getEntries()) {
+                        for (const rawEntry of list.getEntries()) {
+                            const e = /** @type {any} */ (rawEntry);
                             const dur = +(e.duration || 0).toFixed(1);
                             const block = +(e.blockingDuration || 0).toFixed(1);
                             const renderMs = e.renderStart ? +(e.startTime + e.duration - e.renderStart).toFixed(1) : 0;
@@ -266,7 +313,8 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             if (supported.includes('resource')) {
                 try {
                     resObs = new PerformanceObserver((list) => {
-                        for (const e of list.getEntries()) {
+                        for (const rawEntry of list.getEntries()) {
+                            const e = /** @type {PerformanceResourceTiming} */ (rawEntry);
                             const dur = +(e.duration || 0).toFixed(1);
                             if (!profilerEnabled || dur < SLOW_API_MIN_MS) continue;
                             // Avoid duplicate logging for post-boot fetch() calls (already recorded by fetch wrapper with HTTP status)
@@ -377,18 +425,26 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         return '';
     }
 
+    /** @type {typeof window.fetch | null} */
     let origFetch = null;
+    /** @type {typeof window.fetch | null} */
     let wrappedFetch = null;
 
     function syncFetchWrapper() {
         const shouldWrap = Boolean(profilerEnabled || preSendTracerEnabled);
         if (shouldWrap) {
             if (!wrappedFetch && typeof window.fetch === 'function') {
-                origFetch = window.fetch;
+                const baseFetch = window.fetch;
+                origFetch = baseFetch;
+                /**
+                 * @this {any}
+                 * @param {RequestInfo | URL} input
+                 * @param {RequestInit} [init]
+                 */
                 wrappedFetch = function stLagProfilerFetch(input, init) {
-                    if (!profilerEnabled && !preSendTracerEnabled) return origFetch.apply(this, arguments);
-                    const url = sanitizeUrl(typeof input === 'string' ? input : (input?.url || ''));
-                    const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+                    if (!profilerEnabled && !preSendTracerEnabled) return baseFetch.apply(this, arguments);
+                    const url = sanitizeUrl(typeof input === 'string' ? input : (input instanceof Request ? input.url : (input instanceof URL ? input.href : '')));
+                    const method = (init?.method || (input instanceof Request ? input.method : '') || 'GET').toUpperCase();
                     const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
                     const traceCaller = (traceApiBucket === 'tokenizers' || traceApiBucket === 'saveChat')
                         ? extractFetchCaller()
@@ -400,7 +456,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                     if (traceApiBucket === 'backendWait' && activePreSend && activePreSend.backendSentAt === null) {
                         activePreSend.backendSentAt = t0;
                     }
-                    return origFetch.apply(this, arguments).then(
+                    return baseFetch.apply(this, arguments).then(
                         (resp) => {
                             const ms = +(performance.now() - t0).toFixed(1);
                             if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms, t0, traceCaller);
@@ -641,7 +697,8 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                 if (!profilerEnabled) return;
                 state.appReadyMs = nowMs();
                 updateActiveCard();
-                addEvent('APP_READY', `SillyTavern sẵn sàng sau ${(state.appReadyMs / 1000).toFixed(2)}s`);
+                const appReadyMs = state.appReadyMs;
+                addEvent('APP_READY', `SillyTavern sẵn sàng sau ${((appReadyMs ?? 0) / 1000).toFixed(2)}s`);
                 setTimeout(() => { if (profilerEnabled) captureDomSnapshot('after_app_ready'); }, 800);
                 updateBadge();
             });
@@ -668,6 +725,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         }
 
         let renderBurstCount = 0;
+        /** @type {any} */
         let renderBurstTimer = null;
         if (eventTypes.CHARACTER_MESSAGE_RENDERED) {
             eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, () => {
@@ -699,6 +757,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
 
     let hookAttempts = 0;
+    /** @type {any} */
     let hookTimer = null;
     function startStHookPolling() {
         if (!profilerEnabled || state.stHooked || hookTimer) return;
@@ -757,10 +816,13 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     function collectStartupBreakdown() {
         try {
             const entries = performance.getEntriesByType?.('resource') || [];
+            /** @type {Record<string, { intervals: Array<[number, number]>, count: number, bytes: number }>} */
             const acc = Object.fromEntries(BOOT_BUCKETS.map(b => [b.id, { intervals: [], count: 0, bytes: 0 }]));
+            /** @type {Array<{ shortUrl: string, dur: number, kb: number, bucket: string }>} */
             const slowest = [];
             const cutoff = state.appReadyMs ? (state.appReadyMs + 3000) : 30000;
-            for (const e of entries) {
+            for (const rawEntry of entries) {
+                const e = /** @type {PerformanceResourceTiming} */ (rawEntry);
                 if (!e || typeof e.startTime !== 'number' || e.startTime > cutoff) continue;
                 const start = Math.max(0, e.startTime);
                 const end = Math.max(start, e.responseEnd || (start + (e.duration || 0)));
@@ -889,10 +951,16 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         return activePreSend;
     }
 
+    /**
+     * @param {string} stage
+     * @param {number} ms
+     * @param {{ trigger?: string, finish?: boolean, reason?: string }} [meta]
+     */
     function recordPreSendStage(stage, ms, meta) {
         if (!preSendTracerEnabled) return;
         if (!activePreSend) beginPreSendTrace(meta?.trigger || 'manual');
         const tr = activePreSend;
+        if (!tr) return;
         const dur = +(Number(ms) || 0).toFixed(1);
         if (stage && Object.prototype.hasOwnProperty.call(tr.stages, stage)) {
             tr.stages[stage] = +(tr.stages[stage] + dur).toFixed(1);
@@ -934,14 +1002,16 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         }
     }
 
+    /** @param {MouseEvent} ev */
     function onPreSendClick(ev) {
         if (!preSendTracerEnabled) return;
-        if (ev.target?.closest?.('#send_but')) beginPreSendTrace('click_send');
+        if (/** @type {Element | null} */ (ev.target)?.closest?.('#send_but')) beginPreSendTrace('click_send');
     }
 
+    /** @param {KeyboardEvent} ev */
     function onPreSendKeydown(ev) {
         if (!preSendTracerEnabled) return;
-        if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && ev.target?.id === 'send_textarea') {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && /** @type {Element | null} */ (ev.target)?.id === 'send_textarea') {
             beginPreSendTrace('enter_send');
         }
     }
@@ -997,7 +1067,8 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             try {
                 preSendLoafObs = new PerformanceObserver((list) => {
                     if (!preSendTracerEnabled || !activePreSend) return;
-                    for (const e of list.getEntries()) {
+                    for (const rawEntry of list.getEntries()) {
+                        const e = /** @type {any} */ (rawEntry);
                         for (const s of e.scripts || []) {
                             const d = +(s.duration || 0).toFixed(1);
                             if (d < 25) continue;
@@ -1058,7 +1129,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     // -------------------------------------------------------------------------
     function buildReportText() {
         ensureEnvProbed();
-        const nav = performance.getEntriesByType?.('navigation')?.[0];
+        const nav = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType?.('navigation')?.[0]);
         const heap = getHeapSnapshot();
         const bootStats = collectStartupBreakdown();
         const wiVirt = (typeof window.__ST_WI_VIRTUAL__?.getStats === 'function') ? window.__ST_WI_VIRTUAL__.getStats() : null;
@@ -1208,11 +1279,17 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     //    Hidden by default when smooth; appears briefly ONLY on freeze >= 500ms
     //    and auto-hides after 90 seconds, or opens anytime from ST-SpeedBoost.
     // -------------------------------------------------------------------------
+    /** @type {HTMLElement | null} */
     let uiHostEl = null;
+    /** @type {HTMLElement | null} */
     let uiPanelEl = null;
+    /** @type {HTMLElement | null} */
     let uiBadgeEl = null;
+    /** @type {HTMLElement | null} */
     let uiSummaryEl = null;
+    /** @type {any} */
     let autoHideTimer = null;
+    /** @type {Set<(snap: any) => void>} */
     const subscribers = new Set();
 
     function getSummary() {
@@ -1399,27 +1476,30 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         uiBadgeEl = shadow.getElementById('btnPill');
         uiSummaryEl = shadow.getElementById('summary');
 
-        uiBadgeEl.addEventListener('click', () => {
+        uiBadgeEl?.addEventListener('click', () => {
+            if (!uiPanelEl) return;
             const willOpen = !uiPanelEl.classList.contains('open');
             uiPanelEl.classList.toggle('open', willOpen);
             if (willOpen) clearAutoHideTimer();
             else scheduleAutoHide();
             updateBadge();
         });
-        shadow.getElementById('btnClose').addEventListener('click', hideHost);
-        shadow.getElementById('btnDismiss').addEventListener('click', hideHost);
-        shadow.getElementById('btnExport').addEventListener('click', () => {
+        shadow.getElementById('btnClose')?.addEventListener('click', hideHost);
+        shadow.getElementById('btnDismiss')?.addEventListener('click', hideHost);
+        shadow.getElementById('btnExport')?.addEventListener('click', () => {
             downloadReport();
         });
-        shadow.getElementById('btnCopy').addEventListener('click', async () => {
+        shadow.getElementById('btnCopy')?.addEventListener('click', async () => {
             const ok = await copyReport();
             if (ok) {
                 const b = shadow.getElementById('btnCopy');
-                b.textContent = '✅ Đã copy';
-                setTimeout(() => { b.textContent = '📋 Copy'; }, 1500);
+                if (b) {
+                    b.textContent = '✅ Đã copy';
+                    setTimeout(() => { b.textContent = '📋 Copy'; }, 1500);
+                }
             }
         });
-        shadow.getElementById('btnReset').addEventListener('click', resetData);
+        shadow.getElementById('btnReset')?.addEventListener('click', resetData);
         updateBadge();
     }
 

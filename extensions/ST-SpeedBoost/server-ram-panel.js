@@ -1,3 +1,11 @@
+// @ts-check
+/**
+ * Fetches a plugin endpoint with automatic fallback if the server plugin is unavailable.
+ * @param {string} pluginPath
+ * @param {string} fallbackPath
+ * @param {RequestInit} [init]
+ * @returns {Promise<Response>}
+ */
 async function fetchPluginWithFallback(pluginPath, fallbackPath, init) {
     const shared = globalThis.__ST_V10_PLUGIN_CLIENT__;
     if (shared && typeof shared.fetchPluginFirst === 'function') {
@@ -30,17 +38,27 @@ const DEFAULT_POLICY_SPEC = [
     [true, [0.12, 0.06, 0.03, 0.04, 4], [16, 30, 12, 16, 3000], [256, 300, 96, 128, 20000], [256, 200, 64, 96, 16000], [16, 10, 8, 16, 1000], 0.35, 32, 0.55],
     [false, [0.25, 0.08, 0.04, 0.06, 6], [64, 60, 16, 32, 4000], [4096, 1500, 512, 1024, 100000], [4096, 1500, 512, 1024, 100000], [64, 10, 8, 16, 2000], 0.65, 128, 0.72],
 ];
+/** @type {{ android: ServerRamPolicy | null, desktop: ServerRamPolicy | null }} */
 const defaultPolicies = { android: null, desktop: null };
+/** @type {{ android: ServerRamPolicy | null, desktop: ServerRamPolicy | null }} */
 const liveServerPolicies = { android: null, desktop: null };
 
+/**
+ * @param {number[]} caps
+ * @returns {Readonly<{ chatsMB: number, worldinfoBooks: number, thumbnailsMB: number, presetsMB: number, tokenizersMax: number }>}
+ */
 function toCapRecord([chatsMB, worldinfoBooks, thumbnailsMB, presetsMB, tokenizersMax]) {
     return Object.freeze({ chatsMB, worldinfoBooks, thumbnailsMB, presetsMB, tokenizersMax });
 }
 
+/**
+ * @param {boolean} isAndroid
+ * @returns {ServerRamPolicy}
+ */
 function getMinimalDefaultPolicy(isAndroid) {
     const key = isAndroid ? 'android' : 'desktop';
     if (!defaultPolicies[key]) {
-        const [, ratios, minCaps, maxCaps, autoMaxCaps, steps, chatsBudgetRatio, chatsBudgetMinMB, customHeadroomDivisor] = DEFAULT_POLICY_SPEC[isAndroid ? 0 : 1];
+        const [, ratios, minCaps, maxCaps, autoMaxCaps, steps, chatsBudgetRatio, chatsBudgetMinMB, customHeadroomDivisor] = /** @type {any[]} */ (DEFAULT_POLICY_SPEC[isAndroid ? 0 : 1]);
         defaultPolicies[key] = Object.freeze({
             isAndroid: Boolean(isAndroid),
             ratios: Object.freeze({ chats: ratios[0], worldinfo: ratios[1], thumbnails: ratios[2], presets: ratios[3], tokenizers: ratios[4] }),
@@ -53,18 +71,26 @@ function getMinimalDefaultPolicy(isAndroid) {
             customHeadroomDivisor,
         });
     }
-    return defaultPolicies[key];
+    return /** @type {ServerRamPolicy} */ (defaultPolicies[key]);
 }
 
+/**
+ * @param {Record<string, any> | null} [serverRam]
+ * @returns {ServerRamPolicy}
+ */
 export function resolveServerCachePolicy(serverRam = null) {
     if (serverRam?.cachePolicy && typeof serverRam.cachePolicy === 'object' && serverRam.cachePolicy.ratios) {
         return serverRam.cachePolicy;
     }
     const key = serverRam?.isAndroid ? 'android' : 'desktop';
-    if (liveServerPolicies[key]) return liveServerPolicies[key];
+    if (liveServerPolicies[key]) return /** @type {ServerRamPolicy} */ (liveServerPolicies[key]);
     return getMinimalDefaultPolicy(Boolean(serverRam?.isAndroid));
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {Record<string, any> | null} [serverRam]
+ */
 export function computeServerCacheCapsFromPolicy(budgetMB, serverRam = null) {
     const budget = Math.max(512, Number(budgetMB) || 4096);
     const pol = resolveServerCachePolicy(serverRam);
@@ -77,6 +103,10 @@ export function computeServerCacheCapsFromPolicy(budgetMB, serverRam = null) {
     };
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {Record<string, any> | null} [serverRam]
+ */
 export function getServerCacheBoundsFromPolicy(budgetMB, serverRam = null) {
     const b = Number(budgetMB) || 4096;
     const pol = resolveServerCachePolicy(serverRam);
@@ -91,13 +121,23 @@ export function getServerCacheBoundsFromPolicy(budgetMB, serverRam = null) {
     };
 }
 
+/**
+ * @param {number} chatsMB
+ * @param {number} maxChat
+ * @returns {number}
+ */
 export function clampChatCapForBudget(chatsMB, maxChat) {
     if (chatsMB <= maxChat) return chatsMB;
     return maxChat >= 64 ? Math.floor(maxChat / 64) * 64 : Math.max(0, maxChat);
 }
 
-const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** @param {any} s */
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
+/**
+ * @param {number} bytes
+ * @returns {string}
+ */
 function fmtBytesMB(bytes) {
     const b = Number(bytes) || 0;
     if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
@@ -105,6 +145,11 @@ function fmtBytesMB(bytes) {
     return '0 KB';
 }
 
+/**
+ * @param {number} hits
+ * @param {number} misses
+ * @returns {string}
+ */
 function fmtHitRate(hits, misses) {
     const h = Number(hits) || 0;
     const m = Number(misses) || 0;
@@ -112,6 +157,9 @@ function fmtHitRate(hits, misses) {
     return tot > 0 ? ` • Trúng <b>${h.toLocaleString('vi-VN')}</b> (${Math.round((h / tot) * 100)}%)` : '';
 }
 
+/**
+ * @returns {Promise<Record<string, string>>}
+ */
 async function getAuthPostHeaders() {
     try {
         const ctxHeaders = window.SillyTavern?.getContext?.()?.getRequestHeaders?.();
@@ -119,6 +167,7 @@ async function getAuthPostHeaders() {
             return { 'Content-Type': 'application/json', ...ctxHeaders };
         }
     } catch {}
+    /** @type {Record<string, string>} */
     const h = { 'Content-Type': 'application/json' };
     try {
         const r = await fetch('/csrf-token', { credentials: 'same-origin' });
@@ -130,9 +179,15 @@ async function getAuthPostHeaders() {
     return h;
 }
 
+/**
+ * @param {string} prefix
+ * @param {number} val
+ * @param {number} maxVal
+ * @param {number | null} [stepVal]
+ */
 function syncMiniSlider(prefix, val, maxVal, stepVal = null) {
-    const rEl = document.getElementById(`st_sb_c_${prefix}_r`);
-    const nEl = document.getElementById(`st_sb_c_${prefix}_n`);
+    const rEl = /** @type {HTMLInputElement | null} */ (document.getElementById(`st_sb_c_${prefix}_r`));
+    const nEl = /** @type {HTMLInputElement | null} */ (document.getElementById(`st_sb_c_${prefix}_n`));
     if (rEl) {
         if (Number(rEl.max) !== maxVal) rEl.max = String(maxVal);
         if (stepVal && Number(rEl.step) !== stepVal) rEl.step = String(stepVal);
@@ -145,6 +200,18 @@ function syncMiniSlider(prefix, val, maxVal, stepVal = null) {
     }
 }
 
+/**
+ * Creates the server RAM & 5-cache management panel controller inside the ST-SpeedBoost drawer.
+ * @param {{
+ *   isMobileUa: boolean,
+ *   hostRamCacheKey: string,
+ *   getDetectedHostRamGB: () => number | null,
+ *   setDetectedHostRamGB: (gb: number) => void,
+ *   getDetectedServerRam: () => Record<string, any> | null,
+ *   setDetectedServerRam: (srv: Record<string, any>) => void,
+ *   onServerRamSynced?: (() => void) | null,
+ * }} options
+ */
 export function createServerRamPanelController({
     isMobileUa,
     hostRamCacheKey,
@@ -154,12 +221,15 @@ export function createServerRamPanelController({
     setDetectedServerRam,
     onServerRamSynced,
 }) {
+    /** @type {number | null} */
     let srvDraftBudgetMB = null;
     let srvDraftMode = 'auto';
+    /** @type {Record<string, number> | null} */
     let srvDraftCaps = null;
     let srvWarnMsg = '';
     let srvWarnIsOk = false;
     let srvLastClampAt = 0;
+    /** @type {Record<string, any> | null} */
     let lastSrvScanData = null;
     let srvScanInFlight = false;
 
@@ -235,9 +305,9 @@ export function createServerRamPanelController({
             srvWarnIsOk = isOk;
         }
         const tierEl = document.getElementById('st_sb_srv_tier');
-        const rangeEl = document.getElementById('st_sb_srv_range');
-        const numEl = document.getElementById('st_sb_srv_num');
-        const applyBtn = document.getElementById('st_sb_srv_apply');
+        const rangeEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_range'));
+        const numEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_num'));
+        const applyBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('st_sb_srv_apply'));
         const warnEl = document.getElementById('st_sb_srv_warn');
         const infoEl = document.getElementById('st_sb_srv_info');
         const modeBarEl = document.getElementById('st_sb_srv_mode_bar');
@@ -371,7 +441,7 @@ export function createServerRamPanelController({
         syncMiniSlider('preset', caps.presetsMB, bounds5.presetMax, 16);
         syncMiniSlider('tok', caps.tokenizersMax, bounds5.tokMax, bounds5.tokStep);
 
-        const avgWiMB = (lastSrvScanData?.worlds?.count > 0 && lastSrvScanData?.worlds?.mb > 0)
+        const avgWiMB = (lastSrvScanData && lastSrvScanData.worlds?.count > 0 && lastSrvScanData.worlds?.mb > 0)
             ? (lastSrvScanData.worlds.mb / lastSrvScanData.worlds.count)
             : 1.15;
         const totalCacheUsedBytes = (cChat.usedBytes || 0) + (cWi.usedBytes || 0) + (cThumb.usedBytes || 0) + (cPre.usedBytes || 0) + (cTok.usedBytes || 0);
@@ -422,7 +492,7 @@ export function createServerRamPanelController({
                 sqlEl.style.display = 'block';
                 sqlEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;"><span>🗄️ <b>SQLite L2 (${escHtml(sq.engine)} v${escHtml(sq.sqliteVersion || '?')}${escHtml(jmTxt)}):</b> <b>${fmtBytesMB(sq.dbSizeBytes)}</b> • Chat:${t.chat_meta || 0} • WB:${t.worldinfo_meta || 0} • Card:${t.char_shallow || 0} • Token:${(t.token_cache || 0).toLocaleString('vi-VN')} • Hit:${totalSqlHits.toLocaleString('vi-VN')}${ftsCountTxt}${vaultTxt}${wiLruTxt}${sbTxt}</span><span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">${ftsModeSel}<button type="button" class="st-sb-srv-auto-btn" id="st_sb_vault_toggle_btn" title="Xem & khôi phục các mốc backup chat nén zstd trong SQLite Vault (xuất an toàn sang thư mục Backups)">📦 Vault (${vInfo.count || 0})</button><button type="button" class="st-sb-srv-auto-btn" id="st_sb_sqlite_clear_btn" title="Xóa & tạo lại file index SQLite phụ (giữ nguyên 100% chat/thẻ/WB gốc và Kho Backup Vault)">🧹 Làm mới Index</button></span></div>`;
                 document.getElementById('st_sb_sqlite_clear_btn')?.addEventListener('click', () => clearSqliteIndex());
-                document.getElementById('st_sb_sqlite_fts_sel')?.addEventListener('change', (e) => setSqliteFtsMode(e.target.value));
+                document.getElementById('st_sb_sqlite_fts_sel')?.addEventListener('change', (e) => setSqliteFtsMode(/** @type {HTMLSelectElement | null} */ (e.target)?.value || 'auto'));
                 document.getElementById('st_sb_vault_toggle_btn')?.addEventListener('click', () => toggleVaultList());
                 if (ftsBox) ftsBox.style.display = sq.fts5Enabled ? 'block' : 'none';
             } else if (sq && !sq.available) {
@@ -437,6 +507,7 @@ export function createServerRamPanelController({
         }
     }
 
+    /** @type {any} */
     let sliderRafId = null;
     let sliderRafIsTimer = false;
     let pendingSliderWarn = '';
@@ -505,8 +576,8 @@ export function createServerRamPanelController({
             const maxChat = getServerCacheBounds(clamped).chatsMax;
             srvDraftCaps.chatsMB = clampChatCapForBudget(srvDraftCaps.chatsMB, maxChat);
         }
-        const rEl = document.getElementById('st_sb_srv_range');
-        const nEl = document.getElementById('st_sb_srv_num');
+        const rEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_range'));
+        const nEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_num'));
         if (rEl && !fromDrag) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
         if (fromDrag) {
@@ -534,8 +605,8 @@ export function createServerRamPanelController({
         }
         srvDraftMode = 'custom';
         srvDraftCaps[field] = clamped;
-        const rEl = document.getElementById(`st_sb_c_${prefix}_r`);
-        const nEl = document.getElementById(`st_sb_c_${prefix}_n`);
+        const rEl = /** @type {HTMLInputElement | null} */ (document.getElementById(`st_sb_c_${prefix}_r`));
+        const nEl = /** @type {HTMLInputElement | null} */ (document.getElementById(`st_sb_c_${prefix}_n`));
         if (rEl && !fromDrag && document.activeElement !== rEl) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
         const warn = wasClamped
@@ -550,13 +621,16 @@ export function createServerRamPanelController({
         if (lastSrvScanData) renderServerScanBox(lastSrvScanData);
     }
 
+    /**
+     * @param {{ budgetMB?: number, mode?: string, caches?: Record<string, any> }} [opts]
+     */
     async function applyServerRamBudget(opts = {}) {
         const curSrv = getDetectedServerRam();
         if (!curSrv) return;
-        const budgetMB = Number.isFinite(opts.budgetMB) ? Math.round(opts.budgetMB) : Number(srvDraftBudgetMB ?? curSrv.budgetMB);
+        const budgetMB = typeof opts.budgetMB === 'number' && Number.isFinite(opts.budgetMB) ? Math.round(opts.budgetMB) : Number(srvDraftBudgetMB ?? curSrv.budgetMB);
         const mode = opts.mode || srvDraftMode || 'auto';
         const cachesPayload = mode === 'custom' ? (opts.caches || getEffectiveDraftCaps()) : undefined;
-        const applyBtn = document.getElementById('st_sb_srv_apply');
+        const applyBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('st_sb_srv_apply'));
         if (applyBtn) {
             applyBtn.disabled = true;
             applyBtn.textContent = '⏳ Đang lưu...';
@@ -655,7 +729,7 @@ export function createServerRamPanelController({
             applyServerRamBudget({ budgetMB: res.suggested_custom_budget_mb, mode: 'custom', caches: { ...res.suggested_custom } });
         });
         box.querySelector('#st_sb_srv_fit_auto')?.addEventListener('click', (ev) => {
-            const targetVal = Number(ev.currentTarget.getAttribute('data-srv-fit'));
+            const targetVal = Number(/** @type {Element | null} */ (ev.currentTarget)?.getAttribute('data-srv-fit'));
             if (Number.isFinite(targetVal) && targetVal > 0) {
                 srvDraftMode = 'auto';
                 updateServerRamDraft(targetVal, false);
@@ -804,7 +878,7 @@ export function createServerRamPanelController({
     }
 
     async function runWorldbookFtsSearch() {
-        const inp = document.getElementById('st_sb_wi_fts_q');
+        const inp = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_fts_q'));
         const out = document.getElementById('st_sb_wi_fts_res');
         if (!inp || !out) return;
         const q = String(inp.value || '').trim();
@@ -852,9 +926,9 @@ export function createServerRamPanelController({
                         const wiBtn = document.getElementById('WI-panel-button');
                         const wiDrawer = document.getElementById('WorldInfo');
                         if (wiDrawer && !wiDrawer.classList.contains('openDrawer')) wiBtn?.click();
-                        const sel = document.getElementById('world_editor_select');
+                        const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('world_editor_select'));
                         if (sel) {
-                            const opt = Array.from(sel.options).find(o => o.textContent.trim() === bookName);
+                            const opt = Array.from(sel.options).find(o => (o.textContent || '').trim() === bookName);
                             if (opt) {
                                 sel.value = opt.value;
                                 if (window.jQuery) window.jQuery(sel).trigger('change');
@@ -915,11 +989,16 @@ export function createServerRamPanelController({
     }
 
     function bind() {
+        /**
+         * @param {string} field
+         * @param {string} prefix
+         * @param {() => number} getMax
+         */
         const bindSingleCacheSlider = (field, prefix, getMax) => {
-            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, true));
-            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, true, false));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), /** @type {HTMLInputElement | null} */ (e.target)?.value, false, true));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), /** @type {HTMLInputElement | null} */ (e.target)?.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), /** @type {HTMLInputElement | null} */ (e.target)?.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), /** @type {HTMLInputElement | null} */ (e.target)?.value, true, false));
         };
         bindSingleCacheSlider('chatsMB', 'chats', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).chatsMax);
         bindSingleCacheSlider('worldinfoBooks', 'wi', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).wiMax);
@@ -943,10 +1022,10 @@ export function createServerRamPanelController({
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
             btn.textContent = open ? '✖ Đóng giải thích' : '❓ Giải thích';
         });
-        document.getElementById('st_sb_srv_range')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false, true));
-        document.getElementById('st_sb_srv_range')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true, false));
+        /** @type {any} */ (document.getElementById('st_sb_srv_range'))?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false, true));
+        /** @type {any} */ (document.getElementById('st_sb_srv_range'))?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        /** @type {any} */ (document.getElementById('st_sb_srv_num'))?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        /** @type {any} */ (document.getElementById('st_sb_srv_num'))?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true, false));
         document.getElementById('st_sb_srv_apply')?.addEventListener('click', () => applyServerRamBudget());
         document.getElementById('st_sb_srv_rec')?.addEventListener('click', () => {
             const curSrv = getDetectedServerRam();

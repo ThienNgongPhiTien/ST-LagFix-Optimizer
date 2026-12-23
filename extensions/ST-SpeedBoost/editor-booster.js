@@ -1,3 +1,4 @@
+// @ts-check
 const B64_DATA_URI_RE = /data:(?:image|audio|video|font|application|text)\/[a-zA-Z0-9.+_-]+(?:;[a-zA-Z0-9=._-]+)*;base64,[A-Za-z0-9+/=]{512,}/g;
 const B64_RAW_MAGIC_RE = /(?:iVBORw0KGgo|\/9j\/4[A-Za-z0-9+/]|UklGR|R0lGOD[lh]|d09GMg|T2dnUw|SUQz|JVBERi0)[A-Za-z0-9+/=]{2048,}/g;
 const B64_TOKEN_RE = /⟦ST_B64_\d+\|[^⟧]+⟧/g;
@@ -9,6 +10,10 @@ const PREVIEW_SLICE_CHARS = 8000;
 
 let b64TokenCounter = 0;
 
+/**
+ * @param {any} raw
+ * @returns {string}
+ */
 function escapeToastHtml(raw) {
     return String(raw ?? '').replace(/[&<>"']/g, (ch) => ({
         '&': '&amp;',
@@ -16,15 +21,23 @@ function escapeToastHtml(raw) {
         '>': '&gt;',
         '"': '&quot;',
         "'": '&#39;',
-    }[ch]));
+    }[ch] || ch));
 }
 
+/**
+ * @param {number} chars
+ * @returns {string}
+ */
 export function fmtSize(chars) {
     if (chars >= 1024 * 1024) return `${(chars / (1024 * 1024)).toFixed(2)} MB`;
     if (chars >= 1024) return `${(chars / 1024).toFixed(1)} KB`;
     return `${chars} ký tự`;
 }
 
+/**
+ * @param {string} str
+ * @returns {number}
+ */
 export function countLinesFast(str) {
     if (!str) return 0;
     let lines = 1;
@@ -34,10 +47,20 @@ export function countLinesFast(str) {
     return lines;
 }
 
+/**
+ * @param {string} text
+ * @param {Map<string, string>} b64Map
+ * @returns {{ text: string, count: number, totalBytes: number }}
+ */
 export function foldBase64InText(text, b64Map) {
     let count = 0;
     let totalBytes = 0;
 
+    /**
+     * @param {string} label
+     * @param {string} raw
+     * @returns {string}
+     */
     const makeToken = (label, raw) => {
         count++;
         totalBytes += raw.length;
@@ -61,11 +84,20 @@ export function foldBase64InText(text, b64Map) {
     return { text: out, count, totalBytes };
 }
 
+/**
+ * @param {string} text
+ * @param {Map<string, string>} b64Map
+ * @returns {string}
+ */
 export function unfoldBase64InText(text, b64Map) {
     if (!b64Map || b64Map.size === 0 || !text || !text.includes('⟦ST_B64_')) return text;
-    return text.replace(B64_TOKEN_RE, (tok) => (b64Map.has(tok) ? b64Map.get(tok) : tok));
+    return text.replace(B64_TOKEN_RE, (tok) => (b64Map.has(tok) ? (b64Map.get(tok) ?? tok) : tok));
 }
 
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
 export function hasAnyBase64Blob(text) {
     if (!text || text.length < 600) return false;
     B64_DATA_URI_RE.lastIndex = 0;
@@ -74,6 +106,11 @@ export function hasAnyBase64Blob(text) {
     return B64_RAW_MAGIC_RE.test(text);
 }
 
+/**
+ * @param {number} fullLen
+ * @param {number} b64FoldedBytes
+ * @returns {string}
+ */
 export function buildPreviewBanner(fullLen, b64FoldedBytes) {
     const extra = b64FoldedBytes > 0 ? ` (chưa tính ${fmtSize(b64FoldedBytes)} Base64 đang thu gọn)` : '';
     return (
@@ -84,6 +121,10 @@ export function buildPreviewBanner(fullLen, b64FoldedBytes) {
     );
 }
 
+/**
+ * @param {Element | null | undefined} el
+ * @returns {void}
+ */
 export function disableTextareaLagAttrs(el) {
     if (!el) return;
     el.setAttribute('spellcheck', 'false');
@@ -92,9 +133,33 @@ export function disableTextareaLagAttrs(el) {
     el.setAttribute('autocomplete', 'off');
 }
 
+/**
+ * @typedef {{
+ *   ta: HTMLTextAreaElement,
+ *   popup: Element,
+ *   isVue: boolean,
+ *   filenameHint: string,
+ *   b64Map: Map<string, string>,
+ *   b64Folded: boolean,
+ *   b64TotalBytes: number,
+ *   previewMode: boolean,
+ *   previewFullText: string,
+ *   wrapOff: boolean,
+ *   btnWrap: HTMLButtonElement | null,
+ *   refreshUi: () => void,
+ * }} EditorTextareaState
+ */
+
+/**
+ * Creates the heavy Regex/Script editor booster controller (Base64 folding + preview mode).
+ * @param {{ prefs: Record<string, any>, stats: Record<string, any>, updateStatsUi?: (() => void) | null }} options
+ */
 export function createEditorBooster({ prefs, stats, updateStatsUi }) {
+    /** @type {WeakMap<HTMLTextAreaElement, EditorTextareaState>} */
     const editorStates = new WeakMap();
+    /** @type {WeakMap<Element, { list: EditorTextareaState[], restoreAllInPopup: () => void }>} */
     const popupStates = new WeakMap();
+    /** @type {MutationObserver | null} */
     let bodyEditorMo = null;
     let showModalHooked = false;
 
@@ -128,8 +193,13 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         }
     }
 
+    /**
+     * @param {Element} popup
+     * @returns {{ list: EditorTextareaState[], restoreAllInPopup: () => void }}
+     */
     function ensurePopupSaveHooks(popup) {
-        if (popupStates.has(popup)) return popupStates.get(popup);
+        const existing = popupStates.get(popup);
+        if (existing) return existing;
         const list = [];
         const restoreAllInPopup = () => {
             for (const st of list) {
@@ -139,7 +209,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
 
         // Capture phase runs before SillyTavern/Vue button click handlers read textarea.value
         popup.addEventListener('click', (e) => {
-            const target = e.target;
+            const target = /** @type {Element | null} */ (e.target);
             if (!target || typeof target.closest !== 'function') return;
             if (target.closest('.st-ed-toolbar')) return;
             const btn = target.closest('.popup-button-ok, .fa-maximize, button');
@@ -154,8 +224,9 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
             }
         }, true);
 
-        popup.addEventListener('keydown', (e) => {
-            if (e.target?.closest?.('.st-ed-toolbar')) return;
+        popup.addEventListener('keydown', (ev) => {
+            const e = /** @type {KeyboardEvent} */ (ev);
+            if (/** @type {Element | null} */ (e.target)?.closest?.('.st-ed-toolbar')) return;
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || (document.activeElement && document.activeElement.tagName !== 'TEXTAREA'))) {
                 restoreAllInPopup();
             }
@@ -296,6 +367,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         disableTextareaLagAttrs(ta);
         ta.classList.add('st-boosted-ta');
 
+        /** @type {EditorTextareaState} */
         const st = {
             ta,
             popup,
@@ -439,36 +511,42 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         btnFind.addEventListener('click', () => {
             const open = findBar.classList.toggle('is-open');
             btnFind.classList.toggle('is-active', open);
-            if (open) findBar.querySelector('.st-ed-find-in')?.focus();
+            if (open) /** @type {HTMLElement | null} */ (findBar.querySelector('.st-ed-find-in'))?.focus();
         });
 
-        const findIn = findBar.querySelector('.st-ed-find-in');
-        const repIn = findBar.querySelector('.st-ed-rep-in');
-        const caseCb = findBar.querySelector('.st-ed-find-case');
-        const statusSpan = findBar.querySelector('.st-ed-findstatus');
+        const findIn = /** @type {HTMLInputElement | null} */ (findBar.querySelector('.st-ed-find-in'));
+        const repIn = /** @type {HTMLInputElement | null} */ (findBar.querySelector('.st-ed-rep-in'));
+        const caseCb = /** @type {HTMLInputElement | null} */ (findBar.querySelector('.st-ed-find-case'));
+        const statusSpan = /** @type {HTMLElement | null} */ (findBar.querySelector('.st-ed-findstatus'));
 
         findBar.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 e.stopPropagation();
-                findBar.querySelector('.st-ed-find-count')?.click();
+                /** @type {HTMLElement | null} */ (findBar.querySelector('.st-ed-find-count'))?.click();
             }
         });
 
+        /**
+         * @param {string} query
+         * @param {boolean} caseSensitive
+         * @returns {RegExp}
+         */
         const buildSearchRegex = (query, caseSensitive) => {
             const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             return new RegExp(escaped, caseSensitive ? 'g' : 'gi');
         };
 
         findBar.querySelector('.st-ed-find-count')?.addEventListener('click', () => {
-            const q = findIn.value;
-            if (!q) { statusSpan.textContent = 'Nhập từ cần tìm.'; return; }
+            const q = findIn?.value || '';
+            if (!q) { if (statusSpan) statusSpan.textContent = 'Nhập từ cần tìm.'; return; }
+            const isCase = Boolean(caseCb?.checked);
             const working = getWorkingLogicalText(st);
-            const matches = working.match(buildSearchRegex(q, caseCb.checked));
+            const matches = working.match(buildSearchRegex(q, isCase));
             const n = matches ? matches.length : 0;
-            statusSpan.textContent = n > 0 ? `Tìm thấy ${n.toLocaleString('vi-VN')} kết quả.` : 'Không tìm thấy.';
+            if (statusSpan) statusSpan.textContent = n > 0 ? `Tìm thấy ${n.toLocaleString('vi-VN')} kết quả.` : 'Không tìm thấy.';
             if (n > 0 && !st.previewMode) {
-                const idx = caseCb.checked ? working.indexOf(q) : working.toLowerCase().indexOf(q.toLowerCase());
+                const idx = isCase ? working.indexOf(q) : working.toLowerCase().indexOf(q.toLowerCase());
                 if (idx >= 0) {
                     ta.focus();
                     ta.setSelectionRange(idx, idx + q.length);
@@ -477,15 +555,16 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         });
 
         findBar.querySelector('.st-ed-find-repall')?.addEventListener('click', () => {
-            const q = findIn.value;
-            if (!q) { statusSpan.textContent = 'Nhập từ cần tìm.'; return; }
-            const rep = repIn.value;
+            const q = findIn?.value || '';
+            if (!q) { if (statusSpan) statusSpan.textContent = 'Nhập từ cần tìm.'; return; }
+            const rep = repIn?.value || '';
+            const isCase = Boolean(caseCb?.checked);
             const working = getWorkingLogicalText(st);
-            const re = buildSearchRegex(q, caseCb.checked);
+            const re = buildSearchRegex(q, isCase);
             let count = 0;
             const updated = working.replace(re, () => { count++; return rep; });
             if (count === 0) {
-                statusSpan.textContent = 'Không có kết quả nào để thay.';
+                if (statusSpan) statusSpan.textContent = 'Không có kết quả nào để thay.';
                 return;
             }
             if (st.previewMode) {
@@ -494,7 +573,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
                 ta.value = updated;
                 if (st.isVue) ta.dispatchEvent(new Event('input', { bubbles: true }));
             }
-            statusSpan.textContent = `Đã thay ${count.toLocaleString('vi-VN')} vị trí!`;
+            if (statusSpan) statusSpan.textContent = `Đã thay ${count.toLocaleString('vi-VN')} vị trí!`;
             refreshUi();
         });
 
@@ -531,7 +610,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
 
         btnExport.addEventListener('click', () => {
             const full = getFinalRestoredText(st);
-            const rawName = popup.querySelector('.regex_script_name, .TH-script-editor-container input[type="text"]')?.value || st.filenameHint;
+            const rawName = /** @type {HTMLInputElement | null} */ (popup.querySelector('.regex_script_name, .TH-script-editor-container input[type="text"]'))?.value || st.filenameHint;
             const safeName = String(rawName).trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || 'regex-script';
             const blob = new Blob([full], { type: 'text/plain;charset=utf-8' });
             const url = URL.createObjectURL(blob);
@@ -634,7 +713,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         const origShowModal = HTMLDialogElement.prototype.showModal;
         if (typeof origShowModal !== 'function') return;
         showModalHooked = true;
-        HTMLDialogElement.prototype.showModal = function stSpeedBoostShowModal() {
+        HTMLDialogElement.prototype.showModal = /** @this {HTMLDialogElement} */ function stSpeedBoostShowModal() {
             if (prefs.regexEditorBoost && this.classList?.contains('popup')) {
                 try { enhancePopupElement(this); } catch {}
             }
@@ -695,16 +774,17 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         bodyEditorMo = new MutationObserver((records) => {
             for (const rec of records) {
                 for (const node of rec.addedNodes) {
-                    if (node.nodeType !== 1) continue;
+                    if (!(node instanceof Element)) continue;
                     const isThPopup = node.classList?.contains('TH-popup');
                     if (isThPopup || (!hasNativePopupEvents && (node.tagName === 'DIALOG' || node.classList?.contains('popup')))) {
                         enhancePopupElement(node);
                     }
                 }
                 for (const node of rec.removedNodes) {
-                    if (node?.__stThMo) {
-                        try { node.__stThMo.disconnect(); } catch {}
-                        delete node.__stThMo;
+                    const anyNode = /** @type {any} */ (node);
+                    if (anyNode?.__stThMo) {
+                        try { anyNode.__stThMo.disconnect(); } catch {}
+                        delete anyNode.__stThMo;
                     }
                 }
                 if (rec.removedNodes.length > 0 && activeSubObservers.size > 0) {

@@ -21,6 +21,7 @@
     "modules/patches/*.mjs",
     "public/js/*.mjs",
     "scripts/*.mjs",
+    "extensions/ST-SpeedBoost/*.js",
     "templates/st-card-worker.js",
     "templates/st-character-card-parser.js",
     "templates/st-png-encode.js",

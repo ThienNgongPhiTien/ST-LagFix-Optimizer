@@ -1,8 +1,14 @@
+// @ts-check
 import { createServerRamPanelController } from './server-ram-panel.js';
 import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 
+/**
+ * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
+ * @param {Record<string, any>} [handle]
+ * @returns {{ mountNativeDrawer: () => boolean, refreshDrawerAllUi: (msgText?: string) => void }}
+ */
 export function createDrawerUi(handle = {}) {
-    const { prefs, stats, env, hostRam, forensics, actions } = handle;
+    const { prefs, stats: _stats, env, hostRam, forensics, actions } = handle;
     const { isMobileUa, hostRamCacheKey } = env;
     const { detectWiCacheHardware, getHostRamGB, setHostRamGB, getServerRam, setServerRam } = hostRam;
     const { getReport: getTabForensicsReport, clearReport: clearTabForensicsReport, formatLine: formatTabForensicsLine } = forensics;
@@ -19,6 +25,7 @@ export function createDrawerUi(handle = {}) {
         setUltraLiteMode,
         updateStatsUi,
     } = actions;
+    /** @type {((msgText?: string) => void) | null} */
     let refreshFn = null;
 
     function mountNativeDrawer() {
@@ -399,8 +406,13 @@ export function createDrawerUi(handle = {}) {
             textEl.textContent = `⚠️ Hồ sơ trình duyệt này đang TẮT: ${disabled.join(', ')} — dễ giật hơn hồ sơ mặc định khi cuộn thẻ nặng hoặc chat dài.`;
         };
 
+        /**
+         * @param {string} id
+         * @param {string} key
+         * @param {(() => void)} [onChange]
+         */
         const bind = (id, key, onChange) => {
-            const cb = document.getElementById(id);
+            const cb = /** @type {HTMLInputElement | null} */ (document.getElementById(id));
             if (!cb) return;
             cb.addEventListener('change', () => {
                 prefs[key] = cb.checked;
@@ -526,7 +538,7 @@ export function createDrawerUi(handle = {}) {
         if (profWarnEl) {
             try {
                 const disabledList = window.SillyTavern?.getContext?.()?.extensionSettings?.disabledExtensions;
-                const activeExt = Boolean(document.querySelector('script[src*="ST-Pipeline-Profiler"]')) || (Array.isArray(disabledList) && !disabledList.includes('third-party/ST-Pipeline-Profiler') && Boolean(window.__ST_PIPELINE_PROFILER__ || document.getElementById('st_profiler_drawer')));
+                const activeExt = Boolean(document.querySelector('script[src*="ST-Pipeline-Profiler"]')) || (Array.isArray(disabledList) && !disabledList.includes('third-party/ST-Pipeline-Profiler') && Boolean(/** @type {any} */ (window).__ST_PIPELINE_PROFILER__ || document.getElementById('st_profiler_drawer')));
                 if (activeExt) {
                     profWarnEl.style.display = 'block';
                     profWarnEl.innerHTML = '⚠️ <b>Phát hiện <code>ST-Pipeline-Profiler</code> đang bật:</b> Tốn ~133ms+ CPU mỗi lượt chuyển thẻ. Nên tắt tạm trong Extensions khi chơi bình thường (hoặc tắt qua ST-LagFix Optimizer).';
@@ -669,8 +681,8 @@ export function createDrawerUi(handle = {}) {
             const hw = detectWiCacheHardware();
             const bridge = window.__ST_WI_REGEX_CACHE__;
             const tierEl = document.getElementById('st_sb_wi_tier');
-            const rangeEl = document.getElementById('st_sb_wi_range');
-            const numEl = document.getElementById('st_sb_wi_num');
+            const rangeEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_range'));
+            const numEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_num'));
             const warnEl = document.getElementById('st_sb_wi_warn');
             const ramEl = document.getElementById('st_sb_wi_ram');
             if (!ramEl) return;
@@ -761,8 +773,8 @@ export function createDrawerUi(handle = {}) {
             prefs.wiRegexCacheMax = clampedVal;
             savePrefs();
             window.__ST_WI_REGEX_CACHE__?.setLimit?.(clampedVal);
-            const rEl = document.getElementById('st_sb_wi_range');
-            const nEl = document.getElementById('st_sb_wi_num');
+            const rEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_range'));
+            const nEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_num'));
             if (rEl) rEl.value = String(clampedVal);
             if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clampedVal);
             refreshWiCacheUi(warn);
@@ -813,7 +825,7 @@ export function createDrawerUi(handle = {}) {
             lines.push(`<div>📌 <b>Tổng cần quét mỗi lượt:</b> <b>${tot.keys.toLocaleString('vi-VN')}</b> từ khóa (<b>${tot.uniqueKeys.toLocaleString('vi-VN')}</b> duy nhất${tot.regexKeys > 0 ? `, ${tot.regexKeys.toLocaleString('vi-VN')} /regex/` : ''} • ~<b>${estLabel} RAM</b>) — ${fitHtml}</div>`);
             box.innerHTML = lines.join('');
             box.querySelector('.st-sb-wi-fit-btn')?.addEventListener('click', (ev) => {
-                const targetVal = Number(ev.currentTarget.getAttribute('data-fit'));
+                const targetVal = Number(/** @type {Element | null} */ (ev.currentTarget)?.getAttribute('data-fit'));
                 if (Number.isFinite(targetVal) && targetVal > 0) {
                     applyWiCacheLimit(targetVal, false);
                     renderWiScanBox(lastWiScanData);
@@ -851,9 +863,9 @@ export function createDrawerUi(handle = {}) {
             btn.textContent = open ? '✖ Đóng giải thích' : '❓ Giải thích';
         });
         document.getElementById('st_sb_wi_scan_btn')?.addEventListener('click', () => runWiKeywordScan());
-        document.getElementById('st_sb_wi_range')?.addEventListener('input', (e) => { applyWiCacheLimit(e.target.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
-        document.getElementById('st_sb_wi_num')?.addEventListener('change', (e) => { applyWiCacheLimit(e.target.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
-        document.getElementById('st_sb_wi_num')?.addEventListener('input', (e) => { applyWiCacheLimit(e.target.value, true); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
+        document.getElementById('st_sb_wi_range')?.addEventListener('input', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
+        document.getElementById('st_sb_wi_num')?.addEventListener('change', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
+        document.getElementById('st_sb_wi_num')?.addEventListener('input', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, true); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
         document.getElementById('st_sb_wi_rec')?.addEventListener('click', () => {
             const hw = detectWiCacheHardware();
             applyWiCacheLimit(hw.recommended, false);
@@ -879,7 +891,7 @@ export function createDrawerUi(handle = {}) {
         wrap.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
             queueMicrotask(() => {
                 const icon = wrap.querySelector('.inline-drawer-header .inline-drawer-icon');
-                const content = wrap.querySelector('.inline-drawer-content');
+                const content = /** @type {HTMLElement | null} */ (wrap.querySelector('.inline-drawer-content'));
                 const isOpen = icon
                     ? (icon.classList.contains('up') || icon.classList.contains('fa-circle-chevron-up'))
                     : Boolean(content && content.style.display !== 'none' && getComputedStyle(content).display !== 'none');
@@ -921,7 +933,7 @@ export function createDrawerUi(handle = {}) {
                 msgEl.textContent = msgText;
                 msgEl.style.display = 'block';
             }
-            const syncCb = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+            const syncCb = (id, val) => { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); if (el) el.checked = !!val; };
             syncCb('st_sb_cv_auto', prefs.contentVisibility);
             syncCb('st_sb_smooth_gpu', prefs.smoothGpuBoost !== false);
             syncCb('st_sb_charlist_boost', prefs.charListBoost);
