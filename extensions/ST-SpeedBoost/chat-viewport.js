@@ -52,8 +52,19 @@ function hashCssTextFast(str) {
     return `${str.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
 }
 
+const SHARED_MES_STYLE_LAYER = 'st-mes-shared';
+const FORBIDDEN_ADOPT_AT_RULE_RE = /@(?:import|charset)\b/i;
+
 /**
- * @typedef {{ containerId: string, byHash: Map<string, { css: string, styleEl: HTMLStyleElement, replacedEls: Set<HTMLStyleElement> }> }} ChatStyleDedupeState
+ * @typedef {{ css: string, styleEl: HTMLStyleElement | null, sheet: CSSStyleSheet | null, replacedEls: Set<HTMLStyleElement> }} SharedChatStyleEntry
+ * @typedef {{
+ *   containerId: string,
+ *   byHash: Map<string, SharedChatStyleEntry>,
+ *   adoptedSheets: Map<string, CSSStyleSheet>,
+ *   seenCounts: Map<string, number>,
+ *   seenFirstEls: Map<string, WeakRef<HTMLStyleElement> | HTMLStyleElement>,
+ *   useAdoptedStyleSheets: boolean,
+ * }} ChatStyleDedupeState
  */
 
 /**
@@ -62,8 +73,165 @@ function hashCssTextFast(str) {
 export function createChatStyleDedupeState() {
     return {
         containerId: 'st-v12-shared-mes-styles',
-        byHash: new Map(), // hash -> { css, styleEl, replacedEls: Set<Element> }
+        byHash: new Map(),
+        adoptedSheets: new Map(),
+        seenCounts: new Map(),
+        seenFirstEls: new Map(),
+        useAdoptedStyleSheets: true,
     };
+}
+
+/**
+ * @param {string} css
+ * @param {Document | null | undefined} doc
+ * @returns {boolean}
+ */
+export function canAdoptSharedCss(css, doc) {
+    if (!css || typeof css !== 'string') return false;
+    if (FORBIDDEN_ADOPT_AT_RULE_RE.test(css)) return false;
+    const SheetCtor = typeof CSSStyleSheet === 'function' ? CSSStyleSheet : null;
+    if (!SheetCtor || typeof SheetCtor.prototype?.replaceSync !== 'function') return false;
+    if (!doc || !Array.isArray(doc.adoptedStyleSheets)) return false;
+    return true;
+}
+
+/**
+ * @param {WeakRef<HTMLStyleElement> | HTMLStyleElement | undefined} ref
+ * @returns {HTMLStyleElement | null}
+ */
+function derefStyleEl(ref) {
+    if (!ref) return null;
+    if (typeof WeakRef === 'function' && ref instanceof WeakRef) {
+        return ref.deref() || null;
+    }
+    return /** @type {HTMLStyleElement} */ (ref);
+}
+
+/**
+ * @param {HTMLStyleElement} el
+ * @param {string} hash
+ * @param {SharedChatStyleEntry} entry
+ * @returns {boolean}
+ */
+function disableStyleElement(el, hash, entry) {
+    if (!el || el.dataset?.stDeduped) return false;
+    if (el.dataset) el.dataset.stDeduped = hash;
+    el.disabled = true;
+    el.textContent = '';
+    entry.replacedEls.add(el);
+    return true;
+}
+
+/**
+ * @param {string} css
+ * @param {string} hash
+ * @param {ChatStyleDedupeState} styleState
+ * @param {Document | null | undefined} doc
+ * @param {Element | null} [anchorEl]
+ * @returns {SharedChatStyleEntry | null}
+ */
+function promoteSharedStyleEntry(css, hash, styleState, doc, anchorEl = null) {
+    const existing = styleState.byHash.get(hash);
+    if (existing) return existing;
+    if (!doc) return null;
+
+    if (styleState.useAdoptedStyleSheets !== false && canAdoptSharedCss(css, doc)) {
+        try {
+            const sheet = new CSSStyleSheet();
+            // Wrapping in a named layer keeps unlayered user.css/theme rules higher priority.
+            sheet.replaceSync(`@layer ${SHARED_MES_STYLE_LAYER} {\n${css}\n}`);
+            const nextSheets = doc.adoptedStyleSheets.slice();
+            nextSheets.push(sheet);
+            doc.adoptedStyleSheets = nextSheets;
+            /** @type {SharedChatStyleEntry} */
+            const entry = { css, styleEl: null, sheet, replacedEls: new Set() };
+            styleState.byHash.set(hash, entry);
+            if (styleState.adoptedSheets) styleState.adoptedSheets.set(hash, sheet);
+            return entry;
+        } catch {
+            // Fall through to the <style> container fallback.
+        }
+    }
+
+    const targetParent = doc.body && typeof doc.body.appendChild === 'function' ? doc.body : doc.head;
+    if (!targetParent || typeof doc.createElement !== 'function') return null;
+
+    let container = typeof doc.getElementById === 'function' ? doc.getElementById(styleState.containerId) : null;
+    if (!container) {
+        container = doc.createElement('div');
+        container.id = styleState.containerId;
+        if (container.style) container.style.display = 'none';
+        if (typeof container.setAttribute === 'function') container.setAttribute('aria-hidden', 'true');
+        if (doc.body && typeof doc.body.appendChild === 'function') {
+            if (anchorEl?.parentNode === doc.body && typeof doc.body.insertBefore === 'function') {
+                doc.body.insertBefore(container, anchorEl);
+            } else {
+                doc.body.appendChild(container);
+            }
+        } else {
+            targetParent.appendChild(container);
+        }
+    }
+
+    const sharedStyle = doc.createElement('style');
+    if (typeof sharedStyle.setAttribute === 'function') sharedStyle.setAttribute('data-st-dedup-hash', hash);
+    sharedStyle.textContent = css;
+    container.appendChild(sharedStyle);
+    /** @type {SharedChatStyleEntry} */
+    const entry = { css, styleEl: sharedStyle, sheet: null, replacedEls: new Set() };
+    styleState.byHash.set(hash, entry);
+    return entry;
+}
+
+/**
+ * @param {DocumentFragment | Element | null | undefined} fragmentOrEl
+ * @param {ChatStyleDedupeState | null | undefined} styleState
+ * @param {Document | null | undefined} [doc]
+ * @param {{ minCssChars?: number }} [options]
+ * @returns {number}
+ */
+export function extractAndDedupeInlineStyles(fragmentOrEl, styleState, doc = null, { minCssChars = 128 } = {}) {
+    if (!fragmentOrEl || !styleState || typeof fragmentOrEl.querySelectorAll !== 'function') return 0;
+    const targetDoc = doc || fragmentOrEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!targetDoc) return 0;
+
+    const styles = fragmentOrEl.querySelectorAll('style');
+    let dedupedCount = 0;
+
+    for (let i = 0; i < styles.length; i++) {
+        const stEl = /** @type {HTMLStyleElement} */ (styles[i]);
+        if (!stEl || stEl.dataset?.stDeduped) continue;
+        if (typeof stEl.closest === 'function' && stEl.closest('template, svg, iframe')) continue;
+        const css = String(stEl.textContent || '').trim();
+        if (css.length < minCssChars) continue;
+        const hash = hashCssTextFast(css);
+
+        let entry = styleState.byHash.get(hash) || null;
+        if (!entry) {
+            const seenCounts = styleState.seenCounts || (styleState.seenCounts = new Map());
+            const seenFirstEls = styleState.seenFirstEls || (styleState.seenFirstEls = new Map());
+            const firstEl = derefStyleEl(seenFirstEls.get(hash));
+            if (firstEl === stEl) continue;
+            const nextCount = (seenCounts.get(hash) || 0) + 1;
+            seenCounts.set(hash, nextCount);
+            if (nextCount < 2) {
+                seenFirstEls.set(hash, typeof WeakRef === 'function' ? new WeakRef(stEl) : stEl);
+                continue;
+            }
+            entry = promoteSharedStyleEntry(css, hash, styleState, targetDoc, null);
+            if (!entry) continue;
+            seenFirstEls.delete(hash);
+            if (firstEl && firstEl !== stEl && disableStyleElement(firstEl, hash, entry)) {
+                dedupedCount++;
+            }
+        }
+
+        if (disableStyleElement(stEl, hash, entry)) {
+            dedupedCount++;
+        }
+    }
+
+    return dedupedCount;
 }
 
 /**
@@ -75,7 +243,7 @@ export function createChatStyleDedupeState() {
 export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, minCssChars = 128 } = {}) {
     if (!chatEl || !styleState || !chatEl.children) return 0;
     const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    if (!doc || !doc.head || typeof doc.createElement !== 'function') return 0;
+    if (!doc || (!Array.isArray(doc.adoptedStyleSheets) && (!doc.head || typeof doc.createElement !== 'function'))) return 0;
 
     const rows = chatEl.children;
     const mesList = [];
@@ -108,7 +276,6 @@ export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, mi
         }
     }
 
-    let container = typeof doc.getElementById === 'function' ? doc.getElementById(styleState.containerId) : null;
     let dedupedCount = 0;
 
     for (const [hash, bucket] of grouped.entries()) {
@@ -116,38 +283,14 @@ export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, mi
         const alreadyShared = styleState.byHash.has(hash);
         if (!alreadyShared && distinctMes.size < 2) continue;
 
-        let shared = styleState.byHash.get(hash);
-        if (!shared) {
-            if (!container) {
-                container = doc.createElement('div');
-                container.id = styleState.containerId;
-                container.style.display = 'none';
-                if (typeof container.setAttribute === 'function') container.setAttribute('aria-hidden', 'true');
-                if (doc.body && typeof doc.body.appendChild === 'function') {
-                    if (chatEl?.parentNode === doc.body && typeof doc.body.insertBefore === 'function') {
-                        doc.body.insertBefore(container, chatEl);
-                    } else {
-                        doc.body.appendChild(container);
-                    }
-                } else {
-                    doc.head.appendChild(container);
-                }
-            }
-            const sharedStyle = doc.createElement('style');
-            if (typeof sharedStyle.setAttribute === 'function') sharedStyle.setAttribute('data-st-dedup-hash', hash);
-            sharedStyle.textContent = bucket.css;
-            container.appendChild(sharedStyle);
-            shared = { css: bucket.css, styleEl: sharedStyle, replacedEls: new Set() };
-            styleState.byHash.set(hash, shared);
-        }
+        const shared = promoteSharedStyleEntry(bucket.css, hash, styleState, doc, chatEl);
+        if (!shared) continue;
 
         for (let k = 0; k < bucket.els.length; k++) {
             const { el } = bucket.els[k];
-            if (el.dataset) el.dataset.stDeduped = hash;
-            el.disabled = true;
-            el.textContent = '';
-            shared.replacedEls.add(el);
-            dedupedCount++;
+            if (disableStyleElement(el, hash, shared)) {
+                dedupedCount++;
+            }
         }
     }
     return dedupedCount;
@@ -162,7 +305,15 @@ export function restoreChatMessageStyles(chatEl, styleState) {
     if (!styleState) return 0;
     const doc = chatEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
     let restored = 0;
+    /** @type {Set<CSSStyleSheet>} */
+    const ownedSheets = new Set();
+    if (styleState.adoptedSheets && typeof styleState.adoptedSheets.values === 'function') {
+        for (const sheet of styleState.adoptedSheets.values()) {
+            if (sheet) ownedSheets.add(sheet);
+        }
+    }
     for (const [, shared] of styleState.byHash.entries()) {
+        if (shared.sheet) ownedSheets.add(shared.sheet);
         for (const el of shared.replacedEls) {
             if (el && el.isConnected !== false) {
                 el.textContent = shared.css;
@@ -175,6 +326,18 @@ export function restoreChatMessageStyles(chatEl, styleState) {
         try { shared.styleEl?.remove?.(); } catch {}
     }
     styleState.byHash.clear();
+    if (styleState.adoptedSheets) styleState.adoptedSheets.clear();
+    if (styleState.seenCounts) styleState.seenCounts.clear();
+    if (styleState.seenFirstEls) styleState.seenFirstEls.clear();
+
+    if (ownedSheets.size > 0 && doc && Array.isArray(doc.adoptedStyleSheets)) {
+        try {
+            const remaining = doc.adoptedStyleSheets.filter((sheet) => !ownedSheets.has(sheet));
+            if (remaining.length !== doc.adoptedStyleSheets.length) {
+                doc.adoptedStyleSheets = remaining;
+            }
+        } catch {}
+    }
     if (doc && typeof doc.getElementById === 'function') {
         const container = doc.getElementById(styleState.containerId);
         try { container?.remove?.(); } catch {}
