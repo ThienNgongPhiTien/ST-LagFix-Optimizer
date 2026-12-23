@@ -668,6 +668,7 @@ export const CORE_PATCH_UNITS = [
             ['public/scripts/filters.js'],
             ['public/scripts/world-info.js'],
             ['public/script.js'],
+            ['public/index.html', (s) => !s || !s.includes('</head>') || isCoreHookApplied('patch_v8_wave3_boot_ui', 'public/index.html', s), () => true],
         ],
         appliedDetails: [
             'S5: st-v8-boot-engine.js + boot song song & gom manifest (/api/extensions/st-v8-manifests)',
@@ -725,6 +726,7 @@ export const CORE_PATCH_UNITS = [
             ['src/endpoints/worldinfo.js'],
             ['public/scripts/world-info.js'],
             ['public/script.js'],
+            ['public/index.html', (s) => !s || !s.includes('</head>') || isCoreHookApplied('patch_v8_wave3_boot_ui', 'public/index.html', s), () => true],
         ],
         appliedDetails: [
             'S3-v9: st-v9-iframe-scheduler.js (Dàn đều TH-script--* hậu paint + Cache Vibrant avatar)',

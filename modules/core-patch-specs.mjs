@@ -563,6 +563,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('batchPopulateWorldInfoSelects(') && src.includes('fastBackfillWorldInfoFields(') && !src.includes('./st-v8-wi-ui-engine.js'),
     'patch_v8_wave3_boot_ui::public/script.js': (src) =>
         src.includes('installChatMediaBlobLru('),
+    'patch_v8_wave3_boot_ui::public/index.html': (src) =>
+        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13),
 
     // Wave 4
     'patch_v8_wave4_final::src/endpoints/chats.js': (src) =>
@@ -612,13 +614,19 @@ export const CORE_HOOK_PREDICATES = {
             );
         const scriptNeedsStopSync = src.includes('function showStopButton()');
         const scriptNeedsFastSearch = src.includes('function initCharacterSearch()');
+        const scriptNeedsSmartPing = src.includes('export async function pingServer()');
+        const scriptNeedsHoistRegex = src.includes('coreChat.map(');
+        const scriptNeedsTypingPrewarm = src.includes('await eventSource.emit(event_types.APP_READY);');
         return src.includes('createCharListVirtualController(')
             && src.includes('memoizePromptRegexTurn(')
             && src.includes('_v9CharVirt.scrollToAvatar(')
             && src.includes('_v9CharVirt.scrollToGroupId(')
             && (!scriptNeedsMvuStop || src.includes(PATCH_ANCHOR_MARKERS.KEEP_STOP_BTN_FOR_ACTIVE_EXT_GEN))
             && (!scriptNeedsStopSync || src.includes(PATCH_ANCHOR_MARKERS.STOP_BTN_SYNC_V1201))
-            && (!scriptNeedsFastSearch || src.includes(PATCH_ANCHOR_MARKERS.FAST_CHAR_SEARCH_V1149));
+            && (!scriptNeedsFastSearch || src.includes(PATCH_ANCHOR_MARKERS.FAST_CHAR_SEARCH_V1149))
+            && (!scriptNeedsSmartPing || src.includes(PATCH_ANCHOR_MARKERS.SMART_PING_V13))
+            && (!scriptNeedsHoistRegex || src.includes(PATCH_ANCHOR_MARKERS.HOIST_REGEX_SCRIPTS_V13))
+            && (!scriptNeedsTypingPrewarm || src.includes(PATCH_ANCHOR_MARKERS.TYPING_PREWARM_V13));
     },
 };
 

@@ -222,6 +222,10 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     KEEP_STOP_BTN_FOR_ACTIVE_EXT_GEN: '_stKeepStopBtnForActiveExtGen',
     STOP_BTN_SYNC_V1201: '_stStopBtnSyncV1201',
     FAST_CHAR_SEARCH_V1149: '_stFastCharSearchV1149',
+    MODULEPRELOAD_V13: '[ST-LagFix v13] modulepreload',
+    SMART_PING_V13: '_stSmartPingV13',
+    HOIST_REGEX_SCRIPTS_V13: '_stHoistRegexScriptsV13',
+    TYPING_PREWARM_V13: '_stTypingPrewarmV13',
 
     LAUNCHER_RAM_BUDGET_ENV: 'ST_SERVER_RAM_BUDGET_MB',
     LAUNCHER_COMPILE_CACHE_ENV: 'NODE_COMPILE_CACHE=',

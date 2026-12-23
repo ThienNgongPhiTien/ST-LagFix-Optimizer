@@ -1,11 +1,79 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
+import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements, findFunctionBlock } from '../structural-patcher.mjs';
 
 export { applyAnchorReplacements };
+
+export const CRITICAL_ESM_MODULEPRELOAD_PATHS = Object.freeze([
+    'script.js',
+    'lib.js',
+    'lib/structured-clone/monkey-patch.js',
+    'lib/swiped-events.js',
+    'lib/eventemitter.js',
+    'scripts/i18n.js',
+    'scripts/RossAscends-mods.js',
+    'scripts/constants.js',
+    'scripts/utils.js',
+    'scripts/events.js',
+    'scripts/st-context.js',
+    'scripts/power-user.js',
+    'scripts/extensions.js',
+    'scripts/world-info.js',
+    'scripts/openai.js',
+    'scripts/tokenizers.js',
+]);
+
+const MODULEPRELOAD_START_MARKER = '<!-- [ST-LagFix v13] modulepreload -->';
+const MODULEPRELOAD_END_MARKER = '<!-- [/ST-LagFix v13] modulepreload -->';
+
+/**
+ * Injects critical-path ESM `<link rel="modulepreload">` tags into `public/index.html` `<head>` idempotently.
+ * @param {string} htmlSrc
+ * @param {{ publicRoot?: string }} [options]
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyIndexHtmlModulePreloadPatch(htmlSrc, options = {}) {
+    if (typeof htmlSrc !== 'string' || !htmlSrc) {
+        return { status: 'incompatible', content: String(htmlSrc || '') };
+    }
+    if (htmlSrc.includes(MODULEPRELOAD_START_MARKER)) {
+        return { status: 'already_applied', content: htmlSrc };
+    }
+    const headCloseMatch = htmlSrc.match(/([ \t]*)<\/head>/i);
+    if (!headCloseMatch || headCloseMatch.index === undefined) {
+        return { status: 'incompatible', content: htmlSrc };
+    }
+
+    const eol = htmlSrc.includes('\r\n') ? '\r\n' : '\n';
+    const existingPreloads = new Set(
+        [...htmlSrc.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)]
+            .map((m) => String(m[1] || '').replace(/^\.?\//, '')),
+    );
+    const publicRoot = options.publicRoot ? path.resolve(options.publicRoot) : '';
+    const checkDiskExists = Boolean(publicRoot && fs.existsSync(path.join(publicRoot, 'scripts/utils.js')));
+    const candidates = CRITICAL_ESM_MODULEPRELOAD_PATHS.filter((rel) => {
+        if (existingPreloads.has(rel)) return false;
+        if (checkDiskExists && !fs.existsSync(path.join(publicRoot, rel))) return false;
+        return true;
+    });
+
+    const headIndent = headCloseMatch[1] || '';
+    const tagIndent = `${headIndent}    `;
+    const blockLines = [
+        `${tagIndent}${MODULEPRELOAD_START_MARKER}`,
+        ...candidates.map((rel) => `${tagIndent}<link rel="modulepreload" href="${rel}">`),
+        `${tagIndent}${MODULEPRELOAD_END_MARKER}`,
+    ];
+    const insertIdx = headCloseMatch.index;
+    const prefix = htmlSrc.slice(0, insertIdx);
+    const suffix = htmlSrc.slice(insertIdx);
+    const needsLeadingEol = prefix.length > 0 && !prefix.endsWith('\n');
+    const out = `${prefix}${needsLeadingEol ? eol : ''}${blockLines.join(eol)}${eol}${suffix}`;
+    return { status: 'applied', content: out };
+}
 
 /**
  * Patches `src/server-main.js` global HTTP/HTTPS agents to enable Keep-Alive with safe idle limits
@@ -627,6 +695,22 @@ export async function applyWave8Patches(ctx) {
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'public/script.js', rScriptWave3Hook, 'hook public/script.js (S5+A6)', appliedParts, failedParts);
+
+            // G. Hook public/index.html (<link rel="modulepreload"> critical ESM graph)
+            const indexHtmlAbs = path.join(stPath, 'public/index.html');
+            if (fs.existsSync(indexHtmlAbs)) {
+                const rawHtml = fs.readFileSync(indexHtmlAbs, 'utf8');
+                if (rawHtml.includes('</head>') || /<head\b/i.test(rawHtml)) {
+                    const rHtml = applyIndexHtmlModulePreloadPatch(rawHtml, { publicRoot: path.join(stPath, 'public') });
+                    if (rHtml.status === 'applied') {
+                        backup.backupFile(indexHtmlAbs);
+                        writeFileAtomic(indexHtmlAbs, rHtml.content);
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: true, status: 'applied' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                    } else if (rHtml.status === 'incompatible') {
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: false, status: 'incompatible', reason: 'Thiếu thẻ </head>' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                    }
+                }
+            }
         }
 
         if (failedParts.length > 0) {
