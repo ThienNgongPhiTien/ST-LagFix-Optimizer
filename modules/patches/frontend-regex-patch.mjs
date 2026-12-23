@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
@@ -76,6 +77,12 @@ function ensureRegexSidecarImports(src, importSpecs, anchorImport = null) {
     return `${importLine}\n${src}`;
 }
 
+/**
+ * Locates the `getRegexedString` `allRegex.forEach` loop block in stock or modified ST `engine.js`.
+ * @param {string} src
+ * @param {string} exactLoop
+ * @returns {string | null}
+ */
 function findGetRegexedStringLoop(src, exactLoop) {
     if (src.includes(exactLoop)) return exactLoop;
     const tokHit = findStatementAnchor(src, exactLoop);
@@ -96,6 +103,11 @@ function findGetRegexedStringLoop(src, exactLoop) {
     return required.every((k) => block.includes(k)) ? block : null;
 }
 
+/**
+ * Locates a legacy lagfix `for` loop inside `getRegexedString` for upgrade replacement.
+ * @param {string} src
+ * @returns {string | null}
+ */
 function findLegacyRegexForLoop(src) {
     const fn = findFunctionBlock(src, 'getRegexedString');
     const scope = fn ? fn.bodyText : src;
@@ -292,6 +304,17 @@ const EXTRACT_REQ_LIT_DELEGATE = [
     '}',
 ].join('\n');
 
+/**
+ * Patches `public/scripts/extensions/regex/engine.js` with batch prefiltering and compiled replace plans.
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 export async function patchRegexEngine(ctx, appliedParts, failedParts) {
     const { stPath, backup, incompatibleFiles } = ctx;
     const regEngPath = path.join(stPath, 'public/scripts/extensions/regex/engine.js');
@@ -384,7 +407,7 @@ export async function patchRegexEngine(ctx, appliedParts, failedParts) {
     });
 
     if (rReg.changed) appliedParts.push('Tăng tốc Regex Engine chống treo O(N²) + Compiled Plan (regex/engine.js)');
-    if (rReg.status === 'failed') failedParts.push(rReg.reason);
+    if (rReg.status === 'failed') failedParts.push(rReg.reason || 'Patch failed');
     if (rReg.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions/regex/engine.js', needle: 'rawString.replace(findRegex' });
 }
 
@@ -933,6 +956,17 @@ function upgradeLegacyRegexUi(src) {
     return didChange ? { status: 'applied', content: out } : { status: 'already_applied' };
 }
 
+/**
+ * Patches `public/scripts/extensions/regex/index.js` with windowed rendering and delegated events.
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 export async function patchRegexUi(ctx, appliedParts, failedParts) {
     const { stPath, backup, incompatibleFiles } = ctx;
     const regUiPath = path.join(stPath, 'public/scripts/extensions/regex/index.js');
@@ -961,5 +995,5 @@ export async function patchRegexUi(ctx, appliedParts, failedParts) {
 
     if (rRegUi.changed) appliedParts.push('Cửa sổ ảo <=24 dòng & ủy quyền sự kiện Tab Regex (regex/index.js)');
     if (rRegUi.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions/regex/index.js', needle: 'loadRegexScripts' });
-    if (rRegUi.status === 'failed') failedParts.push(rRegUi.reason);
+    if (rRegUi.status === 'failed') failedParts.push(rRegUi.reason || 'Patch failed');
 }

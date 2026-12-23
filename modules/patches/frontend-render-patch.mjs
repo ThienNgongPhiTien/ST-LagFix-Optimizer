@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
@@ -10,16 +11,24 @@ const HEAVY_SHIELD_IMPORTS = [
     ['createSvgIconInjector', '_stCreateSvgIconInjector'],
 ];
 
+/**
+ * @param {import('../patch-primitives.mjs').BackupSession | null} backup
+ * @returns {import('../patch-primitives.mjs').BackupSession | null}
+ */
 function createSafeBackupAdapter(backup) {
     if (!backup) return null;
-    return {
+    return /** @type {import('../patch-primitives.mjs').BackupSession} */ (/** @type {unknown} */ ({
         ...backup,
         backupFile: typeof backup.backupFile === 'function' ? backup.backupFile.bind(backup) : () => {},
         recordCreated: typeof backup.recordCreated === 'function' ? backup.recordCreated.bind(backup) : () => {},
         restoreSingleFile: typeof backup.restoreSingleFile === 'function' ? backup.restoreSingleFile.bind(backup) : () => {},
-    };
+    }));
 }
 
+/**
+ * @param {string} src
+ * @returns {string}
+ */
 function ensureHeavyShieldImports(src) {
     const needed = HEAVY_SHIELD_IMPORTS.filter(([, alias]) => {
         if (!src.includes(alias)) return false;
@@ -36,6 +45,14 @@ function ensureHeavyShieldImports(src) {
     return `${importBlock}\n${src}`;
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchTemplatesJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const tplPath = path.join(stPath, 'public/scripts/templates.js');
     if (!fs.existsSync(tplPath)) return;
@@ -54,10 +71,18 @@ async function patchTemplatesJs(stPath, backup, incompatibleFiles, appliedParts,
         return { status: 'applied', content: replaced };
     });
     if (rTpl.changed) appliedParts.push('Tiền tải song song Template khởi động (templates.js)');
-    if (rTpl.status === 'failed') failedParts.push(rTpl.reason);
+    if (rTpl.status === 'failed') failedParts.push(rTpl.reason || 'Patch failed');
     if (rTpl.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/templates.js', needle: 'fetchTemplateAsync' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const scrPath = path.join(stPath, 'public/script.js');
     if (!fs.existsSync(scrPath)) return;
@@ -860,10 +885,18 @@ export async function showMoreMessages(messagesToLoad = null) {
         return { status: 'incompatible' };
     });
     if (rScr.changed) appliedParts.push('Tính depth chat O(N) 0-cấp-phát + bỏ tranh socket khởi động (script.js)');
-    if (rScr.status === 'failed') failedParts.push(rScr.reason);
+    if (rScr.status === 'failed') failedParts.push(rScr.reason || 'Patch failed');
     if (rScr.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/script.js', needle: 'usableMessages = chat.map' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchShowdownJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const sdPath = path.join(stPath, 'public/scripts/util/showdown-patch.js');
     if (!fs.existsSync(sdPath)) return;
@@ -875,10 +908,18 @@ async function patchShowdownJs(stPath, backup, incompatibleFiles, appliedParts, 
         return { status: 'applied', content: src.replace(oldLoop, () => newLoop) };
     });
     if (rSd.changed) appliedParts.push('Gộp phục hồi HTML span Markdown O(N) (showdown-patch.js)');
-    if (rSd.status === 'failed') failedParts.push(rSd.reason);
+    if (rSd.status === 'failed') failedParts.push(rSd.reason || 'Patch failed');
     if (rSd.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/util/showdown-patch.js', needle: 'globals.gHtmlSpans.length' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchBackgroundsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const bgPath = path.join(stPath, 'public/scripts/backgrounds.js');
     if (!fs.existsSync(bgPath)) return;
@@ -919,10 +960,18 @@ async function patchBackgroundsJs(stPath, backup, incompatibleFiles, appliedPart
         return { status: 'applied', content: out };
     });
     if (rBg.changed) appliedParts.push('Dựng lười DOM thư viện hình nền + tải song song metadata (backgrounds.js)');
-    if (rBg.status === 'failed') failedParts.push(rBg.reason);
+    if (rBg.status === 'failed') failedParts.push(rBg.reason || 'Patch failed');
     if (rBg.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/backgrounds.js', needle: 'renderSystemBackgrounds / initBackgrounds' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchRequestCompressionJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const rcPath = path.join(stPath, 'public/scripts/request-compression.js');
     if (!fs.existsSync(rcPath)) return;
@@ -934,10 +983,18 @@ async function patchRequestCompressionJs(stPath, backup, incompatibleFiles, appl
         return { status: 'applied', content: src.replace(rcAnchor, () => rcPatch) };
     });
     if (rRc.changed) appliedParts.push('Bỏ nén gzip JS trên localhost khi lưu chat nặng (request-compression.js)');
-    if (rRc.status === 'failed') failedParts.push(rRc.reason);
+    if (rRc.status === 'failed') failedParts.push(rRc.reason || 'Patch failed');
     if (rRc.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/request-compression.js', needle: 'export async function compressRequest' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const pmPath = path.join(stPath, 'public/scripts/PromptManager.js');
     if (!fs.existsSync(pmPath)) return;
@@ -1023,7 +1080,7 @@ async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedPa
         return { status: 'incompatible' };
     });
     if (rPm.changed) appliedParts.push('Bật/tắt Prompt tức thì + gộp lưu hàng loạt (PromptManager.js)');
-    if (rPm.status === 'failed') failedParts.push(rPm.reason);
+    if (rPm.status === 'failed') failedParts.push(rPm.reason || 'Patch failed');
     if (rPm.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'this.handleToggle = (event) =>' });
 
     const rPmDrag = await patchJsFile(backup, pmPath, (src) => {
@@ -1037,9 +1094,17 @@ async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedPa
     });
     if (rPmDrag.changed) appliedParts.push('Lười khởi tạo PromptManager sortable (PromptManager.js)');
     if (rPmDrag.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'makeDraggable()' });
-    if (rPmDrag.status === 'failed') failedParts.push(rPmDrag.reason);
+    if (rPmDrag.status === 'failed') failedParts.push(rPmDrag.reason || 'Patch failed');
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchExtensionsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const extJsPath = path.join(stPath, 'public/scripts/extensions.js');
     if (!fs.existsSync(extJsPath)) return;
@@ -1123,9 +1188,17 @@ async function patchExtensionsJs(stPath, backup, incompatibleFiles, appliedParts
     });
     if (rExtJs.changed) appliedParts.push('Ngắt Popper scroll reflow ẩn + gom bão metadata debounce (extensions.js)');
     if (rExtJs.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions.js', needle: 'Popper.createPopper' });
-    if (rExtJs.status === 'failed') failedParts.push(rExtJs.reason);
+    if (rExtJs.status === 'failed') failedParts.push(rExtJs.reason || 'Patch failed');
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchKeyboardJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const kbJsPath = path.join(stPath, 'public/scripts/keyboard.js');
     if (!fs.existsSync(kbJsPath)) return;
@@ -1229,10 +1302,18 @@ async function patchKeyboardJs(stPath, backup, incompatibleFiles, appliedParts, 
         return { status: 'applied', content: out };
     });
     if (rKb.changed) appliedParts.push('Cắt bão MutationObserver 28x querySelectorAll (keyboard.js)');
-    if (rKb.status === 'failed') failedParts.push(rKb.reason);
+    if (rKb.status === 'failed') failedParts.push(rKb.reason || 'Patch failed');
     if (rKb.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/keyboard.js', needle: 'const observer = new MutationObserver' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchStructuredCloneMapJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const scmPath = path.join(stPath, 'public/scripts/util/StructuredCloneMap.js');
     if (!fs.existsSync(scmPath)) return;
@@ -1276,10 +1357,18 @@ function _stFastCloneJson(val, depth = 0) {
         return { status: 'applied', content: out };
     });
     if (rScm.changed) appliedParts.push('Fast Plain-JSON Clone cho StructuredCloneMap (6.5×)');
-    if (rScm.status === 'failed') failedParts.push(rScm.reason);
+    if (rScm.status === 'failed') failedParts.push(rScm.reason || 'Patch failed');
     if (rScm.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/util/StructuredCloneMap.js', needle: 'export class StructuredCloneMap extends Map' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchStContextJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const stCtxPath = path.join(stPath, 'public/scripts/st-context.js');
     if (!fs.existsSync(stCtxPath)) return;
@@ -1391,10 +1480,18 @@ export default getContext;`;
         return { status: 'applied', content: src.slice(0, sIdx) + newBlock + src.slice(eIdx + endAnchor.length) };
     });
     if (rCtx.changed) appliedParts.push('Zero-Alloc getContext() Singleton (st-context.js)');
-    if (rCtx.status === 'failed') failedParts.push(rCtx.reason);
+    if (rCtx.status === 'failed') failedParts.push(rCtx.reason || 'Patch failed');
     if (rCtx.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/st-context.js', needle: 'export function getContext()' });
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchA11yJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const a11yPath = path.join(stPath, 'public/scripts/a11y.js');
     if (!fs.existsSync(a11yPath)) return;
@@ -1504,9 +1601,17 @@ function setAccessibilityObserver() {
     });
     if (rA11y.changed) appliedParts.push('Tối ưu a11y Observer <=5ms & bỏ quét node lá (a11y.js)');
     if (rA11y.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/a11y.js', needle: 'setAccessibilityObserver' });
-    if (rA11y.status === 'failed') failedParts.push(rA11y.reason);
+    if (rA11y.status === 'failed') failedParts.push(rA11y.reason || 'Patch failed');
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchPopperTargets(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const sdPopPath = path.join(stPath, 'public/scripts/extensions/stable-diffusion/index.js');
     if (fs.existsSync(sdPopPath)) {
@@ -1519,7 +1624,7 @@ async function patchPopperTargets(stPath, backup, incompatibleFiles, appliedPart
         });
         if (rSdPop.changed) appliedParts.push('Tắt Popper scroll listener ẩn SD (stable-diffusion/index.js)');
         if (rSdPop.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions/stable-diffusion/index.js', needle: 'Popper.createPopper' });
-        if (rSdPop.status === 'failed') failedParts.push(rSdPop.reason);
+        if (rSdPop.status === 'failed') failedParts.push(rSdPop.reason || 'Patch failed');
     }
 
     const chatsPopPath = path.join(stPath, 'public/scripts/chats.js');
@@ -1533,10 +1638,18 @@ async function patchPopperTargets(stPath, backup, incompatibleFiles, appliedPart
         });
         if (rChatsPop.changed) appliedParts.push('Tắt Popper scroll listener ẩn Attachments (chats.js)');
         if (rChatsPop.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/chats.js', needle: 'Popper.createPopper' });
-        if (rChatsPop.status === 'failed') failedParts.push(rChatsPop.reason);
+        if (rChatsPop.status === 'failed') failedParts.push(rChatsPop.reason || 'Patch failed');
     }
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchExpressionsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const exprPath = path.join(stPath, 'public/scripts/extensions/expressions/index.js');
     if (!fs.existsSync(exprPath)) return;
@@ -1667,9 +1780,17 @@ async function moduleWorker({ newChat = false } = {}) {
     });
     if (rExpr.changed) appliedParts.push('Tắt polling forced-layout mỗi 1s trên Expressions (expressions/index.js)');
     if (rExpr.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/extensions/expressions/index.js', needle: 'vnWrapperVisible' });
-    if (rExpr.status === 'failed') failedParts.push(rExpr.reason);
+    if (rExpr.status === 'failed') failedParts.push(rExpr.reason || 'Patch failed');
 }
 
+/**
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
 async function patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
     const domHandlersPath = path.join(stPath, 'public/scripts/dom-handlers.js');
     if (fs.existsSync(domHandlersPath)) {
@@ -1736,7 +1857,7 @@ async function patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appli
         });
         if (rDom.changed) appliedParts.push('Gỡ wheel listener { passive: false } toàn cục khi không focus ô số (dom-handlers.js)');
         if (rDom.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/dom-handlers.js', needle: "document.addEventListener('wheel'" });
-        if (rDom.status === 'failed') failedParts.push(rDom.reason);
+        if (rDom.status === 'failed') failedParts.push(rDom.reason || 'Patch failed');
     }
 
     const utilsPath = path.join(stPath, 'public/scripts/utils.js');
@@ -1766,10 +1887,21 @@ async function patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appli
         });
         if (rUtils.changed) appliedParts.push('Chuyển addLongPressEvent sang passive touch listener (utils.js)');
         if (rUtils.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/utils.js', needle: 'addLongPressEvent' });
-        if (rUtils.status === 'failed') failedParts.push(rUtils.reason);
+        if (rUtils.status === 'failed') failedParts.push(rUtils.reason || 'Patch failed');
     }
 }
 
+/**
+ * Applies frontend render, regex, DOM, and sidecar performance patches across ST client scripts.
+ * @param {{
+ *   stPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyFrontendRenderPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (!selected.has('patch_frontend_render_perf')) return;

@@ -1,3 +1,9 @@
+// @ts-check
+/**
+ * Applies World Info client runtime hooks (in-flight deduplication, fast clone/sort, quiet hot-loop log, scroller cache, batch token warmup).
+ * @param {string} out
+ * @returns {{ content: string, didChange: boolean }}
+ */
 export function applyWorldInfoRuntimeHooks(out) {
     let didChange = false;
         // Part M (v6.1.0): In-flight deduplication in loadWorldInfo() so concurrent CHAT_CHANGED callers share 1 fetch + parse
@@ -51,7 +57,7 @@ export function applyWorldInfoRuntimeHooks(out) {
 
     return null;
 }`;
-            const makeWiLoadNew = (withMigrate) => `// [ST-LagFix v6.1.0] _stWiInFlightV61
+            const makeWiLoadNew = (/** @type {boolean} */ withMigrate) => `// [ST-LagFix v6.1.0] _stWiInFlightV61
 const _stWiInFlight = new Map();
 export async function loadWorldInfo(name) {
     if (!name) {

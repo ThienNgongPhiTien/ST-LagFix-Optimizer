@@ -1,9 +1,19 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { patchJsFile } from '../patch-primitives.mjs';
 import { isCoreHookApplied, needsSafeExtDeletePatch } from '../core-patch-specs.mjs';
 import { replaceTokenSequence, tokenizeJs } from '../structural-patcher.mjs';
 
+/**
+ * Injects a statement before a matching Express router return statement inside a route handler.
+ * @param {string} src
+ * @param {string} method
+ * @param {string} routePath
+ * @param {string} returnStmt
+ * @param {string} injectLine
+ * @returns {string}
+ */
 function injectBeforeRouteReturn(src, method, routePath, returnStmt, injectLine) {
     const tokens = tokenizeJs(src);
     for (let i = 0; i + 4 < tokens.length; i++) {
@@ -41,6 +51,17 @@ function injectBeforeRouteReturn(src, method, routePath, returnStmt, injectLine)
     return src;
 }
 
+/**
+ * Applies miscellaneous server-side optimizations (zstd LAN, webpack cache, static headers, util LRU, stats, extensions, assets, sprites).
+ * @param {{
+ *   stPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyServerMiscPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (selected.has('patch_server_misc')) {
@@ -321,7 +342,7 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
         });
         if (rMain.changed) appliedParts.push('zstd LAN + pass-through raw /api/settings/save + static cache webfonts/img/lib');
         if (rMain.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/server-main.js', needle: 'app.use(compression())' });
-        if (rMain.status === 'failed') failedParts.push(rMain.reason);
+        if (rMain.status === 'failed') failedParts.push(rMain.reason || 'Patch failed');
 
         const rWp = await patchJsFile(backup, path.join(stPath, 'src/middleware/webpack-serve.js'), (src) => {
             if (isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', src)) return { status: 'already_applied' };
@@ -364,7 +385,7 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
         });
         if (rWp.changed) appliedParts.push('cache bundle + middleware Webpack');
         if (rWp.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/middleware/webpack-serve.js', needle: 'runWebpackCompiler' });
-        if (rWp.status === 'failed') failedParts.push(rWp.reason);
+        if (rWp.status === 'failed') failedParts.push(rWp.reason || 'Patch failed');
 
         // 14d (Phase 4D / v5.2.0): src/users.js — 7-day HTTP Cache-Control on /user/images/* + non-blocking static sendFile (no extra sync existsSync)
         const rUsers = await patchJsFile(backup, path.join(stPath, 'src/users.js'), (src) => {
@@ -401,7 +422,7 @@ app.use(express.static(path.join(serverDirectory, 'public'), {
         });
         if (rUsers.changed) appliedParts.push('HTTP cache 7 ngày + bỏ sync stat thừa static files (users.js)');
         if (rUsers.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/users.js', needle: 'createRouteHandler' });
-        if (rUsers.status === 'failed') failedParts.push(rUsers.reason);
+        if (rUsers.status === 'failed') failedParts.push(rUsers.reason || 'Patch failed');
 
         // 14e (v7.0.0 / v11.2.0): src/util.js — O(1) MemoryLimitedMap LRU + Schwartzian removeOldBackups + Zero-Spawn Pure-FS .git getVersion() + synchronous-close readFirstLine()
         const rUtil = await patchJsFile(backup, path.join(stPath, 'src/util.js'), (src) => {
@@ -653,7 +674,7 @@ export async function getVersion() {
         });
         if (rUtil.changed) appliedParts.push('LRU O(1) + dọn backup Schwartzian + cache getVersion() 60s + đóng handle readFirstLine tức thì (util.js)');
         if (rUtil.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/util.js', needle: 'MemoryLimitedMap / getVersion' });
-        if (rUtil.status === 'failed') failedParts.push(rUtil.reason);
+        if (rUtil.status === 'failed') failedParts.push(rUtil.reason || 'Patch failed');
 
         // 14f (v5.2.0): src/endpoints/stats.js — Streaming JSONL stats calculation + concurrency pool + O(N) final assign
         const rStats = await patchJsFile(backup, path.join(stPath, 'src/endpoints/stats.js'), (src) => {
@@ -712,7 +733,7 @@ export async function getVersion() {
         });
         if (rStats.changed) appliedParts.push('streaming JSONL & worker pool thống kê (stats.js)');
         if (rStats.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/stats.js', needle: 'collectAndCreateStats' });
-        if (rStats.status === 'failed') failedParts.push(rStats.reason);
+        if (rStats.status === 'failed') failedParts.push(rStats.reason || 'Patch failed');
 
         const rExt = await patchJsFile(backup, path.join(stPath, 'src/endpoints/extensions.js'), (src) => {
             if (isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', src)) {
@@ -760,7 +781,7 @@ export async function getVersion() {
                 }
             } catch {}
         }
-        if (rExt.status === 'failed') failedParts.push(rExt.reason);
+        if (rExt.status === 'failed') failedParts.push(rExt.reason || 'Patch failed');
 
         // 14h (v5.3.0): src/endpoints/assets.js — mtimeMs-validated cache + async non-blocking dir scan for /character & /get
         const assetsPath = path.join(stPath, 'src/endpoints/assets.js');
@@ -787,7 +808,7 @@ export async function getVersion() {
             });
             if (rAssets.changed) appliedParts.push('cache mtime & async readdir danh sách assets nhân vật (assets.js)');
             if (rAssets.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/assets.js', needle: 'live2d / character assets' });
-            if (rAssets.status === 'failed') failedParts.push(rAssets.reason);
+            if (rAssets.status === 'failed') failedParts.push(rAssets.reason || 'Patch failed');
         }
 
         // 14i (v5.3.0): src/endpoints/sprites.js — mtimeMs-validated cache + async readdir for /get + auto-invalidation
@@ -814,7 +835,7 @@ export async function getVersion() {
             });
             if (rSprites.changed) appliedParts.push('cache mtime & async stat danh sách sprites (sprites.js)');
             if (rSprites.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_server_misc', rel: 'src/endpoints/sprites.js', needle: "router.get('/get')" });
-            if (rSprites.status === 'failed') failedParts.push(rSprites.reason);
+            if (rSprites.status === 'failed') failedParts.push(rSprites.reason || 'Patch failed');
         }
 
         if (failedParts.length > 0) {
@@ -827,6 +848,16 @@ export async function getVersion() {
     }
 }
 
+/**
+ * Reverts legacy third-party extension fetch hooks in favor of ST-SpeedBoost runtime guards.
+ * @param {{
+ *   stPath: string,
+ *   selected: Set<string>,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   results: import('../patcher.mjs').PatchOutcome[],
+ * }} ctx
+ * @returns {Promise<void>}
+ */
 export async function applyExtFetchHooksPatch(ctx) {
     const { stPath, selected, backup, results } = ctx;
     if (selected.has('patch_ext_fetch_hooks')) {
@@ -841,7 +872,7 @@ export async function applyExtFetchHooksPatch(ctx) {
                 return { status: 'applied', content: src.replace(re, '') };
             });
             if (r1.changed) reverted.push('PrefillCompatFix');
-            if (r1.status === 'failed') failed.push(r1.reason);
+            if (r1.status === 'failed') failed.push(r1.reason || 'Patch failed');
         }
 
         const rrlAbs = path.join(stPath, 'public/scripts/extensions/third-party/RecentRequestLog/index.js');
@@ -852,7 +883,7 @@ export async function applyExtFetchHooksPatch(ctx) {
                 return { status: 'applied', content: src.replace(re, '') };
             });
             if (r2.changed) reverted.push('RecentRequestLog');
-            if (r2.status === 'failed') failed.push(r2.reason);
+            if (r2.status === 'failed') failed.push(r2.reason || 'Patch failed');
         }
 
         const chatu8Abs = path.join(stPath, 'public/scripts/extensions/third-party/st-chatu8/index.js');
@@ -866,7 +897,7 @@ export async function applyExtFetchHooksPatch(ctx) {
                 };
             });
             if (r3.changed) reverted.push('st-chatu8');
-            if (r3.status === 'failed') failed.push(r3.reason);
+            if (r3.status === 'failed') failed.push(r3.reason || 'Patch failed');
         }
 
         const dnaAbs = path.join(stPath, 'public/scripts/extensions/third-party/st-chatu8-dna/dna.js');
@@ -878,7 +909,7 @@ export async function applyExtFetchHooksPatch(ctx) {
                 return { status: 'applied', content: src.replace(re, () => origObs) };
             });
             if (r4.changed) reverted.push('st-chatu8-dna');
-            if (r4.status === 'failed') failed.push(r4.reason);
+            if (r4.status === 'failed') failed.push(r4.reason || 'Patch failed');
         }
 
         if (failed.length > 0) results.push({ id: 'patch_ext_fetch_hooks', status: 'failed', message: failed.join('; ') });

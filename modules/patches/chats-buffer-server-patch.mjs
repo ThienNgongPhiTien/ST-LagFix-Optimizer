@@ -1,3 +1,4 @@
+// @ts-check
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
@@ -18,16 +19,26 @@ const STORAGE_ENGINE_IMPORTS = [
     ['handleLargeChatImportRequest', '_stHandleLargeChatImportRequest'],
 ];
 
+/**
+ * @param {import('../patch-primitives.mjs').BackupSession | null} backup
+ * @returns {import('../patch-primitives.mjs').BackupSession | null}
+ */
 function createSafeBackupAdapter(backup) {
     if (!backup) return null;
-    return {
+    return /** @type {import('../patch-primitives.mjs').BackupSession} */ (/** @type {unknown} */ ({
         ...backup,
         backupFile: typeof backup.backupFile === 'function' ? backup.backupFile.bind(backup) : () => {},
         recordCreated: typeof backup.recordCreated === 'function' ? backup.recordCreated.bind(backup) : () => {},
         restoreSingleFile: typeof backup.restoreSingleFile === 'function' ? backup.restoreSingleFile.bind(backup) : () => {},
-    };
+    }));
 }
 
+/**
+ * @param {string} src
+ * @param {string} modName
+ * @param {string} varName
+ * @returns {string}
+ */
 function ensureNodeBuiltinImport(src, modName, varName) {
     if (src.includes(`from 'node:${modName}'`) || src.includes(`from "${modName}"`) || src.includes(`from '${modName}'`) || src.includes(`from "node:${modName}"`)) {
         return src;
@@ -37,6 +48,10 @@ function ensureNodeBuiltinImport(src, modName, varName) {
     return src.includes(fsImp) ? src.replace(fsImp, `${fsImp}\n${line}`) : `${line}\n${src}`;
 }
 
+/**
+ * @param {string} src
+ * @returns {string}
+ */
 function ensureStorageEngineImport(src) {
     const needed = STORAGE_ENGINE_IMPORTS.filter(([, alias]) => {
         if (!src.includes(alias)) return false;
@@ -891,6 +906,11 @@ const STREAM_SAVE_CODE = [
     '',
 ].join('\n');
 
+/**
+ * @param {string} src
+ * @param {ReturnType<typeof inspectChatsServerFlags>} flags
+ * @returns {{ incompatible: true } | { incompatible?: false, content: string, changed: boolean }}
+ */
 function patchFastBufAndSafetyBlocks(src, flags) {
     let out = src;
     let didChange = false;
@@ -1046,6 +1066,11 @@ function patchFastBufAndSafetyBlocks(src, flags) {
     return { content: out, changed: didChange };
 }
 
+/**
+ * @param {string} src
+ * @param {boolean} hasRamCaches
+ * @returns {{ content: string, changed: boolean }}
+ */
 function patchRamCachesAndGetInfo(src, hasRamCaches) {
     let out = src;
     let didChange = false;
@@ -1267,6 +1292,10 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
     return { content: out, changed: didChange };
 }
 
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
 function patchBackupsSearchAndRoutes(src) {
     let out = src;
     let didChange = false;
@@ -1519,6 +1548,20 @@ function patchBackupsSearchAndRoutes(src) {
     return { content: out, changed: didChange };
 }
 
+/**
+ * @param {string} src
+ * @returns {{
+ *   hasBuf: boolean,
+ *   hasRamCaches: boolean,
+ *   hasLiveBus: boolean,
+ *   hasZstdTier: boolean,
+ *   hasChatBufV6: boolean,
+ *   hasQueueSafeV101: boolean,
+ *   hasStreamAbortSafeV104: boolean,
+ *   hasImportLargeHardenedV123: boolean,
+ *   hasBigStreamAbortV123: boolean,
+ * }}
+ */
 function inspectChatsServerFlags(src) {
     return {
         hasBuf: src.includes('buf.indexOf(0x0A, pos)'),
@@ -1533,6 +1576,11 @@ function inspectChatsServerFlags(src) {
     };
 }
 
+/**
+ * Patches `src/endpoints/chats.js` with streaming reads/writes, hot RAM cache, and save safety guards.
+ * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
+ */
 export async function patchChatsBufferServer(ctx) {
     const { stPath, backup } = ctx;
     const serverSidecars = getRuntimeSidecarSpecs('patch_chats_buffer')

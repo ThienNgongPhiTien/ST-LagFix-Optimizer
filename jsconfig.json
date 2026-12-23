@@ -18,6 +18,7 @@
     "types/**/*.d.ts",
     "app.mjs",
     "modules/*.mjs",
+    "modules/patches/*.mjs",
     "scripts/typecheck.mjs",
     "scripts/lint.mjs",
     "public/js/dashboard-model.mjs"
