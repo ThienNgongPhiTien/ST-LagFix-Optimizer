@@ -28,29 +28,19 @@ function findBinary(toolName) {
     return null;
 }
 
-/**
- * Quotes a single CLI argument for safe shell invocation when needed on Windows.
- * @param {string} arg
- * @returns {string}
- */
-function quoteShellArg(arg) {
-    if (!/[ \t"&|<>^()]/.test(arg)) return arg;
-    return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
 const lintArgs = process.argv.slice(2);
 const localOxlint = findBinary('oxlint');
 
 let result;
 if (localOxlint) {
-    const needsShell = IS_WIN && /\.(cmd|bat)$/i.test(localOxlint);
-    result = needsShell
-        ? spawnSync([quoteShellArg(localOxlint), ...lintArgs.map(quoteShellArg)].join(' '), { stdio: 'inherit', shell: true })
+    const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(localOxlint);
+    result = isWinBatch
+        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', localOxlint, ...lintArgs], { stdio: 'inherit' })
         : spawnSync(localOxlint, lintArgs, { stdio: 'inherit' });
 } else {
     const npxArgs = ['--yes', '--package=oxlint', 'oxlint', ...lintArgs];
     result = IS_WIN
-        ? spawnSync(['npx', ...npxArgs.map(quoteShellArg)].join(' '), { stdio: 'inherit', shell: true })
+        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npx.cmd', ...npxArgs], { stdio: 'inherit' })
         : spawnSync('npx', npxArgs, { stdio: 'inherit' });
 }
 

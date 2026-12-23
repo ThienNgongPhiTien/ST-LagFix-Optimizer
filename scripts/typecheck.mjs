@@ -28,30 +28,20 @@ function findBinary(toolName) {
     return null;
 }
 
-/**
- * Quotes a single CLI argument for safe shell invocation when needed on Windows.
- * @param {string} arg
- * @returns {string}
- */
-function quoteShellArg(arg) {
-    if (!/[ \t"&|<>^()]/.test(arg)) return arg;
-    return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
 const extraArgs = process.argv.slice(2);
 const tscArgs = extraArgs.length > 0 ? extraArgs : ['-p', 'jsconfig.json', '--noEmit'];
 const localTsc = findBinary('tsc');
 
 let result;
 if (localTsc) {
-    const needsShell = IS_WIN && /\.(cmd|bat)$/i.test(localTsc);
-    result = needsShell
-        ? spawnSync([quoteShellArg(localTsc), ...tscArgs.map(quoteShellArg)].join(' '), { stdio: 'inherit', shell: true })
+    const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(localTsc);
+    result = isWinBatch
+        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', localTsc, ...tscArgs], { stdio: 'inherit' })
         : spawnSync(localTsc, tscArgs, { stdio: 'inherit' });
 } else {
     const npxArgs = ['--yes', '--package=typescript@5.8', 'tsc', ...tscArgs];
     result = IS_WIN
-        ? spawnSync(['npx', ...npxArgs.map(quoteShellArg)].join(' '), { stdio: 'inherit', shell: true })
+        ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npx.cmd', ...npxArgs], { stdio: 'inherit' })
         : spawnSync('npx', npxArgs, { stdio: 'inherit' });
 }
 
