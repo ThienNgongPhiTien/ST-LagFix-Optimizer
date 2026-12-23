@@ -82,7 +82,7 @@ node bug-hunter/run.mjs --st "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10
 ## 4. Oxlint & JSDoc Typecheck
 
 - `.oxlintrc.json` — Oxlint configuration (`eslint`, `unicorn`, `node`, `promise`, `oxc` plugins; `correctness: "error"`) with environment overrides for browser (`extensions/**/*.js`, `public/**/*.mjs`, client `templates/`), service worker (`templates/st-v8-sw.js`), workers (`templates/st-v12-*-worker.js`, `templates/st-v12-wasm-bridge.js`), and `tests/**/*.test.mjs`.
-- `jsconfig.json` — TypeScript JSDoc checking (`checkJs: true`, `strictNullChecks: true`, `noImplicitThis: true`, `module: "NodeNext"`) covering the Wave 1 baseline (`types/**/*.d.ts`, `app.mjs`, `modules/*.mjs`, `modules/patches/*.mjs`, `public/js/*.mjs`, `scripts/*.mjs`, and 6 critical server/storage `templates/`).
+- `jsconfig.json` — TypeScript JSDoc checking (`checkJs: true`, `strictNullChecks: true`, `noImplicitThis: true`, `module: "NodeNext"`) covering **100% (`111/111`)** of baseline source files (`app.mjs`, `modules/*.mjs`, `modules/patches/*.mjs`, `public/js/*.mjs`, `scripts/*.mjs`, `extensions/ST-SpeedBoost/*.js`, and all 45 `templates/*.(js|mjs)`), plus `modules/shared-constants.mjs`, `scripts/{typecheck,lint}.mjs`, and `types/**/*.d.ts`.
 - `npm run lint` (`scripts/lint.mjs`) — runs `oxlint` using a local binary or `npx --yes --package=oxlint`.
 - `npm run typecheck` (`scripts/typecheck.mjs`) — runs `tsc -p jsconfig.json --noEmit` using a local binary or `npx --yes --package=typescript@5.8`.
 - `types/*.d.ts` — ambient declarations (`node-env.d.ts`, `contracts.d.ts`, `globals.d.ts`), excluded from `oxlint` via `ignorePatterns`.

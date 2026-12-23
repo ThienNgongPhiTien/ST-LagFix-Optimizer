@@ -4,6 +4,21 @@
 
 ---
 
+## v12.5.0 (2026-12-23) — Kiểm Tra Kiểu JSDoc Toàn Dự Án (`111/111` Tệp), Hợp Đồng Chia Sẻ & Cổng CI Kép
+
+> Bổ sung hệ thống kiểm tra kiểu tĩnh qua JSDoc (`// @ts-check` + `types/*.d.ts`) trên toàn bộ mã nguồn mà vẫn giữ nguyên `0 npm install` (không thêm phụ thuộc vào `package.json`), không đổi hành vi runtime/bảo toàn lưu chat và tương thích SillyTavern `1.18.0 – 1.20.1+`.
+
+- **Kiểm tra kiểu JSDoc phủ `100%` (`111/111` tệp mã nguồn gốc) ([jsconfig.json](jsconfig.json), [types/globals.d.ts](types/globals.d.ts)):**
+  - Khai báo hợp đồng kiểu tĩnh trong [types/node-env.d.ts](types/node-env.d.ts), [types/contracts.d.ts](types/contracts.d.ts) và [types/globals.d.ts](types/globals.d.ts) (tự động loại khỏi gói `.zip` phát hành).
+  - Bật `// @ts-check` và chuẩn hóa chữ ký `@param` / `@returns` / `@typedef` trên [app.mjs](app.mjs), `28` module lõi trong `modules/`, `15` patcher trong `modules/patches/`, `public/js/`, `scripts/`, `11` tệp tiện ích `extensions/ST-SpeedBoost/*.js` và toàn bộ `45` tệp `templates/*.(js|mjs)`.
+- **Hợp đồng hằng số dùng chung & kiểm thử đối chiếu ([modules/shared-constants.mjs](modules/shared-constants.mjs), [tests/contracts-parity.test.mjs](tests/contracts-parity.test.mjs)):**
+  - Tập trung `ST_GLOBAL_KEYS`, `PLUGIN_ROUTES`, `BACKUP_MANIFEST_KEYS` và `PATCH_ANCHOR_MARKERS` tại `modules/shared-constants.mjs` (được đóng gói vào bản phát hành; giữ nguyên tính độc lập của `templates/` và `extensions/ST-SpeedBoost/` không import chéo).
+  - Bổ sung [tests/contracts-parity.test.mjs](tests/contracts-parity.test.mjs) đối chiếu tự động giữa hằng số runtime, `types/*.d.ts`, route plugin máy chủ và manifest sao lưu.
+- **Cổng kiểm soát CI kép & đồng bộ tài liệu (`.oxlintrc.json`, [scripts/lint.mjs](scripts/lint.mjs), [scripts/typecheck.mjs](scripts/typecheck.mjs), [AGENTS.md](AGENTS.md)):**
+  - Kích hoạt đồng thời `npm run lint` (`oxlint`) và `npm run typecheck` (`tsc -p jsconfig.json --noEmit`) trong quy trình kiểm thử, đồng bộ số lượng tệp kiểm tra tại Mục 4 của [AGENTS.md](AGENTS.md) và giữ nguyên `0` `dependencies`/`devDependencies` trong [package.json](package.json).
+
+---
+
 ## v12.4.0 (2026-12-23) — Giao Diện Mới WCAG AA, Gia Cố An Toàn ST `1.20.1+`, Build Lại WASM & Vá 4 Lỗi Kiểm Toán
 
 > Hợp nhất toàn bộ nhánh tối ưu & giao diện mới (`perf/project-optimization`), biên dịch lại `st-lagfix-core.wasm` từ mã nguồn Rust (`41.136 B`, giảm ~7 KB), và khắc phục trọn vẹn các lỗi nghiêm trọng phát hiện khi kiểm thử cài mới sạch SillyTavern `1.20.1` cùng chế độ đa tài khoản.
