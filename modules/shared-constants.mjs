@@ -1,6 +1,6 @@
 // @ts-check
 
-/** @type {Readonly<Record<string, string>>} */
+/** @satisfies {Readonly<Record<string, string>>} */
 export const ST_GLOBAL_KEYS = Object.freeze({
     STREAM_ACTIVE: '__ST_STREAM_ACTIVE__',
     IS_SCROLLING: '__ST_IS_SCROLLING__',
@@ -57,7 +57,7 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     V8_TRIM_MEDIA_LRU: '__ST_V8_TRIM_MEDIA_LRU__',
 });
 
-/** @type {Readonly<Record<string, string>>} */
+/** @satisfies {Readonly<Record<string, string>>} */
 export const PLUGIN_ROUTES = Object.freeze({
     HEALTH: '/api/plugins/st-lagfix-server/health',
     EXTENSIONS_BUNDLE: '/api/plugins/st-lagfix-server/extensions-bundle',
@@ -80,7 +80,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
 });
 
-/** @type {Readonly<Record<string, string>>} */
+/** @satisfies {Readonly<Record<string, string>>} */
 export const BACKUP_MANIFEST_KEYS = Object.freeze({
     ID: 'id',
     CREATED_AT: 'createdAt',
@@ -109,7 +109,7 @@ export const BACKUP_MANIFEST_KEYS = Object.freeze({
     TARGET_ABS: 'targetAbs',
 });
 
-/** @type {Readonly<Record<string, string>>} */
+/** @satisfies {Readonly<Record<string, string>>} */
 export const PATCH_ANCHOR_MARKERS = Object.freeze({
     SAVE_SAFETY_SHIELD_V908: '_stSaveSafetyShieldV908',
     SAVE_SAFETY_SHIELD_V909: '_stSaveSafetyShieldV909',

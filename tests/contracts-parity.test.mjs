@@ -107,7 +107,8 @@ test('PLUGIN_ROUTES stays in parity between st-v10-server-plugin.mjs, st-v10-plu
     );
 
     const clientCallerFiles = [
-        ...listJsFilesRecursive(path.join(REPO_ROOT, 'templates')),
+        ...listJsFilesRecursive(path.join(REPO_ROOT, 'templates'))
+            .filter((f) => path.basename(f) !== 'st-v10-server-plugin.mjs'),
         ...listJsFilesRecursive(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost')),
         ...listJsFilesRecursive(path.join(REPO_ROOT, 'modules/patches')),
     ];
@@ -218,10 +219,11 @@ test('BACKUP_MANIFEST_KEYS matches per-key ownership in patch-primitives.mjs, pe
         }
     }
 
-    const contractBlocks = [
-        contractsSrc.match(/interface BackupManifest \{([\s\S]*?)\}/)?.[1] || '',
-        contractsSrc.match(/interface BackupEntry \{([\s\S]*?)\}/)?.[1] || '',
-    ].join('\n');
+    const manifestMatch = contractsSrc.match(/interface BackupManifest \{([\s\S]*?)\}/);
+    const entryMatch = contractsSrc.match(/interface BackupEntry \{([\s\S]*?)\}/);
+    assert.ok(manifestMatch, 'BackupManifest interface must exist in types/contracts.d.ts');
+    assert.ok(entryMatch, 'BackupEntry interface must exist in types/contracts.d.ts');
+    const contractBlocks = `${manifestMatch[1]}\n${entryMatch[1]}`;
     for (const contractField of [...contractBlocks.matchAll(/^\s*([A-Za-z0-9_]+)\??:/gm)].map((m) => m[1])) {
         assert.ok(
             keyValues.includes(contractField),
