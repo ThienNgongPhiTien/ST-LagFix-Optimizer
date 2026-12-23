@@ -380,8 +380,26 @@ export function restoreBackup(rawStPath, backupId) {
 
     for (const entry of manifest.entries || []) {
         try {
-            const targetAbs = path.resolve(stPath, entry.relPath);
-            assertInsideRoot(stPath, targetAbs);
+            let targetAbs = path.resolve(stPath, entry.relPath);
+            if (entry.targetAbs && typeof entry.targetAbs === 'string') {
+                const candidateAbs = path.resolve(entry.targetAbs);
+                const allowedDataRoot = manifest.dataRootAbs ? path.resolve(manifest.dataRootAbs) : null;
+                let insideAllowed = false;
+                try { assertInsideRoot(stPath, candidateAbs); insideAllowed = true; } catch {}
+                if (!insideAllowed && allowedDataRoot) {
+                    try { assertInsideRoot(allowedDataRoot, candidateAbs); insideAllowed = true; } catch {}
+                }
+                if (!insideAllowed && manifest.kind === 'pre_permanent_restore_snapshot' && entry.source && path.resolve(entry.source) === candidateAbs) {
+                    insideAllowed = true;
+                }
+                if (!insideAllowed) {
+                    errors.push(`${entry.relPath}: targetAbs ngoài phạm vi cho phép`);
+                    continue;
+                }
+                targetAbs = candidateAbs;
+            } else {
+                assertInsideRoot(stPath, targetAbs);
+            }
 
             if (entry.action === 'modified' && entry.backupRelPath) {
                 const srcAbs = path.resolve(backupDir, entry.backupRelPath);

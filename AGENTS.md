@@ -32,7 +32,7 @@
    - Preserve `_stGuardDestructiveChatSave`, `_stEnqueueChatFileOp`, HTTP `503` on read I/O failure, and `await clearChat({ clearData: true })` before `setCharacterId(undefined)`.
    - Zero auto-deletion of user backups (`_safety_protected/`, permanent backups).
 4. **Real-ST + Real-Browser Verification Gate**: Any change to patchers, inspectors, service worker (`st-v8-sw.js`), DOM/CSS, or scroll/event handlers must be verified against real SillyTavern code (and live Chromium via Bug Hunter / CDP for UI/CSS/SW changes), never unit mocks alone.
-5. **Backward Compatibility & Plugin Fallback**: Every ST `1.20.0+` API/event (`isGenerating()`, `POPUP_OPENED`, `OAI_PRESET_SAVED`, `THEME_UPDATED`, array `characterFilter`) and every v10 plugin route must keep a clean fallback for ST `<= 1.19` and `enableServerPlugins: false`.
+5. **ST 1.20.1+ Target & Plugin Fallback**: Core patchers target SillyTavern `1.20.1+` (`release`) directly (no legacy `<= 1.19` patcher branches); every v10 server plugin route must keep a clean HTTP fallback when `enableServerPlugins: false`.
 6. **Repo & Tooling Hygiene**:
    - Keep `graphify-out/` in `.gitignore` (never commit it).
    - Never edit version numbers manually — always run `node scripts/bump-version.mjs <ver>`.
@@ -43,27 +43,45 @@
 ## 3. Common Commands
 
 ```powershell
-# Version consistency check across manifests, package.json, and runtime constants
-npm run version:check
+# Fast edit-loop check: node --check + only matched tests/*.test.mjs (compact output + bug-hunter hint)
+node scripts/test-fast.mjs modules/patches/worldinfo-client-patch.mjs
 
-# Run full unit test suite (uses ST_TEST_DIR if set, or D:\ST\SillyTavern if present, else compact fixtures)
+# Filter inside large test files (v10-architecture, frontend-sidecars)
+node scripts/test-fast.mjs tests/v10-architecture.test.mjs --pattern "regex"
+
+# Inspect matched tests & bug-hunter --cases without executing
+node scripts/test-fast.mjs --dry-run templates/st-v8-sw.js
+
+# Auto-detect modified files when git is available
+node scripts/test-fast.mjs --changed
+
+# Compact full unit suite (run once at batch end / before PR, not every edit)
+npm run test:dot
+
+# Full verbose unit test suite (CI equivalent; uses ST_TEST_DIR if set, or D:\ST\SillyTavern if present)
 npm test
 
 # Simulate GitHub Actions CI (no local SillyTavern install; must still pass 0 fail, 0 skip)
-$env:ST_TEST_DIR='C:\nonexistent-st'; npm test; $c=$LASTEXITCODE; Remove-Item Env:ST_TEST_DIR; exit $c
+node scripts/test-fast.mjs --all --ci-env
+
+# Version consistency check across manifests, package.json, and runtime constants
+npm run version:check
 
 # Bump version everywhere safely
 node scripts/bump-version.mjs 11.6.0
 
-# Run Bug Hunter scenarios against an isolated clone
-node bug-hunter/run.mjs --stPath "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
+# Focused Bug Hunter smoke run (run once at end of batch, not per edit)
+npm run bug-hunter:smoke
+node bug-hunter/run.mjs --st "D:\ST\SillyTavern" --cases 01,05,06,07,08,09,18,10,11,12,30,42
 ```
+
+> **Quota-saving verification loop**: During iterative edits, use `scripts/test-fast.mjs <touched files>` (and `--pattern` for large test files). Run `oxlint`, `npm run version:check`, `npm run test:dot` (or `npm test`), and targeted `bug-hunter --cases` **once** at the end of a batch.
 
 ## 4. Key References
 
 - [`GLOSSARY.md`](GLOSSARY.md) — Canonical module/seam names and runtime invariants.
 - [`SAVE-SAFETY-INVARIANTS.md`](SAVE-SAFETY-INVARIANTS.md) — Mandatory chat-save safety contract.
-- [`docs/V11.7_SCROLL_PLAN.md`](docs/V11.7_SCROLL_PLAN.md) — Active `v11.7.0` comprehensive heavy-card scroll plan (`C4 → C2 → C1 → C3 → C5`).
-- [`docs/V11.6_PLAN.md`](docs/V11.6_PLAN.md) — Shipped `v11.6.0` Before/After benchmarks + `v11.8.0` Phase 3 (`A1–A3`) backlog (shifted from old `v11.7.0`).
+- [`docs/UPDATE_OPTIMIZATION_1.20.1.md`](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Active prioritized 4-axis optimization plan targeting SillyTavern `1.20.1+` (`release`).
+- [`docs/st-reference.md`](docs/st-reference.md) — Verified SillyTavern `1.20.1` (`release`) schemas, routes, and runtime contracts.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution & PR workflow.
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history.

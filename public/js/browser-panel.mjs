@@ -1,5 +1,6 @@
 import { api, esc } from './api-client.mjs';
 import { getBrowserCompatPresentation } from './dashboard-model.mjs';
+import { showConfirm, showToast } from './modals.mjs';
 
 /**
  * Collects client-side browser, WebGL renderer, heap limit, and rAF cadence signals.
@@ -181,10 +182,16 @@ export async function refreshBrowserGpuPanel(ctx) {
         const isMac = (sys?.platform === 'darwin' || audit?.platform === 'darwin');
         $('shortcutTitleText').textContent = `🚀 Tạo Shortcut Mở SillyTavern Tối Ưu (${isMac ? 'Mo-ST-Web-Muot.command' : 'Mo-ST-Web-Muot.bat'})`;
         const chromiums = browsers.filter(b => b.chromium);
-        $('shortcutBrowserSelect').innerHTML = chromiums.length
+        const browserSel = $('shortcutBrowserSelect');
+        const prevBrowser = browserSel.value;
+        browserSel.innerHTML = chromiums.length
             ? chromiums.map(b => `<option value="${esc(b.exePath)}">${esc(b.name)}</option>`).join('')
             : '<option value="">Trình duyệt mặc định</option>';
+        if (prevBrowser && chromiums.some(b => b.exePath === prevBrowser)) {
+            browserSel.value = prevBrowser;
+        }
         document.querySelectorAll('.shortcut-flag-cb').forEach(cb => {
+            if (cb.dataset.userTouched === '1') return;
             if (cb.value === '--disable-features=SkiaGraphite') cb.checked = pres.suggestSkia;
             if (cb.value === '--disable-smooth-scrolling') cb.checked = pres.suggestSmooth;
         });
@@ -197,7 +204,20 @@ export async function refreshBrowserGpuPanel(ctx) {
 export function initBrowserPanel(ctx) {
     const { $ } = ctx;
 
-    $('btnRefreshBrowserProbe').addEventListener('click', () => refreshBrowserGpuPanel(ctx));
+    $('btnRefreshBrowserProbe').addEventListener('click', async () => {
+        const btn = $('btnRefreshBrowserProbe');
+        btn.disabled = true;
+        try {
+            await refreshBrowserGpuPanel(ctx);
+        } catch (err) {
+            const box = $('browserFindingsBox');
+            if (box) {
+                box.innerHTML = `<div class="alert alert-red" style="margin-bottom:0; font-size:12.6px;"><div>❌</div><div><strong>Không quét lại được trình duyệt:</strong> ${esc(err?.message || 'Lỗi kết nối')}</div></div>`;
+            }
+        } finally {
+            btn.disabled = false;
+        }
+    });
 
     document.querySelectorAll('.js-copy-uri').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -218,7 +238,7 @@ export function initBrowserPanel(ctx) {
         const exePath = sel?.value || '';
         const browserName = sel?.selectedOptions?.[0]?.dataset?.name || 'Trình duyệt';
         if (!exePath) return;
-        if (!confirm(`Xác nhận đặt GPU Preference = High Performance (GPU rời) cho ${browserName}?\n\nFile: ${exePath}\nTool sẽ tự sao lưu giá trị Registry cũ trước khi ghi và luôn có nút Hoàn tác.`)) return;
+        if (!(await showConfirm(`Xác nhận đặt GPU Preference = High Performance (GPU rời) cho ${browserName}?\n\nFile: ${exePath}\nTool sẽ tự sao lưu giá trị Registry cũ trước khi ghi và luôn có nút Hoàn tác.`, { title: 'Đặt GPU Preference', confirmText: 'Áp dụng' }))) return;
         const btn = $('btnApplyGpuPref');
         const msg = $('gpuPrefMsg');
         btn.disabled = true;
@@ -235,6 +255,9 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Không lưu được GPU Preference.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi lưu GPU Preference.');
         } finally {
             btn.disabled = false;
         }
@@ -245,7 +268,7 @@ export function initBrowserPanel(ctx) {
         const backupId = btn.dataset.backupId || '';
         const msg = $('gpuPrefMsg');
         if (!backupId) return;
-        if (!confirm('Hoàn tác cấu hình GPU Preference của trình duyệt về nguyên trạng trước đó?')) return;
+        if (!(await showConfirm('Hoàn tác cấu hình GPU Preference của trình duyệt về nguyên trạng trước đó?', { title: 'Hoàn tác GPU Preference', confirmText: 'Hoàn tác' }))) return;
         btn.disabled = true;
         try {
             const res = await api('/api/browser/gpu-preference/rollback', {
@@ -260,15 +283,24 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Hoàn tác thất bại.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi hoàn tác GPU Preference.');
         } finally {
             btn.disabled = false;
         }
     });
 
+    document.querySelectorAll('.shortcut-flag-cb').forEach((cb) => {
+        cb.addEventListener('change', () => {
+            cb.dataset.userTouched = '1';
+        });
+    });
+
     $('btnCreateBrowserShortcut').addEventListener('click', async () => {
         const stPath = $('stPathInput').value.trim();
         if (!stPath) {
-            alert('Hãy chọn hoặc quét thư mục SillyTavern trước!');
+            showToast('Hãy chọn hoặc quét thư mục SillyTavern trước!', 'warning');
             return;
         }
         const browserExe = $('shortcutBrowserSelect').value || '';
@@ -290,6 +322,9 @@ export function initBrowserPanel(ctx) {
                 msg.style.color = '#fca5a5';
                 msg.textContent = '❌ ' + (res.error || 'Tạo shortcut thất bại.');
             }
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi tạo shortcut.');
         } finally {
             btn.disabled = false;
         }
@@ -349,6 +384,9 @@ export function initBrowserPanel(ctx) {
             }).join('');
             box.innerHTML = sumHtml + fHtml;
             box.classList.remove('hidden');
+        } catch (err) {
+            msg.style.color = '#fca5a5';
+            msg.textContent = '❌ ' + (err?.message || 'Lỗi kết nối khi phân tích log GPU.');
         } finally {
             btn.disabled = false;
         }

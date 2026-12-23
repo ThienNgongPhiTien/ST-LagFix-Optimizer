@@ -78,10 +78,19 @@ export function getPlatformUi(sys) {
     };
 }
 
+const DEFAULT_POLICY_TUPLES = {
+    android: { chats: [0.12, 16, 256], worldinfo: [0.06, 30, 200], thumbnails: [0.03, 12, 64], presets: [0.04, 16, 96], tokenizers: [4, 3000, 16000] },
+    desktop: { chats: [0.25, 64, 4096], worldinfo: [0.08, 60, 1500], thumbnails: [0.04, 16, 512], presets: [0.06, 32, 1024], tokenizers: [6, 4000, 100000] },
+};
+
+function computeCap(val, ratio, minCap, maxCap) {
+    return Math.max(minCap, Math.min(maxCap, Math.round(val * ratio)));
+}
+
 /**
  * Formats the live sub-cache breakdown line under the Server RAM input.
  * @param {number|string} valMB
- * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number }} [recObj]
+ * @param {{ v8MaxOldSpaceMB?: number, serverMaxRamSafeMB?: number, cachePolicy?: { ratios?: Record<string, number>, minCaps?: Record<string, number>, autoMaxCaps?: Record<string, number> } }} [recObj]
  * @param {number} [maxSafeMB]
  * @param {boolean} [isAndroid]
  * @returns {string}
@@ -90,11 +99,24 @@ export function formatServerRamSub(valMB, recObj = {}, maxSafeMB = 8192, isAndro
     const numVal = Number(valMB) || 4096;
     const recVal = Number(recObj?.v8MaxOldSpaceMB) || numVal;
     const maxVal = Number(maxSafeMB) || Number(recObj?.serverMaxRamSafeMB) || 8192;
-    const chatMB = isAndroid ? Math.max(16, Math.min(256, Math.round(numVal * 0.12))) : Math.max(64, Math.min(4096, Math.round(numVal * 0.25)));
-    const wiBooks = isAndroid ? Math.max(30, Math.min(200, Math.round(numVal * 0.06))) : Math.max(60, Math.min(1500, Math.round(numVal * 0.08)));
-    const thumbMB = isAndroid ? Math.max(12, Math.min(64, Math.round(numVal * 0.03))) : Math.max(16, Math.min(512, Math.round(numVal * 0.04)));
-    const oaiMB = isAndroid ? Math.max(16, Math.min(96, Math.round(numVal * 0.04))) : Math.max(32, Math.min(1024, Math.round(numVal * 0.06)));
-    const tokMax = isAndroid ? Math.max(3000, Math.min(16000, Math.round(numVal * 4))) : Math.max(4000, Math.min(100000, Math.round(numVal * 6)));
+    const pol = recObj?.cachePolicy;
+    const fallback = isAndroid ? DEFAULT_POLICY_TUPLES.android : DEFAULT_POLICY_TUPLES.desktop;
+    const hasPol = Boolean(pol?.ratios && pol?.minCaps && pol?.autoMaxCaps);
+    const chatMB = hasPol
+        ? computeCap(numVal, pol.ratios.chats, pol.minCaps.chatsMB, pol.autoMaxCaps.chatsMB)
+        : computeCap(numVal, ...fallback.chats);
+    const wiBooks = hasPol
+        ? computeCap(numVal, pol.ratios.worldinfo, pol.minCaps.worldinfoBooks, pol.autoMaxCaps.worldinfoBooks)
+        : computeCap(numVal, ...fallback.worldinfo);
+    const thumbMB = hasPol
+        ? computeCap(numVal, pol.ratios.thumbnails, pol.minCaps.thumbnailsMB, pol.autoMaxCaps.thumbnailsMB)
+        : computeCap(numVal, ...fallback.thumbnails);
+    const oaiMB = hasPol
+        ? computeCap(numVal, pol.ratios.presets, pol.minCaps.presetsMB, pol.autoMaxCaps.presetsMB)
+        : computeCap(numVal, ...fallback.presets);
+    const tokMax = hasPol
+        ? computeCap(numVal, pol.ratios.tokenizers, pol.minCaps.tokenizersMax, pol.autoMaxCaps.tokenizersMax)
+        : computeCap(numVal, ...fallback.tokenizers);
     return `≈ ${(numVal / 1024).toFixed(1)} GB (Đề xuất ${(recVal / 1024).toFixed(1)} GB • Tối đa ${(maxVal / 1024).toFixed(1)} GB) • Tự chia: Chat ${chatMB.toLocaleString('vi-VN')} MB • WB ${wiBooks.toLocaleString('vi-VN')} cuốn • Ảnh ${thumbMB} MB • Preset ${oaiMB} MB • Token ${tokMax.toLocaleString('vi-VN')}`;
 }
 

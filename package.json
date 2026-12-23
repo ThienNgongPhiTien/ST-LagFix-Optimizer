@@ -1,6 +1,6 @@
 {
   "name": "st-lagfix-optimizer",
-  "version": "12.3.1",
+  "version": "12.4.0",
   "description": "SillyTavern performance optimizer, lag/freeze fixer, save-safety guard, and isolated live Bug Hunter suite",
   "private": true,
   "type": "module",
@@ -16,7 +16,10 @@
   "scripts": {
     "start": "node app.mjs",
     "test": "node --test tests/*.test.mjs",
+    "test:fast": "node scripts/test-fast.mjs",
+    "test:dot": "node scripts/test-fast.mjs --all",
     "bug-hunter": "node bug-hunter/run.mjs",
+    "bug-hunter:smoke": "node bug-hunter/run.mjs --cases 01,05,06,07,08,09,10,12",
     "version:check": "node scripts/bump-version.mjs --check",
     "version:bump": "node scripts/bump-version.mjs"
   }

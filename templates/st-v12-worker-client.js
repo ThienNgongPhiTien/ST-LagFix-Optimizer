@@ -161,6 +161,10 @@ export function getComputeWorkerStats() {
 
 if (typeof globalThis !== 'undefined') {
     globalThis.__ST_V12_COMPUTE_WORKER__ = {
+        prewarmWorldInfoBundles,
+        computeSaveHash: computeSaveHashWorker,
+        scheduleCharIndexBuild,
+        getReadyCharIndex,
         setWasmEnabled: setComputeWorkerWasmEnabled,
         getStats: getComputeWorkerStats,
     };

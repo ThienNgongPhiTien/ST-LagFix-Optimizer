@@ -26,36 +26,43 @@ async function fetchPluginWithFallback(pluginPath, fallbackPath, init) {
     return fetch(fallbackPath, init);
 }
 
-const FALLBACK_SERVER_CACHE_POLICY = Object.freeze({
-    android: Object.freeze({
-        isAndroid: true,
-        ratios: Object.freeze({ chats: 0.12, worldinfo: 0.06, thumbnails: 0.03, presets: 0.04, tokenizers: 4 }),
-        minCaps: Object.freeze({ chatsMB: 16, worldinfoBooks: 30, thumbnailsMB: 12, presetsMB: 16, tokenizersMax: 3000 }),
-        maxCaps: Object.freeze({ chatsMB: 256, worldinfoBooks: 300, thumbnailsMB: 96, presetsMB: 128, tokenizersMax: 20000 }),
-        autoMaxCaps: Object.freeze({ chatsMB: 256, worldinfoBooks: 200, thumbnailsMB: 64, presetsMB: 96, tokenizersMax: 16000 }),
-        steps: Object.freeze({ chatsMB: 16, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 1000 }),
-        chatsBudgetRatio: 0.35,
-        chatsBudgetMinMB: 32,
-        customHeadroomDivisor: 0.55,
-    }),
-    desktop: Object.freeze({
-        isAndroid: false,
-        ratios: Object.freeze({ chats: 0.25, worldinfo: 0.08, thumbnails: 0.04, presets: 0.06, tokenizers: 6 }),
-        minCaps: Object.freeze({ chatsMB: 64, worldinfoBooks: 60, thumbnailsMB: 16, presetsMB: 32, tokenizersMax: 4000 }),
-        maxCaps: Object.freeze({ chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 }),
-        autoMaxCaps: Object.freeze({ chatsMB: 4096, worldinfoBooks: 1500, thumbnailsMB: 512, presetsMB: 1024, tokenizersMax: 100000 }),
-        steps: Object.freeze({ chatsMB: 64, worldinfoBooks: 10, thumbnailsMB: 8, presetsMB: 16, tokenizersMax: 2000 }),
-        chatsBudgetRatio: 0.65,
-        chatsBudgetMinMB: 128,
-        customHeadroomDivisor: 0.72,
-    }),
-});
+const DEFAULT_POLICY_SPEC = [
+    [true, [0.12, 0.06, 0.03, 0.04, 4], [16, 30, 12, 16, 3000], [256, 300, 96, 128, 20000], [256, 200, 64, 96, 16000], [16, 10, 8, 16, 1000], 0.35, 32, 0.55],
+    [false, [0.25, 0.08, 0.04, 0.06, 6], [64, 60, 16, 32, 4000], [4096, 1500, 512, 1024, 100000], [4096, 1500, 512, 1024, 100000], [64, 10, 8, 16, 2000], 0.65, 128, 0.72],
+];
+const defaultPolicies = { android: null, desktop: null };
+const liveServerPolicies = { android: null, desktop: null };
+
+function toCapRecord([chatsMB, worldinfoBooks, thumbnailsMB, presetsMB, tokenizersMax]) {
+    return Object.freeze({ chatsMB, worldinfoBooks, thumbnailsMB, presetsMB, tokenizersMax });
+}
+
+function getMinimalDefaultPolicy(isAndroid) {
+    const key = isAndroid ? 'android' : 'desktop';
+    if (!defaultPolicies[key]) {
+        const [, ratios, minCaps, maxCaps, autoMaxCaps, steps, chatsBudgetRatio, chatsBudgetMinMB, customHeadroomDivisor] = DEFAULT_POLICY_SPEC[isAndroid ? 0 : 1];
+        defaultPolicies[key] = Object.freeze({
+            isAndroid: Boolean(isAndroid),
+            ratios: Object.freeze({ chats: ratios[0], worldinfo: ratios[1], thumbnails: ratios[2], presets: ratios[3], tokenizers: ratios[4] }),
+            minCaps: toCapRecord(minCaps),
+            maxCaps: toCapRecord(maxCaps),
+            autoMaxCaps: toCapRecord(autoMaxCaps),
+            steps: toCapRecord(steps),
+            chatsBudgetRatio,
+            chatsBudgetMinMB,
+            customHeadroomDivisor,
+        });
+    }
+    return defaultPolicies[key];
+}
 
 export function resolveServerCachePolicy(serverRam = null) {
     if (serverRam?.cachePolicy && typeof serverRam.cachePolicy === 'object' && serverRam.cachePolicy.ratios) {
         return serverRam.cachePolicy;
     }
-    return serverRam?.isAndroid ? FALLBACK_SERVER_CACHE_POLICY.android : FALLBACK_SERVER_CACHE_POLICY.desktop;
+    const key = serverRam?.isAndroid ? 'android' : 'desktop';
+    if (liveServerPolicies[key]) return liveServerPolicies[key];
+    return getMinimalDefaultPolicy(Boolean(serverRam?.isAndroid));
 }
 
 export function computeServerCacheCapsFromPolicy(budgetMB, serverRam = null) {
@@ -196,6 +203,12 @@ export function createServerRamPanelController({
     function ingestServerRamData(data) {
         if (!data || !Number.isFinite(Number(data.server_rss_mb)) || Number(data.server_rss_mb) <= 0) return;
         const srvAndr = Boolean(data.server_is_android);
+        const srvPolicy = (data.cache_policy && typeof data.cache_policy === 'object' && data.cache_policy.ratios)
+            ? data.cache_policy
+            : null;
+        if (srvPolicy) {
+            liveServerPolicies[srvAndr ? 'android' : 'desktop'] = srvPolicy;
+        }
         setDetectedServerRam({
             isAndroid: srvAndr,
             runtime: typeof data.server_runtime === 'string' && data.server_runtime ? data.server_runtime : 'Node.js',
@@ -424,7 +437,41 @@ export function createServerRamPanelController({
         }
     }
 
-    function updateServerRamDraft(rawVal, fromTyping = false) {
+    let sliderRafId = null;
+    let sliderRafIsTimer = false;
+    let pendingSliderWarn = '';
+    let pendingSliderIsOk = false;
+
+    function cancelSliderRefresh() {
+        if (sliderRafId === null) return;
+        if (!sliderRafIsTimer && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(sliderRafId); } catch {}
+        } else {
+            clearTimeout(sliderRafId);
+        }
+        sliderRafId = null;
+        sliderRafIsTimer = false;
+    }
+
+    function scheduleSliderRefresh(warn, isOk) {
+        pendingSliderWarn = warn;
+        pendingSliderIsOk = isOk;
+        if (sliderRafId !== null) return;
+        const run = () => {
+            sliderRafId = null;
+            sliderRafIsTimer = false;
+            refreshServerRamUi(pendingSliderWarn, pendingSliderIsOk);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+            sliderRafIsTimer = false;
+            sliderRafId = requestAnimationFrame(run);
+        } else {
+            sliderRafIsTimer = true;
+            sliderRafId = setTimeout(run, 16);
+        }
+    }
+
+    function updateServerRamDraft(rawVal, fromTyping = false, fromDrag = false) {
         const curSrv = getDetectedServerRam();
         if (!curSrv) return;
         if (fromTyping && String(rawVal ?? '').trim() === '') return;
@@ -460,13 +507,18 @@ export function createServerRamPanelController({
         }
         const rEl = document.getElementById('st_sb_srv_range');
         const nEl = document.getElementById('st_sb_srv_num');
-        if (rEl) rEl.value = String(clamped);
+        if (rEl && !fromDrag) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
+        if (fromDrag) {
+            scheduleSliderRefresh(warn, false);
+            return;
+        }
+        cancelSliderRefresh();
         refreshServerRamUi(warn, false);
         if (lastSrvScanData) renderServerScanBox(lastSrvScanData);
     }
 
-    function updateSingleCacheDraft(field, prefix, maxVal, rawVal, fromTyping = false) {
+    function updateSingleCacheDraft(field, prefix, maxVal, rawVal, fromTyping = false, fromDrag = false) {
         const curSrv = getDetectedServerRam();
         if (!curSrv) return;
         if (fromTyping && String(rawVal ?? '').trim() === '') return;
@@ -484,11 +536,16 @@ export function createServerRamPanelController({
         srvDraftCaps[field] = clamped;
         const rEl = document.getElementById(`st_sb_c_${prefix}_r`);
         const nEl = document.getElementById(`st_sb_c_${prefix}_n`);
-        if (rEl && document.activeElement !== rEl) rEl.value = String(clamped);
+        if (rEl && !fromDrag && document.activeElement !== rEl) rEl.value = String(clamped);
         if (nEl && (!fromTyping || wasClamped)) nEl.value = String(clamped);
         const warn = wasClamped
             ? `⚠️ Hạn mức tối đa an toàn cho kho này (ở Trần RAM ${(srvDraftBudgetMB || curSrv.budgetMB).toLocaleString('vi-VN')} MB) là ${maxVal.toLocaleString('vi-VN')} — đã tự khóa về ${maxVal.toLocaleString('vi-VN')}.`
             : '';
+        if (fromDrag) {
+            scheduleSliderRefresh(warn, false);
+            return;
+        }
+        cancelSliderRefresh();
         refreshServerRamUi(warn, false);
         if (lastSrvScanData) renderServerScanBox(lastSrvScanData);
     }
@@ -859,9 +916,10 @@ export function createServerRamPanelController({
 
     function bind() {
         const bindSingleCacheSlider = (field, prefix, getMax) => {
-            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false));
-            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, true));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, true));
+            document.getElementById(`st_sb_c_${prefix}_r`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('change', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, false, false));
+            document.getElementById(`st_sb_c_${prefix}_n`)?.addEventListener('input', (e) => updateSingleCacheDraft(field, prefix, getMax(), e.target.value, true, false));
         };
         bindSingleCacheSlider('chatsMB', 'chats', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).chatsMax);
         bindSingleCacheSlider('worldinfoBooks', 'wi', () => getServerCacheBounds(srvDraftBudgetMB ?? getDetectedServerRam()?.budgetMB ?? 4096).wiMax);
@@ -885,9 +943,10 @@ export function createServerRamPanelController({
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
             btn.textContent = open ? '✖ Đóng giải thích' : '❓ Giải thích';
         });
-        document.getElementById('st_sb_srv_range')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false));
-        document.getElementById('st_sb_srv_num')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true));
+        document.getElementById('st_sb_srv_range')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, false, true));
+        document.getElementById('st_sb_srv_range')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        document.getElementById('st_sb_srv_num')?.addEventListener('change', (e) => updateServerRamDraft(e.target.value, false, false));
+        document.getElementById('st_sb_srv_num')?.addEventListener('input', (e) => updateServerRamDraft(e.target.value, true, false));
         document.getElementById('st_sb_srv_apply')?.addEventListener('click', () => applyServerRamBudget());
         document.getElementById('st_sb_srv_rec')?.addEventListener('click', () => {
             const curSrv = getDetectedServerRam();

@@ -18,7 +18,7 @@ const DEFAULT_FIELDS = {
     vectorized: false,
     selective: true,
     selectiveLogic: 0,
-    addMemo: true,
+    addMemo: false,
     order: 100,
     position: 0,
     disable: false,
@@ -31,7 +31,7 @@ const DEFAULT_FIELDS = {
     matchCharacterDepthPrompt: false,
     matchScenario: false,
     matchCreatorNotes: false,
-    delayUntilRecursion: false,
+    delayUntilRecursion: 0,
     probability: 100,
     useProbability: true,
     depth: 4,
@@ -44,10 +44,10 @@ const DEFAULT_FIELDS = {
     useGroupScoring: null,
     automationId: '',
     outletName: '',
-    role: null,
-    sticky: 0,
-    cooldown: 0,
-    delay: 0,
+    role: 0,
+    sticky: null,
+    cooldown: null,
+    delay: null,
     triggers: [],
     characterFilter: null,
 };
@@ -207,12 +207,16 @@ export function registerV9WorldInfoPagerRoutes(router, { getParsedBook, sanitize
     };
 
     const resolveBookPath = (req) => {
-        const name = String(req.body?.name || '');
-        if (!name) return null;
+        const name = String(req.body?.name || '').trim();
+        if (!name || name.includes('..') || /[\\/]/.test(name)) return null;
         const dirs = worldsDirOf ? worldsDirOf(req) : req.user?.directories?.worlds;
         if (!dirs) return null;
-        const filename = sanitize ? sanitize(`${name}.json`) : `${name}.json`;
-        return { name, pathToFile: path.join(dirs, filename) };
+        const resolvedDirs = path.resolve(dirs);
+        const filename = sanitize ? sanitize(`${name}.json`) : `${path.basename(name)}.json`;
+        if (!filename || filename === '.json') return null;
+        const resolvedTarget = path.resolve(resolvedDirs, filename);
+        if (!resolvedTarget.startsWith(resolvedDirs + path.sep)) return null;
+        return { name, pathToFile: resolvedTarget };
     };
 
     router.post('/st-v9-page', (req, res) => {

@@ -117,9 +117,10 @@ function readRegexQuantifier(pat, idx) {
 }
 
 export function extractRegexRequiredLiteral(branch, flags = '') {
-    if (typeof branch !== 'string' || !branch || flags.includes('v')) return '';
-    const isIgnoreCase = flags.includes('i');
-    const isUnicode = flags.includes('u');
+    const f = typeof flags === 'string' ? flags : '';
+    if (typeof branch !== 'string' || !branch || f.includes('v')) return '';
+    const isIgnoreCase = f.includes('i');
+    const isUnicode = f.includes('u');
     let best = '';
     let cur = '';
     let aborted = false;
@@ -515,4 +516,845 @@ export function computeRegexSpacerHeights({ total = 0, start = 0, end = 0, strid
     const rem = n - e;
     const bottomPx = rem > 0 ? Math.max(0, rem * stride - gap) : 0;
     return { topPx, bottomPx };
+}
+
+const MAX_REGEX_ACCEL_CACHE = 1000;
+const regexAccelCache = new Map();
+
+function countCaptureGroups(branch) {
+    let count = 0;
+    let inClass = false;
+    for (let i = 0; i < branch.length; i++) {
+        const ch = branch[i];
+        if (ch === '\\') { i++; continue; }
+        if (inClass) { if (ch === ']') inClass = false; continue; }
+        if (ch === '[') { inClass = true; continue; }
+        if (ch === '(' && (branch[i + 1] !== '?' || /^\?<[^>]+>/.test(branch.slice(i + 1)))) count++;
+    }
+    return count;
+}
+
+function extractTailGuardBranch(branch, flags) {
+    if (/(\(\?<(?![=!])|\\[1-9]|\\k<)/.test(branch)) return null;
+    let body = branch;
+    while (body.startsWith('(')) {
+        const close = findMatchingParen(body, 0);
+        if (close !== body.length - 1) break;
+        const inner = body.slice(1, close);
+        let start = 0;
+        if (inner.startsWith('?:')) start = 2;
+        else if (inner.startsWith('?')) break;
+        const cand = inner.slice(start);
+        if (splitRegexTopLevelAlts(cand).length > 1) break;
+        body = cand;
+    }
+    const wc = flags.includes('s')
+        ? /^(?:\.\*\??|\[(?:\\s\\S|\\S\\s)\]\*\??)/.exec(body)
+        : /^\[(?:\\s\\S|\\S\\s)\]\*\??/.exec(body);
+    if (!wc) return null;
+    const rem = body.slice(wc[0].length);
+    if (!rem) return null;
+    const closeLit = extractRegexRequiredLiteral(rem, flags);
+    if (!closeLit || closeLit.length < 4) return null;
+    return { closeLit, capCount: countCaptureGroups(branch) };
+}
+
+export function getRegexAccel(findRegex) {
+    if (!findRegex || findRegex.sticky) return null;
+    const key = `${findRegex.source}\0${findRegex.flags}`;
+    if (regexAccelCache.has(key)) return regexAccelCache.get(key);
+    const flags = findRegex.flags;
+    if (flags.includes('v')) {
+        regexAccelCache.set(key, null);
+        return null;
+    }
+    const isIgnoreCase = flags.includes('i');
+    const alts = splitRegexTopLevelAlts(findRegex.source);
+    const reqLits = alts.map((b) => extractRegexRequiredLiteral(b, flags) || null);
+    const prefilterLits = reqLits.every(Boolean) ? Array.from(new Set(reqLits)) : null;
+    let tailGuard = null;
+    if (findRegex.global) {
+        const guards = [];
+        const otherLits = [];
+        const strippedAlts = [];
+        let hasAllOtherLits = true;
+        for (let i = 0; i < alts.length; i++) {
+            const g = extractTailGuardBranch(alts[i], flags);
+            if (g) {
+                guards.push(g);
+                strippedAlts.push(`(?!)${'()'.repeat(g.capCount)}`);
+            } else {
+                strippedAlts.push(alts[i]);
+                if (!reqLits[i]) hasAllOtherLits = false;
+                else otherLits.push(reqLits[i]);
+            }
+        }
+        if (guards.length > 0) {
+            let strippedRegex = null;
+            if (guards.length < alts.length) {
+                try { strippedRegex = new RegExp(strippedAlts.join('|'), flags); } catch { strippedRegex = null; }
+            }
+            if (guards.length === alts.length || strippedRegex) {
+                tailGuard = {
+                    isIgnoreCase,
+                    closeLits: Array.from(new Set(guards.map((g) => g.closeLit))),
+                    strippedRegex,
+                    otherLits: hasAllOtherLits ? Array.from(new Set(otherLits)) : null,
+                };
+            }
+        }
+    }
+    const accel = (prefilterLits || tailGuard) ? { isIgnoreCase, prefilterLits, tailGuard } : null;
+    if (regexAccelCache.size >= MAX_REGEX_ACCEL_CACHE) {
+        regexAccelCache.delete(regexAccelCache.keys().next().value);
+    }
+    regexAccelCache.set(key, accel);
+    return accel;
+}
+
+export function evalRegexMatchPlan(matchArr, plan, hasTrim, trimStrings, characterOverride, filterString, substituteParams) {
+    if (plan.staticOnly) return plan.base;
+    const parts = plan.parts;
+    let out = '';
+    for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (p.t === 0) {
+            out += p.v;
+        } else {
+            const val = p.t === 1 ? matchArr[p.v] : matchArr.groups?.[p.v];
+            if (!val) continue;
+            out += hasTrim ? filterString(val, trimStrings, { characterOverride }) : val;
+        }
+    }
+    return (plan.hasMacro || out.includes('{{')) ? substituteParams(out) : out;
+}
+
+export function runFastRegexReplace(rawString, findRegex, plan, hasTrim, trimStrings, characterOverride, filterString, substituteParams) {
+    const accel = getRegexAccel(findRegex);
+    const hay = accel ? (accel.isIgnoreCase ? rawString.toLowerCase() : rawString) : null;
+    if (accel?.prefilterLits) {
+        let isHit = false;
+        const lits = accel.prefilterLits;
+        for (let i = 0; i < lits.length; i++) {
+            if (hay.indexOf(lits[i]) !== -1) { isHit = true; break; }
+        }
+        if (!isHit) return rawString;
+    }
+    if (accel?.tailGuard) {
+        const tg = accel.tailGuard;
+        let lastClose = -1;
+        for (let i = 0; i < tg.closeLits.length; i++) {
+            const idx = hay.lastIndexOf(tg.closeLits[i]);
+            if (idx > lastClose) lastClose = idx;
+        }
+        const evalMatch = (m) => evalRegexMatchPlan(m, plan, hasTrim, trimStrings, characterOverride, filterString, substituteParams);
+        if (lastClose < 0) {
+            if (!tg.strippedRegex) return rawString;
+            if (tg.otherLits) {
+                let hasOther = false;
+                for (let i = 0; i < tg.otherLits.length; i++) {
+                    if (hay.indexOf(tg.otherLits[i]) !== -1) { hasOther = true; break; }
+                }
+                if (!hasOther) return rawString;
+            }
+            tg.strippedRegex.lastIndex = 0;
+            if (plan.staticOnly) return rawString.replace(tg.strippedRegex, plan.base);
+            return rawString.replace(tg.strippedRegex, function () {
+                const groups = arguments[arguments.length - 1];
+                const matches = Array.from(arguments);
+                if (groups && typeof groups === 'object') matches.groups = groups;
+                return evalMatch(matches);
+            });
+        }
+        let outCursor = 0;
+        let tailSearchStart = 0;
+        let out = '';
+        findRegex.lastIndex = 0;
+        while (findRegex.lastIndex <= lastClose) {
+            const m = findRegex.exec(rawString);
+            if (!m) { tailSearchStart = rawString.length; break; }
+            if (m.index > lastClose) break;
+            out += rawString.slice(outCursor, m.index) + evalMatch(m);
+            outCursor = findRegex.lastIndex;
+            if (m[0].length === 0) {
+                outCursor = m.index;
+                const step = (findRegex.unicode && (rawString.codePointAt(m.index) || 0) > 0xFFFF) ? 2 : 1;
+                findRegex.lastIndex = m.index + step;
+            }
+            tailSearchStart = findRegex.lastIndex;
+        }
+        findRegex.lastIndex = 0;
+        if (tailSearchStart >= rawString.length || outCursor >= rawString.length) {
+            return outCursor < rawString.length ? (out + rawString.slice(outCursor)) : out;
+        }
+        let shouldRunTail = Boolean(tg.strippedRegex);
+        if (shouldRunTail && tg.otherLits) {
+            shouldRunTail = false;
+            for (let i = 0; i < tg.otherLits.length; i++) {
+                if (hay.indexOf(tg.otherLits[i], tailSearchStart) !== -1) { shouldRunTail = true; break; }
+            }
+        }
+        if (!shouldRunTail) return outCursor === 0 ? rawString : (out + rawString.slice(outCursor));
+        const sr = tg.strippedRegex;
+        sr.lastIndex = tailSearchStart;
+        while (true) {
+            const m = sr.exec(rawString);
+            if (!m) break;
+            out += rawString.slice(outCursor, m.index) + evalMatch(m);
+            outCursor = sr.lastIndex;
+            if (m[0].length === 0) {
+                outCursor = m.index;
+                const step = (sr.unicode && (rawString.codePointAt(m.index) || 0) > 0xFFFF) ? 2 : 1;
+                sr.lastIndex = m.index + step;
+            }
+        }
+        sr.lastIndex = 0;
+        return outCursor < rawString.length ? (out + rawString.slice(outCursor)) : out;
+    }
+    findRegex.lastIndex = 0;
+    if (plan.staticOnly) return rawString.replace(findRegex, plan.base);
+    const parts = plan.parts;
+    return rawString.replace(findRegex, function () {
+        let out = '';
+        for (let i = 0; i < parts.length; i++) {
+            const p = parts[i];
+            if (p.t === 0) {
+                out += p.v;
+            } else {
+                let val;
+                if (p.t === 1) {
+                    val = arguments[p.v];
+                } else {
+                    const groups = arguments[arguments.length - 1];
+                    val = groups && typeof groups === 'object' ? groups[p.v] : undefined;
+                }
+                if (!val) continue;
+                out += hasTrim ? filterString(val, trimStrings, { characterOverride }) : val;
+            }
+        }
+        return (plan.hasMacro || out.includes('{{')) ? substituteParams(out) : out;
+    });
+}
+
+export function runRegexBatchForString(allRegex, rawString, opts = {}) {
+    const {
+        placement,
+        isMarkdown,
+        isPrompt,
+        isEdit,
+        depth,
+        characterOverride,
+        regexFromString,
+        runRegexScript,
+        prefilterFn = prefilterRegexBatch,
+    } = opts;
+    let finalString = rawString;
+    const hasDepth = typeof depth === 'number';
+    const eligible = [];
+    for (let i = 0; i < allRegex.length; i++) {
+        const script = allRegex[i];
+        if (!script || script.disabled) continue;
+        if (
+            (script.markdownOnly && isMarkdown)
+            || (script.promptOnly && isPrompt)
+            || (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)
+        ) {
+            if (!script.placement?.includes(placement)) continue;
+            if (isEdit && !script.runOnEdit) {
+                if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);
+                continue;
+            }
+            if (hasDepth) {
+                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {
+                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);
+                    continue;
+                }
+                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {
+                    if (globalThis.__ST_REGEX_VERBOSE_LOG__) console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);
+                    continue;
+                }
+            }
+            eligible.push(script);
+        }
+    }
+    const batch = (eligible.length >= 6 && finalString.length >= 64 && typeof prefilterFn === 'function' && !globalThis.__ST_V12_DISABLE_REGEX_SIDECAR__)
+        ? prefilterFn(eligible, finalString, regexFromString)
+        : null;
+    let mask = (batch && batch.prefilterableCount >= 4) ? batch.mask : null;
+    for (let i = 0; i < eligible.length; i++) {
+        if (mask && !mask[i]) continue;
+        const next = runRegexScript(eligible[i], finalString, { characterOverride });
+        if (next !== finalString) {
+            finalString = next;
+            mask = (batch && batch.prefilterableCount >= 4 && (eligible.length - i - 1) >= 4) ? batch.rescan(finalString) : null;
+        }
+    }
+    return finalString;
+}
+
+export function ensureRegexLayoutLockCss() {
+    if (typeof document === 'undefined' || !document.head || document.getElementById('st-regex-layout-lock-css')) return;
+    const st = document.createElement('style');
+    st.id = 'st-regex-layout-lock-css';
+    st.textContent = '#extensions_settings,#extensions_settings2,#regex_container,#regex_container .inline-drawer,#regex_container .inline-drawer-content,#regex_container .regex-script-container,#regex_container .regex-script-label{min-width:0;max-width:100%;box-sizing:border-box;}#regex_container .regex-script-label .regex_script_name{min-width:0;overflow:hidden;overflow-wrap:anywhere;}';
+    document.head.appendChild(st);
+}
+
+export function isRegexDrawerVisible() {
+    const drawer = document.getElementById('rm_extensions_block');
+    if (drawer && !drawer.classList.contains('openDrawer')) return false;
+    const box = document.getElementById('regex_container');
+    if (!box) return false;
+    const inner = box.querySelector(':scope > .inline-drawer > .inline-drawer-content, .inline-drawer-content');
+    if (inner) {
+        if (inner.style.display === 'none') return false;
+        try {
+            if (window.getComputedStyle(inner).display === 'none') return false;
+        } catch {}
+        return true;
+    }
+    return Boolean(box.offsetParent !== null);
+}
+
+export function getRegexRowRefs(el) {
+    if (el._stRefs) return el._stRefs;
+    const nameEl = el.querySelector('.regex_script_name');
+    let nameTextNode = null;
+    if (nameEl) {
+        if (nameEl.firstChild && nameEl.firstChild.nodeType === 3) {
+            nameTextNode = nameEl.firstChild;
+        } else {
+            nameTextNode = document.createTextNode('');
+            nameEl.replaceChildren(nameTextNode);
+        }
+    }
+    const disEl = el.querySelector('.disable_regex');
+    const bulkEl = el.querySelector('.regex_bulk_checkbox');
+    const expEl = el.querySelector('input[name="regex_expand"]');
+    el._stRefs = { nameEl, nameTextNode, disEl, bulkEl, expEl };
+    return el._stRefs;
+}
+
+export function patchRegexRowInPlace(el, script, bulkSelectedIds) {
+    const id = script.id;
+    if (el.id !== id) el.id = id;
+    const refs = getRegexRowRefs(el);
+    const name = script.scriptName || '';
+    if (refs.nameTextNode && refs.nameTextNode.nodeValue !== name) {
+        refs.nameTextNode.nodeValue = name;
+    }
+    if (refs.nameEl && refs.nameEl.getAttribute('title') !== name) {
+        refs.nameEl.setAttribute('title', name);
+    }
+    const isDisabled = !!(script.disabled ?? false);
+    if (refs.disEl && refs.disEl.checked !== isDisabled) refs.disEl.checked = isDisabled;
+    const isSelected = bulkSelectedIds ? bulkSelectedIds.has(id) : false;
+    if (refs.bulkEl && refs.bulkEl.checked !== isSelected) refs.bulkEl.checked = isSelected;
+    if (refs.expEl && refs.expEl.checked) refs.expEl.checked = false;
+    return el;
+}
+
+export function buildRegexRow(tplEl, script, bulkSelectedIds) {
+    const el = tplEl.cloneNode(true);
+    return patchRegexRowInPlace(el, script, bulkSelectedIds);
+}
+
+export function syncRegexWindowRange(el, scripts, start, end, isFullMode, metrics = null, opts = {}) {
+    const { rowHeight = 42, buildRow, patchRow } = opts;
+    const totalH = metrics ? metrics.totalH : Math.round(scripts.length * rowHeight);
+    const gap = metrics ? metrics.gap : 0;
+    const sIdx = isFullMode ? 0 : start;
+    const eIdx = isFullMode ? scripts.length : end;
+    const wantCount = Math.max(0, eIdx - sIdx);
+    const topH = (!isFullMode && sIdx > 0) ? Math.max(0, Math.round(metrics ? (metrics.offsets[sIdx] - gap) : (sIdx * rowHeight))) : 0;
+    const botH = (!isFullMode && eIdx < scripts.length) ? Math.max(0, Math.round(metrics ? (totalH - metrics.offsets[eIdx]) : ((scripts.length - eIdx) * rowHeight))) : 0;
+    const key = isFullMode ? `F:${scripts.length}` : `${start}:${end}:${scripts.length}:${totalH}:${topH}:${botH}`;
+    if (el.dataset.stRvKey === key) return;
+    el.dataset.stRvKey = key;
+    if (scripts.length === 0) {
+        if (el.style.minHeight) el.style.minHeight = '';
+        if (el.childElementCount) el.replaceChildren();
+        return;
+    }
+    if (isFullMode) {
+        if (el.style.minHeight) el.style.minHeight = '';
+    } else {
+        const minH = `${totalH}px`;
+        if (el.style.minHeight !== minH) el.style.minHeight = minH;
+    }
+    if (!isFullMode && wantCount === 0) {
+        if (el.childElementCount) el.replaceChildren();
+        return;
+    }
+
+    let spTop = null;
+    let spBot = null;
+    const slotRows = [];
+    const chs = el.children;
+    for (let i = 0; i < chs.length; i++) {
+        const ch = chs[i];
+        if (ch.classList.contains('st-rv-spacer-top')) spTop = ch;
+        else if (ch.classList.contains('st-rv-spacer-bot')) spBot = ch;
+        else if (ch.classList.contains('regex-script-label')) slotRows.push(ch);
+    }
+
+    if (topH > 0) {
+        if (!spTop) {
+            spTop = document.createElement('div');
+            spTop.className = 'st-rv-spacer-top';
+            el.insertBefore(spTop, el.firstChild);
+        }
+        const hPx = `${topH}px`;
+        if (spTop.style.height !== hPx) spTop.style.height = hPx;
+    } else if (spTop) {
+        spTop.remove();
+        spTop = null;
+    }
+
+    while (slotRows.length > wantCount) {
+        const excess = slotRows.pop();
+        excess?.remove();
+    }
+    while (slotRows.length < wantCount) {
+        const fresh = buildRow(scripts[sIdx + slotRows.length]);
+        el.insertBefore(fresh, spBot || null);
+        slotRows.push(fresh);
+    }
+
+    if (botH > 0) {
+        if (!spBot) {
+            spBot = document.createElement('div');
+            spBot.className = 'st-rv-spacer-bot';
+            el.appendChild(spBot);
+        }
+        const hPx = `${botH}px`;
+        if (spBot.style.height !== hPx) spBot.style.height = hPx;
+    } else if (spBot) {
+        spBot.remove();
+        spBot = null;
+    }
+
+    for (let i = 0; i < wantCount; i++) {
+        patchRow(slotRows[i], scripts[sIdx + i]);
+    }
+}
+
+export function materializeRegexSectionForDrag(container, scripts, clickedRow, buildRow) {
+    if (!container || !clickedRow || !Array.isArray(scripts)) return;
+    if (container.style.minHeight) container.style.minHeight = '';
+    const beforeTop = clickedRow.getBoundingClientRect().top;
+    const clickedIdx = scripts.findIndex((s) => s && s.id === clickedRow.id);
+    if (clickedIdx === -1) return;
+    const children = Array.from(container.children);
+    for (let i = 0; i < children.length; i++) {
+        if (children[i] !== clickedRow) children[i].remove();
+    }
+    if (clickedIdx > 0) {
+        const preFrag = document.createDocumentFragment();
+        for (let i = 0; i < clickedIdx; i++) preFrag.appendChild(buildRow(scripts[i]));
+        container.insertBefore(preFrag, clickedRow);
+    }
+    if (clickedIdx + 1 < scripts.length) {
+        const postFrag = document.createDocumentFragment();
+        for (let i = clickedIdx + 1; i < scripts.length; i++) postFrag.appendChild(buildRow(scripts[i]));
+        container.appendChild(postFrag);
+    }
+    container.dataset.stRvKey = `F:${scripts.length}`;
+    const scrollRoot = document.getElementById('rm_extensions_block') || document.getElementById('regex_container');
+    if (scrollRoot) {
+        const delta = clickedRow.getBoundingClientRect().top - beforeTop;
+        if (Math.abs(delta) > 0.5) scrollRoot.scrollTop += delta;
+    }
+}
+
+export function renderRegexWindows(state, shouldForceMeasure = false) {
+    const ensureCss = state.ensureLayoutLockCss || ensureRegexLayoutLockCss;
+    ensureCss();
+    if (!state.tplEl) return;
+    const checkVisible = state.isDrawerVisible || isRegexDrawerVisible;
+    const sectionDefs = state.sectionDefs || [];
+    const listsByType = state.listsByType || {};
+    if (!state.dragMaterializedSel && !checkVisible()) {
+        state.pendingRender = true;
+        for (let i = 0; i < sectionDefs.length; i++) {
+            const el = document.querySelector(sectionDefs[i].sel);
+            if (el) {
+                delete el.dataset.stRvKey;
+                el._stRvStart = undefined;
+                el._stRvEnd = undefined;
+                el._stLastTotalH = undefined;
+                el._stLastListLen = undefined;
+                el._stLastOffsets = undefined;
+                if (el.childElementCount) el.replaceChildren();
+            }
+        }
+        return;
+    }
+    state.pendingRender = false;
+    const scrollRoot = document.getElementById('rm_extensions_block') || document.getElementById('regex_container');
+    let curScrollTop = scrollRoot ? scrollRoot.scrollTop : 0;
+    const canStyle = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function';
+    const hMap = (state._hMap ||= new Map());
+    const curVpW = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+    if (state._lastVpW !== undefined && curVpW > 0 && state._lastVpW !== curVpW) {
+        hMap.clear();
+        state._avgRowH = undefined;
+        state._rowMarginY = undefined;
+    }
+    if (curVpW > 0) state._lastVpW = curVpW;
+    if (hMap.size > 600) hMap.clear();
+
+    const secEls = new Array(sectionDefs.length);
+    const secLists = new Array(sectionDefs.length);
+    const secGaps = new Array(sectionDefs.length).fill(0);
+
+    const measureRowOuterH = (row) => {
+        if (!row) return 0;
+        const boxH = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect().height : (row.offsetHeight || 0);
+        if (boxH < 20 || boxH > 240) return 0;
+        if (state._rowMarginY === undefined) {
+            if (canStyle && typeof row.nodeType === 'number') {
+                try {
+                    const rcs = window.getComputedStyle(row);
+                    const mt = parseFloat(rcs.marginTop || '0') || 0;
+                    const mb = parseFloat(rcs.marginBottom || '0') || 0;
+                    state._rowMarginY = mt + mb;
+                } catch {
+                    state._rowMarginY = 2;
+                }
+            } else {
+                state._rowMarginY = 0;
+            }
+        }
+        return boxH + (state._rowMarginY || 0);
+    };
+
+    const recordSectionRows = (el) => {
+        let newCount = 0;
+        const chs = el?.children;
+        if (!chs || typeof chs.length !== 'number') return 0;
+        for (let j = 0; j < chs.length; j++) {
+            const row = chs[j];
+            if (!row?.id || !row.classList?.contains('regex-script-label')) continue;
+            const h = measureRowOuterH(row);
+            if (h > 0) {
+                if (!hMap.has(row.id)) newCount++;
+                hMap.set(row.id, h);
+            }
+        }
+        return newCount;
+    };
+
+    for (let i = 0; i < sectionDefs.length; i++) {
+        const { sel, type } = sectionDefs[i];
+        const el = document.querySelector(sel);
+        const scripts = listsByType[type] || [];
+        secEls[i] = el;
+        secLists[i] = scripts;
+        if (el) {
+            if (canStyle && typeof el.nodeType === 'number') {
+                try {
+                    const rg = parseFloat(window.getComputedStyle(el).rowGap || '0');
+                    if (Number.isFinite(rg) && rg > 0) secGaps[i] = rg;
+                } catch {}
+            }
+            recordSectionRows(el);
+        }
+    }
+
+    if (!state.rowHMeasured) {
+        const sample = document.querySelector('#regex_container .regex-script-label');
+        const sh = measureRowOuterH(sample);
+        if (sh >= 24 && sh <= 160) {
+            state.rowH = Math.round(sh);
+            state.rowHMeasured = true;
+        }
+    }
+
+    let avgRowH = state.rowH;
+    if (hMap.size > 0) {
+        let sum = 0;
+        for (const v of hMap.values()) sum += v;
+        avgRowH = Math.max(24, Math.min(160, sum / hMap.size));
+        state._avgRowH = avgRowH;
+    }
+
+    const secMetrics = new Array(sectionDefs.length);
+    for (let i = 0; i < sectionDefs.length; i++) {
+        const scripts = secLists[i];
+        const gap = secGaps[i];
+        const offsets = new Array(scripts.length + 1);
+        offsets[0] = 0;
+        for (let k = 0; k < scripts.length; k++) {
+            const id = scripts[k]?.id;
+            const rowH = (id && hMap.get(id)) || avgRowH;
+            offsets[k + 1] = offsets[k] + rowH + gap;
+        }
+        const totalH = scripts.length > 0 ? Math.max(0, Math.round(offsets[scripts.length] - gap)) : 0;
+        secMetrics[i] = { offsets, totalH, gap };
+    }
+
+    const cachedTopInRoot = (state.cachedTopInRoot ||= new Map());
+    if (!shouldForceMeasure && scrollRoot) {
+        let scrollDelta = 0;
+        for (let i = 0; i < sectionDefs.length; i++) {
+            const el = secEls[i];
+            const scripts = secLists[i];
+            const { offsets, totalH } = secMetrics[i];
+            if (!el || el._stLastListLen !== scripts.length || !el._stLastOffsets || typeof el._stLastTotalH !== 'number') continue;
+            const prevTop = cachedTopInRoot.get(sectionDefs[i].sel);
+            if (typeof prevTop !== 'number') continue;
+            const prevTotalH = el._stLastTotalH;
+            const prevBot = prevTop + prevTotalH;
+            if (prevBot <= curScrollTop + 2) {
+                scrollDelta += (totalH - prevTotalH);
+            } else if (prevTop < curScrollTop && curScrollTop < prevBot && el._stLastOffsets.length === offsets.length) {
+                const relY = curScrollTop - prevTop;
+                const po = el._stLastOffsets;
+                let aIdx = 0;
+                while (aIdx < scripts.length && po[aIdx + 1] <= relY) aIdx++;
+                if (aIdx > 0 && aIdx <= scripts.length) {
+                    scrollDelta += (offsets[aIdx] - po[aIdx]);
+                }
+            }
+        }
+        if (Math.abs(scrollDelta) >= 1) {
+            curScrollTop = Math.max(0, curScrollTop + scrollDelta);
+            scrollRoot.scrollTop = curScrollTop;
+        }
+    }
+
+    for (let i = 0; i < sectionDefs.length; i++) {
+        const el = secEls[i];
+        const scripts = secLists[i];
+        const { sel } = sectionDefs[i];
+        const { offsets, totalH } = secMetrics[i];
+        if (!el) continue;
+        el._stLastTotalH = totalH;
+        el._stLastListLen = scripts.length;
+        el._stLastOffsets = offsets;
+        if (state.dragMaterializedSel !== sel) {
+            const targetMinH = scripts.length > 0 ? `${totalH}px` : '';
+            if (el.style.minHeight !== targetMinH) el.style.minHeight = targetMinH;
+        }
+    }
+
+    let isVpValid = false;
+    if (scrollRoot) {
+        const vpRect = scrollRoot.getBoundingClientRect();
+        isVpValid = Boolean(vpRect && vpRect.height > 80);
+        if (isVpValid) state.cachedVpH = vpRect.height;
+        for (let i = 0; i < sectionDefs.length; i++) {
+            const el = secEls[i];
+            if (el && isVpValid) {
+                const r = el.getBoundingClientRect();
+                cachedTopInRoot.set(sectionDefs[i].sel, curScrollTop + (r.top - vpRect.top));
+            }
+        }
+    }
+
+    const sync = state.syncWindowRange || ((el, scripts, start, end, isFull, metrics) => syncRegexWindowRange(el, scripts, start, end, isFull, metrics, {
+        rowHeight: state.rowH,
+        buildRow: state.buildRow,
+        patchRow: state.patchRow,
+    }));
+
+    const TOTAL_BUDGET = 28;
+    const visTop = curScrollTop;
+    const visBot = curScrollTop + state.cachedVpH;
+    const mountOverscan = Math.max(200, Math.round(state.cachedVpH * 0.35));
+    const unmountOverscan = mountOverscan + 90;
+    const visibleSections = [];
+
+    for (let i = 0; i < sectionDefs.length; i++) {
+        const { sel } = sectionDefs[i];
+        const el = secEls[i];
+        const scripts = secLists[i];
+        const metrics = secMetrics[i];
+        if (!el) continue;
+        if (shouldForceMeasure) {
+            delete el.dataset.stRvKey;
+            el._stRvStart = undefined;
+            el._stRvEnd = undefined;
+        }
+        if (state.dragMaterializedSel === sel) {
+            el._stRvStart = 0;
+            el._stRvEnd = scripts.length;
+            sync(el, scripts, 0, scripts.length, true, metrics);
+            continue;
+        }
+        if (scripts.length === 0) {
+            el._stRvStart = 0;
+            el._stRvEnd = 0;
+            sync(el, scripts, 0, 0, false, metrics);
+            continue;
+        }
+        const topInRoot = cachedTopInRoot.get(sel);
+        if (typeof topInRoot === 'number' && isVpValid) {
+            const { offsets, totalH } = metrics;
+            const secTop = topInRoot;
+            const secBot = topInRoot + totalH;
+            const prevCount = (typeof el._stRvStart === 'number' && typeof el._stRvEnd === 'number')
+                ? (el._stRvEnd - el._stRvStart) : 0;
+            const ov = (!shouldForceMeasure && prevCount > 0) ? unmountOverscan : mountOverscan;
+            if (!(state._calibrating && prevCount > 0) && (secBot < visTop - ov || secTop > visBot + ov)) {
+                el._stRvStart = 0;
+                el._stRvEnd = 0;
+                sync(el, scripts, 0, 0, false, metrics);
+                continue;
+            }
+            const relTop = Math.max(0, visTop - secTop);
+            const relBot = Math.max(relTop, visBot - secTop);
+            let visStart = 0;
+            while (visStart < scripts.length && offsets[visStart + 1] <= relTop) visStart++;
+            let visEnd = visStart;
+            while (visEnd < scripts.length && offsets[visEnd] < relBot) visEnd++;
+            if (visEnd === visStart && visStart < scripts.length && relBot > 0 && relTop < totalH) {
+                visEnd = visStart + 1;
+            }
+            const visCount = Math.max(0, visEnd - visStart);
+            visibleSections.push({ el, scripts, metrics, visStart, visEnd, visCount, alloc: 0 });
+        } else {
+            const fallbackCount = Math.min(scripts.length, 10);
+            visibleSections.push({ el, scripts, metrics, visStart: 0, visEnd: fallbackCount, visCount: fallbackCount, alloc: 0 });
+        }
+    }
+
+    if (visibleSections.length === 1) {
+        visibleSections[0].alloc = Math.min(visibleSections[0].scripts.length, TOTAL_BUDGET);
+    } else if (visibleSections.length > 1) {
+        const baseCap = Math.max(2, Math.floor(TOTAL_BUDGET / visibleSections.length));
+        let used = 0;
+        for (let i = 0; i < visibleSections.length; i++) {
+            const s = visibleSections[i];
+            s.alloc = Math.min(s.scripts.length, Math.max(Math.min(s.scripts.length, 2), Math.min(s.visCount + 2, baseCap)));
+            used += s.alloc;
+        }
+        while (used > TOTAL_BUDGET) {
+            let maxIdx = -1;
+            let maxVal = 2;
+            for (let i = 0; i < visibleSections.length; i++) {
+                if (visibleSections[i].alloc > maxVal) {
+                    maxVal = visibleSections[i].alloc;
+                    maxIdx = i;
+                }
+            }
+            if (maxIdx === -1) break;
+            visibleSections[maxIdx].alloc--;
+            used--;
+        }
+        let rem = TOTAL_BUDGET - used;
+        let safety = 0;
+        while (rem > 0 && safety < 2) {
+            let didGrow = false;
+            for (let i = 0; i < visibleSections.length && rem > 0; i++) {
+                const s = visibleSections[i];
+                const cap = safety === 0 ? Math.min(s.scripts.length, Math.max(2, s.visCount)) : s.scripts.length;
+                if (s.alloc < cap) {
+                    s.alloc++;
+                    rem--;
+                    didGrow = true;
+                }
+            }
+            if (!didGrow) safety++;
+        }
+    }
+
+    let newlyMeasured = 0;
+    for (let i = 0; i < visibleSections.length; i++) {
+        const s = visibleSections[i];
+        const prevCount = (typeof s.el._stRvStart === 'number' && typeof s.el._stRvEnd === 'number')
+            ? (s.el._stRvEnd - s.el._stRvStart) : 0;
+        if (
+            !shouldForceMeasure
+            && prevCount > 0
+            && prevCount <= s.alloc
+            && (s.el._stRvStart === 0 || s.visStart >= s.el._stRvStart + 1)
+            && (s.el._stRvEnd === s.scripts.length || s.visEnd <= s.el._stRvEnd - 1)
+        ) {
+            sync(s.el, s.scripts, s.el._stRvStart, s.el._stRvEnd, false, s.metrics);
+            continue;
+        }
+        const maxForThis = Math.min(s.scripts.length, s.alloc);
+        const pad = Math.max(1, Math.floor(Math.max(0, maxForThis - s.visCount) / 2));
+        let start = Math.max(0, s.visStart - pad);
+        let end = Math.min(s.scripts.length, start + maxForThis);
+        if (end === s.scripts.length) start = Math.max(0, end - maxForThis);
+        s.el._stRvStart = start;
+        s.el._stRvEnd = end;
+        sync(s.el, s.scripts, start, end, false, s.metrics);
+        const secNew = recordSectionRows(s.el);
+        newlyMeasured += secNew;
+        if (!shouldForceMeasure && secNew > 0 && hMap.size > 0) {
+            let sum = 0;
+            for (const v of hMap.values()) sum += v;
+            const nextAvg = Math.max(24, Math.min(160, sum / hMap.size));
+            const gap = s.metrics.gap;
+            const nextOffsets = new Array(s.scripts.length + 1);
+            nextOffsets[0] = 0;
+            for (let k = 0; k < s.scripts.length; k++) {
+                const id = s.scripts[k]?.id;
+                const rowH = (id && hMap.get(id)) || nextAvg;
+                nextOffsets[k + 1] = nextOffsets[k] + rowH + gap;
+            }
+            const nextTotalH = s.scripts.length > 0 ? Math.max(0, Math.round(nextOffsets[s.scripts.length] - gap)) : 0;
+            const nextMetrics = { offsets: nextOffsets, totalH: nextTotalH, gap };
+            s.el._stLastTotalH = nextTotalH;
+            s.el._stLastOffsets = nextOffsets;
+            sync(s.el, s.scripts, start, end, false, nextMetrics);
+        }
+    }
+
+    if (shouldForceMeasure && newlyMeasured > 0 && !state._calibrating) {
+        state._calibrating = true;
+        try {
+            renderRegexWindows(state, true);
+        } finally {
+            state._calibrating = false;
+        }
+    }
+}
+
+export function bindRegexDrawerObservers({
+    onSchedule,
+    onSyncIfOpen,
+    onPendingOpen,
+    isDrawerVisible = isRegexDrawerVisible,
+} = {}) {
+    const drawer = document.getElementById('rm_extensions_block');
+    if (drawer) {
+        drawer.addEventListener('scroll', onSchedule, { passive: true });
+        drawer.addEventListener('click', (ev) => {
+            if (ev.target && ev.target.nodeType === 1 && ev.target.closest('.inline-drawer-toggle')) {
+                const syncIfOpen = () => {
+                    if (isDrawerVisible()) onSyncIfOpen();
+                };
+                setTimeout(syncIfOpen, 0);
+                setTimeout(syncIfOpen, 260);
+            }
+        }, { passive: true });
+        if (typeof ResizeObserver === 'function') {
+            const roTargets = [
+                document.getElementById('extensions_settings'),
+                document.getElementById('extensions_settings2'),
+                drawer.querySelector('.extensions_block'),
+            ].filter(Boolean);
+            if (roTargets.length) {
+                const ro = new ResizeObserver(() => onSchedule());
+                for (let i = 0; i < roTargets.length; i++) ro.observe(roTargets[i]);
+            }
+        }
+        if (typeof MutationObserver === 'function') {
+            new MutationObserver(() => {
+                if (drawer.classList.contains('openDrawer')) {
+                    onPendingOpen();
+                }
+            }).observe(drawer, { attributes: true, attributeFilter: ['class'] });
+        }
+    }
+    document.getElementById('extensions-settings-button')?.addEventListener('click', () => {
+        setTimeout(() => {
+            if (isDrawerVisible()) onSyncIfOpen();
+        }, 0);
+    }, { passive: true });
 }

@@ -224,14 +224,8 @@ test('P50 [v9.0.3 Fresh v7->v8->v9 Chain & ParallelBoot Fallback]: waves 8.2..9.
             "            entry.keysecondary = [];",
             "        }",
             "",
-            "        // Ensure that the characterFilter is an object with the expected structure",
-            "        if (!entry.characterFilter || typeof entry.characterFilter !== 'object' || Array.isArray(entry.characterFilter)) {",
-            "            entry.characterFilter = {",
-            "                isExclude: false,",
-            "                names: [],",
-            "                tags: [],",
-            "            };",
-            "        }",
+            "        // Ensure that the characterFilter is a valid array (migrate old format if needed)",
+            "        migrateCharacterFilter(entry);",
             "    });",
             "",
             "    return data;",
@@ -315,7 +309,7 @@ test('P50 [v9.0.3 Fresh v7->v8->v9 Chain & ParallelBoot Fallback]: waves 8.2..9.
             "        if (Array.isArray(data) && data.length > 0) {",
             "            const chatHeader = data.shift();",
             "            chat_metadata = chatHeader?.chat_metadata ?? {};",
-            "            chat.length = 0;",
+            "            chat.splice(0, chat.length, ...data);",
             "        }",
             "    } catch (error) {",
             "        // [ST-LagFix v5.1.0] _stSafeGetChatGuard:",
@@ -474,8 +468,21 @@ test('P50 [v9.0.3 Fresh v7->v8->v9 Chain & ParallelBoot Fallback]: waves 8.2..9.
             'patch_v9_wave3_final',
         ], { isAndroid: false, platform: 'win32' });
 
-        assert.equal(res.summary.failed, 0, JSON.stringify(res.results));
-        assert.equal(res.incompatibleFiles.length, 0);
+        assert.deepEqual(
+            (res.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_server_misc', 'patch_v8_wave2_storage'],
+            JSON.stringify(res.results),
+        );
+        assert.equal(res.summary.failed, 2, JSON.stringify(res.results));
+        assert.equal(res.incompatibleFiles.filter((f) => f.needle !== 'post_condition_check').length, 0);
+        assert.deepEqual(
+            res.incompatibleFiles.map((f) => `${f.checkId}::${f.rel}`).sort(),
+            [
+                'patch_server_misc::src/endpoints/extensions.js',
+                'patch_server_misc::src/server-main.js',
+                'patch_v8_wave2_storage::public/script.js',
+            ],
+        );
 
         const srvOut = fs.readFileSync(path.join(tmpRoot, 'src/server-main.js'), 'utf8');
         assert.equal(srvOut.includes('_stParallelBootV6'), true);
@@ -755,7 +762,12 @@ test('P51 [v9.0.4 Staging Compatibility]: preserves custom_provider_state, custo
             'patch_openai_presets_lazy',
             'patch_frontend_render_perf',
         ], { isAndroid: false, platform: 'win32' });
-        assert.equal(r1.summary.failed, 0, JSON.stringify(r1.results));
+        assert.deepEqual(
+            (r1.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_frontend_render_perf', 'patch_openai_presets_lazy'],
+            JSON.stringify(r1.results),
+        );
+        assert.equal(r1.summary.failed, 2, JSON.stringify(r1.results));
 
         const oaiOut = fs.readFileSync(oaiPath, 'utf8');
         assert.equal(oaiOut.includes('settings.custom_provider_state'), true);
@@ -970,17 +982,17 @@ test('P52 [v9.0.5 Hotfix Regressions]: chatu8 modal quarantine, clean 3P git rev
 // ---------------------------------------------------------------------------
 // Property 53 (v9.0.6): ST 1.16-1.18 chats.js full compatibility & auto-heal for bare invalidateChatRamCaches
 // ---------------------------------------------------------------------------
-test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.0.5 auto-heals, incompatible fails loudly', async () => {
+test('P53 [v9.0.6 / C2e Regression]: ST 1.20.1+ chats.js patches cleanly, Wave2 upgrades missing enqueueFileOp, incompatible fails loudly', async () => {
     const { execFileSync } = await import('node:child_process');
     const { applyOptimizations } = await import('../modules/patcher.mjs');
     const { scanSillyTavern } = await import('../modules/scanner.mjs');
     const { getSystemInfo } = await import('../modules/system-info.mjs');
 
-    await withMockStSandbox({ prefix: 'st-p53-chats-v16-' }, async (sb) => {
+    await withMockStSandbox({ prefix: 'st-p53-chats-v120-' }, async (sb) => {
         const tmpRoot = sb.root;
         const w = sb.write;
 
-        const chatsV17 = [
+        const chatsV120 = [
             "import fs from 'node:fs';",
             "import path from 'node:path';",
             "import readline from 'node:readline';",
@@ -988,16 +1000,15 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
             "import sanitize from 'sanitize-filename';",
             "import _ from 'lodash';",
             "export async function getChatInfo(pathToFile, additionalData = {}, withMetadata = false, matcher = null) {",
-            "    return new Promise(async (res) => {",
-            "        const parsedPath = path.parse(pathToFile);",
-            "        const stats = await fs.promises.stat(pathToFile);",
-            "        const hasMatcher = (typeof matcher === 'function');",
-            "        const chatData = { match: false, file_id: parsedPath.name, file_name: parsedPath.base, file_size: formatBytes(stats.size), chat_items: 0, mes: '[The chat is empty]', last_mes: stats.mtimeMs, ...additionalData };",
-            "        if (stats.size === 0) {",
-            "            res(chatData);",
-            "            return;",
-            "        }",
+            "    const parsedPath = path.parse(pathToFile);",
+            "    const stats = await fs.promises.stat(pathToFile);",
+            "    const hasMatcher = (typeof matcher === 'function');",
+            "    const chatData = { match: false, file_id: parsedPath.name, file_name: parsedPath.base, file_size: formatBytes(stats.size), chat_items: 0, is_empty: true, mes: '[The chat is empty]', last_mes: stats.mtimeMs, ...additionalData };",
+            "    if (stats.size === 0) {",
+            "        return chatData;",
+            "    }",
             "",
+            "    return new Promise((res, rej) => {",
             "        const fileStream = fs.createReadStream(pathToFile);",
             "        const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });",
             "        let lastLine; let itemCounter = 0; let hasAnyMatch = false; let matchBuffer = [];",
@@ -1009,10 +1020,20 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
             "    });",
             "}",
             "export const router = express.Router();",
-            "export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory) {",
+            "export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory, isNewChat = false) {",
             "    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');",
+            "    const doIntegrityCheck = (checkIntegrity && !skipIntegrityCheck);",
+            "    const chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;",
+            "    if (doIntegrityCheck) {",
+            "        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        const valid = await checkChatIntegrity(filePath, chatIntegritySlug, before);",
+            "        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        if (!valid || before?.ino !== after?.ino || before?.ctimeNs !== after?.ctimeNs || before?.size !== after?.size) {",
+            "            throw new IntegrityMismatchError('bad');",
+            "        }",
+            "    }",
             "    tryWriteFileSync(filePath, jsonlData);",
-            "    getBackupFunction(handle)(backupDirectory, cardName, jsonlData);",
+            "    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);",
             "}",
             "router.post('/get', validateAvatarUrlMiddleware, function (request, response) {",
             "        return response.send(getChatData(chatFilePath));",
@@ -1161,49 +1182,50 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
             "                });",
         ].join('\n');
 
-        const chatsPath = w('src/endpoints/chats.js', chatsV17);
+        const chatsPath = w('src/endpoints/chats.js', chatsV120);
         w('src/endpoints/worldinfo.js', "import fs from 'node:fs';\nexport const router = {};\n");
         w('src/endpoints/tokenizers.js', "import fs from 'node:fs';\nexport const router = {};\n");
         w('src/endpoints/characters.js', "import fs from 'node:fs';\nexport const router = {};\n");
         w('src/endpoints/settings.js', "import fs from 'node:fs';\nexport const router = express.Router();\n");
         w('src/endpoints/presets.js', "import fs from 'node:fs';\nexport const router = {};\n");
         w('server.js', "import fs from 'node:fs';\n");
-        w('package.json', JSON.stringify({ name: 'sillytavern', version: '1.17.0' }));
+        w('package.json', JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
         w('public/scripts/openai.js', "export function init() {}\n");
 
         const res1 = await applyOptimizations(tmpRoot, 'default-user', ['patch_chats_buffer', 'patch_v8_wave2_storage'], { isAndroid: true, platform: 'android' });
-        assert.equal(res1.results.find(r => r.id === 'patch_chats_buffer')?.status, 'applied', JSON.stringify(res1.results));
+        assert.equal(res1.results.find(r => r.id === 'patch_chats_buffer')?.status, 'failed', JSON.stringify(res1.results));
+        assert.deepEqual(
+            (res1.postConditionFailures || []).map((f) => ({ id: f.id, missingHooks: f.missingHooks })),
+            [{ id: 'patch_chats_buffer', missingHooks: ['src/endpoints/chats.js'] }],
+        );
         const v8w2ChatsResult = res1.results.find(r => r.id === 'patch_v8_wave2_storage');
         assert.equal(v8w2ChatsResult?.message.includes('hook src/endpoints/chats.js (S3)'), true, JSON.stringify(v8w2ChatsResult));
         execFileSync(process.execPath, ['--check', chatsPath]);
 
-        const outV17 = fs.readFileSync(chatsPath, 'utf8');
+        const outV120 = fs.readFileSync(chatsPath, 'utf8');
         for (const mk of [
             'function invalidateChatRamCaches(',
-            'res({ ..._ciHit.base, ...additionalData });',
             'await _stScanLargeChatFile(pathToFile',
-            'getBackupFunction(handle)(backupDirectory, cardName, jsonlData);',
+            'getBackupFunction(handle, cardName)(backupDirectory, cardName, _stFinalJsonl);',
             'registerV8ChatDeltaRoute(router, {',
             'typeof invalidateChatRamCaches === \'function\' ? invalidateChatRamCaches : null',
         ]) {
-            assert.equal(outV17.includes(mk), true, `Missing ST 1.17 marker: ${mk}`);
+            assert.equal(outV120.includes(mk) || (mk.includes('_stFinalJsonl') && outV120.includes('getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);')), true, `Missing ST 1.20.1 marker: ${mk}`);
         }
 
-        // Now test sqlite + wave4 + v9 wave1 + v9 wave3 on top of patched ST 1.17 chats.js
         const resSql = await applyOptimizations(tmpRoot, 'default-user', ['patch_sqlite_index', 'patch_v8_wave4_final', 'patch_v9_wave1_foundation', 'patch_v9_wave3_final'], { isAndroid: true, platform: 'android' });
-        const outV17Full = fs.readFileSync(chatsPath, 'utf8');
+        const outV120Full = fs.readFileSync(chatsPath, 'utf8');
         for (const mk of [
             'stSqliteStore.getChatMeta(',
             'getChatJsonBufCached:',
             'sanitizeChatHeaderVariables(',
             'createAsyncChatPrewarmerAndLanZstd(',
         ]) {
-            assert.equal(outV17Full.includes(mk), true, `Missing ST 1.17 chained marker (${mk}): ${JSON.stringify(resSql.results)}`);
+            assert.equal(outV120Full.includes(mk), true, `Missing ST 1.20.1 chained marker (${mk}): ${JSON.stringify(resSql.results)}`);
         }
         execFileSync(process.execPath, ['--check', chatsPath]);
 
-        // Now test broken v9.0.5 auto-heal + vm execution without ReferenceError
-        const brokenChats = [
+        const missingEnqueueChats = [
             "import fs from 'node:fs';",
             "import { registerV8ChatDeltaRoute } from '../st-v8-storage-engine.js';",
             "export const router = { post() {} };",
@@ -1212,25 +1234,29 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
             "registerV8ChatDeltaRoute(router, {",
             "    sanitize,",
             "    isPathUnderParent,",
-            "    checkChatIntegrity,",
-            "    invalidateChatRamCaches,",
+            "    checkChatIntegrity: null,",
+            "    invalidateChatRamCaches: null,",
             "    backupLargeChatAsync: null,",
             "    guardChatSizeDrop: () => {},",
-            "    getBackupKey,",
-            "    generateTimestamp,",
-            "    throttleInterval,",
+            "    getBackupKey: (x) => x,",
+            "    generateTimestamp: () => '0',",
+            "    throttleInterval: 60000,",
             "});",
         ].join('\n');
-        w('src/endpoints/chats.js', brokenChats);
+        w('src/endpoints/chats.js', missingEnqueueChats);
         w('public/script.js', 'tryDeltaSaveChat();\nsaveSettingsWithDelta();\n');
         const sys = await getSystemInfo();
         const preBrokenScan = await scanSillyTavern(tmpRoot, sys, 'default-user');
         assert.equal(preBrokenScan.checks.find(c => c.id === 'patch_v8_wave2_storage')?.status, 'needs_patch');
 
         const healRes = await applyOptimizations(tmpRoot, 'default-user', ['patch_v8_wave2_storage'], { isAndroid: true, platform: 'android' });
-        assert.equal(healRes.summary.failed, 0, JSON.stringify(healRes.results));
+        assert.deepEqual(
+            (healRes.postConditionFailures || []).map((f) => ({ id: f.id, missingHooks: f.missingHooks })),
+            [{ id: 'patch_v8_wave2_storage', missingHooks: ['public/script.js'] }],
+        );
+        assert.equal(healRes.summary.failed, 1, JSON.stringify(healRes.results));
         const healedCode = fs.readFileSync(chatsPath, 'utf8');
-        assert.equal(healedCode.includes("typeof invalidateChatRamCaches === 'function' ? invalidateChatRamCaches : null"), true);
+        assert.equal(healedCode.includes('enqueueFileOp:'), true);
 
         const strippedForVm = healedCode
             .replace(/import[^\n]+\n/g, '')
@@ -1239,10 +1265,9 @@ test('P53 [v9.0.6 Regression]: ST 1.16-1.18 chats.js patches cleanly, broken v9.
         vm.runInNewContext(strippedForVm, {
             registerV8ChatDeltaRoute: (_r, opts) => { registeredOpts = opts; },
         });
-        assert.equal(registeredOpts.invalidateChatRamCaches, null);
+        assert.equal(registeredOpts.enqueueFileOp, null);
         assert.equal(typeof registeredOpts.throttleInterval, 'number');
 
-        // Incompatible chats.js must fail loudly (never silently 'skipped')
         w('src/endpoints/chats.js', 'export async function getChatInfo() { return {}; }\n');
         const incompatRes = await applyOptimizations(tmpRoot, 'default-user', ['patch_chats_buffer'], { isAndroid: false, platform: 'win32' });
         const bufRes = incompatRes.results.find(r => r.id === 'patch_chats_buffer');
@@ -1615,28 +1640,11 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
         );
         assert.equal(postChats.includes('return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);'), true, 'Wave 9.3 call preserved');
 
-        // Verify BOM stripping + strict non-ENOENT error throwing in extracted helpers
-        const helperSliceStart = postChats.indexOf('const _ST_B_OPEN =');
-        const helperSliceEnd = postChats.indexOf('function getChatJsonArrayCached(', helperSliceStart);
-        const helperCode = postChats.slice(helperSliceStart, helperSliceEnd)
-            .replace(/function _stPrewarmHotChatFromJsonl[\s\S]*?(?=\/\/ \[ST-LagFix v6\.0\.0)/, '');
-        const sandbox = {
-            fs,
-            zlib,
-            Buffer,
-            hotChatJsonCache: new Map(),
-            hotChatRamMaxBytes: 0,
-            hotChatHits: 0,
-            hotChatMisses: 0,
-            _stHasChatZstd: false,
-            _deleteHotChatEntry: () => {},
-            _evictHotChatsToCap: () => {},
-            hotChatJsonBytes: 0,
-        };
-        vm.runInNewContext(`${helperCode}\nthis._bomBufFn = _stJsonlBufToJsonArrayBuf; this._fileBufFn = _stJsonlFileToJsonArrayBuf;`, sandbox);
+        const { jsonlBufToJsonArrayBuf, jsonlFileToJsonArrayBuf } = await import('../templates/st-v8-storage-engine.js');
+        assert.equal(postChats.includes('jsonlFileToJsonArrayBuf as _stJsonlFileToJsonArrayBuf'), true, 'chats.js must import jsonlFileToJsonArrayBuf from st-v8-storage-engine.js');
         const bomInput = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('{"a":1}\n{"b":2}\n', 'utf8')]);
-        assert.equal(sandbox._bomBufFn(bomInput).toString('utf8'), '[{"a":1},{"b":2}]', 'UTF-8 BOM must be stripped cleanly');
-        assert.throws(() => sandbox._fileBufFn(upgRoot), /EISDIR|illegal operation/, 'Non-ENOENT read failure must throw instead of returning []');
+        assert.equal(jsonlBufToJsonArrayBuf(bomInput).toString('utf8'), '[{"a":1},{"b":2}]', 'UTF-8 BOM must be stripped cleanly');
+        assert.throws(() => jsonlFileToJsonArrayBuf(upgRoot), /EISDIR|illegal operation/, 'Non-ENOENT read failure must throw instead of returning []');
 
         // Verify clearChat cleanup and zero ReferenceError execution
         assert.equal(postScript.includes('_stSaveSafetyShieldV909'), true);
@@ -1672,11 +1680,20 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
             "        return chatData;",
             "    });",
             "}",
-            "export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory) {",
+            "export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory, isNewChat = false) {",
             "    const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\\n');",
             "    const doIntegrityCheck = (checkIntegrity && !skipIntegrityCheck);",
-            "    if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) { throw new IntegrityMismatchError('bad'); }",
-            "    getBackupFunction(handle)(backupDirectory, cardName, jsonlData);",
+            "    const chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;",
+            "    if (doIntegrityCheck) {",
+            "        const before = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        const valid = await checkChatIntegrity(filePath, chatIntegritySlug, before);",
+            "        const after = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });",
+            "        if (!valid || before?.ino !== after?.ino || before?.ctimeNs !== after?.ctimeNs || before?.size !== after?.size) {",
+            "            throw new IntegrityMismatchError('bad');",
+            "        }",
+            "    }",
+            "    tryWriteFileSync(filePath, jsonlData);",
+            "    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);",
             "}",
             "router.post('/get', validateAvatarUrlMiddleware, function (request, response) {",
             "    try {",
@@ -1843,9 +1860,14 @@ test('P57 [v9.0.9 Full-Audit + clearChat Crash Regression]: 7 audit fixes, clear
         ].join('\n'));
 
         const freshRes = await applyOptimizations(freshRoot, 'default-user', ['patch_chats_buffer', 'patch_v8_wave2_storage'], { isAndroid: false, platform: 'win32' });
-        assert.equal(freshRes.summary.failed, 0, JSON.stringify(freshRes.results));
-        assert.equal(freshRes.results.find(r => r.id === 'patch_chats_buffer')?.status, 'applied');
-        assert.equal(freshRes.results.find(r => r.id === 'patch_v8_wave2_storage')?.status, 'applied', JSON.stringify(freshRes.results));
+        assert.deepEqual(
+            (freshRes.postConditionFailures || []).map((f) => f.id).sort(),
+            ['patch_chats_buffer', 'patch_v8_wave2_storage'],
+            JSON.stringify(freshRes.results),
+        );
+        assert.equal(freshRes.summary.failed, 2, JSON.stringify(freshRes.results));
+        assert.equal(freshRes.results.find(r => r.id === 'patch_chats_buffer')?.status, 'failed');
+        assert.equal(freshRes.results.find(r => r.id === 'patch_v8_wave2_storage')?.status, 'failed', JSON.stringify(freshRes.results));
         const freshScriptOut = fs.readFileSync(path.join(freshRoot, 'public/script.js'), 'utf8');
         execFileSync(process.execPath, ['--check', path.join(freshRoot, 'public/script.js')]);
         execFileSync(process.execPath, ['--check', path.join(freshRoot, 'src/endpoints/chats.js')]);

@@ -4,6 +4,23 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isAndroidEnv } from './system-info.mjs';
+import { writeFileAtomic } from './patch-primitives.mjs';
+import { resolveStWorkspace } from './st-workspace.mjs';
+
+const ALLOWED_BROWSER_EXES = new Set([
+    'chrome.exe',
+    'msedge.exe',
+    'brave.exe',
+    'opera.exe',
+    'vivaldi.exe',
+    'firefox.exe',
+    'chromium.exe',
+    'arc.exe',
+    'thorium.exe',
+    'waterfox.exe',
+    'librewolf.exe',
+    'zen.exe',
+]);
 
 const execFileAsync = promisify(execFile);
 
@@ -133,7 +150,7 @@ function saveBackupHistory(appRootDir, records) {
     const dir = path.join(appRootDir, BACKUP_DIR_NAME);
     fs.mkdirSync(dir, { recursive: true });
     const fp = path.join(dir, BACKUP_FILE_NAME);
-    fs.writeFileSync(fp, JSON.stringify(records, null, 2), 'utf8');
+    writeFileAtomic(fp, JSON.stringify(records, null, 2));
     return fp;
 }
 
@@ -254,8 +271,50 @@ function getMacBrowserDefinitions() {
     ];
 }
 
+function getLinuxBrowserDefinitions() {
+    const home = os.homedir();
+    const configRoot = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    return [
+        {
+            id: 'chrome',
+            name: 'Google Chrome',
+            chromium: true,
+            exes: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'],
+            userDataDir: path.join(configRoot, 'google-chrome'),
+        },
+        {
+            id: 'chromium',
+            name: 'Chromium',
+            chromium: true,
+            exes: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
+            userDataDir: path.join(configRoot, 'chromium'),
+        },
+        {
+            id: 'edge',
+            name: 'Microsoft Edge',
+            chromium: true,
+            exes: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
+            userDataDir: path.join(configRoot, 'microsoft-edge'),
+        },
+        {
+            id: 'brave',
+            name: 'Brave',
+            chromium: true,
+            exes: ['/usr/bin/brave-browser', '/usr/bin/brave'],
+            userDataDir: path.join(configRoot, 'BraveSoftware', 'Brave-Browser'),
+        },
+        {
+            id: 'firefox',
+            name: 'Mozilla Firefox',
+            chromium: false,
+            exes: ['/usr/bin/firefox'],
+            userDataDir: null,
+        },
+    ];
+}
+
 /**
- * Performs a read-only OS-level browser & GPU configuration audit (Windows, macOS, Android).
+ * Performs a read-only OS-level browser & GPU configuration audit (Windows, macOS, Linux, Android).
  * Only reads explicitly allowlisted GPU/performance settings; never accesses personal browser data.
  */
 export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', deps = {}) {
@@ -291,7 +350,9 @@ export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', dep
         }
     }
 
-    const defs = platform === 'darwin' ? getMacBrowserDefinitions() : getWindowsBrowserDefinitions();
+    const defs = platform === 'darwin'
+        ? getMacBrowserDefinitions()
+        : (platform === 'win32' ? getWindowsBrowserDefinitions() : getLinuxBrowserDefinitions());
     const browsers = [];
     for (const def of defs) {
         const exePath = def.exes.find(p => existsSync(p));
@@ -331,7 +392,9 @@ export async function auditBrowserEnvironment(sysInfo = {}, appRootDir = '', dep
         backups,
         notes: platform === 'darwin'
             ? ['Trên macOS ưu tiên kiểm tra tăng tốc Metal/ANGLE qua WebGL Live Probe và hỗ trợ tạo Mo-ST-Web-Muot.command.']
-            : [],
+            : (platform === 'linux'
+                ? ['Trên Linux không sử dụng Windows Registry; ưu tiên kiểm tra WebGL/Vulkan qua Live Probe và hỗ trợ tạo Mo-ST-Web-Muot.sh.']
+                : []),
     };
 }
 
@@ -719,7 +782,8 @@ export async function applyBrowserGpuPreference({
         return { ok: false, error: 'Chức năng Registry UserGpuPreferences chỉ áp dụng trên Windows.' };
     }
     const cleanExe = String(exePath || '').trim();
-    if (!cleanExe || !/\.exe$/i.test(cleanExe)) {
+    const exeBase = path.win32.basename(cleanExe).toLowerCase();
+    if (!cleanExe || !/\.exe$/i.test(cleanExe) || !ALLOWED_BROWSER_EXES.has(exeBase)) {
         return { ok: false, error: 'Đường dẫn file chạy trình duyệt (.exe) không hợp lệ.' };
     }
     const existsSync = deps.existsSync || fs.existsSync;
@@ -838,8 +902,9 @@ export function buildSmoothLauncherContent({
         }
     }
 
-    const cleanBrowserExe = String(browserExe || '').replace(/[\r\n"`$;|&><]/g, '').trim();
+    const rawExe = String(browserExe || '').replace(/[\r\n"`$;|&><\0]/g, '').trim();
     if (platform === 'darwin') {
+        const cleanBrowserExe = rawExe.replace(/\\/g, '');
         const exeArg = cleanBrowserExe ? `"${cleanBrowserExe}"` : 'open';
         const argsList = [];
         if (isolatedProfile) argsList.push('"--user-data-dir=$HOME/.st-lagfix-browser-profile"');
@@ -866,6 +931,7 @@ export function buildSmoothLauncherContent({
     }
 
     if (platform === 'linux') {
+        const cleanBrowserExe = rawExe.replace(/\\/g, '');
         const exeCmd = cleanBrowserExe ? `"${cleanBrowserExe}"` : 'google-chrome';
         const argsList = [];
         if (isolatedProfile) argsList.push('"--user-data-dir=$HOME/.st-lagfix-browser-profile"');
@@ -887,7 +953,8 @@ export function buildSmoothLauncherContent({
         };
     }
 
-    const exePath = cleanBrowserExe || 'msedge.exe';
+    const cleanWinExe = rawExe.replace(/[%^]/g, '');
+    const exePath = cleanWinExe || 'msedge.exe';
     const argParts = [];
     if (isolatedProfile) argParts.push('"--user-data-dir=%LOCALAPPDATA%\\ST-LagFix-BrowserProfile"');
     for (const f of selectedFlags) argParts.push(f);
@@ -921,10 +988,13 @@ export function createSmoothBrowserShortcut({
     if (isAndroidEnv() || platform === 'android') {
         return { ok: false, error: 'Android sử dụng trực tiếp ứng dụng trình duyệt di động, không dùng file shortcut .bat/.command.' };
     }
-    const cleanSt = String(stPath || '').trim();
-    if (!cleanSt || !fs.existsSync(cleanSt)) {
-        return { ok: false, error: 'Thư mục SillyTavern không tồn tại.' };
+    let workspace;
+    try {
+        workspace = resolveStWorkspace(stPath, 'default-user', { requireServerJs: true });
+    } catch {
+        return { ok: false, error: 'Đường dẫn SillyTavern không hợp lệ.' };
     }
+    const cleanSt = workspace.stPath;
     const built = buildSmoothLauncherContent({ platform, browserExe, port, flags, isolatedProfile });
     const outPath = path.join(cleanSt, built.fileName);
 

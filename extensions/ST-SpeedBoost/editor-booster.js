@@ -9,6 +9,16 @@ const PREVIEW_SLICE_CHARS = 8000;
 
 let b64TokenCounter = 0;
 
+function escapeToastHtml(raw) {
+    return String(raw ?? '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+    }[ch]));
+}
+
 export function fmtSize(chars) {
     if (chars >= 1024 * 1024) return `${(chars / (1024 * 1024)).toFixed(2)} MB`;
     if (chars >= 1024) return `${(chars / 1024).toFixed(1)} KB`;
@@ -203,13 +213,17 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
             if (res.text.length <= HEAVY_PREVIEW_CHARS) {
                 st.previewMode = false;
                 st.previewFullText = '';
-                st.ta.readOnly = false;
-                st.ta.classList.remove('st-preview-locked');
+                st.ta.readOnly = Boolean(st.isVue);
+                st.ta.classList.toggle('st-preview-locked', Boolean(st.isVue));
                 st.ta.value = res.text;
             } else {
                 enterPreviewMode(st, res.text);
             }
         } else {
+            if (st.isVue) {
+                st.ta.readOnly = true;
+                st.ta.classList.add('st-preview-locked');
+            }
             st.ta.value = res.text;
         }
         return true;
@@ -248,7 +262,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         st.ta.classList.remove('st-preview-locked');
 
         let working = newRawText;
-        if (hasAnyBase64Blob(working)) {
+        if (!st.isVue && hasAnyBase64Blob(working)) {
             const tmpMap = new Map();
             const probe = foldBase64InText(working, tmpMap);
             if (probe.totalBytes >= AUTO_FOLD_B64_BYTES) {
@@ -273,7 +287,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
 
         st.refreshUi();
         if (window.toastr?.success) {
-            window.toastr.success(`Đã cập nhật nội dung từ ${sourceLabel} (${fmtSize(newRawText.length)}).`, 'ST-SpeedBoost');
+            window.toastr.success(`Đã cập nhật nội dung từ ${escapeToastHtml(sourceLabel)} (${fmtSize(newRawText.length)}).`, 'ST-SpeedBoost');
         }
     }
 
@@ -300,7 +314,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
         ensurePopupSaveHooks(popup).list.push(st);
 
         let initialText = ta.value || '';
-        if (hasAnyBase64Blob(initialText)) {
+        if (!isVue && hasAnyBase64Blob(initialText)) {
             const tmpMap = new Map();
             const folded = foldBase64InText(initialText, tmpMap);
             if (folded.totalBytes >= AUTO_FOLD_B64_BYTES) {
@@ -610,6 +624,7 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
                 const subMo = new MutationObserver(() => scanThTextareas());
                 subMo.observe(hookHost, { childList: true, subtree: true });
                 rootEl.__stThMo = subMo;
+                activeSubObservers.add({ rootEl, hookHost, mo: subMo });
             }
         }
     }
@@ -628,6 +643,17 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
     }
 
     let popupEventsBound = false;
+    const activeSubObservers = new Set();
+
+    function cleanupDetachedSubObservers() {
+        for (const rec of activeSubObservers) {
+            if (!rec.hookHost?.isConnected && !rec.rootEl?.isConnected) {
+                try { rec.mo.disconnect(); } catch {}
+                if (rec.rootEl?.__stThMo === rec.mo) delete rec.rootEl.__stThMo;
+                activeSubObservers.delete(rec);
+            }
+        }
+    }
 
     function attachPopupEvents() {
         if (popupEventsBound) return false;
@@ -680,6 +706,9 @@ export function createEditorBooster({ prefs, stats, updateStatsUi }) {
                         try { node.__stThMo.disconnect(); } catch {}
                         delete node.__stThMo;
                     }
+                }
+                if (rec.removedNodes.length > 0 && activeSubObservers.size > 0) {
+                    cleanupDetachedSubObservers();
                 }
             }
         });

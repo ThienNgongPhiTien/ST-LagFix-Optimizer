@@ -123,7 +123,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.3.1' });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.4.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -136,8 +136,10 @@ import { createDrawerUi } from './drawer-ui.js';
     const syncV9CompatMode = () => {
         const compat = Boolean(prefs.v9CompatMode);
         globalThis.__ST_V9_COMPAT_MODE__ = compat;
+        document.documentElement?.classList?.toggle('st-v9-compat', compat);
         tabForensics?.setV9CompatMode?.(compat);
         if (compat) {
+            telemetryReporter.destroy();
             try { tabAntiResetHandle?.destroy?.(); } catch {}
             tabAntiResetHandle = null;
         } else if (!tabAntiResetHandle) {
@@ -209,14 +211,10 @@ import { createDrawerUi } from './drawer-ui.js';
 
     function applyCssModes() {
         const rootCls = document.documentElement.classList;
-        rootCls.toggle('st-ultra-lite', !!prefs.ultraLiteMode);
-        rootCls.toggle('st-smooth-gpu', !!(prefs.smoothGpuBoost || prefs.ultraLiteMode));
-        rootCls.toggle('st-cv-auto', !!prefs.contentVisibility);
-        rootCls.toggle('st-charlist-boost', !!prefs.charListBoost);
-        rootCls.toggle('st-mobile-lite', !!(prefs.gpuLiteMode || prefs.ultraLiteMode));
-        rootCls.toggle('st-pause-anim-scroll', !!prefs.pauseAnimOnScroll);
-        rootCls.toggle('st-regex-boost', !!prefs.regexEditorBoost);
-        rootCls.toggle('st-wb-ui-boost', !!prefs.worldbookUiBoost);
+        rootCls.toggle('st-ultra-lite', !!prefs.ultraLiteMode); rootCls.toggle('st-smooth-gpu', !!(prefs.smoothGpuBoost || prefs.ultraLiteMode));
+        rootCls.toggle('st-cv-auto', !!prefs.contentVisibility); rootCls.toggle('st-charlist-boost', !!prefs.charListBoost);
+        rootCls.toggle('st-mobile-lite', !!(prefs.gpuLiteMode || prefs.ultraLiteMode)); rootCls.toggle('st-pause-anim-scroll', !!prefs.pauseAnimOnScroll);
+        rootCls.toggle('st-regex-boost', !!prefs.regexEditorBoost); rootCls.toggle('st-wb-ui-boost', !!prefs.worldbookUiBoost); rootCls.toggle('st-v9-compat', !!prefs.v9CompatMode);
         viewport?.syncScrollAnimPause?.();
         applyCharListLazyImages();
         syncToastrPerfMode();
@@ -555,7 +553,7 @@ import { createDrawerUi } from './drawer-ui.js';
         },
     });
 
-    let bootDone = false, bootAppEventBound = false, bootFallbackTimer = null, bootAttempt = 0;
+    let bootDone = false, bootAppEventBound = false, bootFallbackTimer = null, bootLateTimer = null, bootAttempt = 0;
     const bootBackoffDelays = [300, 600, 1200, 2000, 3000, 4000, 4000];
     const getCtx = () => { try { return window.SillyTavern?.getContext?.() || null; } catch { return null; } };
     const attachBootEvents = () => {
@@ -600,6 +598,7 @@ import { createDrawerUi } from './drawer-ui.js';
         if (bootDone) return;
         bootDone = true;
         if (bootFallbackTimer) { clearTimeout(bootFallbackTimer); bootFallbackTimer = null; }
+        if (bootLateTimer) { clearInterval(bootLateTimer); bootLateTimer = null; }
         applyCharListLazyImages();
         viewport.installChatMediaLazyObserver();
         viewport.installChatScrollHoverLock();
@@ -638,6 +637,7 @@ import { createDrawerUi } from './drawer-ui.js';
             viewport.installChatMediaLazyObserver();
             viewport.syncLazyIframeObservers();
             setTimeout(syncMobileWorldSelect2, 500);
+            if (!bootLateTimer) { let tries = 0; bootLateTimer = setInterval(() => { if (bootDone || ++tries > 40) { clearInterval(bootLateTimer); bootLateTimer = null; return; } if (drawerUi.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 3000); }
         }
     }
     applyCssModes();

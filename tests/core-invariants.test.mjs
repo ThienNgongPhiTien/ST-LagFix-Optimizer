@@ -73,6 +73,7 @@ test('P1 [v5.3.0 invariant]: Optimizer JS/MJS modules parse cleanly & export inv
         'templates/st-v10-server-plugin.mjs',
         'templates/st-v12-wi-virtualizer.js',
         'templates/st-v12-regex-virtualizer.js',
+        'templates/st-v12-heavy-code-shield.js',
         'templates/st-v12-compute-worker.js',
         'templates/st-v12-worker-client.js',
         'templates/st-v12-token-worker.js',

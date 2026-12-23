@@ -121,7 +121,7 @@ Canonical terms for the core modules, seams, and invariants of `ST-LagFix-Optimi
 - **Files**: `extensions/ST-SpeedBoost/diagnostics-telemetry.js`, `extensions/ST-SpeedBoost/runtime-guards.js`
 - **Role**: Separates observability/diagnostics (`installTabRamWarning`, `createPerfHudController`, `createTelemetryReporter`, `classifyTabResetEvent`, `installTabResetForensics`) from runtime browser/save/MVU guards in `runtime-guards.js`, which re-exports `diagnostics-telemetry.js` for backward compatibility.
 
-## 20. `v11.7.0` Scroll Overhaul Modules (Planned — see `docs/V11.7_SCROLL_PLAN.md`)
+## 20. `v11.7.0` Scroll Overhaul Modules
 - **`ScrollActivityScheduler`**: Single generation-token scheduler replacing fragmented scroll/idle timers (`isScrolling()`, `waitIdle()`, `scheduleWhenIdle(key, fn, opts)`), enforcing `~1.0s` (`900–1000 ms`) heavy-idle settle for spaced slow wheel ticks, canceling queued jobs on resumed scroll, and avoiding `0 ms` forced `unlock()` on `pointerdown`/`mousedown`.
 - **`ChatIframeLifecycle`**: Single `root: #chat` `IntersectionObserver` + 4-state machine (`active | hibernated | deferred | queued`) owning iframe deferral and hibernation with explicit scheduler cancel/immediate-write adapters (`cancelQueuedSrcdoc`, `writeImmediateSrcdoc`) and idle batch-populated `dataset.stHibH` heights.
 - **`ScrollBenchmarkHarness`**: Dedicated 4-speed benchmark module (`ULTRA_SLOW_3px`, `SLOW_WHEEL_24px`, `MED_WHEEL_120px`, `FAST_WHEEL_420px`) capturing both display VSync FPS and CDP `Tracing` CPU/Paint `ms/frame` headroom (`<= 2.5 ms/frame`, `>= 400 FPS` headroom) across Microsoft Edge and Chrome without forcing `scrollHeight` reads inside `rAF`.

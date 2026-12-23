@@ -142,7 +142,7 @@ export function updateConfigYamlText(text, opts) {
 }
 
 export async function applyConfigAndSettingsPatches(ctx) {
-    const { stPath, configPath, dataRootAbs, targetUser, settingsPath, presetsDir, charsDir, worldsDir, selected, backup, results, options } = ctx;
+    const { stPath, configPath, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir, selected, backup, results, options } = ctx;
     const needsSettings =
         selected.has('settings_dead_cache') || selected.has('cot_redos_fix') ||
         selected.has('opt_render_depth') || selected.has('opt_mobile_ui_lite') ||
@@ -295,6 +295,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
         try {
             const notes = [];
             let cleanedScripts = 0;
+            let deadCacheModified = false;
 
             if (settingsObj) {
                 const trees = [
@@ -308,14 +309,14 @@ export async function applyConfigAndSettingsPatches(ctx) {
                             if (mqznSize > 100 * KB) {
                                 item.data.mqzn_chat_data = {};
                                 cleanedScripts++;
-                                settingsModified = true;
+                                deadCacheModified = true;
                                 notes.push(`Dọn ${(mqznSize / MB).toFixed(1)} MB mqzn_chat_data trong script đang tắt "${item.name}"`);
                             } else {
                                 const dataSize = JSON.stringify(item.data).length;
                                 if (dataSize > 2 * MB) {
                                     item.data = {};
                                     cleanedScripts++;
-                                    settingsModified = true;
+                                    deadCacheModified = true;
                                     notes.push(`Dọn ${(dataSize / MB).toFixed(1)} MB data chết trong script đang tắt "${item.name}"`);
                                 }
                             }
@@ -328,7 +329,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     if (ejs.cache_enabled !== 2 || ejs.compile_workers === true) {
                         ejs.cache_enabled = 2;
                         ejs.compile_workers = false;
-                        settingsModified = true;
+                        deadCacheModified = true;
                         notes.push('EjsTemplate: bật cache_enabled = 2 & tắt compile_workers = false (chống treo 0% CPU trên card EJS)');
                     }
                 }
@@ -364,7 +365,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 }
                 if (removedDup > 0 || removedGhost > 0) {
                     settingsObj.extension_settings.disabledExtensions = cleaned;
-                    settingsModified = true;
+                    deadCacheModified = true;
                     notes.push(`Dọn disabledExtensions: bỏ ${removedDup} mục trùng & ${removedGhost} extension cũ đã gỡ`);
                 }
             }
@@ -387,6 +388,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
             if (deletedOrphans > 0) {
                 notes.push(`Xóa ${deletedOrphans} file tạm settings.json.* (${orphanMB.toFixed(1)} MB)`);
             }
+            if (deadCacheModified) settingsModified = true;
 
             results.push({
                 id: 'settings_dead_cache',

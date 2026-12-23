@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile, readTemplateText } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
@@ -174,16 +173,6 @@ export async function applyPngAndCharsPatches(ctx) {
                 }
             }
 
-            // 2. Fix DiskCache.verify() leak (ST 1.20.0 PR #6342 already uses cache.deleteFile)
-            if (!out.includes('fs.promises.unlink(path.join(this.cachePath, key))') && !out.includes('cache.deleteFile(path.join(this.cachePath, key))')) {
-                const oldVerify = `            for (const key of this.hashedKeys) {\n                if (!validKeys.has(key)) {\n                    await cache.removeItem(key);\n                }\n            }`;
-                const newVerify = `            for (const key of this.hashedKeys) {\n                if (!validKeys.has(key)) {\n                    await fs.promises.unlink(path.join(this.cachePath, key)).catch(() => {});\n                }\n            }`;
-                if (out.includes(oldVerify)) {
-                    out = out.replace(oldVerify, newVerify);
-                    didChange = true;
-                }
-            }
-
             // 3. Populate memoryCache on diskCache hit (MemoryLimitedMap strictly enforces capacity, safe on Android too)
             const oldDiskHit = `            if (cachedData) {\n                return cachedData;\n            }`;
             const newDiskHit = `            if (cachedData) {\n                memoryCache.set(cacheKey, cachedData);\n                return cachedData;\n            }`;
@@ -282,7 +271,7 @@ export async function applyPngAndCharsPatches(ctx) {
             status: r.status === 'failed' ? 'failed' : (r.changed ? 'applied' : 'skipped'),
             message: r.status === 'failed'
                 ? r.reason
-                : (r.changed ? 'Đã vá memoryCache, shallowCache và lỗi rò rỉ DiskCache.verify() trong characters.js.' : 'characters.js đã tối ưu sẵn hoặc phiên bản khác chuẩn.'),
+                : (r.changed ? 'Đã vá memoryCache và shallowCache trong characters.js.' : 'characters.js đã tối ưu sẵn hoặc phiên bản khác chuẩn.'),
         });
     }
 

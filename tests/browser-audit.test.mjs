@@ -321,3 +321,33 @@ test('P76 [v9.1.1 BrowserAudit Linux & Reg Failure Safety]: generates .sh on Lin
         fs.rmSync(tmpAppDir, { recursive: true, force: true });
     }
 });
+
+test('D3b: Linux browser audit uses Linux definitions, nodeAdvice respects hasNativeZstd, df uses -Pk, scan cache cleans tmp', async () => {
+    const { computeRecommendations } = await import('../modules/system-info.mjs');
+    const linuxAudit = await auditBrowserEnvironment(
+        { platform: 'linux', isAndroid: false },
+        '',
+        { existsSync: (p) => p === '/usr/bin/google-chrome' },
+    );
+    assert.equal(linuxAudit.platform, 'linux');
+    assert.equal(linuxAudit.registrySupported, false);
+    assert.equal(linuxAudit.browsers.length, 1);
+    assert.equal(linuxAudit.browsers[0].name, 'Google Chrome');
+    assert.equal(linuxAudit.browsers[0].exePath, '/usr/bin/google-chrome');
+
+    const recNoZstd = computeRecommendations({
+        platform: 'linux',
+        isAndroid: false,
+        ram: { totalGB: 16 },
+        cpu: { threads: 8 },
+        disks: [],
+        gpus: [],
+        node: { version: 'v22.14.0', hasNativeCrc32: true, hasNativeZstd: false },
+    });
+    assert.equal(recNoZstd.nodeAdvice.includes('Zstandard (zstd)'), false);
+
+    const sysInfoSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/system-info.mjs'), 'utf8');
+    assert.ok(sysInfoSrc.includes("runCmdText('df', ['-Pk', p.target])"));
+    const scannerSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/scanner.mjs'), 'utf8');
+    assert.ok(scannerSrc.includes('if (tmp) await fs.promises.unlink(tmp).catch(() => {});'));
+});

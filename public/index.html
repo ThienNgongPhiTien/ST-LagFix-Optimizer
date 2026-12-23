@@ -4,721 +4,164 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>ST-LagFix Optimizer — Tối Ưu Toàn Diện SillyTavern</title>
-<style>
-  :root {
-    --bg: #0b1020;
-    --bg-card: #121a30;
-    --bg-card-2: #17213d;
-    --border: #253358;
-    --text: #eaf0ff;
-    --text-dim: #9aa9cc;
-    --accent: #6366f1;
-    --accent-2: #8b5cf6;
-    --green: #10b981;
-    --amber: #f59e0b;
-    --red: #ef4444;
-    --cyan: #06b6d4;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-    background: radial-gradient(circle at 15% 0%, #1a2448 0%, var(--bg) 45%);
-    color: var(--text);
-    min-height: 100vh;
-    line-height: 1.5;
-    padding-bottom: 80px;
-  }
-  .container { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
-
-  /* Header */
-  header {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
-  }
-  .brand { display: flex; align-items: center; gap: 14px; }
-  .logo {
-    width: 46px; height: 46px; flex-shrink: 0; border-radius: 14px;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    display: grid; place-items: center; font-size: 24px;
-    box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
-  }
-  .brand h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
-  .brand p { font-size: 13px; color: var(--text-dim); }
-  .header-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-
-  /* Buttons */
-  button {
-    font-family: inherit; cursor: pointer; border: none; border-radius: 10px;
-    font-weight: 600; font-size: 13.5px; padding: 9px 16px;
-    transition: all 0.16s ease; display: inline-flex; align-items: center; gap: 7px;
-  }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  .btn-primary {
-    background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
-    box-shadow: 0 4px 16px rgba(99, 102, 241, 0.32);
-  }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
-  .btn-success {
-    background: linear-gradient(135deg, #059669, #10b981); color: #fff;
-    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.32);
-    padding: 12px 24px; font-size: 15px;
-  }
-  .btn-success:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
-  .btn-ghost {
-    background: var(--bg-card-2); color: var(--text); border: 1px solid var(--border);
-  }
-  .btn-ghost:hover:not(:disabled) { border-color: var(--accent); background: #1e2b50; }
-  .btn-danger-ghost {
-    background: rgba(239, 68, 68, 0.1); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3);
-  }
-  .btn-danger-ghost:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
-
-  /* Cards & Grid */
-  .card {
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px;
-    padding: 18px 20px; margin-bottom: 18px;
-  }
-  .section-title {
-    font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
-    color: var(--text-dim); margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-  }
-  .hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
-  .hw-tile {
-    background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px;
-  }
-  .hw-label { font-size: 11.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 5px; }
-  .hw-val { font-size: 15px; font-weight: 700; color: var(--text); word-break: break-word; }
-  .hw-sub { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
-
-  .disk-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600;
-    padding: 3px 9px; border-radius: 999px; border: 1px solid transparent;
-    white-space: nowrap; flex-shrink: 0;
-  }
-  .pill-green { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.3); }
-  .pill-amber { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); }
-  .pill-red { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
-  .pill-blue { background: rgba(99, 102, 241, 0.16); color: #c7d2fe; border-color: rgba(99, 102, 241, 0.35); }
-  .pill-gray { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.25); }
-
-  /* Path Picker */
-  .path-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  input[type="text"], select, input[type="number"] {
-    background: #0d1428; color: var(--text); border: 1px solid var(--border);
-    border-radius: 10px; padding: 10px 13px; font-size: 14px; font-family: inherit; outline: none;
-  }
-  input[type="text"]:focus, select:focus, input[type="number"]:focus { border-color: var(--accent); }
-  #stPathInput { flex: 1; min-width: 260px; }
-  .autofind-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
-  .autofind-pill {
-    background: rgba(99, 102, 241, 0.12); color: #c7d2fe; border: 1px solid rgba(99, 102, 241, 0.35);
-    padding: 5px 12px; border-radius: 999px; font-size: 12.5px; cursor: pointer;
-  }
-  .autofind-pill:hover { background: rgba(99, 102, 241, 0.28); }
-
-  /* Alerts */
-  .alert {
-    padding: 13px 16px; border-radius: 12px; margin-bottom: 14px; font-size: 13.5px;
-    display: flex; gap: 12px; align-items: flex-start; border: 1px solid;
-  }
-  .alert-red { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.4); color: #fecaca; }
-  .alert-amber, .alert-yellow { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.4); color: #fde68a; }
-  .alert-green { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.35); color: #a7f3d0; }
-
-  /* Overview Score + Metrics */
-  .overview-grid { display: grid; grid-template-columns: 200px 1fr; gap: 18px; align-items: center; }
-  @media (max-width: 720px) { .overview-grid { grid-template-columns: 1fr; } }
-  .score-box { display: flex; flex-direction: column; align-items: center; text-align: center; }
-  .score-svg { width: 132px; height: 132px; transform: rotate(-90deg); }
-  .score-wrap { position: relative; width: 132px; height: 132px; }
-  .score-num {
-    position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
-  }
-  .score-num strong { font-size: 34px; line-height: 1; }
-  .score-num span { font-size: 11px; color: var(--text-dim); margin-top: 3px; }
-  .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
-  .metric-box {
-    background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
-  }
-  .metric-box .m-label { font-size: 11.5px; color: var(--text-dim); }
-  .metric-box .m-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
-  .metric-box .m-sub { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
-
-  /* Config Recommendation Strip */
-  .rec-strip {
-    display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end;
-    background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.3);
-    border-radius: 12px; padding: 14px 16px; margin-bottom: 18px;
-  }
-  .rec-field { display: flex; flex-direction: column; gap: 5px; }
-  .rec-field label { font-size: 12px; color: #c7d2fe; font-weight: 600; }
-  .rec-note { flex: 1; min-width: 240px; font-size: 12.5px; color: var(--text-dim); }
-
-  /* Checklist */
-  .group-header {
-    font-size: 13px; font-weight: 700; color: #c7d2fe; margin: 16px 0 10px;
-    padding-bottom: 6px; border-bottom: 1px solid var(--border);
-  }
-  .check-item {
-    display: flex; gap: 13px; align-items: flex-start; padding: 13px 14px;
-    background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px;
-    margin-bottom: 9px; transition: border-color 0.15s ease;
-  }
-  .check-item:hover { border-color: #3b4f85; }
-  .check-item.is-done { opacity: 0.72; }
-  .check-item input[type="checkbox"] {
-    width: 19px; height: 19px; margin-top: 2px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0;
-  }
-  .check-body { flex: 1; min-width: 0; }
-  .check-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 4px; }
-  .check-title { font-weight: 700; font-size: 14.5px; }
-  .check-desc { font-size: 12.8px; color: var(--text-dim); }
-  .check-details {
-    margin-top: 7px; padding-left: 16px; font-size: 12px; color: #b7c5e6;
-  }
-  .check-details li { margin-bottom: 2px; }
-
-  /* Apply Sticky Bar */
-  .apply-bar {
-    position: sticky; bottom: 16px; z-index: 20;
-    background: rgba(18, 26, 48, 0.96); backdrop-filter: blur(10px);
-    border: 1px solid rgba(99, 102, 241, 0.45); border-radius: 16px;
-    padding: 14px 20px; display: flex; flex-wrap: wrap; gap: 14px;
-    align-items: center; justify-content: space-between;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55); margin-top: 20px;
-  }
-
-  /* Result Log */
-  .result-row {
-    display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px;
-    border-bottom: 1px solid var(--border); font-size: 13px;
-  }
-  .result-row:last-child { border-bottom: none; }
-
-  /* Modal */
-  .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(4, 7, 16, 0.75); backdrop-filter: blur(4px);
-    display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
-  }
-  .modal-backdrop.open { display: flex; }
-  .modal {
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px;
-    width: 100%; max-width: 600px; max-height: 82vh; overflow: auto; padding: 20px 22px;
-  }
-  .backup-item {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 12px 14px; background: var(--bg-card-2); border: 1px solid var(--border);
-    border-radius: 12px; margin-bottom: 10px;
-  }
-
-  /* Runtime comparison */
-  .rt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-bottom: 14px; }
-  .rt-card {
-    background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 14px; padding: 15px 16px;
-  }
-  .rt-card.rt-node { border-color: rgba(16, 185, 129, 0.35); }
-  .rt-card.rt-bun { border-color: rgba(245, 158, 11, 0.35); }
-  .rt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-  .rt-head h3 { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
-  .rt-list { list-style: none; font-size: 12.8px; color: #cbd5e1; }
-  .rt-list li { margin-bottom: 6px; padding-left: 4px; }
-  .rt-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
-
-  /* 1-Click Ultra-Lite ("Chế Độ Siêu Đơn Giản / Máy Cực Yếu") Card */
-  .ultra-lite-card {
-    border-color: rgba(245, 158, 11, 0.48);
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(18, 25, 45, 0.96));
-  }
-  .ultra-lite-card.is-active {
-    border-color: rgba(16, 185, 129, 0.65);
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(18, 25, 45, 0.96));
-  }
-  .ultra-lite-row {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
-  }
-  .ultra-lite-info { flex: 1; min-width: 260px; }
-  .ultra-lite-list {
-    margin: 6px 0 0 18px; font-size: 12.6px; color: #cbd5e1; line-height: 1.55;
-  }
-  .btn-ultra-on {
-    background: linear-gradient(135deg, #f59e0b, #ea580c); color: #fff; padding: 11px 18px; font-size: 13.5px;
-    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.3);
-  }
-  .btn-ultra-on:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
-  .btn-ultra-off {
-    background: #1e293b; color: #e2e8f0; border: 1px solid rgba(16, 185, 129, 0.55); padding: 11px 18px; font-size: 13.5px;
-  }
-  .btn-ultra-off:hover:not(:disabled) { background: #26344a; }
-
-  /* Mobile folder browser & responsive polish */
-  .dir-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 12px; background: var(--bg-card-2); border: 1px solid var(--border);
-    border-radius: 10px; margin-bottom: 7px; cursor: pointer; font-size: 13.5px;
-  }
-  .dir-row:hover { border-color: var(--accent); background: #1e2b50; }
-  .dir-row.is-st { border-color: rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.08); }
-  @media (max-width: 640px) {
-    .container { padding: 14px 12px; }
-    header { padding-bottom: 14px; margin-bottom: 14px; gap: 12px; }
-    .brand h1 { font-size: 18px; }
-    .header-actions { width: 100%; justify-content: flex-start; gap: 8px; }
-    .header-actions button { flex: 1 1 auto; justify-content: center; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
-    .card { padding: 14px 13px; border-radius: 14px; }
-    .path-row { flex-direction: column; align-items: stretch; }
-    #stPathInput { min-width: 0; width: 100%; }
-    .apply-bar { flex-direction: column; align-items: stretch; text-align: center; padding: 10px 12px; gap: 8px; bottom: 8px; border-radius: 13px; }
-    .apply-bar > div > div:last-child { font-size: 11px !important; line-height: 1.3; }
-    .btn-success { width: 100%; justify-content: center; padding: 10px 16px; font-size: 14px; }
-  }
-
-  .hidden { display: none !important; }
-  .spinner {
-    width: 16px; height: 16px; border: 2px solid rgba(255,255,255,0.3);
-    border-top-color: #fff; border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-</style>
+<link rel="stylesheet" href="/css/optimizer.css" />
 </head>
 <body>
+<svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="ic-bolt" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+  <symbol id="ic-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></symbol>
+  <symbol id="ic-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></symbol>
+  <symbol id="ic-undo" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></symbol>
+  <symbol id="ic-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></symbol>
+  <symbol id="ic-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="ic-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+  <symbol id="ic-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="ic-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></symbol>
+  <symbol id="ic-warning" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+  <symbol id="ic-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+</svg>
+<a class="skip-link visually-hidden" href="#main-content">Chuyển đến nội dung chính</a>
 <div class="container">
   <header>
     <div class="brand">
-      <div class="logo">⚡</div>
+      <div class="logo" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#ic-bolt"/></svg></div>
       <div>
-        <h1>ST-LagFix Optimizer <span id="toolVersionPill" class="pill pill-blue" style="font-size:11px; vertical-align:middle; margin-left:6px;">Tác giả: Thiên Ngỗng Phi Tiên</span></h1>
+        <h1>ST-LagFix Optimizer <span id="toolVersionPill" class="pill pill-blue ui-s1">Tác giả: Thiên Ngỗng Phi Tiên</span></h1>
         <p>Tự động phân tích phần cứng máy &amp; sửa triệt để lỗi lag, treo thẻ, phình file trên SillyTavern</p>
-      </div>
-    </div>
+</div>
+</div>
     <div class="header-actions">
-      <button id="btnOpenGlossary" class="btn-ghost" type="button">📖 Giải thích thuật ngữ</button>
-      <button id="btnOpenLogs" class="btn-ghost">📄 Nhật Ký Log</button>
-      <button id="btnOpenBackups" class="btn-ghost" disabled>↩️ Khôi Phục Backup <span id="backupBadge" class="pill pill-blue">0</span></button>
-      <button id="btnShutdown" class="btn-danger-ghost"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> Tắt Tool</button>
-    </div>
+      <button id="btnOpenGlossary" class="btn-ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#ic-book"/></svg>Giải thích thuật ngữ</button>
+      <button id="btnOpenLogs" class="btn-ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#ic-file"/></svg>Nhật Ký Log</button>
+      <button id="btnOpenBackups" class="btn-ghost" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#ic-undo"/></svg>Khôi Phục Backup <span id="backupBadge" class="pill pill-blue">0</span></button>
+      <button id="btnShutdown" class="btn-danger-ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#ic-power"/></svg>Tắt Tool</button>
+</div>
   </header>
 
-  <!-- Section 1: Hardware Info -->
-  <div class="card">
-    <div class="section-title">
-      <span>🖥️ Cấu Hình Phần Cứng Phát Hiện Tự Động</span>
-      <button id="btnRefreshHw" class="btn-ghost" style="padding: 5px 11px; font-size: 12px;">🔄 Quét lại phần cứng</button>
-    </div>
-    <div class="hw-grid" id="hwGrid">
-      <div class="hw-tile"><div class="hw-label">Đang đọc cấu hình máy...</div><div class="hw-val">Vui lòng chờ 1–2 giây</div></div>
-    </div>
-  </div>
-
-  <!-- Section 1.2: Browser & GPU Live Probe + Compatibility Fix -->
-  <div class="card" id="browserGpuCard" style="border-color: rgba(56, 189, 248, 0.42);">
-    <div class="section-title">
-      <span>🌐 Kiểm Tra Trình Duyệt &amp; Tương Thích CPU/GPU</span>
-      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-        <span id="browserCompatBadge" class="pill pill-gray">Đang kiểm tra...</span>
-        <button id="btnRefreshBrowserProbe" type="button" class="btn-ghost" style="padding: 5px 11px; font-size: 12px;">🔄 Quét lại trình duyệt</button>
-      </div>
-    </div>
-    <div class="hw-grid" id="browserProbeGrid" style="margin-bottom: 12px;">
-      <div class="hw-tile"><div class="hw-label">Đang chạy Live Probe...</div><div class="hw-val">Vui lòng chờ</div></div>
-    </div>
-    <div id="browserFindingsBox" style="display:flex; flex-direction:column; gap:8px; margin-bottom: 12px;"></div>
-
-    <!-- Safe Fix Actions based on Audit -->
-    <div id="browserFixPanel" style="padding-top:12px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:12px;">
-      <div id="gpuPrefFixRow" class="hidden" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; background:var(--bg-card-2); padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
-        <div style="flex:1; min-width:240px;">
-          <div style="font-size:13px; font-weight:700; color:#eaf0ff;">⚡ Ép Trình Duyệt Chạy GPU Rời (Windows High Performance)</div>
-          <div style="font-size:12px; color:var(--text-dim);">Chỉ thiết lập riêng <code>HKCU\...\DirectX\UserGpuPreferences</code> cho file chạy trình duyệt (tự sao lưu &amp; giữ nguyên mọi token cũ, KHÔNG tắt iGPU).</div>
-        </div>
-        <select id="gpuPrefBrowserSelect" style="min-width:165px;"></select>
-        <button id="btnApplyGpuPref" type="button" class="btn-primary">⚡ Ép trình duyệt chạy GPU rời (High Performance)</button>
-        <button id="btnRollbackGpuPref" type="button" class="btn-ghost hidden">↩️ Hoàn tác GPU Pref</button>
-        <div id="gpuPrefMsg" style="width:100%; font-size:12.5px; color:var(--text-dim);"></div>
-      </div>
-
-      <div id="browserShortcutRow" style="background:var(--bg-card-2); padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
-        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
-          <div>
-            <div id="shortcutTitleText" style="font-size:13px; font-weight:700; color:#eaf0ff;">🚀 Tạo Shortcut Mở SillyTavern Tối Ưu (Mo-ST-Web-Muot)</div>
-            <div style="font-size:12px; color:var(--text-dim);">Tạo profile tách biệt (không đụng trình duyệt hằng ngày, áp dụng flag thật kể cả khi trình duyệt đang mở).</div>
-          </div>
-          <button id="btnCreateBrowserShortcut" type="button" class="btn-ghost">🚀 Tạo Shortcut Tối Ưu</button>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:8px;">
-          <select id="shortcutBrowserSelect" style="min-width:170px;"></select>
-          <label style="font-size:12.5px; color:var(--text-dim); display:flex; align-items:center; gap:6px;">
-            Cổng ST:
-            <input id="shortcutPortInput" type="number" min="1" max="65535" value="8000" style="width:86px; padding:6px 8px;" />
-          </label>
-          <label style="font-size:12.5px; color:#cbd5e1; display:flex; align-items:center; gap:6px; cursor:pointer;">
-            <input id="shortcutIsolatedCb" type="checkbox" checked style="width:15px; height:15px; accent-color:var(--accent);" />
-            Profile tách biệt (khuyên bật)
-          </label>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; gap:12px; font-size:12.3px; color:#cbd5e1;">
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;" title="Thử tắt Skia Graphite nếu GPU NVIDIA GTX 9xx/10xx hoặc Chrome/Edge có hiện tượng sượng cuộn hoặc disable_graphite_d3d11_delay_flush.">
-            <input type="checkbox" class="shortcut-flag-cb" value="--disable-features=SkiaGraphite" style="width:15px; height:15px;" />
-            <span><code>--disable-features=SkiaGraphite</code> (về Skia Ganesh D3D11)</span>
-          </label>
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;" title="Tắt Smooth Scrolling của Chromium/Edge nếu thấy cuộn chuột bị trễ/lờ đờ.">
-            <input type="checkbox" class="shortcut-flag-cb" value="--disable-smooth-scrolling" style="width:15px; height:15px;" />
-            <span><code>--disable-smooth-scrolling</code> (cuộn phản hồi tức thì)</span>
-          </label>
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;" title="Ngăn trình duyệt bóp timer nền khi chuyển tab lúc AI đang tạo.">
-            <input type="checkbox" class="shortcut-flag-cb" value="--disable-background-timer-throttling" style="width:15px; height:15px;" />
-            <span><code>--disable-background-timer-throttling</code></span>
-          </label>
-        </div>
-        <div id="browserShortcutMsg" style="margin-top:8px; font-size:12.5px; color:var(--text-dim);"></div>
-      </div>
-
-      <details style="background:rgba(15, 23, 42, 0.65); border:1px solid var(--border); border-radius:10px; padding:10px 12px;">
-        <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#7dd3fc;">📘 Hướng Dẫn Fix Thủ Công (Flags &amp; Cài Đặt Hệ Thống Trình Duyệt — có nút Copy nhanh)</summary>
-        <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:10px; font-size:12.2px; color:#cbd5e1; line-height:1.5;">
-          <div style="background:var(--bg-card-2); padding:9px 10px; border-radius:8px; border:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <code>edge://flags/#skia-graphite</code>
-              <button type="button" class="btn-ghost js-copy-uri" data-uri="edge://flags/#skia-graphite" style="padding:3px 8px; font-size:11.5px;">📋 Copy</button>
-            </div>
-            <strong>Đổi gì:</strong> Default → <b>Disabled</b> (nếu có lỗi cuộn trên GTX/Edge).<br>
-            <strong>Tại sao &amp; tác động:</strong> Quay về Skia D3D11 truyền thống; tốn thêm chút CPU raster trên một số trang WebGPU mới.<br>
-            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b> và bấm Relaunch.
-          </div>
-          <div style="background:var(--bg-card-2); padding:9px 10px; border-radius:8px; border:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <code>edge://flags/#smooth-scrolling</code>
-              <button type="button" class="btn-ghost js-copy-uri" data-uri="edge://flags/#smooth-scrolling" style="padding:3px 8px; font-size:11.5px;">📋 Copy</button>
-            </div>
-            <strong>Đổi gì:</strong> Default → <b>Disabled</b>.<br>
-            <strong>Tại sao &amp; tác động:</strong> Bỏ nội suy lăn chuột của Edge giúp giảm cảm giác trễ/khựng trên chat dài; cuộn sẽ nhảy theo từng nấc bánh xe chuột.<br>
-            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b>.
-          </div>
-          <div style="background:var(--bg-card-2); padding:9px 10px; border-radius:8px; border:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <code>edge://settings/system</code>
-              <button type="button" class="btn-ghost js-copy-uri" data-uri="edge://settings/system" style="padding:3px 8px; font-size:11.5px;">📋 Copy</button>
-            </div>
-            <strong>Đổi gì:</strong> Bật <b>Use graphics/hardware acceleration</b>; Tắt <b>Efficiency Mode</b> / thêm <code>127.0.0.1</code> vào ngoại lệ Sleeping Tabs.<br>
-            <strong>Khôi phục:</strong> Bật/tắt lại công tắc tương ứng trong System and Performance.
-          </div>
-          <div style="background:var(--bg-card-2); padding:9px 10px; border-radius:8px; border:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <code>chrome://settings/system</code>
-              <button type="button" class="btn-ghost js-copy-uri" data-uri="chrome://settings/system" style="padding:3px 8px; font-size:11.5px;">📋 Copy</button>
-            </div>
-            <strong>Đổi gì:</strong> Bật <b>Use graphics acceleration when available</b>; tại <code>chrome://settings/performance</code> → mục "Always keep these sites active" thêm đúng dạng <code>127.0.0.1:8000</code> hoặc <code>localhost:8000</code> (không ghi <code>http://</code>); nếu tab vẫn bị reset khi thiếu RAM máy, vào <code>chrome://discards</code> bỏ tích <b>Auto Discardable</b> cho tab SillyTavern.<br>
-            <strong>Khôi phục:</strong> Bật lại trong Settings → System / Performance.
-          </div>
-          <div style="background:var(--bg-card-2); padding:9px 10px; border-radius:8px; border:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
-              <code>chrome://discards</code>
-              <button type="button" class="btn-ghost js-copy-uri" data-uri="chrome://discards" style="padding:3px 8px; font-size:11.5px;">📋 Copy</button>
-            </div>
-            <strong>Đổi gì:</strong> Chống Chrome tự reset tab ST khi đổi sang tab khác: tìm dòng SillyTavern và bấm <b>[Toggle]</b> ở cột <i>Auto Discardable</i> để chuyển từ ✓ thành <b>×</b> (áp dụng theo phiên mở Chrome).<br>
-            <strong>Khôi phục:</strong> Bấm Toggle lại về ✓ hoặc đóng mở lại Chrome.
-          </div>
-        </div>
-      </details>
-    </div>
-  </div>
-
-  <!-- Section 1.3: Deep chrome://gpu / edge://gpu Log Analyzer -->
-  <div class="card" id="gpuLogAnalyzerCard" style="border-color: rgba(168, 85, 247, 0.38);">
-    <div class="section-title">
-      <span>🔬 Phân Tích Chuyên Sâu chrome://gpu / edge://gpu</span>
-      <div style="display:flex; gap:6px; flex-wrap:wrap;">
-        <button type="button" class="btn-ghost js-copy-uri" data-uri="chrome://gpu" style="padding:5px 10px; font-size:12px;">📋 Copy chrome://gpu</button>
-        <button type="button" class="btn-ghost js-copy-uri" data-uri="edge://gpu" style="padding:5px 10px; font-size:12px;">📋 Copy edge://gpu</button>
-      </div>
-    </div>
-    <p style="font-size:12.6px; color:var(--text-dim); margin-bottom:8px;">
-      Mở tab mới trên trình duyệt đang chạy SillyTavern → dán <code>chrome://gpu</code> hoặc <code>edge://gpu</code> → bấm <strong>Copy Report to Clipboard</strong> (hoặc Ctrl+A, Ctrl+C) → dán vào ô dưới đây rồi bấm Phân Tích (hữu ích cả khi chẩn đoán hộ máy bạn bè).
-    </p>
-    <textarea id="gpuLogInput" rows="4" placeholder="Dán toàn bộ nội dung từ chrome://gpu hoặc edge://gpu tại đây..." style="width:100%; background:#080d1a; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-family:Consolas,monospace; font-size:12px; resize:vertical;"></textarea>
-    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px;">
-      <button id="btnAnalyzeGpuLog" type="button" class="btn-primary">🔍 Phân Tích Log GPU</button>
-      <button id="btnClearGpuLog" type="button" class="btn-ghost" style="padding:7px 11px; font-size:12px;">🗑️ Xóa</button>
-      <span id="gpuLogMsg" style="font-size:12.5px; color:var(--text-dim);"></span>
-    </div>
-    <div id="gpuLogResultBox" class="hidden" style="margin-top:12px;"></div>
-  </div>
-
-  <!-- Section 1.5: Node.js v26+ vs Bun Comparison & Installer (PC) / Android Termux Runtime Card -->
-  <div class="card" id="runtimeCompareCard">
-    <div class="section-title">
-      <span>⚙️ Runtime Chạy SillyTavern: Node.js v26+ (Khuyên dùng) vs Bun (Tùy chọn)</span>
-      <span id="bunStatusBadge" class="pill pill-gray">Đang kiểm tra Bun...</span>
-    </div>
-
-    <div class="alert alert-green" style="margin-bottom: 12px; font-size: 13px;">
-      <div>🚀</div>
-      <div id="rtTipBanner">
-        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> — với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
-      </div>
-    </div>
-
-    <div class="rt-grid">
-      <div class="rt-card rt-node">
-        <div class="rt-head">
-          <h3>🟢 Node.js (v26.14.0+) — <code class="js-node-launcher">Start-Fast-Node.bat</code></h3>
-          <span class="pill pill-green">Nhanh nhất &amp; Ổn định 100% • Khuyên dùng</span>
-        </div>
-        <ul class="rt-list">
-          <li><strong>✅ Ưu điểm:</strong> Khi chạy <strong>Node.js v26</strong>, tốc độ <strong>nhanh hơn Bun</strong> đồng thời tương thích <strong>100% tuyệt đối</strong> với mọi extension, server plugin và thư viện C++ (<code>sharp</code> xử lý ảnh, tokenizer, <code>node:sqlite</code>, nén gốc <code>zstd</code>); bật sẵn <code>NODE_COMPILE_CACHE</code>, <code>NODE_ENV=production</code> và đa luồng <code>UV_THREADPOOL_SIZE</code>.</li>
-          <li><strong>⚠️ Khuyến nghị quan trọng:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> tại <code>nodejs.org</code> để đạt tốc độ cao hơn Bun cùng đầy đủ <code>node:sqlite</code>, <code>zstd</code> và <code>zlib.crc32</code> SIMD.</li>
-        </ul>
-      </div>
-
-      <div class="rt-card rt-bun">
-        <div class="rt-head">
-          <h3>⚡ Bun — <code class="js-bun-launcher">Start-Bun.bat</code></h3>
-          <span class="pill pill-amber">Tùy chọn phụ</span>
-        </div>
-        <ul class="rt-list">
-          <li><strong>✅ Ưu điểm:</strong> Đồng bộ đầy đủ các tối ưu cơ bản giống <code class="js-node-launcher">Start-Fast-Node.bat</code> (<code>bun:sqlite</code> native, <code>NODE_ENV=production</code>, đa luồng <code>UV_THREADPOOL_SIZE</code>, Trần RAM <code>BUN_JSC_gcMaxHeapSize</code> và 5 kho RAM Cache <code>ST_SERVER_RAM_BUDGET_MB</code>). Có thể dùng thay thế trên máy chưa nâng cấp Node.js.</li>
-          <li><strong>⚠️ Nhược điểm:</strong> So với <strong>Node.js v26</strong>, Bun <strong>chậm hơn</strong> (nhất là tải lạnh <code class="js-reload-key">Ctrl+F5</code> hoặc tạo nhiều thumbnail <code>sharp</code>), và một số ít server plugin C++ đặc thù có thể kén Bun — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> với Node.js v26.</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="alert alert-amber" style="margin-bottom: 10px; font-size: 13px;">
-      <div>⚠️</div>
-      <div id="rtMustUseNote">
-        <strong>LƯU Ý BẮT BUỘC KHI MỞ SILLYTAVERN:</strong> Từ sau khi tối ưu, hãy <strong>nâng cấp Node.js lên v26</strong> và <strong>LUÔN mở SillyTavern bằng <code class="js-node-launcher">Start-Fast-Node.bat</code></strong> (khuyên dùng mặc định) hoặc <code class="js-bun-launcher">Start-Bun.bat</code> (tùy chọn phụ) — <strong>KHÔNG</strong> dùng file <code class="js-old-launcher">Start.bat</code> cũ hay shortcut cũ! Chỉ file mới mới bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code> và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.
-      </div>
-    </div>
-
-    <div class="alert alert-green" style="margin-bottom: 12px; font-size: 13px;">
-      <div>💡</div>
-      <div>
-        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code> và <code class="js-bun-launcher">Start-Bun.bat</code> dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> cùng <strong>Node.js <code>v26.14.0+</code></strong> để đạt tốc độ nhanh nhất và ổn định nhất.
-      </div>
-    </div>
-
-    <div class="rt-actions">
-      <button id="btnInstallBun" class="btn-primary">⬇️ Cài đặt Bun tự động (chính chủ bun.sh)</button>
-      <button id="btnCreateBunBat" class="btn-ghost" disabled title="Hãy quét thư mục SillyTavern trước">📝 Tạo / nâng cấp Start-Bun.bat trong thư mục ST</button>
-      <span id="bunActionMsg" style="font-size: 12.8px; color: var(--text-dim);"></span>
-    </div>
-  </div>
-
-  <!-- Android Termux Runtime & Anti-Kill Tips Card (shown only on Android) -->
-  <div class="card hidden" id="androidTipsCard" style="border-color: rgba(16, 185, 129, 0.4);">
-    <div class="section-title">
-      <span>📱 Chế Độ Tối Ưu Đặc Biệt Cho Android (Termux)</span>
-      <span class="pill pill-green">Đã tự động bật ✅</span>
-    </div>
-    <ul class="rt-list" style="margin-bottom: 6px;">
-      <li><strong>⚡ Bộ gộp <code>ST-SpeedBoost &amp; LagLog v12.3.1</code> (1 thư mục duy nhất trong Extensions):</strong> Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code> + đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code> kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
-      <li><strong>🛡️ Chống Android giết ngầm Termux (Signal 9 / OOM):</strong> Tự chia trần RAM cache an toàn (64–512 MB), mở khóa <code>shallowCache</code> siêu nhẹ cho danh sách thẻ, và tạo <code>start-fast.sh</code> kèm <code>termux-wake-lock</code> + <code>UV_THREADPOOL_SIZE</code> + giới hạn trần RAM V8.</li>
-      <li><strong>💡 Mẹo Android 12–15:</strong> Luôn mở ST bằng <code>bash start-fast.sh</code> (không dùng <code>./start.sh</code> cũ). Trong Cài đặt điện thoại → Ứng dụng → <strong>Termux</strong> → <strong>Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để không bị mất kết nối server khi chuyển app!</li>
-    </ul>
-  </div>
-
-  <!-- Section 2: Folder Picker -->
-  <div class="card">
-    <div class="section-title"><span>📁 Chọn Thư Mục Cài Đặt SillyTavern</span></div>
+  <main id="main-content" tabindex="-1">
+  <section class="card" aria-labelledby="secFolderPickerTitle">
+    <div class="section-title"><h2 id="secFolderPickerTitle">Chọn Thư Mục Cài Đặt SillyTavern</h2></div>
     <div class="path-row">
-      <input id="stPathInput" type="text" placeholder="Ví dụ: D:\ST\SillyTavern (thư mục chứa file server.js và config.yaml)" />
-      <button id="btnBrowse" class="btn-ghost">📂 Chọn Thư Mục...</button>
+      <label class="visually-hidden" for="stPathInput">Đường dẫn thư mục cài đặt SillyTavern</label>
+      <input id="stPathInput" type="text" spellcheck="false" autocorrect="off" autocapitalize="none" placeholder="Ví dụ: D:\ST\SillyTavern (thư mục chứa file server.js và config.yaml)" />
+      <button id="btnBrowse" type="button" class="btn-ghost"><svg class="icon" aria-hidden="true"><use href="#ic-folder"/></svg>Chọn Thư Mục...</button>
+      <label class="visually-hidden" for="userHandleSelect">Tài khoản người dùng SillyTavern</label>
       <select id="userHandleSelect" class="hidden" title="Chọn tài khoản người dùng ST"></select>
-      <button id="btnScan" class="btn-primary">🔍 Quét Chẩn Đoán</button>
-    </div>
+      <button id="btnScan" type="button" class="btn-primary"><svg class="icon" aria-hidden="true"><use href="#ic-search"/></svg>Quét Chẩn Đoán</button>
+</div>
     <div class="autofind-row" id="autoFindRow">
-      <span style="font-size: 12.5px; color: var(--text-dim);">🔎 Đang tự tìm SillyTavern trên các ổ đĩa...</span>
-    </div>
-    <div id="scanError" class="alert alert-red hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
-  </div>
+      <span class="ui-s38">Đang tự tìm SillyTavern trên các ổ đĩa...</span>
+</div>
+    <div id="scanError" class="alert alert-red hidden ui-s45" role="alert"></div>
+  </section>
 
-  <!-- Section 2a: Permanent Backup Vault (Inline Management + Auto-Backup Toggle) -->
-  <div class="card" id="permanentBackupCard" style="border-color: rgba(16, 185, 129, 0.42);">
-    <div class="section-title">
-      <span>🛡️ Kho Backup Vĩnh Viễn &amp; Cài Đặt Sao Lưu</span>
-      <span id="permBackupCountPill" class="pill pill-green">0 mốc • Tự động BẬT</span>
-    </div>
-    <div id="permanentBackupPanel"></div>
-  </div>
-
-  <!-- Section 2b: Standalone Streaming Chat .jsonl Rescue & 1-Click Local Import (>500 MB - 5 GB!) -->
-  <div class="card" style="border-color: rgba(139, 92, 246, 0.42);">
-    <div class="section-title">
-      <span>📥 Nhập Save Qua Local (&gt;500 MB) &amp; Làm Nhẹ File Save Chat Nặng (.jsonl)</span>
-      <span class="pill pill-blue">Bỏ qua giới hạn 500 MB • Giữ 100% file gốc</span>
-    </div>
-    <p style="font-size: 12.8px; color: var(--text-dim); margin-bottom: 10px;">
-      Nhập thẳng file save <code>.jsonl</code> nặng <b>500 MB – 5 GB</b> vào thư mục thẻ nhân vật qua ổ đĩa cục bộ (vượt qua lỗi không import được <code>&gt;500 MB</code> trên trình duyệt) hoặc xuất bản <code>[DA-TOI-UU].jsonl</code>. Đặc biệt giữ nguyên biến <b>Minh Nguyệt Thu Thanh (TMN)</b> ở dòng đầu để chơi tiếp bình thường mà không bị phình lặp lại!<br>
-      <span style="color:#7dd3fc;">💡 <b>Mẹo sử dụng:</b> Sau khi bấm Tối Ưu &amp; khởi động lại SillyTavern, nút <b>⚡ Import &gt;500MB</b> nằm <u>ngay cạnh nút Import Chat</u> trong hộp <b>Chat History</b> để nhập file save cực lớn mà không bị nghẽn — nguyên bản nội dung chat, lời thoại, multi-swipe và biến của bạn luôn được giữ nguyên vẹn 100%!</span>
-    </p>
-    <div class="path-row">
-      <input id="chatCleanPathInput" type="text" placeholder="Ví dụ: C:\Users\...\Downloads\TenCard - 2026-....jsonl (dán đường dẫn hoặc bấm Chọn file)" />
-      <button id="btnBrowseChatJsonl" class="btn-ghost" type="button">📂 Chọn file .jsonl...</button>
-      <select id="chatCleanMode" title="Chọn mức xử lý save">
-        <option value="smart">⚡ Cân bằng siêu mượt (Giữ 100% lời thoại + TMN dòng đầu + MVU/Bảng 20 lượt gần nhất)</option>
-        <option value="lossless">🛡️ Chỉ xóa bản sao trùng (mqzn ở tin nhắn, chữ ký thinking ẩn &amp; swipe trùng)</option>
-      </select>
-    </div>
-    <label style="display:flex; align-items:center; gap:8px; margin-top:9px; font-size:12.5px; color:#cbd5e1; cursor:pointer;">
-      <input id="chatKeepLine0Tmn" type="checkbox" checked style="width:16px; height:16px; accent-color: var(--accent);" />
-      <span><strong>Giữ nguyên dữ liệu <code>Minh Nguyệt Thu Thanh (TMN)</code> ở dòng đầu (~3 MB)</strong> — chỉ dọn các bản sao bị MVU chép lặp trên từng tin nhắn (giảm ~389 MB mà TMN vẫn hoạt động 100%!).</span>
-    </label>
-    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px;">
-      <button id="btnInspectChatJsonl" class="btn-ghost" type="button">🔍 Soi Dung Lượng</button>
-      <button id="btnRunChatClean" class="btn-ghost" type="button">🗜️ Chỉ Xuất File [DA-TOI-UU]</button>
-      <button id="btnRepairChatFormat" class="btn-ghost" type="button" title="Tạo bản backup nguyên bản rồi sửa lỗi định dạng BOM / CRLF / thiếu dòng đầu / dòng JSON cụt để SillyTavern đọc lại được">🛠️ Sửa Định Dạng Save (.jsonl)</button>
-    </div>
-
-    <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-      <div style="font-size:12.8px; font-weight:700; color:#c4b5fd; margin-bottom:8px;">📥 Nhập Thẳng Vào Thẻ Nhân Vật Qua Local (Dành Cho Save &gt;500 MB không import nổi trên SillyTavern):</div>
-      <div class="path-row">
-        <select id="chatLocalCharSelect" style="flex:1; min-width:210px;" title="Chọn thẻ nhân vật nhận save">
-          <option value="">-- Hãy chọn hoặc quét thư mục SillyTavern ở trên --</option>
-        </select>
-        <button id="btnRefreshLocalChars" class="btn-ghost" type="button" title="Nạp lại danh sách thẻ từ thư mục SillyTavern">🔄 Nạp thẻ</button>
-        <select id="chatLocalImportMode" style="flex:1; min-width:220px;" title="Chọn kiểu nhập Local">
-          <option value="smart">⚡ Nhập Local + Cắt bản sao rác &amp; làm nhẹ (Khuyên dùng — mượt &amp; vượt 500 MB)</option>
-          <option value="lossless">🛡️ Nhập Local + Chỉ xóa bản sao trùng (Giữ mọi bảng cũ)</option>
-          <option value="raw">📂 Chép Nguyên Bản 100% Qua Local (0 sửa 1 byte — Chrome/V8 lỗi nếu &gt;512 MB)</option>
-        </select>
-        <button id="btnImportChatLocal" class="btn-primary" type="button">📥 Nhập Save Qua Local</button>
-      </div>
-    </div>
-    <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
-        <span style="font-size:12.8px; font-weight:700; color:#f9a8d4;">🧹 Quét &amp; Dọn Khóa Ngoại Lai Trong <code>chat_metadata.variables</code> (B7 • Backup Bắt Buộc)</span>
-        <button id="btnScanForeignMeta" class="btn-ghost" type="button">🔍 Quét Save &ge;10 MB Có Biến Rác</button>
-      </div>
-      <div style="font-size:12px; color:var(--text-dim); margin-bottom:6px;">
-        Phát hiện các key timestamp của chat khác vô tình dính trong dòng 0 làm file nặng hàng chục MB (ví dụ chat 112 MB). Chỉ xóa những key bạn tự tích chọn sau khi đã sao lưu &amp; kiểm tra SHA-256.
-      </div>
-      <div id="foreignMetaResult" class="hidden"></div>
-    </div>
-    <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
-        <span style="font-size:12.8px; font-weight:700; color:#67e8f9;">📊 Soi Tác Nhân Gây Nặng (Extension, Script TH &amp; Worldbook Radar • Chỉ Đọc)</span>
-        <button id="btnScanHeavyRadar" class="btn-ghost" type="button">📡 Quét Tác Nhân Gây Nặng</button>
-      </div>
-      <div style="font-size:12px; color:var(--text-dim); margin-bottom:6px;">
-        Liệt kê Top script TavernHelper, nhánh <code>settings.json</code>, Worldbook lớn, extension tốn CPU/DOM và rác TMN đang gây chậm trên máy này (100% chỉ-đọc).
-      </div>
-      <div id="heavyRadarResult" class="hidden"></div>
-    </div>
-    <div id="chatCleanResult" class="hidden" style="margin-top: 12px;"></div>
-  </div>
-
-  <!-- Section 3: Diagnostic Report -->
   <div id="reportSection" class="hidden">
     <div id="alertsBox"></div>
 
-    <!-- 1-Click Ultra-Lite Mode for Weak PCs / 4-8 GB RAM / Office Laptops -->
-    <div id="ultraLiteCard" class="card ultra-lite-card">
-      <div class="section-title" style="margin-bottom: 10px;">
-        <span>🥔 Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM / Laptop Văn Phòng)</span>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <span id="ultraLiteRecBadge" class="pill pill-amber hidden">💡 Khuyên bật cho cấu hình máy này</span>
-          <span id="ultraLiteStatusBadge" class="pill pill-gray">⚪ ĐANG TẮT</span>
-        </div>
-      </div>
+    <section id="ultraLiteCard" class="card ultra-lite-card" aria-labelledby="secUltraLiteTitle">
+      <div class="section-title ui-s60">
+        <h2 id="secUltraLiteTitle">Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM / Laptop Văn Phòng)</h2>
+        <div class="ui-s61">
+          <span id="ultraLiteRecBadge" class="pill pill-amber hidden">Khuyên bật cho cấu hình máy này</span>
+          <span id="ultraLiteStatusBadge" class="pill pill-gray">ĐANG TẮT</span>
+</div>
+</div>
       <div class="ultra-lite-row">
         <div class="ultra-lite-info">
-          <div id="ultraLiteDesc" style="font-size: 13px; color: #e2e8f0;">
-            Chế độ tối giản 1 chạm dành riêng cho máy RAM 4–8 GB / GPU onboard yếu giúp chơi mượt các card siêu nặng 30–60 MB (như <b>Luân Hồi Lạc Viên zod</b>):
-          </div>
+          <div id="ultraLiteDesc" class="ui-s62">
+Chế độ tối giản 1 chạm dành riêng cho máy RAM 4–8 GB / GPU onboard yếu giúp chơi mượt các card siêu nặng 30–60 MB (như <b>Luân Hồi Lạc Viên zod</b>):
+</div>
           <ul class="ultra-lite-list">
             <li><strong>Chống treo 0% CPU không gọi API:</strong> Tự tắt <code>EjsTemplate.compile_workers = false</code> (giữ <code>cache_enabled = 2</code>) để hết triệt để treo vô hạn khi gửi tin trên card dùng EJS.</li>
             <li><strong>Cắt mạnh RAM &amp; GPU tab trình duyệt:</strong> Giới hạn <b>12 tin/chat</b> + <b>Render Depth = 1</b> + chỉ giữ <b>1 iframe mới nhất</b>, tắt hình nền nặng, blur, bóng đổ &amp; animation.</li>
-            <li><strong>Giữ trống RAM cho Windows &amp; trình duyệt:</strong> Khóa Trần Server ST siêu nhẹ (<code>1–1.5 GB</code> PC / <code>512–768 MB</code> ĐT, cache <code>128mb</code>, <code>4</code> luồng I/O) + <b>Bật/Tắt lại 1-click bất cứ lúc nào</b> cả ở đây lẫn ngay trong SillyTavern (<b>Extensions → ⚡ ST-SpeedBoost</b>; tắt đi tự khôi phục nguyên cài đặt cũ gồm cả <code>EjsTemplate</code>)!</li>
+            <li><strong>Giữ trống RAM cho Windows &amp; trình duyệt:</strong> Khóa Trần Server ST siêu nhẹ (<code>1–1.5 GB</code> PC / <code>512–768 MB</code> ĐT, cache <code>128mb</code>, <code>4</code> luồng I/O) + <b>Bật/Tắt lại 1-click bất cứ lúc nào</b> cả ở đây lẫn ngay trong SillyTavern (<b>Extensions → ST-SpeedBoost</b>; tắt đi tự khôi phục nguyên cài đặt cũ gồm cả <code>EjsTemplate</code>)!</li>
           </ul>
-          <div id="ultraLiteMsg" class="alert alert-green hidden" style="margin-top: 10px; margin-bottom: 0; padding: 9px 12px; font-size: 12.6px;"></div>
-        </div>
-        <div style="display:flex; flex-direction:column; gap:8px; align-items:stretch;">
-          <button id="btnToggleUltraLite" type="button" class="btn-ultra-on">🥔 Bật Chế Độ Siêu Đơn Giản</button>
-          <span style="font-size:11.5px; color: var(--text-dim); text-align:center;">0 mất dữ liệu • Tự sao lưu trước khi đổi</span>
-        </div>
-      </div>
-    </div>
+          <div id="ultraLiteMsg" class="alert alert-green hidden ui-s63" role="status" aria-live="polite"></div>
+</div>
+        <div class="ui-s64">
+          <button id="btnToggleUltraLite" type="button" class="btn-ultra-on">Bật Chế Độ Siêu Đơn Giản</button>
+          <span class="ui-s65">0 mất dữ liệu • Tự sao lưu trước khi đổi</span>
+</div>
+</div>
+    </section>
 
-    <div class="card">
+    <section class="card" aria-labelledby="secHealthTitle">
       <div class="section-title">
-        <span>📊 Tổng Quan Sức Khỏe SillyTavern</span>
-        <span id="scanMeta" style="font-size: 12px; font-weight: 500; text-transform: none;"></span>
-      </div>
+        <h2 id="secHealthTitle">Tổng Quan Sức Khỏe SillyTavern</h2>
+        <span id="scanMeta" class="ui-s66"></span>
+</div>
       <div class="overview-grid">
         <div class="score-box">
           <div class="score-wrap">
-            <svg class="score-svg" viewBox="0 0 120 120">
+            <svg class="score-svg" viewBox="0 0 120 120" aria-hidden="true">
               <circle cx="60" cy="60" r="52" fill="none" stroke="#1e2a4a" stroke-width="11" />
               <circle id="scoreArc" cx="60" cy="60" r="52" fill="none" stroke="#10b981" stroke-width="11"
-                      stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7" />
+stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7" />
             </svg>
             <div class="score-num">
               <strong id="scoreVal">--</strong>
               <span>/ 100 điểm</span>
-            </div>
-          </div>
-          <div id="scoreLabel" style="font-size: 13px; font-weight: 700; margin-top: 6px;"></div>
-        </div>
+</div>
+</div>
+          <div id="scoreLabel" class="ui-s67"></div>
+</div>
         <div class="metrics-grid" id="metricsGrid"></div>
-      </div>
-    </div>
+</div>
+    </section>
 
-    <!-- Real Before/After Telemetry Card (v10.0.0) -->
-    <div class="card" id="telemetryCard" style="border-color: rgba(56, 189, 248, 0.35);">
+    <section class="card ui-s68" id="telemetryCard" aria-labelledby="secTelemetryTitle">
       <div class="section-title">
-        <span>📊 Đo Thực Tế Trên Máy Bạn (Trước / Sau Khi Tối Ưu)</span>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button id="btnRefreshTelemetry" type="button" class="btn-ghost" style="padding:5px 10px; font-size:12px;">🔄 Làm mới số liệu</button>
-          <button id="btnPinTelemetryBaseline" type="button" class="btn-ghost" style="padding:5px 10px; font-size:12px;">📌 Đặt mốc Trước</button>
-          <button id="btnClearTelemetry" type="button" class="btn-ghost" style="padding:5px 10px; font-size:12px;">🗑️ Xóa lịch sử đo</button>
-        </div>
-      </div>
-      <div id="telemetryStatusNote" style="font-size:12.5px; color:var(--text-dim); margin-bottom:10px;">
-        Chưa có số liệu đo từ SillyTavern — hãy bật SillyTavern chơi ~10 giây rồi bấm Làm mới để xem tốc độ Trước / Sau trên máy bạn.
-      </div>
+        <h2 id="secTelemetryTitle">Đo Thực Tế Trên Máy Bạn (Trước / Sau Khi Tối Ưu)</h2>
+        <div class="ui-s32">
+          <button id="btnRefreshTelemetry" type="button" class="btn-ghost ui-s33">Làm mới số liệu</button>
+          <button id="btnPinTelemetryBaseline" type="button" class="btn-ghost ui-s33">Đặt mốc Trước</button>
+          <button id="btnClearTelemetry" type="button" class="btn-ghost ui-s33">Xóa lịch sử đo</button>
+</div>
+</div>
+      <div id="telemetryStatusNote" class="ui-s69" role="status" aria-live="polite">
+Chưa có số liệu đo từ SillyTavern — hãy bật SillyTavern chơi ~10 giây rồi bấm Làm mới để xem tốc độ Trước / Sau trên máy bạn.
+</div>
       <div class="metrics-grid" id="telemetryMetricsGrid"></div>
-    </div>
+    </section>
 
-    <!-- Live Browser Lag Profiler Card (Unified inside ST-SpeedBoost) -->
-    <div class="card" style="border-color: rgba(6, 182, 212, 0.4);">
+    <section class="card ui-s70" aria-labelledby="secProfilerTitle">
       <div class="section-title">
-        <span>📡 Bộ Ghi Log Lag Tích Hợp Sẵn Trong ST-SpeedBoost (1 Thư Mục Gọn)</span>
+        <h2 id="secProfilerTitle">Bộ Ghi Log Lag Tích Hợp Sẵn Trong ST-SpeedBoost (1 Thư Mục Gọn)</h2>
         <span id="profilerBadge" class="pill pill-gray">Chưa cài</span>
-      </div>
-      <p style="font-size: 13px; color: var(--text-dim); margin-bottom: 10px;">
-        Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog v12.3.1</code></strong> (mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
+</div>
+      <p class="ui-s71">
+Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code></strong> (mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
       </p>
-      <ol style="font-size: 12.8px; color: #cbd5e1; padding-left: 20px; margin-bottom: 12px; line-height: 1.6;">
-        <li>Tự động cài sẵn khi bạn bấm <strong>"⚡ Áp Dụng Tối Ưu Ngay"</strong> (hoặc bấm nút cài nhanh bên dưới nếu chỉ muốn cài riêng extension này).</li>
+      <ol class="ui-s72">
+        <li>Tự động cài sẵn khi bạn bấm <strong>"Áp Dụng Tối Ưu"</strong> (hoặc bấm nút cài nhanh bên dưới nếu chỉ muốn cài riêng extension này).</li>
         <li><strong>Chạy ngầm 0 vướng màn hình:</strong> tự ẩn hoàn toàn khi mượt, chỉ hiện thông báo nhỏ khi đơ thật ≥500ms rồi tự tắt sau 90 giây.</li>
-        <li>Mở <strong>Extensions → <code>⚡ ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</code></strong> để bật/tắt bộ ghi, xem chi tiết hoặc bấm <strong>⬇️ Tải Log (.log)</strong> gửi chẩn đoán!</li>
+        <li>Mở <strong>Extensions → <code>ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</code></strong> để bật/tắt bộ ghi, xem chi tiết hoặc bấm <strong>Tải Log (.log)</strong> gửi chẩn đoán!</li>
       </ol>
-      <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-        <button id="btnInstallProfiler" class="btn-primary">➕ Cài / Gộp ST-SpeedBoost &amp; LagLog v12.3.1</button>
-        <button id="btnRemoveProfiler" class="btn-danger-ghost hidden">🗑️ Gỡ ST-SpeedBoost khỏi ST</button>
-        <span id="profilerMsg" style="font-size: 12.8px; color: var(--text-dim);"></span>
-      </div>
-    </div>
+      <div class="ui-s73">
+        <button id="btnInstallProfiler" type="button" class="btn-primary">Cài ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></button>
+        <button id="btnRemoveProfiler" type="button" class="btn-danger-ghost hidden">Gỡ ST-SpeedBoost</button>
+        <span id="profilerMsg" class="ui-s42" role="status" aria-live="polite"></span>
+</div>
+    </section>
 
-    <div class="card">
+    <section class="card" aria-labelledby="secChecklistTitle">
       <div class="section-title">
-        <span>🛠️ Danh Sách Hạng Mục Tối Ưu &amp; Vá Lỗi</span>
-        <div style="display:flex; gap:8px;">
-          <button id="btnSelectRecommended" class="btn-ghost" style="padding: 5px 11px; font-size: 12px;">✅ Chọn mục khuyến nghị</button>
-          <button id="btnDeselectAll" class="btn-ghost" style="padding: 5px 11px; font-size: 12px;">Bỏ chọn tất cả</button>
-        </div>
-      </div>
+        <h2 id="secChecklistTitle">Danh Sách Hạng Mục Tối Ưu &amp; Vá Lỗi</h2>
+        <div class="ui-s74">
+          <button id="btnSelectRecommended" type="button" class="btn-ghost ui-s2">Chọn khuyến nghị</button>
+          <button id="btnDeselectAll" type="button" class="btn-ghost ui-s2">Bỏ chọn</button>
+</div>
+</div>
 
-      <!-- Editable hardware recommendation strip -->
       <div class="rec-strip">
         <div class="rec-field">
-          <label for="optServerMaxRam">🎚️ Trần RAM Server ST (Node.js &amp; Bun — MB)</label>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <input id="optServerMaxRam" type="number" min="512" max="24576" step="512" value="4096" style="width: 112px;" />
-            <button id="btnSaveServerRam" type="button" class="btn-ghost" style="padding: 8px 11px; font-size: 12.5px;" title="Lưu ngay Trần RAM Server (cả Start-Fast-Node.bat &amp; Start-Bun.bat) + memoryCacheCapacity">💾 Lưu Trần RAM</button>
-          </div>
-          <div id="serverRamSub" style="font-size: 11.5px; color: #7dd3fc;">0 MB ăn vào trình duyệt</div>
-        </div>
+          <label for="optServerMaxRam">Trần RAM Server ST (Node.js &amp; Bun — MB)</label>
+          <div class="ui-s75">
+            <input id="optServerMaxRam" type="number" min="512" max="24576" step="512" value="4096" class="ui-s76" />
+            <button id="btnSaveServerRam" type="button" class="btn-ghost ui-s77" title="Lưu ngay Trần RAM Server (cả Start-Fast-Node.bat &amp; Start-Bun.bat) + memoryCacheCapacity">Lưu Trần RAM</button>
+</div>
+          <div id="serverRamSub" class="ui-s78">0 MB ăn vào trình duyệt</div>
+</div>
         <div class="rec-field">
           <label for="optMemoryCache">RAM Cache Thẻ (memoryCacheCapacity)</label>
           <select id="optMemoryCache">
@@ -732,111 +175,441 @@
             <option value="3gb">3gb (PC 32+ GB RAM + kho card khổng lồ)</option>
             <option value="4gb">4gb (PC 32–64 GB RAM — cực đại)</option>
           </select>
-        </div>
-        <div class="rec-field" style="justify-content:center;">
-          <input id="optNumBackups" type="hidden" value="50" />
-          <input id="optMaxChatBackups" type="hidden" value="-1" />
-          <span class="pill pill-green" style="font-size:12px; padding:7px 11px;">🛡️ Bảo vệ Backup: Giữ nguyên 100% cấu hình backup gốc (không hạ hay xóa)</span>
-        </div>
-        <div id="serverRamWarn" class="alert alert-amber hidden" style="width:100%; margin:4px 0 0; padding:8px 12px; font-size:12.5px;"></div>
+</div>
+        <div class="rec-field ui-s79">
+          <span class="pill pill-green ui-s80">Bảo vệ Backup: Giữ nguyên 100% cấu hình backup gốc (không hạ hay xóa)</span>
+</div>
+        <div id="serverRamWarn" class="alert alert-amber hidden ui-s81" role="alert"></div>
         <div class="rec-note" id="recNote"></div>
-      </div>
+</div>
 
       <div id="checklistContainer"></div>
 
       <div class="apply-bar">
         <div>
-          <div style="font-weight: 700; font-size: 14.5px;">Đã chọn <span id="selectedCount" style="color: #a5b4fc;">0</span> hạng mục tối ưu</div>
-          <div style="font-size: 12px; color: var(--text-dim);">🛡️ Tự động sao lưu 100% file gốc vào <code>_st_optimizer_backups</code> &amp; kiểm tra cú pháp tự động</div>
-        </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <button id="btnSaveSafetyAudit" type="button" class="btn-ghost" style="padding:10px 14px; font-size:13px;">🛡️ Kiểm tra An toàn Save (3 giây)</button>
-          <button id="btnPreflight" type="button" class="btn-ghost" style="padding:10px 14px; font-size:13px;">🧪 Chạy thử trong RAM</button>
-          <button id="btnSafeStUpdate" type="button" class="btn-ghost hidden" style="padding:10px 14px; font-size:13px;" title="Trả sạch file lõi → git pull --ff-only → cài lại LagFix sạch (không dính xung đột UpdateAndStart.bat, không đụng data/)">🔄 Cập nhật ST An Toàn</button>
-          <button id="btnCleanReinstall" type="button" class="btn-ghost" style="padding:10px 14px; font-size:13px;" title="Đưa file code lõi về bản gốc SillyTavern rồi cài lại bản tối ưu mới nhất (không đụng thư mục data/save)">🧹 Cài lại sạch từ gốc ST</button>
-          <button id="btnApply" class="btn-success">⚡ Áp Dụng Tối Ưu Ngay</button>
-        </div>
-      </div>
+          <div class="ui-s82">Đã chọn <span id="selectedCount" class="ui-s83">0</span> hạng mục tối ưu</div>
+          <div class="ui-s11">Tự động sao lưu 100% file gốc vào <code>_st_optimizer_backups</code> &amp; kiểm tra cú pháp tự động</div>
+</div>
+        <div class="ui-s61">
+          <button id="btnSaveSafetyAudit" type="button" class="btn-ghost ui-s84" title="Kiểm tra an toàn lưu chat (3 giây)">Kiểm tra Save</button>
+          <button id="btnPreflight" type="button" class="btn-ghost ui-s84">Chạy thử trong RAM</button>
+          <button id="btnSafeStUpdate" type="button" class="btn-ghost hidden ui-s84" title="Trả sạch file lõi → git pull --ff-only → cài lại LagFix sạch (không dính xung đột UpdateAndStart.bat, không đụng data/)">Cập nhật ST An Toàn</button>
+          <button id="btnCleanReinstall" type="button" class="btn-ghost ui-s84" title="Đưa file code lõi về bản gốc SillyTavern rồi cài lại bản tối ưu mới nhất (không đụng thư mục data/save)">Cài lại sạch</button>
+          <button id="btnApply" type="button" class="btn-success"><svg class="icon" aria-hidden="true"><use href="#ic-bolt"/></svg>Áp Dụng Tối Ưu</button>
+</div>
+</div>
       <div id="preflightResultBox" class="hidden"></div>
       <div id="saveSafetyResultBox" class="hidden"></div>
-    </div>
+    </section>
 
-    <!-- Section 4: Apply Results -->
-    <div id="applyResultCard" class="card hidden">
+    <section id="applyResultCard" class="card hidden" aria-labelledby="secApplyResultTitle">
       <div class="section-title">
-        <span>📋 Nhật Ký Kết Quả Tối Ưu</span>
+        <h2 id="secApplyResultTitle">Nhật Ký Kết Quả Tối Ưu</h2>
         <span id="applySummaryPills"></span>
-      </div>
-      <div id="applyBanner" class="alert alert-green"></div>
+</div>
+      <div id="applyBanner" class="alert alert-green" role="status" aria-live="polite"></div>
       <div id="applyResultsList"></div>
-    </div>
-  </div>
+    </section>
 </div>
 
-<!-- Web Touch Folder Browser Modal (Android Termux / Linux / fallback) -->
-<div id="folderModal" class="modal-backdrop">
-  <div class="modal" style="max-width: 620px;">
-    <div class="section-title" style="margin-bottom: 10px;">
-      <span>📂 Chọn Thư Mục SillyTavern</span>
-      <button id="btnCloseFolderModal" class="btn-ghost" style="padding: 4px 10px; white-space: nowrap; flex-shrink: 0;">✕ Đóng</button>
-    </div>
-    <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
-      <button id="btnDirUp" class="btn-ghost" style="padding:6px 11px; font-size:12.5px;">⬆️ Lên thư mục cha</button>
-      <code id="folderCurrentPath" style="font-size:12.5px; color:#c7d2fe; word-break:break-all; flex:1;"></code>
-      <button id="btnUseCurrentDir" class="btn-primary hidden" style="padding:6px 12px; font-size:12.5px;">✅ Chọn thư mục này</button>
-    </div>
-    <div id="folderListContainer" style="max-height:52vh; overflow:auto;"></div>
-  </div>
+  <details class="tool-group" id="groupSystemRuntime">
+    <summary class="tool-group-summary">
+      <span>Hệ Thống, Phần Cứng &amp; Runtime</span>
+      <span class="tool-group-meta">CPU/RAM/Ổ đĩa • Node.js v26+ vs Bun</span>
+</summary>
+    <div class="tool-group-body">
+  <section class="card" aria-labelledby="secHwTitle">
+    <div class="section-title">
+      <h2 id="secHwTitle">Cấu Hình Phần Cứng Phát Hiện Tự Động</h2>
+      <button id="btnRefreshHw" type="button" class="btn-ghost ui-s2">Quét lại phần cứng</button>
+</div>
+    <div class="hw-grid" id="hwGrid">
+      <div class="hw-tile"><div class="hw-label">Đang đọc cấu hình máy...</div><div class="hw-val">Vui lòng chờ 1–2 giây</div></div>
+</div>
+  </section>
+
+  <section class="card" id="runtimeCompareCard" aria-labelledby="secRuntimeTitle">
+    <div class="section-title">
+      <h2 id="secRuntimeTitle">Runtime Chạy SillyTavern: Node.js v26+ (Khuyên dùng) vs Bun (Tùy chọn)</h2>
+      <span id="bunStatusBadge" class="pill pill-gray">Đang kiểm tra Bun...</span>
 </div>
 
-<!-- Log Viewer Modal -->
-<div id="logModal" class="modal-backdrop">
-  <div class="modal" style="max-width: 820px;">
-    <div class="section-title" style="margin-bottom: 10px;">
-      <span>📄 Nhật Ký Hoạt Động &amp; Báo Lỗi (Log)</span>
-      <button id="btnCloseLogModal" class="btn-ghost" style="padding: 4px 10px; white-space: nowrap; flex-shrink: 0;">✕ Đóng</button>
-    </div>
-    <p style="font-size: 12.8px; color: var(--text-dim); margin-bottom: 12px;">
-      Toàn bộ thao tác quét, sửa lỗi, kiểm tra cú pháp và lỗi (nếu có) đều được tự động lưu trong thư mục <code>logs/</code> (không chứa API key hay nội dung chat). Nếu máy gặp lỗi hoặc khác phiên bản ST, hãy tải file log này gửi lại để hỗ trợ cập nhật!
+    <div class="alert alert-green ui-s40">
+      <svg class="icon" aria-hidden="true"><use href="#ic-check"/></svg>
+      <div id="rtTipBanner">
+        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> — với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
+</div>
+</div>
+
+    <div class="rt-grid">
+      <div class="rt-card rt-node">
+        <div class="rt-head">
+          <h3>Node.js (v26.14.0+) — <code class="js-node-launcher">Start-Fast-Node.bat</code></h3>
+          <span class="pill pill-green">Nhanh nhất &amp; Ổn định 100% • Khuyên dùng</span>
+</div>
+        <ul class="rt-list">
+          <li><strong>Ưu điểm:</strong> Khi chạy <strong>Node.js v26</strong>, tốc độ <strong>nhanh hơn Bun</strong> đồng thời tương thích <strong>100% tuyệt đối</strong> với mọi extension, server plugin và thư viện C++ (<code>sharp</code> xử lý ảnh, tokenizer, <code>node:sqlite</code>, nén gốc <code>zstd</code>); bật sẵn <code>NODE_COMPILE_CACHE</code>, <code>NODE_ENV=production</code> và đa luồng <code>UV_THREADPOOL_SIZE</code>.</li>
+          <li><strong>Khuyến nghị quan trọng:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> tại <code>nodejs.org</code> để đạt tốc độ cao hơn Bun cùng đầy đủ <code>node:sqlite</code>, <code>zstd</code> và <code>zlib.crc32</code> SIMD.</li>
+        </ul>
+</div>
+
+      <div class="rt-card rt-bun">
+        <div class="rt-head">
+          <h3>Bun — <code class="js-bun-launcher">Start-Bun.bat</code></h3>
+          <span class="pill pill-amber">Tùy chọn phụ</span>
+</div>
+        <ul class="rt-list">
+          <li><strong>Ưu điểm:</strong> Đồng bộ đầy đủ các tối ưu cơ bản giống <code class="js-node-launcher">Start-Fast-Node.bat</code> (<code>bun:sqlite</code> native, <code>NODE_ENV=production</code>, đa luồng <code>UV_THREADPOOL_SIZE</code>, Trần RAM <code>BUN_JSC_gcMaxHeapSize</code> và 5 kho RAM Cache <code>ST_SERVER_RAM_BUDGET_MB</code>). Có thể dùng thay thế trên máy chưa nâng cấp Node.js.</li>
+          <li><strong>Nhược điểm:</strong> So với <strong>Node.js v26</strong>, Bun <strong>chậm hơn</strong> (nhất là tải lạnh <code class="js-reload-key">Ctrl+F5</code> hoặc tạo nhiều thumbnail <code>sharp</code>), và một số ít server plugin C++ đặc thù có thể kén Bun — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> với Node.js v26.</li>
+        </ul>
+</div>
+</div>
+
+    <div class="alert alert-amber ui-s41">
+      <svg class="icon" aria-hidden="true"><use href="#ic-warning"/></svg>
+      <div id="rtMustUseNote">
+        <strong>LƯU Ý BẮT BUỘC KHI MỞ SILLYTAVERN:</strong> Từ sau khi tối ưu, hãy <strong>nâng cấp Node.js lên v26</strong> và <strong>LUÔN mở SillyTavern bằng <code class="js-node-launcher">Start-Fast-Node.bat</code></strong> (khuyên dùng mặc định) hoặc <code class="js-bun-launcher">Start-Bun.bat</code> (tùy chọn phụ) — <strong>KHÔNG</strong> dùng file <code class="js-old-launcher">Start.bat</code> cũ hay shortcut cũ! Chỉ file mới mới bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code> và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.
+</div>
+</div>
+
+    <div class="alert alert-green ui-s40">
+      <svg class="icon" aria-hidden="true"><use href="#ic-info"/></svg>
+      <div>
+        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code> và <code class="js-bun-launcher">Start-Bun.bat</code> dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> cùng <strong>Node.js <code>v26.14.0+</code></strong> để đạt tốc độ nhanh nhất và ổn định nhất.
+</div>
+</div>
+
+    <div class="rt-actions">
+      <button id="btnInstallBun" type="button" class="btn-primary">Cài đặt Bun (bun.sh)</button>
+      <button id="btnCreateBunBat" type="button" class="btn-ghost" disabled title="Hãy quét thư mục SillyTavern trước">Tạo Start-Bun.bat</button>
+      <span id="bunActionMsg" class="ui-s42" role="status" aria-live="polite"></span>
+</div>
+  </section>
+
+  <section class="card hidden ui-s43" id="androidTipsCard" aria-labelledby="secAndroidTitle">
+    <div class="section-title">
+      <h2 id="secAndroidTitle">Chế Độ Tối Ưu Đặc Biệt Cho Android (Termux)</h2>
+      <span class="pill pill-green">Đã tự động bật</span>
+</div>
+    <ul class="rt-list ui-s44">
+      <li><strong>Bộ gộp <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code> (1 thư mục duy nhất trong Extensions):</strong> Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code> + đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code> kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
+      <li><strong>Chống Android giết ngầm Termux (Signal 9 / OOM):</strong> Tự chia trần RAM cache an toàn (64–512 MB), mở khóa <code>shallowCache</code> siêu nhẹ cho danh sách thẻ, và tạo <code>start-fast.sh</code> kèm <code>termux-wake-lock</code> + <code>UV_THREADPOOL_SIZE</code> + giới hạn trần RAM V8.</li>
+      <li><strong>Mẹo Android 12–15:</strong> Luôn mở ST bằng <code>bash start-fast.sh</code> (không dùng <code>./start.sh</code> cũ). Trong Cài đặt điện thoại → Ứng dụng → <strong>Termux</strong> → <strong>Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để không bị mất kết nối server khi chuyển app!</li>
+    </ul>
+  </section>
+</div>
+  </details>
+
+  <details class="tool-group" id="groupBrowserGpu">
+    <summary class="tool-group-summary">
+      <span>Trình Duyệt, GPU &amp; Phân Tích <code>chrome://gpu</code></span>
+      <span class="tool-group-meta">Live Probe • Shortcut tối ưu • Log GPU</span>
+</summary>
+    <div class="tool-group-body">
+  <section class="card ui-s3" id="browserGpuCard" aria-labelledby="secBrowserGpuTitle">
+    <div class="section-title">
+      <h2 id="secBrowserGpuTitle">Kiểm Tra Trình Duyệt &amp; Tương Thích CPU/GPU</h2>
+      <div class="ui-s4">
+        <span id="browserCompatBadge" class="pill pill-gray">Đang kiểm tra...</span>
+        <button id="btnRefreshBrowserProbe" type="button" class="btn-ghost ui-s2">Quét lại trình duyệt</button>
+</div>
+</div>
+    <div class="hw-grid ui-s5" id="browserProbeGrid">
+      <div class="hw-tile"><div class="hw-label">Đang chạy Live Probe...</div><div class="hw-val">Vui lòng chờ</div></div>
+</div>
+    <div id="browserFindingsBox" class="ui-s6"></div>
+
+    <div id="browserFixPanel" class="ui-s7">
+      <div id="gpuPrefFixRow" class="hidden ui-s8">
+        <div class="ui-s9">
+          <div class="ui-s10">Ép Trình Duyệt Chạy GPU Rời (Windows High Performance)</div>
+          <div id="gpuPrefDesc" class="ui-s11">Chỉ thiết lập riêng <code>HKCU\...\DirectX\UserGpuPreferences</code> cho file chạy trình duyệt (tự sao lưu &amp; giữ nguyên mọi token cũ, KHÔNG tắt iGPU).</div>
+</div>
+        <label class="visually-hidden" for="gpuPrefBrowserSelect">Chọn trình duyệt để đặt GPU rời</label>
+        <select id="gpuPrefBrowserSelect" aria-describedby="gpuPrefDesc" class="ui-s12"></select>
+        <button id="btnApplyGpuPref" type="button" class="btn-primary">Ép GPU rời (High Performance)</button>
+        <button id="btnRollbackGpuPref" type="button" class="btn-ghost hidden">Hoàn tác GPU Pref</button>
+        <div id="gpuPrefMsg" class="ui-s13" role="status" aria-live="polite"></div>
+</div>
+
+      <div id="browserShortcutRow" class="ui-s14">
+        <div class="ui-s15">
+          <div>
+            <div id="shortcutTitleText" class="ui-s10">Tạo Shortcut Mở SillyTavern Tối Ưu (Mo-ST-Web-Muot)</div>
+            <div id="shortcutDesc" class="ui-s11">Tạo profile tách biệt (không đụng trình duyệt hằng ngày, áp dụng flag thật kể cả khi trình duyệt đang mở).</div>
+</div>
+          <button id="btnCreateBrowserShortcut" type="button" class="btn-ghost">Tạo Shortcut Tối Ưu</button>
+</div>
+        <div class="ui-s16">
+          <label class="visually-hidden" for="shortcutBrowserSelect">Chọn trình duyệt tạo shortcut</label>
+          <select id="shortcutBrowserSelect" aria-describedby="shortcutDesc" class="ui-s17"></select>
+          <label for="shortcutPortInput" class="ui-s18">
+Cổng ST:
+          </label>
+          <input id="shortcutPortInput" type="number" min="1" max="65535" value="8000" class="ui-s19" />
+          <div class="ui-s20">
+            <input id="shortcutIsolatedCb" type="checkbox" checked />
+            <label for="shortcutIsolatedCb" class="ui-s21">Profile tách biệt (khuyên bật)</label>
+</div>
+</div>
+        <div class="ui-s22">
+          <div title="Thử tắt Skia Graphite nếu GPU NVIDIA GTX 9xx/10xx hoặc Chrome/Edge có hiện tượng sượng cuộn hoặc disable_graphite_d3d11_delay_flush." class="ui-s20">
+            <input id="flagDisableSkiaGraphite" type="checkbox" class="shortcut-flag-cb" value="--disable-features=SkiaGraphite" />
+            <label for="flagDisableSkiaGraphite" class="ui-s23"><code>--disable-features=SkiaGraphite</code> (về Skia Ganesh D3D11)</label>
+</div>
+          <div title="Tắt Smooth Scrolling của Chromium/Edge nếu thấy cuộn chuột bị trễ/lờ đờ." class="ui-s20">
+            <input id="flagDisableSmoothScroll" type="checkbox" class="shortcut-flag-cb" value="--disable-smooth-scrolling" />
+            <label for="flagDisableSmoothScroll" class="ui-s23"><code>--disable-smooth-scrolling</code> (cuộn phản hồi tức thì)</label>
+</div>
+          <div title="Ngăn trình duyệt bóp timer nền khi chuyển tab lúc AI đang tạo." class="ui-s20">
+            <input id="flagDisableBgThrottle" type="checkbox" class="shortcut-flag-cb" value="--disable-background-timer-throttling" />
+            <label for="flagDisableBgThrottle" class="ui-s23"><code>--disable-background-timer-throttling</code></label>
+</div>
+</div>
+        <div id="browserShortcutMsg" class="ui-s24" role="status" aria-live="polite"></div>
+</div>
+
+      <details class="ui-s25">
+        <summary class="ui-s26">Hướng Dẫn Fix Thủ Công (Flags &amp; Cài Đặt Hệ Thống Trình Duyệt — có nút Copy nhanh)</summary>
+        <div class="ui-s27">
+          <div class="ui-s28">
+            <div class="ui-s29">
+              <code>edge://flags/#skia-graphite</code>
+              <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://flags/#skia-graphite">Copy</button>
+</div>
+            <strong>Đổi gì:</strong> Default → <b>Disabled</b> (nếu có lỗi cuộn trên GTX/Edge).<br>
+            <strong>Tại sao &amp; tác động:</strong> Quay về Skia D3D11 truyền thống; tốn thêm chút CPU raster trên một số trang WebGPU mới.<br>
+            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b> và bấm Relaunch.
+</div>
+          <div class="ui-s28">
+            <div class="ui-s29">
+              <code>edge://flags/#smooth-scrolling</code>
+              <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://flags/#smooth-scrolling">Copy</button>
+</div>
+            <strong>Đổi gì:</strong> Default → <b>Disabled</b>.<br>
+            <strong>Tại sao &amp; tác động:</strong> Bỏ nội suy lăn chuột của Edge giúp giảm cảm giác trễ/khựng trên chat dài; cuộn sẽ nhảy theo từng nấc bánh xe chuột.<br>
+            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b>.
+</div>
+          <div class="ui-s28">
+            <div class="ui-s29">
+              <code>edge://settings/system</code>
+              <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://settings/system">Copy</button>
+</div>
+            <strong>Đổi gì:</strong> Bật <b>Use graphics/hardware acceleration</b>; Tắt <b>Efficiency Mode</b>/ thêm <code>127.0.0.1</code> vào ngoại lệ Sleeping Tabs.<br>
+            <strong>Khôi phục:</strong> Bật/tắt lại công tắc tương ứng trong System and Performance.
+</div>
+          <div class="ui-s28">
+            <div class="ui-s29">
+              <code>chrome://settings/system</code>
+              <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="chrome://settings/system">Copy</button>
+</div>
+            <strong>Đổi gì:</strong> Bật <b>Use graphics acceleration when available</b>; tại <code>chrome://settings/performance</code> → mục "Always keep these sites active" thêm đúng dạng <code>127.0.0.1:8000</code> hoặc <code>localhost:8000</code> (không ghi <code>http://</code>); nếu tab vẫn bị reset khi thiếu RAM máy, vào <code>chrome://discards</code> bỏ tích <b>Auto Discardable</b> cho tab SillyTavern.<br>
+            <strong>Khôi phục:</strong> Bật lại trong Settings → System / Performance.
+</div>
+          <div class="ui-s28">
+            <div class="ui-s29">
+              <code>chrome://discards</code>
+              <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="chrome://discards">Copy</button>
+</div>
+            <strong>Đổi gì:</strong> Chống Chrome tự reset tab ST khi đổi sang tab khác: tìm dòng SillyTavern và bấm <b>[Toggle]</b> ở cột <i>Auto Discardable</i>để chuyển từ Bật thành <b>×</b> (áp dụng theo phiên mở Chrome).<br>
+            <strong>Khôi phục:</strong> Bấm Toggle lại về Bật hoặc đóng mở lại Chrome.
+</div>
+</div>
+      </details>
+</div>
+  </section>
+
+  <section class="card ui-s31" id="gpuLogAnalyzerCard" aria-labelledby="secGpuLogTitle">
+    <div class="section-title">
+      <h2 id="secGpuLogTitle">Phân Tích Chuyên Sâu chrome://gpu / edge://gpu</h2>
+      <div class="ui-s32">
+        <button type="button" class="btn-ghost js-copy-uri ui-s33" data-uri="chrome://gpu">Copy chrome://gpu</button>
+        <button type="button" class="btn-ghost js-copy-uri ui-s33" data-uri="edge://gpu">Copy edge://gpu</button>
+</div>
+</div>
+    <p id="gpuLogDesc" class="ui-s34">
+Mở tab mới trên trình duyệt đang chạy SillyTavern → dán <code>chrome://gpu</code> hoặc <code>edge://gpu</code> → bấm <strong>Copy Report to Clipboard</strong> (hoặc Ctrl+A, Ctrl+C) → dán vào ô dưới đây rồi bấm Phân Tích (hữu ích cả khi chẩn đoán hộ máy bạn bè).
     </p>
-    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px;">
-      <select id="logFileSelect" style="flex:1; min-width:220px; font-size:13px; padding:7px 10px;"></select>
-      <button id="btnCopyLog" class="btn-ghost" style="padding:7px 12px; font-size:12.5px;">📋 Copy Log</button>
-      <button id="btnDownloadLog" class="btn-primary" style="padding:7px 12px; font-size:12.5px;">⬇️ Tải file .log</button>
-      <button id="btnOpenLogFolder" class="btn-ghost" style="padding:7px 12px; font-size:12.5px;">📂 Mở thư mục logs</button>
-    </div>
-    <pre id="logContentPre" style="background:#080d1a; border:1px solid var(--border); border-radius:10px; padding:12px; font-size:12px; line-height:1.45; color:#cbd5e1; max-height:48vh; overflow:auto; white-space:pre-wrap; word-break:break-word;"></pre>
-  </div>
+    <label class="visually-hidden" for="gpuLogInput">Nội dung báo cáo chrome://gpu hoặc edge://gpu</label>
+    <textarea id="gpuLogInput" rows="4" spellcheck="false" autocorrect="off" autocapitalize="none" aria-describedby="gpuLogDesc" placeholder="Dán toàn bộ nội dung từ chrome://gpu hoặc edge://gpu tại đây..." class="ui-s35"></textarea>
+    <div class="ui-s36">
+      <button id="btnAnalyzeGpuLog" type="button" class="btn-primary">Phân Tích Log GPU</button>
+      <button id="btnClearGpuLog" type="button" class="btn-ghost ui-s37">Xóa</button>
+      <span id="gpuLogMsg" class="ui-s38" role="status" aria-live="polite"></span>
+</div>
+    <div id="gpuLogResultBox" class="hidden ui-s39"></div>
+  </section>
+</div>
+  </details>
+
+  <details class="tool-group" id="groupBackupChatTools">
+    <summary class="tool-group-summary">
+      <span>Sao Lưu Vĩnh Viễn &amp; Công Cụ Save Chat (.jsonl)</span>
+      <span class="tool-group-meta">Nhập &gt;500 MB • Làm nhẹ • Radar nặng</span>
+</summary>
+    <div class="tool-group-body">
+  <section class="card ui-s46" id="permanentBackupCard" aria-labelledby="secPermBackupTitle">
+    <div class="section-title">
+      <h2 id="secPermBackupTitle">Kho Backup Vĩnh Viễn &amp; Cài Đặt Sao Lưu</h2>
+      <span id="permBackupCountPill" class="pill pill-green">0 mốc • Tự động BẬT</span>
+</div>
+    <div id="permanentBackupPanel"></div>
+  </section>
+
+  <section class="card ui-s47" aria-labelledby="secChatRescueTitle">
+    <div class="section-title">
+      <h2 id="secChatRescueTitle">Nhập Save Qua Local (&gt;500 MB) &amp; Làm Nhẹ File Save Chat Nặng (.jsonl)</h2>
+      <span class="pill pill-blue">Bỏ qua giới hạn 500 MB • Giữ 100% file gốc</span>
+</div>
+    <p id="chatCleanDesc" class="ui-s48">
+Nhập thẳng file save <code>.jsonl</code> nặng <b>500 MB – 5 GB</b> vào thư mục thẻ nhân vật qua ổ đĩa cục bộ (vượt qua lỗi không import được <code>&gt;500 MB</code> trên trình duyệt) hoặc xuất bản <code>[DA-TOI-UU].jsonl</code>. Đặc biệt giữ nguyên biến <b>Minh Nguyệt Thu Thanh (TMN)</b> ở dòng đầu để chơi tiếp bình thường mà không bị phình lặp lại!<br>
+      <span class="ui-s49"> <b>Mẹo sử dụng:</b> Sau khi bấm Tối Ưu &amp; khởi động lại SillyTavern, nút <b>Import &gt;500MB</b> nằm <u>ngay cạnh nút Import Chat</u>trong hộp <b>Chat History</b> để nhập file save cực lớn mà không bị nghẽn — nguyên bản nội dung chat, lời thoại, multi-swipe và biến của bạn luôn được giữ nguyên vẹn 100%!</span>
+    </p>
+    <div class="path-row">
+      <label class="visually-hidden" for="chatCleanPathInput">Đường dẫn file save chat .jsonl</label>
+      <input id="chatCleanPathInput" type="text" spellcheck="false" autocorrect="off" autocapitalize="none" aria-describedby="chatCleanDesc" placeholder="Ví dụ: C:\Users\...\Downloads\TenCard - 2026-....jsonl (dán đường dẫn hoặc bấm Chọn file)" />
+      <button id="btnBrowseChatJsonl" class="btn-ghost" type="button">Chọn file .jsonl...</button>
+      <label class="visually-hidden" for="chatCleanMode">Chế độ làm nhẹ file save</label>
+      <select id="chatCleanMode" title="Chọn mức xử lý save">
+        <option value="smart">Cân bằng siêu mượt (Giữ 100% lời thoại + TMN dòng đầu + MVU/Bảng 20 lượt gần nhất)</option>
+        <option value="lossless">Chỉ xóa bản sao trùng (mqzn ở tin nhắn, chữ ký thinking ẩn &amp; swipe trùng)</option>
+      </select>
+</div>
+    <div class="ui-s50">
+      <input id="chatKeepLine0Tmn" type="checkbox" checked />
+      <label for="chatKeepLine0Tmn" class="ui-s21"><strong>Giữ nguyên dữ liệu <code>Minh Nguyệt Thu Thanh (TMN)</code> ở dòng đầu (~3 MB)</strong>— chỉ dọn các bản sao bị MVU chép lặp trên từng tin nhắn (giảm ~389 MB mà TMN vẫn hoạt động 100%!).</label>
+</div>
+    <div class="ui-s51">
+      <button id="btnInspectChatJsonl" class="btn-ghost" type="button">Soi Dung Lượng</button>
+      <button id="btnRunChatClean" class="btn-ghost" type="button">Chỉ Xuất File [DA-TOI-UU]</button>
+      <button id="btnRepairChatFormat" class="btn-ghost" type="button" title="Tạo bản backup nguyên bản rồi sửa lỗi định dạng BOM / CRLF / thiếu dòng đầu / dòng JSON cụt để SillyTavern đọc lại được">Sửa Định Dạng Save (.jsonl)</button>
 </div>
 
-<!-- Restore Backup Modal -->
-<div id="backupModal" class="modal-backdrop">
-  <div class="modal">
-    <div class="section-title" style="margin-bottom: 12px;">
-      <span>↩️ Khôi Phục Bản Sao Lưu (1-Click Restore)</span>
-      <button id="btnCloseModal" class="btn-ghost" style="padding: 4px 10px; white-space: nowrap; flex-shrink: 0;">✕ Đóng</button>
-    </div>
-    <p style="font-size: 13px; color: var(--text-dim); margin-bottom: 14px;">
-      Mọi thay đổi đều được sao lưu nguyên bản trước khi chỉnh sửa. Chọn mốc thời gian bên dưới để đưa SillyTavern về trạng thái ban đầu:
+    <div class="ui-s52">
+      <div id="localImportDesc" class="ui-s53">Nhập Thẳng Vào Thẻ Nhân Vật Qua Local (Dành Cho Save &gt;500 MB không import nổi trên SillyTavern):</div>
+      <div class="path-row">
+        <label class="visually-hidden" for="chatLocalCharSelect">Chọn thẻ nhân vật nhận save</label>
+        <select id="chatLocalCharSelect" aria-describedby="localImportDesc" title="Chọn thẻ nhân vật nhận save" class="ui-s54">
+          <option value="">-- Hãy chọn hoặc quét thư mục SillyTavern ở trên --</option>
+        </select>
+        <button id="btnRefreshLocalChars" class="btn-ghost" type="button" title="Nạp lại danh sách thẻ từ thư mục SillyTavern">Nạp thẻ</button>
+        <label class="visually-hidden" for="chatLocalImportMode">Chọn kiểu nhập save qua local</label>
+        <select id="chatLocalImportMode" title="Chọn kiểu nhập Local" class="ui-s55">
+          <option value="smart">Nhập Local + Cắt bản sao rác &amp; làm nhẹ (Khuyên dùng — mượt &amp; vượt 500 MB)</option>
+          <option value="lossless">Nhập Local + Chỉ xóa bản sao trùng (Giữ mọi bảng cũ)</option>
+          <option value="raw">Chép Nguyên Bản 100% Qua Local (0 sửa 1 byte — Chrome/V8 lỗi nếu &gt;512 MB)</option>
+        </select>
+        <button id="btnImportChatLocal" class="btn-primary" type="button">Nhập Save Qua Local</button>
+</div>
+</div>
+    <div class="ui-s52">
+      <div class="ui-s56">
+        <span class="ui-s57">Quét &amp; Dọn Khóa Ngoại Lai Trong <code>chat_metadata.variables</code> (B7 • Backup Bắt Buộc)</span>
+        <button id="btnScanForeignMeta" class="btn-ghost" type="button">Quét Save &ge;10 MB Có Biến Rác</button>
+</div>
+      <div class="ui-s58">
+Phát hiện các key timestamp của chat khác vô tình dính trong dòng 0 làm file nặng hàng chục MB (ví dụ chat 112 MB). Chỉ xóa những key bạn tự tích chọn sau khi đã sao lưu &amp; kiểm tra SHA-256.
+</div>
+      <div id="foreignMetaResult" class="hidden"></div>
+</div>
+    <div class="ui-s52">
+      <div class="ui-s56">
+        <span class="ui-s59">Soi Tác Nhân Gây Nặng (Extension, Script TH &amp; Worldbook Radar • Chỉ Đọc)</span>
+        <button id="btnScanHeavyRadar" class="btn-ghost" type="button">Quét Tác Nhân Gây Nặng</button>
+</div>
+      <div class="ui-s58">
+Liệt kê Top script TavernHelper, nhánh <code>settings.json</code>, Worldbook lớn, extension tốn CPU/DOM và rác TMN đang gây chậm trên máy này (100% chỉ-đọc).
+</div>
+      <div id="heavyRadarResult" class="hidden"></div>
+</div>
+    <div id="chatCleanResult" class="hidden ui-s39"></div>
+  </section>
+</div>
+  </details>
+  </main>
+
+  <footer class="site-footer">
+ST-LagFix Optimizer • Tối ưu cục bộ, giữ nguyên dữ liệu SillyTavern
+  </footer>
+</div>
+
+<dialog id="folderModal" class="modal-dialog modal-folder" closedby="any" aria-labelledby="folderModalTitle">
+  <div class="modal-body">
+    <div class="section-title ui-s60">
+      <h2 id="folderModalTitle">Chọn Thư Mục SillyTavern</h2>
+      <button id="btnCloseFolderModal" type="button" class="btn-ghost ui-s85">× Đóng</button>
+</div>
+    <div class="ui-s86">
+      <button id="btnDirUp" type="button" class="btn-ghost ui-s87">Lên thư mục cha</button>
+      <code id="folderCurrentPath" class="ui-s88"></code>
+      <button id="btnUseCurrentDir" type="button" class="btn-primary hidden ui-s89">Chọn thư mục này</button>
+</div>
+    <div id="folderListContainer" class="ui-s90"></div>
+</div>
+</dialog>
+
+<dialog id="logModal" class="modal-dialog modal-wide" closedby="any" aria-labelledby="logModalTitle">
+  <div class="modal-body">
+    <div class="section-title ui-s60">
+      <h2 id="logModalTitle">Nhật Ký Hoạt Động &amp; Báo Lỗi (Log)</h2>
+      <button id="btnCloseLogModal" type="button" class="btn-ghost ui-s85">× Đóng</button>
+</div>
+    <p class="ui-s91">
+Toàn bộ thao tác quét, sửa lỗi, kiểm tra cú pháp và lỗi (nếu có) đều được tự động lưu trong thư mục <code>logs/</code> (không chứa API key hay nội dung chat). Nếu máy gặp lỗi hoặc khác phiên bản ST, hãy tải file log này gửi lại để hỗ trợ cập nhật!
+    </p>
+    <div class="ui-s92">
+      <label class="visually-hidden" for="logFileSelect">Chọn file nhật ký log</label>
+      <select id="logFileSelect" class="ui-s93"></select>
+      <button id="btnCopyLog" type="button" class="btn-ghost ui-s94"><svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg>Copy Log</button>
+      <button id="btnDownloadLog" type="button" class="btn-primary ui-s94">Tải file .log</button>
+      <button id="btnOpenLogFolder" type="button" class="btn-ghost ui-s94">Mở thư mục logs</button>
+</div>
+    <pre class="log-pre" role="region" aria-label="Nội dung nhật ký log" tabindex="0"><code id="logContentPre"></code></pre>
+</div>
+</dialog>
+
+<dialog id="backupModal" class="modal-dialog" closedby="any" aria-labelledby="backupModalTitle">
+  <div class="modal-body">
+    <div class="section-title ui-s5">
+      <h2 id="backupModalTitle">Khôi Phục Bản Sao Lưu (1-Click Restore)</h2>
+      <button id="btnCloseModal" type="button" class="btn-ghost ui-s85">× Đóng</button>
+</div>
+    <p class="ui-s95">
+Mọi thay đổi đều được sao lưu nguyên bản trước khi chỉnh sửa. Chọn mốc thời gian bên dưới để đưa SillyTavern về trạng thái ban đầu:
     </p>
     <div id="backupListContainer"></div>
-  </div>
 </div>
+</dialog>
 
-<!-- Plain-Vietnamese Glossary Modal -->
-<div id="glossaryModal" class="modal-backdrop">
-  <div class="modal" style="max-width: 820px;">
-    <div class="section-title" style="margin-bottom: 10px;">
-      <span>📖 Giải Thích Thông Số &amp; Thuật Ngữ (Dành Cho Người Mới)</span>
-      <button id="btnCloseGlossaryModal" class="btn-ghost" style="padding: 4px 10px; white-space: nowrap; flex-shrink: 0;">✕ Đóng</button>
-    </div>
-    <p style="font-size: 12.8px; color: var(--text-dim); margin-bottom: 10px;">
-      Giải thích đại bạch thoại bằng ví dụ đời thường cho từng thông số FPS, RAM, Long Task, GPU, Delta-Patch, Service Worker và cách xử lý khi chỉ số báo đỏ.
-    </p>
-    <input id="glossarySearchInput" type="search" placeholder="Tìm nhanh (ví dụ: FPS, RAM, GPU, Delta, Zstd...)" style="width:100%;padding:8px 12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-card-2);color:var(--text);" />
-    <div id="glossaryListContainer" style="max-height:56vh; overflow:auto; display:grid; gap:10px;"></div>
-  </div>
+<dialog id="glossaryModal" class="modal-dialog modal-wide" closedby="any" aria-labelledby="glossaryModalTitle">
+  <div class="modal-body">
+    <div class="section-title ui-s60">
+      <h2 id="glossaryModalTitle">Giải Thích Thông Số &amp; Thuật Ngữ (Dành Cho Người Mới)</h2>
+      <button id="btnCloseGlossaryModal" type="button" class="btn-ghost ui-s85">× Đóng</button>
 </div>
+    <p class="ui-s48">
+Giải thích đại bạch thoại bằng ví dụ đời thường cho từng thông số FPS, RAM, Long Task, GPU, Delta-Patch, Service Worker và cách xử lý khi chỉ số báo đỏ.
+    </p>
+    <label class="visually-hidden" for="glossarySearchInput">Tìm kiếm thuật ngữ</label>
+    <input id="glossarySearchInput" type="search" placeholder="Tìm nhanh (ví dụ: FPS, RAM, GPU, Delta, Zstd...)" class="ui-s96" />
+    <div id="glossaryListContainer" class="ui-s97"></div>
+</div>
+</dialog>
+
+<dialog id="confirmDialog" class="modal-dialog modal-confirm" closedby="any" aria-labelledby="confirmDialogTitle">
+  <div class="modal-body">
+    <div class="section-title ui-s60">
+      <h2 id="confirmDialogTitle">Xác nhận thao tác</h2>
+</div>
+    <p id="confirmDialogMessage" class="confirm-message"></p>
+    <div class="confirm-actions">
+      <button id="confirmDialogCancel" type="button" class="btn-ghost">Hủy</button>
+      <button id="confirmDialogOk" type="button" class="btn-primary">Tiếp tục</button>
+</div>
+</div>
+</dialog>
+
+<div id="toastContainer" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script type="module" src="/js/main.mjs"></script>
 </body>

@@ -10,9 +10,21 @@ const PROXY_RULES = [
     /^https:\/\/gitlab\.com\/api\/v4\/projects\/[^/]+\/repository\/files\/manifest\.json\/raw/i,
 ];
 
+export const ALLOWED_CDN_HOSTS = new Set([
+    'huggingface.co',
+    'cdn.jsdelivr.net',
+    'fastly.jsdelivr.net',
+    'testingcf.jsdelivr.net',
+    'raw.githubusercontent.com',
+    'gitlab.com',
+    'auto-database.pages.dev',
+    'unpkg.com',
+    'cdnjs.cloudflare.com',
+]);
+
 const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
 
-export function normalizeCacheUrl(rawUrl) {
+export function normalizeCdnCacheUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
     try {
         const u = new URL(rawUrl);
@@ -32,6 +44,8 @@ export function normalizeCacheUrl(rawUrl) {
         return rawUrl;
     }
 }
+
+export const normalizeCacheUrl = normalizeCdnCacheUrl;
 
 export function shouldProxyExternalGet(urlStr, method = 'GET') {
     if (String(method || 'GET').toUpperCase() !== 'GET') return false;

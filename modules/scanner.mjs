@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { computeRecommendations } from './system-info.mjs';
-import { readCardJsonFastFromFile } from './png-utils.mjs';
+import { readCardJsonFastFromFileAsync } from './png-utils.mjs';
 import { parseConfigYaml, listUserHandles, resolveStWorkspace } from './st-workspace.mjs';
 import { sidecarUpToDate, inspectCorePatches } from './core-patch-inspector.mjs';
 import { inspectGitConflicts } from './vanilla-baseline.mjs';
@@ -54,12 +54,15 @@ function setScanCacheEntry(cache, key, mtimeMs, size, data) {
 async function savePersistentScanCache(cacheFile, cache) {
     if (!cache || !cache.dirty) return;
     cache.dirty = false;
+    let tmp = '';
     try {
         await fs.promises.mkdir(path.dirname(cacheFile), { recursive: true });
-        const tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
+        tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
         await fs.promises.writeFile(tmp, JSON.stringify({ version: SCAN_CACHE_VERSION, files: cache.files }), 'utf8');
         await fs.promises.rename(tmp, cacheFile);
-    } catch {}
+    } catch {
+        if (tmp) await fs.promises.unlink(tmp).catch(() => {});
+    }
 }
 
 async function runPool(items, concurrency, fn) {
@@ -80,7 +83,7 @@ async function runPool(items, concurrency, fn) {
  * Single-pass O(N) JSON UTF-8 Buffer scanner to find the largest direct child key under "chat_metadata"
  * without allocating any JS objects via JSON.parse(160 MB) + JSON.stringify().
  */
-function findLargestChatMetadataKey(buf) {
+export function findLargestChatMetadataKey(buf) {
     if (!Buffer.isBuffer(buf) || buf.length === 0) return null;
     if (buf.length < 4 * MB) {
         try {
@@ -101,32 +104,10 @@ function findLargestChatMetadataKey(buf) {
         }
     }
 
-    const needle = Buffer.from('"chat_metadata"', 'utf8');
     const len = buf.length;
-    let searchFrom = 0;
-    let objStart = -1;
-    while (searchFrom < len) {
-        const idx = buf.indexOf(needle, searchFrom);
-        if (idx === -1) break;
-        let p = idx + needle.length;
+    const skipWsAt = (p) => {
         while (p < len && (buf[p] === 0x20 || buf[p] === 0x09 || buf[p] === 0x0D || buf[p] === 0x0A)) p++;
-        if (buf[p] === 0x3A) { // ':'
-            p++;
-            while (p < len && (buf[p] === 0x20 || buf[p] === 0x09 || buf[p] === 0x0D || buf[p] === 0x0A)) p++;
-            if (buf[p] === 0x7B) { // '{'
-                objStart = p;
-                break;
-            }
-        }
-        searchFrom = idx + needle.length;
-    }
-    if (objStart === -1) return null;
-
-    let pos = objStart + 1;
-    let maxKey = 'chat_metadata';
-    let maxBytes = 0;
-    const skipWs = () => {
-        while (pos < len && (buf[pos] === 0x20 || buf[pos] === 0x09 || buf[pos] === 0x0D || buf[pos] === 0x0A)) pos++;
+        return p;
     };
     const readJsonStringEnd = (startQuotePos) => {
         let i = startQuotePos + 1;
@@ -137,6 +118,63 @@ function findLargestChatMetadataKey(buf) {
             i++;
         }
         return len - 1;
+    };
+    const skipJsonValueAt = (p) => {
+        const first = buf[p];
+        if (first === 0x7B || first === 0x5B) { // '{' or '['
+            let depth = 0;
+            while (p < len) {
+                const c = buf[p];
+                if (c === 0x22) {
+                    p = readJsonStringEnd(p) + 1;
+                    continue;
+                }
+                if (c === 0x7B || c === 0x5B) depth++;
+                else if (c === 0x7D || c === 0x5D) {
+                    depth--;
+                    if (depth === 0) return p + 1;
+                }
+                p++;
+            }
+            return p;
+        }
+        if (first === 0x22) {
+            return readJsonStringEnd(p) + 1;
+        }
+        while (p < len && buf[p] !== 0x2C && buf[p] !== 0x7D && buf[p] !== 0x20 && buf[p] !== 0x09 && buf[p] !== 0x0D && buf[p] !== 0x0A) {
+            p++;
+        }
+        return p;
+    };
+
+    // Strictly walk top-level JSON object keys so "chat_metadata" inside string values is never matched.
+    let rootPos = skipWsAt(0);
+    if (rootPos >= len || buf[rootPos] !== 0x7B) return null;
+    rootPos++;
+    let objStart = -1;
+    while (rootPos < len) {
+        rootPos = skipWsAt(rootPos);
+        if (rootPos >= len || buf[rootPos] === 0x7D) break;
+        if (buf[rootPos] === 0x2C) { rootPos++; continue; }
+        if (buf[rootPos] !== 0x22) break;
+        const kEnd = readJsonStringEnd(rootPos);
+        const kName = buf.toString('utf8', rootPos + 1, kEnd);
+        rootPos = skipWsAt(kEnd + 1);
+        if (buf[rootPos] !== 0x3A) break;
+        rootPos = skipWsAt(rootPos + 1);
+        if (kName === 'chat_metadata' && buf[rootPos] === 0x7B) {
+            objStart = rootPos;
+            break;
+        }
+        rootPos = skipJsonValueAt(rootPos);
+    }
+    if (objStart === -1) return null;
+
+    let pos = objStart + 1;
+    let maxKey = 'chat_metadata';
+    let maxBytes = 0;
+    const skipWs = () => {
+        pos = skipWsAt(pos);
     };
 
     while (pos < len) {
@@ -770,6 +808,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             largeCards: [],
             duplicateCardScripts: [],
             cotRedosCards: [],
+            cotPatchedCards: 0,
             disabledRegexBloatCards: [],
         };
         if (!fs.existsSync(charsDir)) return stats;
@@ -786,11 +825,11 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     const st = await fs.promises.stat(fp);
                     totalPngBytes += st.size;
                     const cached = getScanCacheEntry(scanCache, fp, st.mtimeMs, st.size);
-                    if (cached) return cached;
+                    if (cached && typeof cached.hasPatchedCot === 'boolean') return cached;
 
-                    const card = readCardJsonFastFromFile(fp);
+                    const card = await readCardJsonFastFromFileAsync(fp);
                     if (!card) {
-                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, disabledRegexBloat: null };
+                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, hasPatchedCot: false, disabledRegexBloat: null };
                         setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, emptyRes);
                         return emptyRes;
                     }
@@ -800,9 +839,11 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     const cardScripts = getCardTavernHelperScripts(card.parsed);
                     const extractedScripts = [];
                     let hasCot = false;
+                    let hasPatchedCot = false;
                     if (cardScripts) {
                         walkTavernHelperScripts(cardScripts, (item) => {
                             if (isUnpatchedCotRedos(item.content)) hasCot = true;
+                            else if (isPatchedCotRedos(item.content)) hasPatchedCot = true;
                             if (!item.enabled || item.type === 'folder') return;
                             const normName = String(item.name || '').trim();
                             const normId = String(item.id || '').trim();
@@ -833,6 +874,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         jsonMB: +(jsonBytes / MB).toFixed(2),
                         scripts: extractedScripts,
                         hasCot,
+                        hasPatchedCot,
                         disabledRegexBloat,
                     };
                     setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, res);
@@ -851,6 +893,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     stats.largeCards.push({ file: files[i], pngMB: r.pngMB, jsonMB: r.jsonMB });
                 }
                 if (r.hasCot) stats.cotRedosCards.push(files[i]);
+                else if (r.hasPatchedCot) stats.cotPatchedCards++;
                 if (Array.isArray(r.scripts) && r.scripts.length > 0) {
                     const seenNamesInCard = new Set();
                     const dupEntries = [];

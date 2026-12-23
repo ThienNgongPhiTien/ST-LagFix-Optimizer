@@ -5,20 +5,12 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-let _crcTable = null;
-
-function fallbackCrc32(buf) {
-    if (!_crcTable) {
-        _crcTable = new Uint32Array(256);
-        for (let n = 0; n < 256; n++) {
-            let c = n;
-            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-            _crcTable[n] = c >>> 0;
-        }
-    }
-    let c = 0xFFFFFFFF;
-    for (let i = 0; i < buf.length; i++) c = _crcTable[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
-    return (c ^ 0xFFFFFFFF) >>> 0;
+let fallbackCrc32 = null;
+if (!hasNativeCrc32) {
+    try {
+        const encMod = await import('./encode.js');
+        if (typeof encMod?.fallbackCrc32 === 'function') fallbackCrc32 = encMod.fallbackCrc32;
+    } catch {}
 }
 
 function readPngCardJson(filePath) {
@@ -48,8 +40,10 @@ function readPngCardJson(filePath) {
 
         const expectedCrc = buf.readUInt32BE(dataEnd);
         const crcSlice = buf.subarray(typeStart, dataEnd);
-        const actualCrc = hasNativeCrc32 ? (zlib.crc32(crcSlice) >>> 0) : fallbackCrc32(crcSlice);
-        if (expectedCrc !== actualCrc) return null;
+        const actualCrc = hasNativeCrc32
+            ? (zlib.crc32(crcSlice) >>> 0)
+            : (fallbackCrc32 ? fallbackCrc32(crcSlice) : -1);
+        if (actualCrc < 0 || expectedCrc !== actualCrc) return null;
 
         if (name === 'tEXt' && !ccv3Data) {
             const chunkData = buf.subarray(dataStart, dataEnd);

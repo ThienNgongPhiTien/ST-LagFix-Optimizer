@@ -3019,11 +3019,11 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
             assert.equal(res1.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
             const patched = fs.readFileSync(path.join(sb.root, 'src/endpoints/extensions.js'), 'utf8');
-            assert.ok(patched.includes('_stFastDiscoverV52') && patched.includes('_stSafeExtDeleteV111'));
+            assert.ok(patched.includes('_stSafeExtDeleteV111'));
+            assert.equal(patched.includes('_stFastDiscoverV52'), false);
             assert.equal(needsSafeExtDeletePatch(patched), false);
             assert.equal(isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', patched), true);
 
-            // Simulate v11.0.0 legacy: already has _stFastDiscoverV52 but still has bare rm(..., { recursive: true })
             const legacyV110 = [
                 "import fs from 'node:fs';",
                 "import path from 'node:path';",
@@ -3043,7 +3043,6 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
             assert.equal(res2.results.find((r) => r.id === 'patch_server_misc')?.status, 'applied');
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
 
-            // Test actual read-only .git pack deletion logic extracted from patched extensions.js
             const extTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p115-ro-git-'));
             try {
                 const packDir = path.join(extTmp, '.git', 'objects', 'pack');
@@ -3063,9 +3062,10 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
                 if (fs.existsSync(extTmp)) fs.rmSync(extTmp, { recursive: true, force: true });
             }
 
-            // Minimal older fixture without /delete route once _stFastDiscoverV52 is applied must stay already_applied
-            sb.write('src/endpoints/extensions.js', "router.get('/discover', () => { /* _stFastDiscoverV52 */ });\n");
+            sb.write('src/endpoints/extensions.js', "router.post('/delete', async () => { /* _stSafeExtDeleteV111 */ });\n");
             assert.equal(inspectCorePatches(sb.root, false, 'win32').miscStatus, 'already_applied');
+            sb.write('src/endpoints/extensions.js', "router.get('/discover', () => { /* _stFastDiscoverV52 */ });\n");
+            assert.equal(isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', sb.read('src/endpoints/extensions.js')), false);
         });
     }
 
@@ -3143,7 +3143,6 @@ test('P115 [v11.1.0 Windows Extension Delete Fix & Wave 2 Architecture]: upgrade
 // Property 116 (v11.2.0): Fix HTTP 499 EOF Stream Save, Windows Rename EPERM, Sync readFirstLine & JSONL Format Repair
 // ---------------------------------------------------------------------------
 test('P116 [v11.2.0 Stream 499 Fix, Win Rename Resilience, Sync readFirstLine & Format Repair]: fixes all save paths & repairs corrupt .jsonl safely', async () => {
-    const http = await import('node:http');
     const readline = await import('node:readline');
     const { applyOptimizations } = await import('../modules/patcher.mjs');
     const { inspectCorePatches } = await import('../modules/core-patch-inspector.mjs');
@@ -3625,16 +3624,8 @@ test('P116 [v11.2.0 Stream 499 Fix, Win Rename Resilience, Sync readFirstLine & 
 // Property 117 (v11.2.1): Preset Regex Visibility Inside Card + Upgrade Parity + Bug Hunter CDP Resilience
 // ---------------------------------------------------------------------------
 test('P117 [v11.2.1 Preset Regex Windowing & Upgrade Parity]: off-screen Global/Scoped never starve Preset; upgrades LF/CRLF cleanly', async () => {
-    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
-    const fnMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
-    const fnStart = feSrc.indexOf(fnMarker);
-    assert.ok(fnStart >= 0, 'frontend-regex-patch.mjs must contain _stRenderRegexWindows');
-    const fnEndMarker = '\n}`;\n';
-    const fnEnd = feSrc.indexOf(fnEndMarker, fnStart);
-    assert.ok(fnEnd > fnStart, 'Could not locate end of REGEX_RENDER_WINDOWS_FN');
-    const extractedFnSrc = feSrc.slice(fnStart, fnEnd + 2);
+    const { renderRegexWindows } = await import('../templates/st-v12-regex-virtualizer.js');
 
-    // 1. Behavioral 3-section DOM windowing check across card open/close & scrolling
     const createRegexWindowHarness = () => {
         const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => ({ id: `${prefix}_${idx}`, scriptName: `${prefix} ${idx}` }));
         const lists = {
@@ -3695,34 +3686,28 @@ test('P117 [v11.2.1 Preset Regex Windowing & Upgrade Parity]: off-screen Global/
             el.end = end;
             el.childElementCount = el.mounted;
         };
-        const renderFn = (new Function(
-            'document',
-            '_stRegexTplEl',
-            '_stDragMaterializedSel',
-            '_stIsRegexDrawerVisible',
-            '_stRegexPendingRender',
-            '_stRegexSectionDefs',
-            '_stRegexLists',
-            '_stRegexRowH',
-            '_stRegexRowHMeasured',
-            '_stCachedVpH',
-            '_stCachedTopInRoot',
-            '_stSyncWindowRange',
-            `${extractedFnSrc}\nreturn _stRenderRegexWindows;`,
-        ))(
-            mockDocument,
-            {},
-            null,
-            () => true,
-            false,
-            defs,
-            lists,
+        const state = {
+            tplEl: {},
+            dragMaterializedSel: null,
+            isDrawerVisible: () => true,
+            pendingRender: false,
+            sectionDefs: defs,
+            listsByType: lists,
             rowH,
-            true,
-            vpH,
-            new Map(),
-            syncFn,
-        );
+            rowHMeasured: true,
+            cachedVpH: vpH,
+            cachedTopInRoot: new Map(),
+            syncWindowRange: syncFn,
+        };
+        const renderFn = (forceMeasure) => {
+            const prevDoc = globalThis.document;
+            globalThis.document = mockDocument;
+            try {
+                return renderRegexWindows(state, forceMeasure);
+            } finally {
+                globalThis.document = prevDoc;
+            }
+        };
         return { lists, secState, scrollRoot, getSectionTop, renderFn };
     };
 
@@ -3979,21 +3964,7 @@ test('P122 [v11.3.0 Telemetry & Bug Hunter Hygiene]: rejects >30s outlier auto-b
 // Property 144 (v11.4.6): Smooth Regex Tab Virtualizer (_stRegexSmoothVirtV1146)
 // ---------------------------------------------------------------------------
 test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap spacers across 43/59/10 sections & LF/CRLF upgrade parity', async () => {
-    const feSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/frontend-regex-patch.mjs'), 'utf8');
-    const syncMarker = 'const REGEX_SYNC_WINDOW_FN = `function _stSyncWindowRange(';
-    const syncStart = feSrc.indexOf(syncMarker);
-    assert.ok(syncStart >= 0, 'frontend-regex-patch.mjs must extract REGEX_SYNC_WINDOW_FN');
-    const syncEnd = feSrc.indexOf('\n}`;\n', syncStart);
-    assert.ok(syncEnd > syncStart);
-    const syncCode = feSrc.slice(syncStart + 'const REGEX_SYNC_WINDOW_FN = `'.length, syncEnd + 2)
-        .replace(/\\`/g, '`')
-        .replace(/\\\$/g, '$');
-
-    const renderMarker = 'function _stRenderRegexWindows(forceMeasure = false) {\n    /* _stRegexSectionVisFixV1121 */';
-    const rStart = feSrc.indexOf(renderMarker);
-    const rEnd = feSrc.indexOf('\n}`;\n', rStart);
-    assert.ok(rStart >= 0 && rEnd > rStart);
-    const renderCode = feSrc.slice(rStart, rEnd + 2);
+    const { renderRegexWindows, syncRegexWindowRange } = await import('../templates/st-v12-regex-virtualizer.js');
 
     const makeItems = (prefix, count) => Array.from({ length: count }, (_, idx) => {
         const h = idx % 3 === 0 ? 70 : (idx % 2 === 0 ? 52 : 34);
@@ -4132,38 +4103,26 @@ test('P144 [v11.4.6 Smooth Regex Virtualizer]: exact variable-height + flex-gap 
         const buildRow = (script) => new MockNode(['regex-script-label'], script.id);
         const patchRow = (el, script) => { el.id = script.id; return el; };
 
-        const runRender = (new Function(
-            'document',
-            'window',
-            '_stRegexTplEl',
-            '_stDragMaterializedSel',
-            '_stIsRegexDrawerVisible',
-            '_stRegexPendingRender',
-            '_stRegexSectionDefs',
-            '_stRegexLists',
-            '_stRegexRowH',
-            '_stRegexRowHMeasured',
-            '_stCachedVpH',
-            '_stCachedTopInRoot',
-            '_stBuildRegexRow',
-            '_stPatchRegexRowInPlace',
-            `${syncCode}\n${renderCode}\nreturn _stRenderRegexWindows;`,
-        ))(
-            globalThis.document,
-            globalThis.window,
-            {},
-            null,
-            () => true,
-            false,
-            defs,
-            lists,
-            42,
-            false,
-            vpH,
-            new Map(),
+        const state = {
+            tplEl: {},
+            dragMaterializedSel: null,
+            isDrawerVisible: () => true,
+            pendingRender: false,
+            sectionDefs: defs,
+            listsByType: lists,
+            rowH: 42,
+            rowHMeasured: false,
+            cachedVpH: vpH,
+            cachedTopInRoot: new Map(),
             buildRow,
             patchRow,
-        );
+            syncWindowRange: (el, scripts, start, end, isFull, metrics) => syncRegexWindowRange(el, scripts, start, end, isFull, metrics, {
+                rowHeight: state.rowH,
+                buildRow,
+                patchRow,
+            }),
+        };
+        const runRender = (forceMeasure) => renderRegexWindows(state, forceMeasure);
 
         runRender(true);
         const totalMounted = () => defs.reduce(
@@ -4949,7 +4908,6 @@ test('P165 [v11.9.0 ST 1.20.1 Cross-Patch Parity]: patch_sqlite_index matches _s
 
 test('P166 [v11.9.0 SafeStUpdater & Git Conflict Seam]: detects <<< markers, blocks baseline poisoning, recovers core files without touching data/, generates Update-ST-Safe scripts, and fast-forwards cleanly', async () => {
     const { execFileSync } = await import('node:child_process');
-    const os = await import('node:os');
     const {
         hasGitConflictMarkers,
         captureVanillaBaseline,
@@ -5151,9 +5109,8 @@ test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash pari
     assert.ok(cbcSrc.includes('_stSkipOaiShadowTokV119'));
 
     // 4. Lossless full-chat saveChatConditional dedup + in-flight coalescing
-    const fpHelperMatch = cbcSrc.match(/const saveDedupHelper = \[\s*([\s\S]*?)\s*activeHelperAnchor,/);
-    assert.ok(fpHelperMatch, 'Missing saveDedupHelper in chats-buffer-client-patch.mjs');
-    const fpHelperCode = vm.runInNewContext(`[${fpHelperMatch[1]}].join('\\n')`);
+    assert.ok(cbcSrc.includes('_stRunCoalescedChatSaveV12'), 'Missing _stRunCoalescedChatSaveV12 wiring in chats-buffer-client-patch.mjs');
+    const { runCoalescedChatSave } = await import('../templates/st-v8-chat-io.js');
     const saveState = {
         chatId: 'chat-1',
         this_chid: 0,
@@ -5169,50 +5126,26 @@ test('P167 [v11.9.0 Pre-Send Latency & PreSendTracer]: verifies O(K) squash pari
         writes: 0,
         releaseSave: null,
     };
-    const wrappedSaveCode = `${fpHelperCode}
-async function _stSaveChatConditionalCore() {
-    writes++;
-    await new Promise((res) => { releaseSave = res; });
-}
-async function saveChatConditional() {
-    const _stFp = !isChatLoading && typeof getCurrentChatId === 'function'
-        ? _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group)
-        : null;
-    if (_stFp && _stInFlightSavePromise && _stInFlightSaveFingerprint === _stFp) {
-        await _stInFlightSavePromise;
-        const _stAfterCoalesce = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
-        if (_stAfterCoalesce === _stFp) return;
-    }
-    if (_stFp && _stLastSaveFingerprint === _stFp && (Date.now() - _stLastSaveCompletedAt) < 12000 && !isChatSaving) {
-        return;
-    }
-    const _runP = _stSaveChatConditionalCore();
-    if (_stFp) { _stInFlightSaveFingerprint = _stFp; _stInFlightSavePromise = _runP; }
-    let _res;
-    try { _res = await _runP; } finally {
-        if (_stInFlightSavePromise === _runP) { _stInFlightSavePromise = null; _stInFlightSaveFingerprint = null; }
-    }
-    if (_stFp && !chatLoadFailed) {
-        const _afterFp = _stComputeLosslessSaveFingerprint(getCurrentChatId(), this_chid, selected_group);
-        if (_afterFp === _stFp) { _stLastSaveFingerprint = _stFp; _stLastSaveCompletedAt = Date.now(); }
-        else { _stLastSaveFingerprint = null; }
-    }
-    return _res;
-}
-({ saveChatConditional });`;
-    const saveApi = vm.runInNewContext(wrappedSaveCode, {
-        get chat() { return saveState.chat; },
-        get chat_metadata() { return saveState.chat_metadata; },
-        get this_chid() { return saveState.this_chid; },
-        get selected_group() { return saveState.selected_group; },
-        get isChatLoading() { return saveState.isChatLoading; },
-        get isChatSaving() { return saveState.isChatSaving; },
-        get chatLoadFailed() { return saveState.chatLoadFailed; },
-        getCurrentChatId: () => saveState.chatId,
-        get writes() { return saveState.writes; },
-        set writes(v) { saveState.writes = v; },
-        set releaseSave(fn) { saveState.releaseSave = fn; },
-    });
+    const saveApi = {
+        saveChatConditional: () => runCoalescedChatSave({
+            newChat: false,
+            isChatLoading: saveState.isChatLoading,
+            isChatSaving: saveState.isChatSaving,
+            getChatLoadFailed: () => saveState.chatLoadFailed,
+            getState: () => ({
+                hasChatId: true,
+                messages: saveState.chat,
+                chatMetadata: saveState.chat_metadata,
+                chatId: saveState.chatId,
+                characterId: saveState.this_chid,
+                groupId: saveState.selected_group,
+            }),
+            coreSaveFn: async () => {
+                saveState.writes++;
+                await new Promise((res) => { saveState.releaseSave = res; });
+            },
+        }),
+    };
     // Coalesce 2 identical in-flight saves -> 1 write
     const p1 = saveApi.saveChatConditional();
     const p2 = saveApi.saveChatConditional();
@@ -5249,7 +5182,7 @@ async function saveChatConditional() {
     const mockWin = {
         location: { origin: 'http://127.0.0.1:8000' },
         matchMedia: () => ({ matches: false }),
-        addEventListener: (ev, fn) => addedListeners.push(`win:${ev}`),
+        addEventListener: (ev, _fn) => addedListeners.push(`win:${ev}`),
         removeEventListener: () => {},
         dispatchEvent: () => {},
         fetch: async () => ({ ok: true, status: 200, headers: { get: () => '' } }),
@@ -6604,9 +6537,12 @@ test('P178 [v12.2.0 Safety Gate 1]: 520 XXH3-128 fuzz vectors & 500 deep MVU/set
     bridge.setWasmCoreEnabled(true);
 });
 
-test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold parity tests (WASM === JS)', async () => {
+test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 JS stream renderer checks, removed WASM HTML wrappers & Vietnamese fold parity', async () => {
     const bridge = await import('../templates/st-v12-wasm-bridge.js');
     const { splitSafeStreamBlocks, detectUnclosedHeavyHtmlStart } = await import('../templates/st-v8-stream-renderer.js');
+
+    assert.equal(bridge.wasmSplitSafeStreamBlocks, undefined);
+    assert.equal(bridge.wasmDetectUnclosedHeavyHtmlStart, undefined);
 
     bridge.resetWasmCoreForTest();
     assert.equal((await bridge.initWasmCore()).ready, true);
@@ -6648,15 +6584,15 @@ test('P179 [v12.2.0 Safety Gate 2]: 220 UTF-16 HTML scanner & Vietnamese fold pa
         if (i % 5 === 0) sample += '<style>.open{color:blue;';
         if (i % 7 === 0) sample += '<!-- tail';
 
-        bridge.setWasmCoreEnabled(true);
-        const wSplit = bridge.wasmSplitSafeStreamBlocks(sample);
-        const wHeavy = bridge.wasmDetectUnclosedHeavyHtmlStart(sample);
-
         const jSplit = splitSafeStreamBlocks(sample);
         const jHeavy = detectUnclosedHeavyHtmlStart(sample);
 
-        assert.deepEqual(wSplit, jSplit, `splitSafeStreamBlocks mismatch #${i}`);
-        assert.deepEqual(wHeavy, jHeavy, `detectUnclosedHeavyHtmlStart mismatch #${i}`);
+        const joined = jSplit.committed.map((c) => c.text + c.sep).join('') + jSplit.tail;
+        assert.equal(joined, sample, `splitSafeStreamBlocks lossless mismatch #${i}`);
+        assert.ok(
+            jHeavy === null || (typeof jHeavy.index === 'number' && typeof jHeavy.tag === 'string'),
+            `detectUnclosedHeavyHtmlStart invalid result #${i}`,
+        );
     }
 
     const jsFold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd').toLowerCase();
@@ -6976,12 +6912,13 @@ test('P182 [v12.2.1 Regex Prefilter Soundness]: 0 false negatives on escape, Uni
         assert.deepEqual(failedParts, []);
         const patched = fs.readFileSync(engPath, 'utf8');
         assert.ok(patched.includes('_stRegexEscFixV1221'));
-        assert.ok(patched.includes("if (flags.includes('v'))"));
+        assert.ok(patched.includes('extractRegexRequiredLiteral as _stExtractReqLitV12'));
+        assert.ok(patched.includes('_stExtractReqLitV12(branch, flags)'));
         assert.equal(isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/extensions/regex/engine.js', patched), true);
 
         const start = patched.indexOf('const _ST_ESCAPE_LITERALS');
         const end = patched.indexOf('function _stCountCaptureGroups');
-        const evalFn = new Function(`${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)();
+        const evalFn = new Function('_stExtractReqLitV12', `${patched.slice(start, end)}\nreturn _stExtractRequiredLiteral;`)(extractRegexRequiredLiteral);
         for (const { raw, sample } of cases) {
             const lit = evalFn(raw.source, raw.flags);
             if (lit !== null) {
@@ -7094,7 +7031,8 @@ test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW
     const mod = await WebAssembly.compile(wasmBytes);
     assert.equal(WebAssembly.Module.imports(mod).length, 0);
     const inst = await WebAssembly.instantiate(mod, {});
-    assert.equal(inst.exports.scan_unclosed_heavy_html(0x80000001), -1);
+    assert.equal(inst.exports.fold_vietnamese_u16(0x80000001), -1);
+    assert.equal(inst.exports.ac_add_pattern(0, 0x80000001, 0, 0), 0);
     assert.equal(inst.exports.ac_reset(0, 10), 1);
     assert.equal(inst.exports.ac_read_hits(0, 0), 0);
 
@@ -7140,11 +7078,16 @@ test('P185 [v12.2.1 Hardening Sweep]: ABI overflow/bounds, null/empty inputs, SW
         assert.equal(b2.entries.length, 0);
     });
 
-    // 5. Privacy check on CHANGELOG.md & OPTIMIZATION_PLAN.md
+    // 5. Privacy check on CHANGELOG.md & optimization plan docs
     const changelog = fs.readFileSync(path.join(ROOT_DIR, 'CHANGELOG.md'), 'utf8');
     assert.equal(/D:\\ST\\SillyTavern/i.test(changelog), false, 'CHANGELOG.md must not contain local Windows disk path');
-    const optPlan = fs.readFileSync(path.join(ROOT_DIR, 'docs/OPTIMIZATION_PLAN.md'), 'utf8');
-    assert.equal(/C:\\Users\\/i.test(optPlan), false, 'docs/OPTIMIZATION_PLAN.md must not contain local user directory path');
+    for (const relDoc of ['docs/OPTIMIZATION_PLAN.md', 'docs/UPDATE_OPTIMIZATION_1.20.1.md']) {
+        const docPath = path.join(ROOT_DIR, relDoc);
+        if (fs.existsSync(docPath)) {
+            const docContent = fs.readFileSync(docPath, 'utf8');
+            assert.equal(/C:\\Users\\/i.test(docContent), false, `${relDoc} must not contain local user directory path`);
+        }
+    }
     bridge.resetWasmCoreForTest();
 });
 
@@ -7195,6 +7138,7 @@ test('P186 [v12.2.2 Stream Pure-JS & Cached MemViews]: stream renderer stays dec
 // ---------------------------------------------------------------------------
 test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (LF/CRLF), guards huge/long-line/frontend code, auto-reveals fallback & stream hook', async () => {
     const { applyFrontendRenderPatch } = await import('../modules/patches/frontend-render-patch.mjs');
+    const { installHeavyCodeShield } = await import('../templates/st-v12-heavy-code-shield.js');
     const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
     const { BackupSession } = await import('../modules/patch-primitives.mjs');
     const vm = await import('node:vm');
@@ -7235,6 +7179,8 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
             );
             assert.ok(patched1.includes('_stShieldCodeElement(_stCodeEl)'));
             assert.ok(patched1.includes('globalThis.__ST_SHIELD_HEAVY_PRE__'));
+            assert.ok(patched1.includes("from './scripts/st-v12-heavy-code-shield.js'"));
+            assert.equal(fs.existsSync(path.join(tmp, 'public/scripts/st-v12-heavy-code-shield.js')), true);
 
             // Pass 2 must be idempotent (no duplicate helper injection)
             const backup2 = new BackupSession(tmp, 'test', ['patch_frontend_render_perf']);
@@ -7246,7 +7192,8 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
                 incompatibleFiles: [],
             });
             const patched2 = fs.readFileSync(scriptPath, 'utf8');
-            assert.equal((patched2.match(/const _ST_HEAVY_PRE_CSS_ID/g) || []).length, 1);
+            assert.equal((patched2.match(/const _stHeavyCodeShield = _stInstallHeavyCodeShield\(/g) || []).length, 1);
+            assert.equal((patched2.match(/from '\.\/scripts\/st-v12-heavy-code-shield\.js'/g) || []).length, 1);
 
             // Runtime behavior test inside isolated VM
             const makeClassList = () => {
@@ -7295,7 +7242,10 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
                 globalThis: {},
             };
             sandbox.globalThis = sandbox;
-            const runnable = patched1.replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
+            sandbox._stInstallHeavyCodeShield = (opts) => installHeavyCodeShield({ ...opts, doc: sandbox.document, win: sandbox, setTimeoutFn: sandbox.setTimeout });
+            const runnable = patched1
+                .replace(/import\s*\{[\s\S]*?\}\s*from\s*'\.\/scripts\/st-v12-heavy-code-shield\.js';\r?\n/, '')
+                .replace('export function addCopyToCodeBlocks', 'function addCopyToCodeBlocks');
             vm.runInNewContext(runnable, sandbox);
 
             const small = makeCode('console.log(1);');
@@ -7384,7 +7334,7 @@ test('P187 [v12.3.0 HeavyCodeShield]: patches addCopyToCodeBlocks idempotently (
     }
 
     const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
-    assert.ok(cssSrc.includes('html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
+    assert.ok(cssSrc.includes('html.st-th-render-active:not(.st-v9-compat) #chat pre:not(.st-th-pre-revealed):has(> code.language-html)'));
     assert.ok(cssSrc.includes('#chat pre.st-heavy-code-pre'));
     assert.ok(cssSrc.includes('#chat pre.st-pre-th-pending:not(.st-th-pre-revealed)'));
 });
@@ -7674,18 +7624,89 @@ test('P189 [v12.3.0 HeavyCardXRay]: scanner flags heavy enabled TH scripts, heav
 // ---------------------------------------------------------------------------
 // Property 190 (v12.3.0): Line budgets & WASM binary untouched
 // ---------------------------------------------------------------------------
-test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm untouched (48,126 B)', () => {
+test('P190 [v12.3.0 Budgets]: index.js < 650 lines, patcher.mjs < 600 lines, and st-lagfix-core.wasm <= 48,126 B', () => {
     const idxLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
     const patLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
     const wasmBytes = fs.statSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm')).size;
     assert.ok(idxLines < 650, `index.js must stay < 650 lines, got ${idxLines}`);
     assert.ok(patLines < 600, `patcher.mjs must stay < 600 lines, got ${patLines}`);
-    assert.equal(wasmBytes, 48126);
+    assert.ok(wasmBytes > 0 && wasmBytes <= 48126, `st-lagfix-core.wasm must stay <= 48,126 B, got ${wasmBytes}`);
 });
 
-// ---------------------------------------------------------------------------
-// Property 191 (v12.3.1): Scoped settings confirmation alignment & single-child deep diff for ST-Memory-Database (shujuku_v120)
-// ---------------------------------------------------------------------------
+test('D3d: tab forensics isolates per-tab sessionStorage and telemetry skips PerformanceObserver in v9CompatMode', async () => {
+    const {
+        installTabResetForensics,
+        createTelemetryReporter,
+    } = await import('../extensions/ST-SpeedBoost/diagnostics-telemetry.js');
+
+    const makeMemStore = (seed = {}) => {
+        const map = new Map(Object.entries(seed));
+        return {
+            getItem: (k) => (map.has(k) ? map.get(k) : null),
+            setItem: (k, v) => map.set(k, String(v)),
+            removeItem: (k) => map.delete(k),
+        };
+    };
+    const sharedLocal = makeMemStore();
+    const mkDoc = () => ({ wasDiscarded: false, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} });
+    const mkWin = (sessionStorage) => ({
+        sessionStorage,
+        localStorage: sharedLocal,
+        performance: { getEntriesByType: () => [{ type: 'navigate' }], memory: { usedJSHeapSize: 120 * 1048576 } },
+        addEventListener() {},
+        removeEventListener() {},
+    });
+
+    const tab1Win = mkWin(makeMemStore());
+    const tab1 = installTabResetForensics({ targetWindow: tab1Win, targetDocument: mkDoc() });
+    assert.equal(tab1.getReport().wasReset, false);
+    assert.ok(tab1.formatDiagnosticLine().includes('tabId='));
+
+    const tab2Win = mkWin(makeMemStore());
+    const tab2 = installTabResetForensics({ targetWindow: tab2Win, targetDocument: mkDoc() });
+    assert.equal(tab2.getReport().wasReset, false, 'Opening a second tab must NOT report false renderer_crash');
+    assert.equal(tab2.getReport().reasonCode, 'normal_load');
+    assert.notEqual(tab2.getReport().tabId, tab1.getReport().tabId);
+
+    const crashedSession = makeMemStore();
+    crashedSession.setItem('st_sb_tab_forensics_v1', JSON.stringify({
+        tabId: 't_crash_1',
+        ts: Date.now() - 1000,
+        hiddenAt: Date.now() - 2000,
+        hadPagehide: false,
+        hadBeforeUnload: false,
+        heapMB: 450,
+    }));
+    const tab1ReloadWin = mkWin(crashedSession);
+    const tab1Reload = installTabResetForensics({ targetWindow: tab1ReloadWin, targetDocument: mkDoc() });
+    assert.equal(tab1Reload.getReport().wasReset, true);
+    assert.equal(tab1Reload.getReport().reasonCode, 'renderer_crash');
+
+    tab1.destroy();
+    tab2.destroy();
+    tab1Reload.destroy();
+
+    const prevPO = globalThis.PerformanceObserver;
+    let poConstructed = 0;
+    try {
+        globalThis.PerformanceObserver = class MockPO {
+            constructor() { poConstructed++; }
+            observe() {}
+            disconnect() {}
+        };
+        const rep = createTelemetryReporter({ stats: {}, v9CompatMode: true });
+        rep.schedule();
+        assert.equal(poConstructed, 0, 'v9CompatMode must skip creating PerformanceObserver');
+        rep.destroy();
+    } finally {
+        if (prevPO === undefined) delete globalThis.PerformanceObserver;
+        else globalThis.PerformanceObserver = prevPO;
+    }
+
+    const idxSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8');
+    assert.ok(idxSrc.includes('bootLateTimer'), 'index.js must retain lightweight late re-attach timer after 15s');
+});
+
 test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active ACU, deep-diffs single-child __userscripts, handles mid-flight writes, and avoids 16 MB string-ref thrashing', async () => {
     const {
         SettingsSaveCoordinator,
@@ -7713,19 +7734,17 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     const sleeps = [];
     const sleepFn = async (ms) => { sleeps.push(ms); };
 
-    // Inactive ACU global -> 0 ms overhead, never sleeps
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 998,
         sleepFn,
-        globalObj: {},
+        targetGlobal: {},
     }), 0);
     assert.equal(sleeps.length, 0);
 
-    // Active ACU global + fresh writtenAt arriving at +998 ms -> pads 52 ms so watchdog (nt = baseTs + 1002) confirms immediately
     const wait1 = await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 998,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     });
     assert.equal(wait1, 52);
     assert.deepEqual(sleeps, [52]);
@@ -7734,40 +7753,35 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     const deliveredAt = baseTs + 998 + wait1;
     assert.ok(deliveredAt >= nt, `SETTINGS_UPDATED (${deliveredAt}) must arrive >= watchdog nt (${nt})`);
 
-    // Repeated save with same writtenAt -> 0 ms overhead, never sleeps again
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs), {
         nowFn: () => baseTs + 1000,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Stale writtenAt (> 1050 ms old) -> 0 ms overhead
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs + 100), {
         nowFn: () => baseTs + 1200,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Future clock skew (waitMs > 1150) -> 0 ms overhead
     assert.equal(await alignAcuSettingsConfirm(mkPayload(baseTs + 5000), {
         nowFn: () => baseTs + 1200,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     }), 0);
     assert.equal(sleeps.length, 1);
 
-    // Future shujuku_v121 key with fresh timestamp -> aligned properly
     const wait2 = await alignAcuSettingsConfirm(mkPayload(baseTs + 6000, 'shujuku_v121__userscript_settings_v1'), {
         nowFn: () => baseTs + 7000,
         sleepFn,
-        globalObj: { __ACU_STAR_DB_III_LOADED__: true },
+        targetGlobal: { __ACU_STAR_DB_III_LOADED__: true },
     });
     assert.equal(wait2, 50);
     assert.deepEqual(sleeps, [52, 50]);
 
-    // Single-child __userscripts namespace must emit depth-3 extPathsSet instead of resending multi-MB extSet
     const patchBodies = [];
     const deepCoord = new SettingsSaveCoordinator({
         fetchFn: async (_url, init) => {
@@ -7802,7 +7816,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     ]);
     assert.ok(patchRes.sentBytes < 512, `Expected tiny depth-3 patch (<512 B), got ${patchRes.sentBytes}`);
 
-    // When ALL children inside single-child namespace change (no unchanged sibling), fallback to extSet
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.__acuSettingsWrittenAt = baseTs + 200;
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.heavyBlob = 'C'.repeat(64 * 1024);
     acuPayload.extension_settings.__userscripts.shujuku_v120__userscript_settings_v1.otherBlob = 'D'.repeat(32 * 1024);
@@ -7814,7 +7827,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     assert.equal(fullNsRes.op, 'patch');
     assert.ok(patchBodies[1].extSet?.__userscripts, 'When no sibling is unchanged at any depth, must send extSet');
 
-    // Desktop prevStringRefs cap (>16 MB working set) must keep 0 cache misses on repeat noop save, while low-RAM keeps 0 refs
     const mbChunk = (ch) => ch.repeat(1024 * 1024);
     const heavyRefPayload = { extension_settings: { bigStrings: {} } };
     for (let i = 0; i < 20; i++) {
@@ -7841,7 +7853,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     await lowRamCoord.captureBaseline(heavyRefPayload);
     assert.equal(lowRamCoord.prevStringRefs.size, 0, 'Low-RAM mode must still retain 0 string refs');
 
-    // Mid-flight ACU write during save #1 must NOT consume the newer timestamp; save #2 must align & confirm it
     resetSettingsDeltaState();
     const prevFetch = globalThis.fetch;
     const prevAcuFlag = globalThis.__ACU_STAR_DB_III_LOADED__;
@@ -7888,7 +7899,6 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
         resetSettingsDeltaState();
     }
 
-    // Shared slice clock & adaptive idle slice budget (16 ms idle, 4 ms while scrolling or streaming)
     const sliceCoord = new SettingsSaveCoordinator({ budgetMs: 4 });
     const prevStreamFlag = globalThis.__ST_STREAM_ACTIVE__;
     try {
@@ -7907,5 +7917,277 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
     } finally {
         if (prevStreamFlag === undefined) delete globalThis.__ST_STREAM_ACTIVE__;
         else globalThis.__ST_STREAM_ACTIVE__ = prevStreamFlag;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 192 (v12.4.0): Audit hardening regressions (4-wave cascade, pre-restore snapshot,
+// replace_tail >60% size-drop guard, /api/st-v9/ext-cache auth, HTML spacing & rebuilt WASM)
+// ---------------------------------------------------------------------------
+test('P192 [v12.4.0 AuditHardening]: covers 4-wave ST 1.20.1 anchor compatibility, pre-perm-restore backupRelPath, guardChatSizeDrop opts forwarding, ext-cache auth, HTML spacing, and rebuilt WASM', async () => {
+    // 1. Wave 4 public/script.js matches shortened v11.5.1 _stSafeGetChatGuard comment AND v5.1.0 catch colon is preserved
+    const chatsCliSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/chats-buffer-client-patch.mjs'), 'utf8');
+    const wave4Src = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/wave-http-boot-patch.mjs'), 'utf8');
+    assert.ok(chatsCliSrc.includes('// [ST-LagFix v5.1.0] _stSafeGetChatGuard:'), 'ST < 1.20 catch anchor colon must be preserved');
+    assert.ok(wave4Src.includes('getChatDataAnchorV1151Short'), 'Wave 4 must match shortened v11.5.1 anchor emitted by chats-buffer-client-patch');
+
+    // 2. createPreRestoreSafetySnapshot writes backupRelPath so restoreBackup() restores modified files cleanly
+    const permBackupSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/permanent-backup.mjs'), 'utf8');
+    assert.ok(/backupRelPath\s*=/.test(permBackupSrc) && /backupRelPath,/.test(permBackupSrc), 'pre-perm-restore snapshot manifest must include backupRelPath');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-restore-'));
+    try {
+        const { restoreBackup } = await import('../modules/patch-primitives.mjs');
+        const snapDir = path.join(tmpDir, '_st_optimizer_backups', 'pre-perm-restore-test');
+        fs.mkdirSync(path.join(snapDir, 'files', 'data', 'default-user'), { recursive: true });
+        fs.mkdirSync(path.join(tmpDir, 'data', 'default-user'), { recursive: true });
+        const target = path.join(tmpDir, 'data', 'default-user', 'settings.json');
+        fs.writeFileSync(target, '{"corrupted":true}');
+        fs.writeFileSync(path.join(snapDir, 'files', 'data', 'default-user', 'settings.json'), '{"ok":true}');
+        fs.writeFileSync(path.join(snapDir, 'manifest.json'), JSON.stringify({
+            id: 'pre-perm-restore-test',
+            kind: 'pre_permanent_restore_snapshot',
+            entries: [{
+                action: 'modified',
+                relPath: 'data/default-user/settings.json',
+                backupRelPath: 'files/data/default-user/settings.json',
+                source: target,
+            }],
+        }));
+        const res = restoreBackup(tmpDir, 'pre-perm-restore-test');
+        assert.equal(res.ok, true);
+        assert.equal(res.restoredCount, 1);
+        assert.equal(fs.readFileSync(target, 'utf8'), '{"ok":true}');
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. StSqliteStore.guardChatSizeDrop forwards 7th opts arg & processChatDeltaSave passes { newBytes: validatedBytes }
+    const sqliteSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-sqlite-store.js'), 'utf8');
+    const storageSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-storage-engine.js'), 'utf8');
+    assert.ok(/guardChatSizeDrop\([^)]*opts\s*=\s*\{\}\)/.test(sqliteSrc), 'guardChatSizeDrop must accept 7th opts parameter');
+    assert.ok((storageSrc.match(/\{ newBytes: validatedBytes \}/g) || []).length >= 2, 'processChatDeltaSave must pass { newBytes: validatedBytes } on both size-drop guard calls');
+
+    // 4. /api/st-v9/ext-cache uses live multi-user account check (no dead __ST_ACCOUNTS_ENABLED__ global)
+    const cdnSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v9-cdn-cache.js'), 'utf8');
+    assert.equal(cdnSrc.includes('__ST_ACCOUNTS_ENABLED__'), false, 'Dead __ST_ACCOUNTS_ENABLED__ global must be removed');
+    const { registerV9CdnCacheRoutes } = await import('../templates/st-v9-cdn-cache.js');
+    const prevFlag = globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+    const tmpCdn = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-cdn-'));
+    try {
+        let routeHandler = null;
+        const fakeApp = {
+            get(route, fn) { if (route === '/api/st-v9/ext-cache') routeHandler = fn; },
+            use() {},
+        };
+        registerV9CdnCacheRoutes(fakeApp, { serverDirectory: tmpCdn, dataRoot: tmpCdn });
+        assert.ok(routeHandler);
+        globalThis.__ST_ENABLE_USER_ACCOUNTS__ = true;
+        let statusCode = 0;
+        let body = null;
+        routeHandler(
+            { query: {}, user: null },
+            { status(c) { statusCode = c; return this; }, json(b) { body = b; return this; } },
+            () => {},
+        );
+        assert.equal(statusCode, 401);
+        assert.equal(body?.ok, false);
+    } finally {
+        if (prevFlag === undefined) delete globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+        else globalThis.__ST_ENABLE_USER_ACCOUNTS__ = prevFlag;
+        fs.rmSync(tmpCdn, { recursive: true, force: true });
+    }
+
+    // 5. public/index.html has 0 glued closing inline tags
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+    const gluedMatches = html.match(/<\/(?:strong|b|code|span)>[^\s<.,:;!?)\]}—–\-\/'"“”’]/gu) || [];
+    assert.equal(gluedMatches.length, 0, `Expected 0 glued closing inline tags, got ${gluedMatches.length}: ${gluedMatches.slice(0, 5).join(' | ')}`);
+
+    // 6. Rebuilt templates/st-lagfix-core.wasm has 0 imports, <= 48126 B, and drops removed scan_stream_blocks export
+    const wasmBuf = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm'));
+    const wasmMod = new WebAssembly.Module(wasmBuf);
+    const expNames = WebAssembly.Module.exports(wasmMod).map((e) => e.name);
+    assert.equal(WebAssembly.Module.imports(wasmMod).length, 0);
+    assert.ok(wasmBuf.byteLength > 0 && wasmBuf.byteLength < 48126, `Expected rebuilt smaller WASM (<48126 B), got ${wasmBuf.byteLength}`);
+    assert.equal(expNames.includes('scan_stream_blocks'), false, 'Removed scan_stream_blocks must not exist in rebuilt WASM');
+    assert.equal(expNames.includes('ac_add_pattern'), true);
+
+    // 7. Upgrading legacy v12.3.1 settings.js (inline _stStripBomBuf / _stSendJsonBufFast) must import them AFTER deleting inline block
+    const tmpUp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-set-up-'));
+    try {
+        const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+        const { BackupSession } = await import('../modules/patch-primitives.mjs');
+        const epDir = path.join(tmpUp, 'src', 'endpoints');
+        fs.mkdirSync(epDir, { recursive: true });
+        const settingsEp = path.join(epDir, 'settings.js');
+        const legacySettings = [
+            "import fs from 'node:fs';",
+            "import express from 'express';",
+            'const presetFileCache = new Map();',
+            'const _stSettingsRamCache = new Map();',
+            "function _stStripBomBuf(b) { return b; }",
+            "function _stSendJsonBufFast(req, res, buf) { return res.end(buf); }",
+            "const badLegacy = buf.indexOf('\"preset_settings_openai\"');",
+            'export const router = express.Router();',
+            "router.post('/get', (request, response) => { return _stSendJsonBufFast(request, response, _stStripBomBuf(Buffer.from('{}'))); });",
+            'export async function init() {}',
+        ].join('\n');
+        fs.writeFileSync(settingsEp, legacySettings);
+        const bak = new BackupSession(tmpUp, ['patch_ram_caches']);
+        await applyRamCachesPatch({ stPath: tmpUp, backup: bak, selected: new Set(['patch_ram_caches']), results: [], incompatibleFiles: [] });
+        const upgraded = fs.readFileSync(settingsEp, 'utf8');
+        assert.ok(upgraded.includes('stripBomBuf as _stStripBomBuf'), 'Upgraded settings.js must import _stStripBomBuf after removing inline block');
+        assert.ok(upgraded.includes('sendJsonBufFast as _stSendJsonBufFast'), 'Upgraded settings.js must import _stSendJsonBufFast after removing inline block');
+        assert.ok(upgraded.includes('createSettingsBufferStore'), 'Upgraded settings.js must import createSettingsBufferStore');
+        assert.equal(/function\s+_stStripBomBuf\b/.test(upgraded), false, 'Old inline _stStripBomBuf must be removed');
+    } finally {
+        fs.rmSync(tmpUp, { recursive: true, force: true });
+    }
+});
+
+test('P193 [v12.4.0 Complete Bugfix Sweep]: scanSillyTavern(undefined sysInfo), plugin multi-user guards, ui-s81 class, fastNodeKey style/img, and v12.3.1 in-place upgrades', async () => {
+    // 1. scanSillyTavern without sysInfo must not crash when Start-Fast-Bun is missing
+    const { scanSillyTavern } = await import('../modules/scanner.mjs');
+    const tmpScan = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-scan-'));
+    try {
+        fs.writeFileSync(path.join(tmpScan, 'server.js'), '// stub\n');
+        fs.writeFileSync(path.join(tmpScan, 'package.json'), JSON.stringify({ name: 'SillyTavern', version: '1.20.1' }));
+        fs.writeFileSync(path.join(tmpScan, 'config.yaml'), 'port: 8000\nlisten: false\n');
+        fs.mkdirSync(path.join(tmpScan, 'data', 'default-user'), { recursive: true });
+        fs.writeFileSync(path.join(tmpScan, 'data', 'default-user', 'settings.json'), JSON.stringify({ power_user: {} }));
+        const scanRes = await scanSillyTavern(tmpScan);
+        assert.equal(typeof scanRes.healthScore, 'number');
+    } finally {
+        fs.rmSync(tmpScan, { recursive: true, force: true });
+    }
+
+    // 2. st-v10-server-plugin enforces requireMultiUserSession on /host-ram, GET /telemetry, POST /telemetry
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const tmpPlug = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-plug-'));
+    try {
+        fs.writeFileSync(path.join(tmpPlug, 'config.yaml'), 'enableUserAccounts: true\n');
+        const routes = { get: new Map(), post: new Map() };
+        await plugin.init(
+            { get: (p, h) => routes.get.set(p, h), post: (p, h) => routes.post.set(p, h) },
+            { serverDirectory: tmpPlug, enableUserAccounts: true, telemetryPath: path.join(tmpPlug, 'tel.json') },
+        );
+        const invoke = async (method, routePath, reqExtra = {}) => {
+            let status = 200;
+            let body = null;
+            const res = {
+                status(c) { status = c; return this; },
+                json(d) { body = d; return this; },
+            };
+            await routes[method].get(routePath)({ body: { ts: 1, bootMs: 100 }, ...reqExtra }, res);
+            return { status, body };
+        };
+        for (const [m, r] of [['get', '/host-ram'], ['get', '/telemetry'], ['post', '/telemetry']]) {
+            const unauth = await invoke(m, r, { user: null });
+            assert.equal(unauth.status, 403, `${m.toUpperCase()} ${r} must return 403 without session in multi-user mode`);
+            const authed = await invoke(m, r, { user: { profile: { handle: 'u1', admin: false } } });
+            assert.equal(authed.status, 200, `${m.toUpperCase()} ${r} must return 200 with session`);
+        }
+    } finally {
+        fs.rmSync(tmpPlug, { recursive: true, force: true });
+    }
+
+    // 3. public/js/main.mjs preserves ui-s81 when resetting #serverRamWarn
+    const mainSrc = fs.readFileSync(path.join(ROOT_DIR, 'public/js/main.mjs'), 'utf8');
+    assert.ok(mainSrc.includes("$('serverRamWarn').className = 'alert alert-amber hidden ui-s81';"));
+
+    // 4. stream-steady-read.js fastNodeKey hashes inline style and nested img src
+    const ssrSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/stream-steady-read.js'), 'utf8');
+    assert.ok(ssrSrc.includes("const styleAttr = n.getAttribute?.('style') || '';"));
+    assert.ok(ssrSrc.includes("n.getElementsByTagName('img')"));
+    assert.ok(ssrSrc.includes('|${styleAttr}|${edgeTags}|${imgSig}|'));
+
+    // 5. In-place upgrade of v12.3.1 worldinfo.js & server-main.js injects guards and passes predicates
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { applyServerMiscPatch } = await import('../modules/patches/server-misc-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const tmpUp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-up-'));
+    try {
+        const wiEp = path.join(tmpUp, 'src/endpoints/worldinfo.js');
+        const srvMain = path.join(tmpUp, 'src/server-main.js');
+        fs.mkdirSync(path.dirname(wiEp), { recursive: true });
+        fs.writeFileSync(wiEp, [
+            "import fs from 'node:fs';",
+            "import { applyServerRamUpdate, buildServerRamPayload, clearServerRamCaches, scanServerRamDirs } from '../st-server-ram-core.js';",
+            'export const router = express.Router();',
+            "const _stBuildServerRamPayload = () => buildServerRamPayload({ stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== 'undefined' ? stSqliteStore : null });",
+            "router.get('/host-ram', (_request, response) => response.send(_stBuildServerRamPayload()));",
+            "router.post('/server-ram', (request, response) => {",
+            '    const out = applyServerRamUpdate(request.body, { stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== \'undefined\' ? stSqliteStore : null, writeAtomicFn: typeof writeFileAtomicSync === \'function\' ? writeFileAtomicSync : null });',
+            '    return response.status(out.status).send(out.body);',
+            '});',
+            "router.post('/server-ram-scan', async (request, response) => {",
+            '    try {',
+            '        return response.send(await scanServerRamDirs(request.user?.directories || {}));',
+            '    } catch (err) {',
+            "        return response.status(500).send({ ok: false, error: err?.message || 'Scan failed' });",
+            '    }',
+            '});',
+            "router.post('/server-ram-clear', (_request, response) => {",
+            "    return response.send(clearServerRamCaches({ stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== 'undefined' ? stSqliteStore : null }));",
+            '});',
+            "router.post('/names', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
+            'const _stWiWriteQueues = new Map();',
+            'const _stWiParsedCache = new Map();',
+            'function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {',
+            '    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();',
+            '    const next = prev.catch(() => {}).then(async () => {',
+            '        const tmpPath = `${pathToFile}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;',
+            '        try {',
+            "            await fs.promises.writeFile(tmpPath, jsonText, 'utf8');",
+            '            await fs.promises.rename(tmpPath, pathToFile);',
+            '        } catch {',
+            '            try { await fs.promises.unlink(tmpPath); } catch {}',
+            '            writeFileAtomicSync(pathToFile, jsonText);',
+            '        }',
+            '        try {',
+            '            const st = await fs.promises.stat(pathToFile);',
+            '            _stPrewarmWorldInfoCache(pathToFile, jsonText, st);',
+            '            if (bookObj) _stWiUpdateParsedMeta(pathToFile, st, bookObj);',
+            '            else _stWiParsedCache.delete(pathToFile);',
+            '        } catch {',
+            "            if (typeof _deleteWorldInfoRaw === 'function') _deleteWorldInfoRaw(pathToFile);",
+            '            _stWiParsedCache.delete(pathToFile);',
+            '        }',
+            "        if (typeof worldInfoMetaCache !== 'undefined') worldInfoMetaCache.delete(pathToFile);",
+            '        try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
+            '    });',
+            '    _stWiWriteQueues.set(pathToFile, next);',
+            '    next.finally(() => {',
+            '        if (_stWiWriteQueues.get(pathToFile) === next) _stWiWriteQueues.delete(pathToFile);',
+            '    }).catch(() => {});',
+            '    return next;',
+            '}',
+        ].join('\n'));
+        fs.writeFileSync(srvMain, [
+            '// isLoopback compression({ _stZstdRemoteMiddleware _stRawSettingsSaveV53 _stStaticCacheV53 _stParallelBootV6',
+            'app.post(\'/api/settings/save\', (req, res, next) => {',
+            '    req.on(\'end\', () => {',
+            '        const rawStr = "{}";',
+            '        req._stRawSettingsJson = rawStr;',
+            '        next();',
+            '    });',
+            '});',
+        ].join('\n'));
+        const bak = new BackupSession(tmpUp, ['patch_worldinfo_perf', 'patch_server_misc']);
+        const rWi = await patchWorldInfoServer({ stPath: tmpUp, backup: bak });
+        assert.equal(rWi.status, 'applied');
+        const wiAfter = fs.readFileSync(wiEp, 'utf8');
+        assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', wiAfter), true);
+        assert.ok(wiAfter.includes('_stRequireMultiUserAdmin'));
+        assert.ok(wiAfter.includes('_stEnqueueWiOp'));
+
+        const results = [];
+        await applyServerMiscPatch({ stPath: tmpUp, backup: bak, selected: new Set(['patch_server_misc']), results, incompatibleFiles: [] });
+        const srvAfter = fs.readFileSync(srvMain, 'utf8');
+        assert.equal(isCoreHookApplied('patch_server_misc', 'src/server-main.js', srvAfter), true);
+        assert.ok(srvAfter.includes('const parsedCheck = JSON.parse(rawStr);'));
+    } finally {
+        fs.rmSync(tmpUp, { recursive: true, force: true });
     }
 });

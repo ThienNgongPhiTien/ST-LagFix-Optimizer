@@ -216,6 +216,19 @@ function resolveDefaultServerDir() {
     }
 }
 
+function resolveEnableUserAccounts(serverDirectory, deps = {}) {
+    if (typeof deps.enableUserAccounts === 'boolean') return deps.enableUserAccounts;
+    if (typeof globalThis.__ST_ENABLE_USER_ACCOUNTS__ === 'boolean') return globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+    try {
+        const cfgPath = path.join(serverDirectory, 'config.yaml');
+        if (fs.existsSync(cfgPath)) {
+            const raw = fs.readFileSync(cfgPath, 'utf8');
+            return /^enableUserAccounts:\s*true\b/m.test(raw);
+        }
+    } catch {}
+    return false;
+}
+
 function resolveTelemetryPath(serverDirectory, deps = {}) {
     if (deps.telemetryPath) return path.resolve(deps.telemetryPath);
     const baseData = deps.dataRoot || globalThis.DATA_ROOT || path.join(serverDirectory, 'data');
@@ -233,6 +246,17 @@ export async function init(router, deps = {}) {
     const serverDirectory = path.resolve(deps.serverDirectory || resolveDefaultServerDir());
     const publicRoot = path.resolve(deps.publicRoot || path.join(serverDirectory, 'public'));
     const telemetryPath = resolveTelemetryPath(serverDirectory, deps);
+    const isMultiUser = resolveEnableUserAccounts(serverDirectory, deps);
+    const requireMultiUserAdmin = (req, res) => {
+        if (!isMultiUser || req?.user?.profile?.admin === true) return true;
+        res.status(403).json({ ok: false, error: 'Admin privileges required' });
+        return false;
+    };
+    const requireMultiUserSession = (req, res) => {
+        if (!isMultiUser || Boolean(req?.user?.profile?.handle)) return true;
+        res.status(403).json({ ok: false, error: 'Authentication required' });
+        return false;
+    };
 
     const bootEngine = deps.bootEngine || await importOptionalSidecar('../../src/st-v8-boot-engine.js');
     const httpEngine = deps.httpEngine || await importOptionalSidecar('../../src/st-v8-http-engine.js');
@@ -254,7 +278,9 @@ export async function init(router, deps = {}) {
     let cdnStore = null;
     if (cdnCacheMod && typeof cdnCacheMod.createCdnCacheStore === 'function') {
         const cacheDir = path.join(path.dirname(telemetryPath), 'v9_cdn');
-        cdnStore = cdnCacheMod.createCdnCacheStore({ cacheDir });
+        cdnStore = typeof cdnCacheMod.getSharedCdnCacheStore === 'function'
+            ? cdnCacheMod.getSharedCdnCacheStore({ cacheDir })
+            : cdnCacheMod.createCdnCacheStore({ cacheDir });
     }
 
     const wiBookCache = new Map();
@@ -287,7 +313,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '12.3.1',
+            version: '12.4.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -403,7 +429,12 @@ export async function init(router, deps = {}) {
                 if (!out.ok) {
                     return res.status(out.status || 400).json({ error: out.error });
                 }
-                res.setHeader?.('Content-Type', out.contentType);
+                const safeMime = typeof cdnCacheMod?.sanitizeProxyContentType === 'function'
+                    ? cdnCacheMod.sanitizeProxyContentType(out.contentType)
+                    : 'application/octet-stream';
+                res.setHeader?.('Content-Type', safeMime);
+                res.setHeader?.('X-Content-Type-Options', 'nosniff');
+                res.setHeader?.('Content-Security-Policy', 'sandbox');
                 res.setHeader?.('Cache-Control', 'public, max-age=86400');
                 res.setHeader?.('X-ST-V10-Plugin-Cache', out.source);
                 return res.status(200).end(out.buf);
@@ -412,8 +443,12 @@ export async function init(router, deps = {}) {
             }
         };
 
-    router.get('/ext-cache', handleCdnRequest);
-    router.post('/ext-cache', handleCdnRequest);
+    const guardedCdnRequest = (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
+        return handleCdnRequest(req, res);
+    };
+    router.get('/ext-cache', guardedCdnRequest);
+    router.post('/ext-cache', guardedCdnRequest);
 
     router.post('/wi-page', async (req, res) => {
         try {
@@ -527,11 +562,13 @@ export async function init(router, deps = {}) {
         }
     });
 
-    router.get('/host-ram', (_req, res) => {
+    router.get('/host-ram', (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         return res.json(buildServerRamPayload());
     });
 
     router.post('/server-ram', async (req, res) => {
+        if (!requireMultiUserAdmin(req, res)) return;
         if (!ramCoreMod || typeof ramCoreMod.applyServerRamUpdate !== 'function') {
             return res.status(404).json({ ok: false, error: 'Server RAM core module unavailable' });
         }
@@ -545,6 +582,7 @@ export async function init(router, deps = {}) {
     });
 
     router.post('/server-ram-scan', async (req, res) => {
+        if (!requireMultiUserAdmin(req, res)) return;
         if (!ramCoreMod || typeof ramCoreMod.scanServerRamDirs !== 'function') {
             return res.status(404).json({ ok: false, error: 'Server RAM core module unavailable' });
         }
@@ -557,7 +595,8 @@ export async function init(router, deps = {}) {
         }
     });
 
-    router.post('/server-ram-clear', (_req, res) => {
+    router.post('/server-ram-clear', (req, res) => {
+        if (!requireMultiUserAdmin(req, res)) return;
         if (ramCoreMod && typeof ramCoreMod.clearServerRamCaches === 'function') {
             return res.json(ramCoreMod.clearServerRamCaches({ stRoot: serverDirectory, sqliteStore }));
         }
@@ -570,13 +609,15 @@ export async function init(router, deps = {}) {
         return res.json({ ok: true, ...buildServerRamPayload() });
     });
 
-    router.post('/sqlite-clear', (_req, res) => {
+    router.post('/sqlite-clear', (req, res) => {
+        if (!requireMultiUserAdmin(req, res)) return;
         const bus = globalThis.__ST_SERVER_RAM_BUS__;
         try { (bus?.sqlite || sqliteStore)?.clear?.(); } catch {}
         return res.json({ ok: true, ...buildServerRamPayload() });
     });
 
     router.post('/sqlite-fts', async (req, res) => {
+        if (!requireMultiUserAdmin(req, res)) return;
         const body = await ensureBodyParsed(req);
         const mode = String(body?.mode || 'auto');
         const bus = globalThis.__ST_SERVER_RAM_BUS__;
@@ -585,19 +626,24 @@ export async function init(router, deps = {}) {
     });
 
     router.post('/sqlite-vault-list', async (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         if (!sqliteStore || typeof sqliteStore.listVaultSnapshots !== 'function') {
             return res.status(404).json({ ok: false, error: 'SQLite vault unavailable', snapshots: [] });
         }
         try {
             const body = await ensureBodyParsed(req);
             const limit = Number(body?.limit) || 30;
-            return res.json({ ok: true, snapshots: sqliteStore.listVaultSnapshots(limit), vault: sqliteStore.getStats?.()?.vault });
+            const vaultUserHandle = (isMultiUser && req.user?.profile?.admin !== true)
+                ? String(req.user?.profile?.handle || '')
+                : null;
+            return res.json({ ok: true, snapshots: sqliteStore.listVaultSnapshots(limit, vaultUserHandle), vault: sqliteStore.getStats?.()?.vault });
         } catch (err) {
             return res.status(500).json({ ok: false, error: err?.message || 'Vault list failed', snapshots: [] });
         }
     });
 
     router.post('/sqlite-vault-restore', async (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         if (!sqliteStore || typeof sqliteStore.restoreVaultSnapshotToBackupDir !== 'function') {
             return res.status(404).json({ ok: false, error: 'SQLite vault unavailable' });
         }
@@ -607,15 +653,19 @@ export async function init(router, deps = {}) {
             if (!Number.isFinite(id) || id <= 0) {
                 return res.status(400).json({ ok: false, error: 'ID mốc backup không hợp lệ.' });
             }
+            const vaultUserHandle = (isMultiUser && req.user?.profile?.admin !== true)
+                ? String(req.user?.profile?.handle || '')
+                : null;
             const backupsDir = deps.backupsDir || req.user?.directories?.backups;
-            const out = sqliteStore.restoreVaultSnapshotToBackupDir(id, backupsDir);
-            return res.status(out.ok ? 200 : 400).json(out);
+            const out = sqliteStore.restoreVaultSnapshotToBackupDir(id, backupsDir, vaultUserHandle);
+            return res.status(out.ok ? 200 : (out.status || 400)).json(out);
         } catch (err) {
             return res.status(500).json({ ok: false, error: err?.message || 'Vault restore failed' });
         }
     });
 
     router.post('/telemetry', async (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         try {
             const body = await ensureBodyParsed(req);
             const snap = sanitizeTelemetrySnapshot(body);
@@ -634,7 +684,8 @@ export async function init(router, deps = {}) {
         }
     });
 
-    router.get('/telemetry', (_req, res) => {
+    router.get('/telemetry', (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         const doc = readJsonSafe(telemetryPath, { version: 1, baseline: null, history: [] });
         const history = Array.isArray(doc?.history) ? doc.history.map(sanitizeTelemetrySnapshot) : [];
         const baseline = doc?.baseline && typeof doc.baseline === 'object' ? sanitizeTelemetrySnapshot(doc.baseline) : null;

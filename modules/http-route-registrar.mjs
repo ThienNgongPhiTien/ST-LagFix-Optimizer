@@ -30,7 +30,12 @@ export function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
         req.on('end', () => {
             try {
                 const raw = Buffer.concat(chunks).toString('utf8').trim();
-                resolve(raw ? JSON.parse(raw) : {});
+                const parsed = raw ? JSON.parse(raw) : {};
+                if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    reject(new Error('Invalid JSON object'));
+                    return;
+                }
+                resolve(parsed);
             } catch {
                 reject(new Error('Invalid JSON payload'));
             }
@@ -76,9 +81,17 @@ export function createRouteRegistrar() {
         } = opts;
 
         register('POST', pathname, async (req, res, urlObj) => {
+            const contentType = req.headers?.['content-type'];
+            if (contentType && !String(contentType).toLowerCase().trim().startsWith('application/json')) {
+                return sendJson(res, 415, {
+                    ok: false,
+                    error: 'Content-Type phải là application/json.',
+                });
+            }
             const body = await readJsonBody(req, maxBytes);
             for (const field of required) {
-                if (!body?.[field]) {
+                const val = body?.[field];
+                if (val === undefined || val === null || val === '') {
                     return sendJson(res, 400, {
                         ok: false,
                         error: missingError,

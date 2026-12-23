@@ -65,7 +65,6 @@ function collectIncompatibleFingerprints(stPath, checks = []) {
         ],
         patch_server_misc: [
             { rel: 'src/server-main.js', needle: 'compression' },
-            { rel: 'src/endpoints/settings.js', needle: 'areFilesEqual' },
             { rel: 'src/middleware/webpack-serve.js', needle: 'runWebpackCompiler' },
             { rel: 'src/util.js', needle: 'getVersion' },
         ],

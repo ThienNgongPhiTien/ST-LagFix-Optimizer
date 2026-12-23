@@ -11,6 +11,31 @@ function fastSha256(str) {
         : crypto.createHash('sha256').update(str).digest('base64url');
 }
 
+function extractMultimodalText(value) {
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) return '';
+    const parts = [];
+    for (let i = 0; i < value.length; i++) {
+        const part = value[i];
+        if (typeof part === 'string') {
+            if (part) parts.push(part);
+        } else if (part && typeof part === 'object') {
+            if (typeof part.text === 'string' && part.text) {
+                parts.push(part.text);
+            } else if (part.type === 'input_text' && typeof part.content === 'string' && part.content) {
+                parts.push(part.content);
+            }
+        }
+    }
+    return parts.join('\n');
+}
+
+function normalizeMessageForTokenCount(msg) {
+    if (!msg || typeof msg !== 'object') return msg;
+    if (!Array.isArray(msg.content)) return msg;
+    return { ...msg, content: extractMultimodalText(msg.content) };
+}
+
 function createOpenAIMessageCounter(deps, modelQuery) {
     const model = deps.getTokenizerModel(modelQuery);
     const is0301 = modelQuery.includes('gpt-3.5-turbo-0301');
@@ -36,7 +61,8 @@ function createOpenAIMessageCounter(deps, modelQuery) {
     };
 
     return async function countSingleMessage(msg) {
-        const payload = [msg];
+        const normalizedMsg = normalizeMessageForTokenCount(msg);
+        const payload = [normalizedMsg];
         const cacheKey = deps.makeTokenCacheKey(cachePrefix, payload);
         const hit = deps.getTokenCache(cacheKey);
         if (hit !== undefined) return { count: hit, cached: true };
@@ -67,7 +93,16 @@ function createOpenAIMessageCounter(deps, modelQuery) {
                         numTokens += fc;
                     }
                 } else {
-                    numTokens += tokenizer.encode(value).length;
+                    const extracted = extractMultimodalText(value);
+                    if (extracted.length > 0) {
+                        const fk = deps.makeTokenCacheKey('tik:' + model, extracted);
+                        let fc = deps.getTokenCache(fk);
+                        if (fc === undefined) {
+                            fc = tokenizer.encode(extracted).length;
+                            deps.setTokenCache(fk, fc);
+                        }
+                        numTokens += fc;
+                    }
                 }
                 if (key === 'name') {
                     numTokens += tokensPerName;
@@ -179,7 +214,7 @@ export async function processTokenBatchRequest(body, deps) {
                 if (res.cached) cacheHits++;
                 else computed++;
             } catch {
-                val = deps.guesstimate(serialized);
+                val = deps.guesstimate(JSON.stringify(normalizeMessageForTokenCount(msg)));
                 computed++;
             }
             dedup.set(dKey, val);

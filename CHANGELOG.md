@@ -4,6 +4,44 @@
 
 ---
 
+## v12.4.0 (2026-12-23) — Giao Diện Mới WCAG AA, Gia Cố An Toàn ST `1.20.1+`, Build Lại WASM & Vá 4 Lỗi Kiểm Toán
+
+> Hợp nhất toàn bộ nhánh tối ưu & giao diện mới (`perf/project-optimization`), biên dịch lại `st-lagfix-core.wasm` từ mã nguồn Rust (`41.136 B`, giảm ~7 KB), và khắc phục trọn vẹn các lỗi nghiêm trọng phát hiện khi kiểm thử cài mới sạch SillyTavern `1.20.1` cùng chế độ đa tài khoản.
+
+- **Sửa 4 lỗi nghiêm trọng trước khi phát hành:**
+  - **Cài mới sạch ST `1.20.1` không còn gãy dây chuyền 4 sóng ([modules/patches/chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [modules/patches/wave-http-boot-patch.mjs](modules/patches/wave-http-boot-patch.mjs)):** Hỗ trợ đồng thời cả comment `_stSafeGetChatGuard` ngắn/dài khi vá `patch_v8_wave4_final` và khôi phục dấu `:` cho mốc ST cũ.
+  - **Khôi phục được snapshot khẩn cấp `pre-perm-restore-*` ([modules/permanent-backup.mjs](modules/permanent-backup.mjs), [modules/patch-primitives.mjs](modules/patch-primitives.mjs)):** Bổ sung `backupRelPath` (và `targetAbs` có kiểm soát phạm vi) vào `manifest.json` để `restoreBackup()` không còn bỏ qua ngầm tệp backup.
+  - **Lá chắn chống tụt dung lượng chat `>60%` ở `replace_tail` ([templates/st-sqlite-store.js](templates/st-sqlite-store.js), [templates/st-v8-storage-engine.js](templates/st-v8-storage-engine.js)):** Chuyển tiếp tham số thứ 7 `{ newBytes: validatedBytes }` qua `StSqliteStore.guardChatSizeDrop()`.
+  - **Chốt phiên đa tài khoản trên `/api/st-v9/ext-cache` ([templates/st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js)):** Thay biến chết `__ST_ACCOUNTS_ENABLED__` bằng kiểm tra `globalThis.__ST_ENABLE_USER_ACCOUNTS__` kèm fallback đọc `config.yaml`.
+- **Biên dịch lại nhân Rust/WASM ([templates/st-lagfix-core.wasm](templates/st-lagfix-core.wasm)):** Đạt `41.136 B` (`40.17 KB`, `0 imports`, `ABI=1`), khớp chính xác mã nguồn sau khi gỡ `html_scanner.rs` và bổ sung giới hạn `MAX_AC_NODES = 65_536`.
+- **Gia cố nâng cấp & chất lượng mã nguồn:**
+  - `modules/patches/ram-caches-and-tokens-patch.mjs`: Chặn trùng khai báo khi tiêm import `st-v8-settings-engine.js`, bổ sung nâng cấp hàng đợi `__ST_SETTINGS_FILE_QUEUES__` và kiểm tra `isValidJson` cho nhánh nâng cấp `settings.js`.
+  - `modules/core-patch-specs.mjs`: `arePatchSidecarsUpToDate()` kiểm tra thêm cả `SHARED_SIDECAR_DEPS` cho các bản vá cài lẻ.
+  - `extensions/ST-SpeedBoost/chat-viewport.js`: Đặt container dedupe `<style>` hợp lệ trong `<body>` thay vì `<div>` trong `<head>` (giữ fallback mock thiếu `doc.body`).
+  - `.oxlintrc.json`: Thêm `templates/st-v12-heavy-code-shield.js` vào nhóm `env.browser`.
+- **Hoàn thiện giao diện mới (`public/index.html`, `public/js/main.mjs`, `public/js/chat-tools-panel.mjs`):** Sửa toàn bộ `106` chỗ mất dấu cách sau thẻ đóng inline (`</strong>`, `</b>`, `</code>`, `</span>`), bỏ emoji cũ còn sót khi khôi phục nhãn nút, và tự mở nhóm `Hệ Thống, Phần Cứng & Runtime` khi chạy trên Android.
+- **Kiểm thử hồi quy:** Bổ sung `P192` kiểm tra trọn gói cả 6 hạng mục trên.
+- *(Lưu ý tương thích: nhánh này tập trung tối ưu sạch cho **SillyTavern `1.20.1+`**, đã lược bỏ một số mốc vá tương thích ngược cũ cho ST `<= 1.19`.)*
+
+- **Chuẩn hóa tương phản, focus & chuyển động ([public/index.html](public/index.html), [public/css/optimizer.css](public/css/optimizer.css)):**
+  - Thêm `color-scheme: dark`, design tokens rõ ràng trên `:root`, chỉnh màu nền `.btn-primary`, `.btn-success`, `.btn-ultra-on` đạt tương phản chữ `>= 4.5:1` (WCAG 1.4.3), nâng `--border-control` đạt `>= 3:1` (WCAG 1.4.11).
+  - Gỡ `outline: none`, thêm `:focus-visible` rõ nét (`#93c5fd`), đồng bộ `textarea`/`input[type="search"]`, nâng cỡ chữ input `max(1rem, 1em)` trên mobile, bọc `.spinner` trong `@media (prefers-reduced-motion: no-preference)`, hỗ trợ `@media (forced-colors: active)`, bổ sung `.visually-hidden` và nâng target size trên `@media (pointer: coarse)`.
+- **HTML ngữ nghĩa, bàn phím & native `<dialog>` ([public/index.html](public/index.html), [public/js/modals.mjs](public/js/modals.mjs), [public/js/main.mjs](public/js/main.mjs)):**
+  - Bổ sung skip link, `<main>`, `<section aria-labelledby>`, `<footer>`, sửa thứ bậc heading `<h1> → <h2> → <h3>`, gắn `<label for>` cho `19/19` control, thêm `type="button"` cho `53/53` nút, tắt `spellcheck`/`autocorrect`/`autocapitalize` cho ô đường dẫn & log.
+  - Chuyển cả 4 modal (`#folderModal`, `#logModal`, `#backupModal`, `#glossaryModal`) sang native `<dialog>` với `.showModal()` và `closedby="any"` (tự quản lý focus trap, phím `Esc`, khóa cuộn nền và khôi phục focus); đổi `.dir-row` sang `<button type="button">`; bọc `<pre><code>` cho `#logContentPre`.
+- **Phản hồi `aria-live`, toast/confirm & tách CSS ([modules/optimizer-controller.mjs](modules/optimizer-controller.mjs), [public/css/optimizer.css](public/css/optimizer.css), [public/js/modals.mjs](public/js/modals.mjs), [public/js/browser-panel.mjs](public/js/browser-panel.mjs), [public/js/chat-tools-panel.mjs](public/js/chat-tools-panel.mjs)):**
+  - Thêm `role="alert"` / `role="status" aria-live="polite"` cho các vùng thông báo động; thay `alert()`/`confirm()` trực tiếp bằng `#toastContainer` và `<dialog id="confirmDialog">`.
+  - Gộp `serveStaticAsset` phục vụ tĩnh cả `/js/*.mjs` và `/css/*.css` (`text/css; charset=utf-8`, tái sử dụng `staticAssetCache`, chặn path traversal) kèm unit test trong [tests/optimizer-ui-and-controller.test.mjs](tests/optimizer-ui-and-controller.test.mjs).
+  - Tách toàn bộ `<style>` và thay thế hết inline `style="..."` sang [public/css/optimizer.css](public/css/optimizer.css).
+- **Tối ưu bố cục & hệ icon ([public/index.html](public/index.html), [public/css/optimizer.css](public/css/optimizer.css), [public/js/main.mjs](public/js/main.mjs)):**
+  - Đưa luồng chính (**Chọn Thư Mục → Quét Chẩn Đoán → Báo Cáo → Áp Dụng**) lên ngay màn hình đầu tiên; gom 3 nhóm công cụ phụ vào `<details class="tool-group">`; rút gọn nhãn nút quá dài.
+  - Gỡ `105` emoji thô khỏi `public/index.html`, thay bằng inline SVG sprite tối giản (11 `<symbol>`) và khôi phục màu vàng-cam (`#fbbf24` / `#ea580c`) cho icon tia sét logo.
+- **Hợp nhất `v12.3.1` & dọn quy chuẩn ([templates/st-v8-settings-client.js](templates/st-v8-settings-client.js), [templates/st-v12-wasm-bridge.js](templates/st-v12-wasm-bridge.js), [extensions/ST-SpeedBoost/index.js](extensions/ST-SpeedBoost/index.js), [tests/v10-architecture.test.mjs](tests/v10-architecture.test.mjs)):**
+  - Merge `origin/main` (`a84e8f9`, `4bd0eac`), giữ trọn cơ chế chốt backend băm WASM/JS (`V12-1`) cùng bản vá `v12.3.1` cho `ST-Memory-Database` (`effBudget`, `_sliceStart`, `_maybeYieldSlice`, diff sâu `__userscripts`, `alignAcuSettingsConfirm`), đồng bộ `st-v12-wasm-bridge.js` lên `12.3.1`.
+  - Dọn comment giải thích trong test `P191` và chuẩn hóa tên biến (`isScrolling`, `isStreaming`, `pathSegments`, `targetGlobal`).
+
+---
+
 ## v12.3.1 (2026-12-22) — Sửa Báo Động Giả Xác Nhận Lưu Cài Đặt Riêng Cho `ST-Memory-Database` (`shujuku_v120`)
 
 > Khắc phục cả nguyên nhân gốc (độ trễ lưu cài đặt vượt ngưỡng chờ `10 s` trên máy nhiều extension) lẫn xung đột nhịp xác nhận sớm riêng của `ST-Memory-Database` (`__ACU_STAR_DB_III_LOADED__ === true`). Không sửa bất kỳ file extension bên thứ 3 nào, `0 ms` độ trễ thêm cho người dùng không cài extension này, giữ nguyên `.wasm` (`48.126 B`, `0 imports`, `ABI=1`).

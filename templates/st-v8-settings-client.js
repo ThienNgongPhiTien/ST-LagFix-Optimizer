@@ -1,4 +1,6 @@
 import {
+    awaitWasmReady,
+    getHashBackend,
     hashStr128 as wasmHashStr128,
     hashStr128Async as wasmHashStr128Async,
     hashStrPair as wasmHashStrPair,
@@ -115,20 +117,22 @@ export class SettingsSaveCoordinator {
         this.prevStringRefChars = 0;
         this.prevExactTotalChars = 0;
         this.baselineSynced = false;
+        this.baselineBackend = null;
+        this._activeForceJs = false;
         this._seenRefKeys = null;
         this._sliceStart = 0;
     }
 
     _effectiveBudgetMs(isScrollingFn, requestedBudgetMs = this.budgetMs) {
-        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
-        const streaming = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;
-        if (scrolling || streaming) return requestedBudgetMs;
+        const isScrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        const isStreaming = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;
+        if (isScrolling || isStreaming) return requestedBudgetMs;
         return Math.max(requestedBudgetMs, 16);
     }
 
     async _maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn) {
-        const scrolling = typeof isScrollingFn === 'function' && isScrollingFn();
-        if (!scrolling && (performance.now() - this._sliceStart) <= budgetMs) return false;
+        const isScrolling = typeof isScrollingFn === 'function' && isScrollingFn();
+        if (!isScrolling && (performance.now() - this._sliceStart) <= budgetMs) return false;
         await yieldSlice(isScrollingFn, waitScrollIdleFn);
         this._sliceStart = performance.now();
         return true;
@@ -195,12 +199,12 @@ export class SettingsSaveCoordinator {
 
     _hashStrPair(s) {
         this.stats.hashCalls++;
-        return wasmHashStrPair(s);
+        return wasmHashStrPair(s, { forceJs: this._activeForceJs });
     }
 
     _hashStr128(s) {
         this.stats.hashCalls++;
-        return wasmHashStr128(s);
+        return wasmHashStr128(s, { forceJs: this._activeForceJs });
     }
 
     _signatureForRaw(keyPath, raw) {
@@ -226,7 +230,7 @@ export class SettingsSaveCoordinator {
 
     async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
         const t0 = performance.now();
-        const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn);
+        const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn, { forceJs: this._activeForceJs });
         this.stats.hashCalls++;
         if (s.length > 524288 && (performance.now() - t0) > budgetMs) {
             this._sliceStart = performance.now();
@@ -411,17 +415,17 @@ export class SettingsSaveCoordinator {
         const rootPrev = prevDeep.get(ek);
         const rootCur = curDeep.get(ek);
         if (!rootPrev || !rootCur || !rootPrev.isPlain || !rootCur.isPlain) return false;
-        const hasAnyUnchangedSibling = (pathArr) => {
-            const pk = pathArr.join('\0');
+        const hasAnyUnchangedSibling = (pathSegments) => {
+            const pk = pathSegments.join('\0');
             const prevNode = prevDeep.get(pk);
             const curNode = curDeep.get(pk);
             if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
             for (const [ck, csig] of curNode.children.entries()) {
                 if (prevNode.children.get(ck) === csig) return true;
             }
-            if (pathArr.length >= MAX_EXT_PATH_DEPTH - 1) return false;
+            if (pathSegments.length >= MAX_EXT_PATH_DEPTH - 1) return false;
             for (const ck of curNode.children.keys()) {
-                const childPath = [...pathArr, ck];
+                const childPath = [...pathSegments, ck];
                 const childPk = childPath.join('\0');
                 if (prevDeep.has(childPk) && curDeep.has(childPk) && hasAnyUnchangedSibling(childPath)) {
                     return true;
@@ -431,22 +435,22 @@ export class SettingsSaveCoordinator {
         };
         if (!hasAnyUnchangedSibling([ek])) return false;
 
-        const walkNode = (pathArr) => {
-            const pk = pathArr.join('\0');
+        const walkNode = (pathSegments) => {
+            const pk = pathSegments.join('\0');
             const prevNode = prevDeep.get(pk);
             const curNode = curDeep.get(pk);
             if (!prevNode || !curNode || !prevNode.isPlain || !curNode.isPlain) return false;
 
             for (const oldChildKey of prevNode.children.keys()) {
                 if (!curNode.children.has(oldChildKey)) {
-                    outPathsDel.push([...pathArr, oldChildKey]);
+                    outPathsDel.push([...pathSegments, oldChildKey]);
                     if ((outPathsSet.length + outPathsDel.length) > maxOps) return false;
                 }
             }
             for (const [childKey, curChildSig] of curNode.children.entries()) {
                 const prevChildSig = prevNode.children.get(childKey);
                 if (prevChildSig === curChildSig) continue;
-                const childPath = [...pathArr, childKey];
+                const childPath = [...pathSegments, childKey];
                 const childPk = childPath.join('\0');
                 const prevSubNode = prevDeep.get(childPk);
                 const curSubNode = curDeep.get(childPk);
@@ -468,37 +472,54 @@ export class SettingsSaveCoordinator {
     }
 
     async captureBaseline(payload, budgetMs = this.budgetMs, isScrollingFn, waitScrollIdleFn) {
-        this.topSigs.clear();
-        this.extSigs.clear();
-        this.extDeepSigs.clear();
-        this.prevExactStrings.clear();
-        this.prevExactSigs.clear();
-        this.prevStringRefs.clear();
-        this.prevExactOnlyChars = 0;
-        this.prevStringRefChars = 0;
-        this.prevExactTotalChars = 0;
-        this._seenRefKeys = new Set();
-        const effBudget = this._effectiveBudgetMs(isScrollingFn, budgetMs);
-        this._sliceStart = performance.now();
-        for (const [k, v] of Object.entries(payload || {})) {
-            if (k === 'extension_settings') continue;
-            const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
-            if (sig !== null) this.topSigs.set(k, sig);
-            await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
+        if (this.baselineBackend === null) {
+            await awaitWasmReady(80);
         }
-        const ext = payload?.extension_settings;
-        if (ext && typeof ext === 'object') {
-            for (const [ek, ev] of Object.entries(ext)) {
-                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
-                if (sig !== null) {
-                    this.extSigs.set(ek, sig);
-                    if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
+        const runCapture = async (backend) => {
+            this.topSigs.clear();
+            this.extSigs.clear();
+            this.extDeepSigs.clear();
+            this.prevExactStrings.clear();
+            this.prevExactSigs.clear();
+            this.prevStringRefs.clear();
+            this.prevExactOnlyChars = 0;
+            this.prevStringRefChars = 0;
+            this.prevExactTotalChars = 0;
+            this._seenRefKeys = new Set();
+            this._activeForceJs = backend === 'js';
+            try {
+                const effBudget = this._effectiveBudgetMs(isScrollingFn, budgetMs);
+                this._sliceStart = performance.now();
+                for (const [k, v] of Object.entries(payload || {})) {
+                    if (k === 'extension_settings') continue;
+                    const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, null);
+                    if (sig !== null) this.topSigs.set(k, sig);
+                    await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
                 }
-                await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
+                const ext = payload?.extension_settings;
+                if (ext && typeof ext === 'object') {
+                    for (const [ek, ev] of Object.entries(ext)) {
+                        const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                        const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, null, deepMap, deepMap ? [ek] : null);
+                        if (sig !== null) {
+                            this.extSigs.set(ek, sig);
+                            if (deepMap && deepMap.size > 0) this.extDeepSigs.set(ek, deepMap);
+                        }
+                        await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
+                    }
+                }
+                this._sweepUnseenStringRefs();
+            } finally {
+                this._activeForceJs = false;
             }
+        };
+        let backend = getHashBackend();
+        await runCapture(backend);
+        if (backend === 'wasm' && getHashBackend() !== 'wasm') {
+            backend = 'js';
+            await runCapture(backend);
         }
-        this._sweepUnseenStringRefs();
+        this.baselineBackend = backend;
         this.baselineSynced = true;
     }
 
@@ -514,6 +535,8 @@ export class SettingsSaveCoordinator {
         this.prevExactTotalChars = 0;
         this.topVerCounter.clear();
         this._seenRefKeys = null;
+        this.baselineBackend = null;
+        this._activeForceJs = false;
         this.baselineSynced = false;
     }
 
@@ -613,6 +636,9 @@ export class SettingsSaveCoordinator {
             if (precomputedBaseline.nextExtDeep) {
                 for (const [k, v] of precomputedBaseline.nextExtDeep) this.extDeepSigs.set(k, v);
             }
+            if (precomputedBaseline.backend) {
+                this.baselineBackend = precomputedBaseline.backend;
+            }
             this.baselineSynced = false;
         } else {
             await this.captureBaseline(payload, this.budgetMs, isScrollingFn, waitScrollIdleFn);
@@ -650,6 +676,17 @@ export class SettingsSaveCoordinator {
             });
         }
 
+        const curBackend = getHashBackend();
+        if (this.baselineBackend === 'wasm' && curBackend !== 'wasm') {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_backend_switch',
+            });
+        }
+
         const set = {};
         const del = [];
         const extSet = {};
@@ -659,50 +696,66 @@ export class SettingsSaveCoordinator {
         const nextTop = new Map();
         const nextExt = new Map();
         const nextExtDeep = new Map();
+        const diffBackend = this.baselineBackend || curBackend;
         this._seenRefKeys = new Set();
 
         const effBudget = this._effectiveBudgetMs(isScrollingFn, this.budgetMs);
-        this._sliceStart = performance.now();
-        for (const [k, v] of Object.entries(payload || {})) {
-            if (k === 'extension_settings') continue;
-            const prevSig = this.topSigs.get(k) || null;
-            const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
-            if (sig === null) continue;
-            nextTop.set(k, sig);
-            if (prevSig !== sig) set[k] = v;
-            await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
-        }
-        for (const k of this.topSigs.keys()) {
-            if (!nextTop.has(k)) del.push(k);
-        }
-
-        const ext = payload?.extension_settings;
-        if (ext && typeof ext === 'object') {
-            for (const [ek, ev] of Object.entries(ext)) {
-                const prevSig = this.extSigs.get(ek) || null;
-                const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
-                const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+        this._activeForceJs = diffBackend === 'js';
+        try {
+            this._sliceStart = performance.now();
+            for (const [k, v] of Object.entries(payload || {})) {
+                if (k === 'extension_settings') continue;
+                const prevSig = this.topSigs.get(k) || null;
+                const sig = await this._slicedJsonHash(v, effBudget, isScrollingFn, waitScrollIdleFn, 0, `top:${k}`, prevSig);
                 if (sig === null) continue;
-                nextExt.set(ek, sig);
-                if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
-                if (prevSig !== sig) {
-                    const prevDeep = this.extDeepSigs.get(ek);
-                    const localSet = [];
-                    const localDel = [];
-                    if (prevSig !== null && prevDeep && deepMap && this._diffExtDeepTree(ek, ev, prevDeep, deepMap, localSet, localDel)) {
-                        for (let i = 0; i < localSet.length; i++) extPathsSet.push(localSet[i]);
-                        for (let i = 0; i < localDel.length; i++) extPathsDel.push(localDel[i]);
-                    } else {
-                        extSet[ek] = ev;
-                    }
-                }
+                nextTop.set(k, sig);
+                if (prevSig !== sig) set[k] = v;
                 await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
             }
-            for (const ek of this.extSigs.keys()) {
-                if (!nextExt.has(ek)) extDel.push(ek);
+            for (const k of this.topSigs.keys()) {
+                if (!nextTop.has(k)) del.push(k);
             }
+
+            const ext = payload?.extension_settings;
+            if (ext && typeof ext === 'object') {
+                for (const [ek, ev] of Object.entries(ext)) {
+                    const prevSig = this.extSigs.get(ek) || null;
+                    const deepMap = isPlainObjectNoToJson(ev) ? new Map() : null;
+                    const sig = await this._slicedJsonHash(ev, effBudget, isScrollingFn, waitScrollIdleFn, 0, `ext:${ek}`, prevSig, deepMap, deepMap ? [ek] : null);
+                    if (sig === null) continue;
+                    nextExt.set(ek, sig);
+                    if (deepMap && deepMap.size > 0) nextExtDeep.set(ek, deepMap);
+                    if (prevSig !== sig) {
+                        const prevDeep = this.extDeepSigs.get(ek);
+                        const localSet = [];
+                        const localDel = [];
+                        if (prevSig !== null && prevDeep && deepMap && this._diffExtDeepTree(ek, ev, prevDeep, deepMap, localSet, localDel)) {
+                            for (let i = 0; i < localSet.length; i++) extPathsSet.push(localSet[i]);
+                            for (let i = 0; i < localDel.length; i++) extPathsDel.push(localDel[i]);
+                        } else {
+                            extSet[ek] = ev;
+                        }
+                    }
+                    await this._maybeYieldSlice(effBudget, isScrollingFn, waitScrollIdleFn);
+                }
+                for (const ek of this.extSigs.keys()) {
+                    if (!nextExt.has(ek)) extDel.push(ek);
+                }
+            }
+            this._sweepUnseenStringRefs();
+        } finally {
+            this._activeForceJs = false;
         }
-        this._sweepUnseenStringRefs();
+
+        if (diffBackend === 'wasm' && getHashBackend() !== 'wasm') {
+            return this._fullSaveWithSafeBaseline({
+                payload,
+                fallbackFullSaveFn,
+                isScrollingFn,
+                waitScrollIdleFn,
+                op: 'full_backend_switch',
+            });
+        }
 
         const patchedCount = Object.keys(set).length + del.length + Object.keys(extSet).length + extDel.length + extPathsSet.length + extPathsDel.length;
         if (patchedCount === 0) {
@@ -732,7 +785,7 @@ export class SettingsSaveCoordinator {
                 isScrollingFn,
                 waitScrollIdleFn,
                 op: 'full_large',
-                precomputedBaseline: { nextTop, nextExt, nextExtDeep },
+                precomputedBaseline: { nextTop, nextExt, nextExtDeep, backend: diffBackend },
                 extra: { sentBytes: patchBodyStr ? patchBodyStr.length : (this.maxPatchBytes + 1) },
             });
         }
@@ -796,11 +849,11 @@ export async function alignAcuSettingsConfirm(
     {
         nowFn = () => Date.now(),
         sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
-        globalObj = globalThis,
+        targetGlobal = globalThis,
         writtenAt: explicitWrittenAt,
     } = {},
 ) {
-    if (!globalObj || globalObj.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
+    if (!targetGlobal || targetGlobal.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
     const writtenAt = Number.isFinite(explicitWrittenAt) && explicitWrittenAt > 0
         ? explicitWrittenAt
         : readLatestAcuSettingsWrittenAt(payload);

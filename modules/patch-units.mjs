@@ -286,16 +286,9 @@ const SERVER_MISC_SPECS = [
             : 'server-main.js: Đang nén gzip mặc định cả localhost → cần tắt gzip loopback, bật zstd LAN & static cache',
     },
     {
-        file: 'src/endpoints/settings.js',
-        isApplied: (s) => isCoreHookApplied('patch_server_misc', 'src/endpoints/settings.js', s),
-        canApply: (s) => s.includes('content1.toString() === content2.toString()'),
-        appliedDetail: 'endpoints/settings.js: Đã dùng Buffer.equals so sánh nhanh',
-        needDetail: 'endpoints/settings.js: Đang ép Buffer → UTF-8 String khi backup settings',
-    },
-    {
         file: 'src/middleware/webpack-serve.js',
         isApplied: (s) => isCoreHookApplied('patch_server_misc', 'src/middleware/webpack-serve.js', s),
-        canApply: (s) => s.includes('if (!forceDist && !pruneCache && outputPath && outputFile)') || (s.includes('devMiddleware.runWebpackCompiler') && s.includes('const compiler = webpack(publicLibConfig);')) || s.includes('using cached bundle'),
+        canApply: (s) => (s.includes('pruneCache = false') && s.includes('if (!forceDist && outputPath && outputFile)')) || (s.includes('devMiddleware.runWebpackCompiler') && s.includes('const compiler = webpack(publicLibConfig);')) || s.includes('using cached bundle'),
         appliedDetail: 'middleware/webpack-serve.js: Đã bật cache lib.js lúc khởi động + cache cấu hình route (v5.2.0)',
         needDetail: 'middleware/webpack-serve.js: Nâng cấp cache bundle Webpack & loại gọi lại getPublicLibConfig() mỗi HTTP request',
     },
@@ -323,11 +316,9 @@ const SERVER_MISC_SPECS = [
     {
         file: 'src/endpoints/extensions.js',
         isApplied: (s) => isCoreHookApplied('patch_server_misc', 'src/endpoints/extensions.js', s),
-        canApply: (s) => s.includes("router.get('/discover'") || needsSafeExtDeletePatch(s),
-        appliedDetail: 'src/endpoints/extensions.js: Đã bật quét /discover 1-pass withFileTypes + xóa an toàn khóa Windows (.git)',
-        needDetail: (s) => needsSafeExtDeletePatch(s)
-            ? 'src/endpoints/extensions.js: Cần vá lỗi xóa Extension (.git read-only / HTTP 500 trên Windows)'
-            : 'src/endpoints/extensions.js: Cần nâng cấp quét /discover 1-pass withFileTypes',
+        canApply: (s) => needsSafeExtDeletePatch(s),
+        appliedDetail: 'src/endpoints/extensions.js: Đã vá xóa an toàn khóa Windows (.git)',
+        needDetail: 'src/endpoints/extensions.js: Cần vá lỗi xóa Extension (.git read-only / HTTP 500 trên Windows)',
     },
     {
         file: 'src/endpoints/assets.js',

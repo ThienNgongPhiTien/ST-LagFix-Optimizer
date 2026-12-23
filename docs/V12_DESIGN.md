@@ -1,7 +1,7 @@
 # ST-LagFix Optimizer `v12.0.0` — Bản Thiết Kế Tổng Thể
 
 > **Trạng thái:** Đã duyệt triển khai (2026-12-21)  
-> **Nguyên tắc xuyên suốt:** 100% JavaScript/ESM minh bạch (**0 file nhị phân `.wasm` trong repo hay file `.zip`**), giữ nguyên 100% chất lượng & từng byte prompt gửi AI, giữ nâng cấp 1-Click mượt từ `v11.x → v12.0.0`, **0 `npm install`**.
+> **Nguyên tắc xuyên suốt (mốc `v12.0.0`):** 100% JavaScript/ESM minh bạch (`v12.0.0` khởi điểm chưa kèm `.wasm`), giữ nguyên 100% chất lượng & từng byte prompt gửi AI, giữ nâng cấp 1-Click mượt từ `v11.x → v12.0.0`, **0 `npm install`**. Từ **`v12.2.0+`** (xem [`V12.1_V12.2_DESIGN.md`](V12.1_V12.2_DESIGN.md)), repo bổ sung duy nhất 1 nhân toán học Rust→WASM mã nguồn mở, `0` imports (`templates/st-lagfix-core.wasm`, biên dịch từ `rust/st-lagfix-core/` kèm Build Provenance trên CI và fallback JS thuần im lặng).
 
 ---
 
@@ -41,7 +41,7 @@
 ## 3. Ngoài Phạm Vi `v12.0.0` (Dời sang `v12.1.0`)
 - **"Bác Sĩ Soi Thủ Phạm Lag"** (bảng chỉ đích danh script/extension bên thứ 3 gây khựng gửi tin, giật cuộn, ngốn RAM).
 - **Chế độ "0-Vá Lõi" (`Zero-Patch Mode`)** chỉ cài plugin + extension + Worker.
-- **Không** tự viết mã Rust biên dịch nhị phân lạ vào repo/`.zip`.
+- *(Phạm vi `v12.0.0`)* Không kèm mã Rust biên dịch nhị phân tại mốc `v12.0.0`. Từ `v12.2.0+`, nhân toán học thuần `rust/st-lagfix-core/` (`templates/st-lagfix-core.wasm`, `0` imports/WASI, Build Provenance trên CI) đã được bổ sung theo thiết kế trong [`V12.1_V12.2_DESIGN.md`](V12.1_V12.2_DESIGN.md).
 - **Không** tự ý sửa code extension bên thứ 3 hoặc `data/`.
 
 ---
@@ -50,4 +50,4 @@
 - `npm test` đạt 100% (`0 fail`, `0 skipped`), gồm `P169`, `P170`, `P171` (chạy cả local lẫn `ST_TEST_DIR='C:\nonexistent-st'`).
 - Áp dụng live `v12.0.0` trên `D:\ST\SillyTavern`: `POST_SCORE: 100`, `STILL_NEED: []`, `/health` trả `"version": "12.0.0"`.
 - Bug Hunter 12 kịch bản (`1,5,6,7,8,9,10,12,14,16,18,24`) đạt **`12/12 PASS`**.
-- Quét riêng tư sạch (`0` khớp), file `.zip` chứa **`0` file `.wasm`**, SHA-256 trên máy khớp 100% với GitHub Release `v12.0.0`.
+- Quét riêng tư sạch (`0` khớp), tại mốc `v12.0.0` file `.zip` chưa chứa `.wasm` (từ `v12.2.0+` chỉ cho phép duy nhất `templates/st-lagfix-core.wasm` `0`-import build trên CI từ `rust/st-lagfix-core/`), SHA-256 trên máy khớp 100% với GitHub Release `v12.0.0`.

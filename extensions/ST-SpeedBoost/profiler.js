@@ -322,6 +322,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
         window.addEventListener('wheel', triggerScrollProbe, { passive: true, capture: true });
         window.addEventListener('touchmove', triggerScrollProbe, { passive: true, capture: true });
+        window.addEventListener('error', onProfilerError);
+        window.addEventListener('unhandledrejection', onProfilerUnhandledRejection);
+        document.addEventListener('click', onProfilerCardClick, { capture: true, passive: true });
     }
 
     function stopRuntimeObservers() {
@@ -345,6 +348,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         }
         window.removeEventListener('wheel', triggerScrollProbe, { capture: true });
         window.removeEventListener('touchmove', triggerScrollProbe, { capture: true });
+        window.removeEventListener('error', onProfilerError);
+        window.removeEventListener('unhandledrejection', onProfilerUnhandledRejection);
+        document.removeEventListener('click', onProfilerCardClick, { capture: true });
     }
 
     // -------------------------------------------------------------------------
@@ -371,66 +377,81 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         return '';
     }
 
-    if (typeof window.fetch === 'function') {
-        const origFetch = window.fetch;
-        window.fetch = function stLagProfilerFetch(input, init) {
-            if (!profilerEnabled && !preSendTracerEnabled) return origFetch.apply(this, arguments);
-            const url = sanitizeUrl(typeof input === 'string' ? input : (input?.url || ''));
-            const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
-            const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
-            const traceCaller = (traceApiBucket === 'tokenizers' || traceApiBucket === 'saveChat')
-                ? extractFetchCaller()
-                : '';
-            const caller = (profilerEnabled && (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/')))
-                ? (traceCaller || extractFetchCaller())
-                : traceCaller;
-            const t0 = performance.now();
-            if (traceApiBucket === 'backendWait' && activePreSend && activePreSend.backendSentAt === null) {
-                activePreSend.backendSentAt = t0;
+    let origFetch = null;
+    let wrappedFetch = null;
+
+    function syncFetchWrapper() {
+        const shouldWrap = Boolean(profilerEnabled || preSendTracerEnabled);
+        if (shouldWrap) {
+            if (!wrappedFetch && typeof window.fetch === 'function') {
+                origFetch = window.fetch;
+                wrappedFetch = function stLagProfilerFetch(input, init) {
+                    if (!profilerEnabled && !preSendTracerEnabled) return origFetch.apply(this, arguments);
+                    const url = sanitizeUrl(typeof input === 'string' ? input : (input?.url || ''));
+                    const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+                    const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
+                    const traceCaller = (traceApiBucket === 'tokenizers' || traceApiBucket === 'saveChat')
+                        ? extractFetchCaller()
+                        : '';
+                    const caller = (profilerEnabled && (url === '/api/settings/get' || url === '/api/settings/save' || url.startsWith('/api/worldinfo/')))
+                        ? (traceCaller || extractFetchCaller())
+                        : traceCaller;
+                    const t0 = performance.now();
+                    if (traceApiBucket === 'backendWait' && activePreSend && activePreSend.backendSentAt === null) {
+                        activePreSend.backendSentAt = t0;
+                    }
+                    return origFetch.apply(this, arguments).then(
+                        (resp) => {
+                            const ms = +(performance.now() - t0).toFixed(1);
+                            if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms, t0, traceCaller);
+                            if (!profilerEnabled) return resp;
+                            const cl = Number(resp.headers?.get?.('content-length') || 0);
+                            const enc = resp.headers?.get?.('content-encoding') || 'none';
+                            if (ms >= SLOW_API_MIN_MS || resp.status >= 400) {
+                                pushCapped(state.slowApis, {
+                                    src: 'fetch',
+                                    t: +(t0 / 1000).toFixed(2),
+                                    card: state.activeCard,
+                                    method,
+                                    url,
+                                    status: resp.status,
+                                    ms,
+                                    sizeKB: cl ? +(cl / 1024).toFixed(1) : null,
+                                    encoding: enc,
+                                    caller,
+                                }, MAX_SLOW_APIS);
+                            }
+                            return resp;
+                        },
+                        (err) => {
+                            const ms = +(performance.now() - t0).toFixed(1);
+                            if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, 'ERR', ms, t0, traceCaller);
+                            if (profilerEnabled) {
+                                pushCapped(state.slowApis, {
+                                    src: 'fetch_err',
+                                    t: +(t0 / 1000).toFixed(2),
+                                    card: state.activeCard,
+                                    method,
+                                    url,
+                                    status: 'ERR',
+                                    ms,
+                                    caller,
+                                    error: String(err?.message || err).slice(0, 120),
+                                }, MAX_SLOW_APIS);
+                            }
+                            throw err;
+                        },
+                    );
+                };
+                window.fetch = wrappedFetch;
             }
-            return origFetch.apply(this, arguments).then(
-                (resp) => {
-                    const ms = +(performance.now() - t0).toFixed(1);
-                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, resp.status, ms, t0, traceCaller);
-                    if (!profilerEnabled) return resp;
-                    const cl = Number(resp.headers?.get?.('content-length') || 0);
-                    const enc = resp.headers?.get?.('content-encoding') || 'none';
-                    if (ms >= SLOW_API_MIN_MS || resp.status >= 400) {
-                        pushCapped(state.slowApis, {
-                            src: 'fetch',
-                            t: +(t0 / 1000).toFixed(2),
-                            card: state.activeCard,
-                            method,
-                            url,
-                            status: resp.status,
-                            ms,
-                            sizeKB: cl ? +(cl / 1024).toFixed(1) : null,
-                            encoding: enc,
-                            caller,
-                        }, MAX_SLOW_APIS);
-                    }
-                    return resp;
-                },
-                (err) => {
-                    const ms = +(performance.now() - t0).toFixed(1);
-                    if (traceApiBucket) recordPreSendFetch(traceApiBucket, url, 'ERR', ms, t0, traceCaller);
-                    if (profilerEnabled) {
-                        pushCapped(state.slowApis, {
-                            src: 'fetch_err',
-                            t: +(t0 / 1000).toFixed(2),
-                            card: state.activeCard,
-                            method,
-                            url,
-                            status: 'ERR',
-                            ms,
-                            caller,
-                            error: String(err?.message || err).slice(0, 120),
-                        }, MAX_SLOW_APIS);
-                    }
-                    throw err;
-                },
-            );
-        };
+            return;
+        }
+        if (wrappedFetch && window.fetch === wrappedFetch && origFetch) {
+            window.fetch = origFetch;
+            wrappedFetch = null;
+            origFetch = null;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -483,7 +504,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     // -------------------------------------------------------------------------
     // 5. Runtime JS Errors
     // -------------------------------------------------------------------------
-    window.addEventListener('error', (ev) => {
+    function onProfilerError(ev) {
         if (!profilerEnabled) return;
         pushCapped(state.errors, {
             t: nowSec(),
@@ -491,9 +512,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             msg: String(ev.message || 'Script error').slice(0, 180),
             src: `${sanitizeUrl(ev.filename)}:${ev.lineno || 0}`,
         }, MAX_ERRORS);
-    });
+    }
 
-    window.addEventListener('unhandledrejection', (ev) => {
+    function onProfilerUnhandledRejection(ev) {
         if (!profilerEnabled) return;
         const reason = ev.reason?.message || String(ev.reason || 'Unhandled rejection');
         pushCapped(state.errors, {
@@ -502,7 +523,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             msg: reason.slice(0, 180),
             src: 'Promise',
         }, MAX_ERRORS);
-    });
+    }
 
     // -------------------------------------------------------------------------
     // 6. DOM, GPU Complexity & ST Settings Snapshot
@@ -592,7 +613,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     // -------------------------------------------------------------------------
     // 7. Card Click & SillyTavern EventSource Hooks
     // -------------------------------------------------------------------------
-    document.addEventListener('click', (ev) => {
+    function onProfilerCardClick(ev) {
         if (!profilerEnabled) return;
         const el = ev.target?.closest?.('.character_select, .group_select');
         if (!el) return;
@@ -601,7 +622,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         state.lastCardClickAt = performance.now();
         state.lastCardClickLabel = label;
         addEvent('CARD_CLICK', `Người dùng bấm chọn thẻ: "${label}"`);
-    }, { capture: true, passive: true });
+    }
 
     function tryHookSillyTavern() {
         if (!profilerEnabled || state.stHooked) return state.stHooked;
@@ -1016,6 +1037,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
     function setPreSendTracerEnabled(next) {
         preSendTracerEnabled = !!next;
+        syncFetchWrapper();
         if (preSendTracerEnabled) startPreSendTracer();
         else stopPreSendTracer();
         notifySubscribers();
@@ -1273,6 +1295,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
     function resetData() {
         state.events.length = 0;
+        state.microStalls.length = 0;
         state.freezes.length = 0;
         state.slowApis.length = 0;
         state.scrollJanks.length = 0;
@@ -1280,6 +1303,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         state.domSnapshots.length = 0;
         state.maxFreezeMs = 0;
         state.realFreezeCount = 0;
+        state.lastScrollFps = null;
         addEvent('RESET', 'Đã xóa dữ liệu cũ — sẵn sàng đo thẻ mới');
         updateBadge();
         if (!uiPanelEl || !uiPanelEl.classList.contains('open')) {
@@ -1400,6 +1424,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
 
     // Boot
+    syncFetchWrapper();
     if (preSendTracerEnabled) startPreSendTracer();
     if (profilerEnabled) {
         ensureEnvProbed();
@@ -1414,6 +1439,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
     function setEnabled(next) {
         profilerEnabled = !!next;
+        syncFetchWrapper();
         if (profilerEnabled) {
             ensureEnvProbed();
             if (!state.events.length) {

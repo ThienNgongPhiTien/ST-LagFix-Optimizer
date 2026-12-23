@@ -1,5 +1,6 @@
 // ST-LagFix v8.0.0 Sidecar (S1): Multi-world LRU Aho-Corasick + Memoized World Info Engine
 import {
+    hashStrPair,
     isWasmCoreReady,
     wasmAcAddPattern,
     wasmAcBuild,
@@ -21,188 +22,191 @@ function _hashStr(h, s) {
     return h | 0;
 }
 
-function _hashTextSampled(s) {
-    const len = s.length;
-    let h1 = (2166136261 ^ len) | 0;
-    let h2 = Math.imul(3735928559 ^ len, 2654435761) | 0;
-    const step = len > 4096 ? (len >>> 10) : 1;
-    for (let i = 0; i < len; i += step) {
-        const c = s.charCodeAt(i);
-        h1 = Math.imul(h1 ^ c, 16777619);
-        h2 = Math.imul(h2 ^ ((c << 3) ^ i), 2246822519);
-    }
-    if (step > 1) {
-        const tailStart = Math.max(0, len - 256);
-        for (let i = tailStart; i < len; i++) {
-            const c = s.charCodeAt(i);
-            h1 = Math.imul(h1 ^ c, 16777619);
-            h2 = Math.imul(h2 ^ i, 3266489917);
-        }
-    }
-    return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
-}
-
 export class StV8AhoCorasick {
     constructor() {
-        this.rootLut = new Int32Array(65536);
-        this.firstChar = [-1];
-        this.firstChild = [0];
-        this.multiMap = [null];
-        this.fail = [0];
-        this.outPat = [-1];
-        this.dictFail = [-1];
-        this.patLens = [];
-        this.subTargets = [];
-        this.wordTargets = [];
-        this._patMap = new Map();
+        this.rootLut = null;
+        this.firstChar = null;
+        this.firstChild = null;
+        this.multiMap = null;
+        this.fail = null;
+        this.outPat = null;
+        this.dictFail = null;
+        this.patLens = null;
+        this.subTargets = null;
+        this.wordTargets = null;
         this._wasmPats = [];
+        this._jsBuilt = false;
         this.built = false;
     }
 
     get patternCount() {
-        return this.patLens.length;
+        return this._wasmPats.length;
     }
 
     addPattern(pat, slotCode, isWholeWord) {
         this.built = false;
+        this._jsBuilt = false;
         this._wasmPats.push([pat, slotCode, isWholeWord ? 1 : 0]);
-        let pid = this._patMap.get(pat);
-        if (pid === undefined) {
-            pid = this.patLens.length;
-            this._patMap.set(pat, pid);
-            this.patLens.push(pat.length);
-            this.subTargets.push(null);
-            this.wordTargets.push(null);
-            let node = 0;
-            for (let i = 0; i < pat.length; i++) {
-                const ch = pat.charCodeAt(i);
-                let next = 0;
-                if (node === 0) {
-                    next = this.rootLut[ch];
-                    if (next === 0) {
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        this.rootLut[ch] = next;
-                    }
-                } else {
-                    const fc = this.firstChar[node];
-                    if (fc === -1) {
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        this.firstChar[node] = ch;
-                        this.firstChild[node] = next;
-                    } else if (fc === ch) {
-                        next = this.firstChild[node];
-                    } else if (fc >= 0) {
-                        const m = new Map();
-                        m.set(fc, this.firstChild[node]);
-                        next = this.firstChar.length;
-                        this.firstChar.push(-1);
-                        this.firstChild.push(0);
-                        this.multiMap.push(null);
-                        this.fail.push(0);
-                        this.outPat.push(-1);
-                        this.dictFail.push(-1);
-                        m.set(ch, next);
-                        this.firstChar[node] = -2;
-                        this.multiMap[node] = m;
-                    } else {
-                        const m = this.multiMap[node];
-                        next = m.get(ch) || 0;
-                        if (next === 0) {
-                            next = this.firstChar.length;
-                            this.firstChar.push(-1);
-                            this.firstChild.push(0);
-                            this.multiMap.push(null);
-                            this.fail.push(0);
-                            this.outPat.push(-1);
-                            this.dictFail.push(-1);
-                            m.set(ch, next);
-                        }
-                    }
-                }
-                node = next;
-            }
-            this.outPat[node] = pid;
-        }
-        if (isWholeWord) {
-            if (!this.wordTargets[pid]) this.wordTargets[pid] = [];
-            this.wordTargets[pid].push(slotCode);
-        } else {
-            if (!this.subTargets[pid]) this.subTargets[pid] = [];
-            this.subTargets[pid].push(slotCode);
-        }
     }
 
-    build() {
-        if (this.built) return;
-        const nNodes = this.firstChar.length;
+    _buildJsTrie() {
+        const rootLut = new Int32Array(65536);
+        const firstChar = [-1];
+        const firstChild = [0];
+        const multiMap = [null];
+        const fail = [0];
+        const outPat = [-1];
+        const dictFail = [-1];
+        const patLens = [];
+        const subTargets = [];
+        const wordTargets = [];
+        const patMap = new Map();
+
+        for (let idx = 0; idx < this._wasmPats.length; idx++) {
+            const [pat, slotCode, isWholeFlag] = this._wasmPats[idx];
+            let pid = patMap.get(pat);
+            if (pid === undefined) {
+                pid = patLens.length;
+                patMap.set(pat, pid);
+                patLens.push(pat.length);
+                subTargets.push(null);
+                wordTargets.push(null);
+                let node = 0;
+                for (let i = 0; i < pat.length; i++) {
+                    const ch = pat.charCodeAt(i);
+                    let next = 0;
+                    if (node === 0) {
+                        next = rootLut[ch];
+                        if (next === 0) {
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            rootLut[ch] = next;
+                        }
+                    } else {
+                        const fc = firstChar[node];
+                        if (fc === -1) {
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            firstChar[node] = ch;
+                            firstChild[node] = next;
+                        } else if (fc === ch) {
+                            next = firstChild[node];
+                        } else if (fc >= 0) {
+                            const m = new Map();
+                            m.set(fc, firstChild[node]);
+                            next = firstChar.length;
+                            firstChar.push(-1);
+                            firstChild.push(0);
+                            multiMap.push(null);
+                            fail.push(0);
+                            outPat.push(-1);
+                            dictFail.push(-1);
+                            m.set(ch, next);
+                            firstChar[node] = -2;
+                            multiMap[node] = m;
+                        } else {
+                            const m = multiMap[node];
+                            next = m.get(ch) || 0;
+                            if (next === 0) {
+                                next = firstChar.length;
+                                firstChar.push(-1);
+                                firstChild.push(0);
+                                multiMap.push(null);
+                                fail.push(0);
+                                outPat.push(-1);
+                                dictFail.push(-1);
+                                m.set(ch, next);
+                            }
+                        }
+                    }
+                    node = next;
+                }
+                outPat[node] = pid;
+            }
+            if (isWholeFlag) {
+                if (!wordTargets[pid]) wordTargets[pid] = [];
+                wordTargets[pid].push(slotCode);
+            } else {
+                if (!subTargets[pid]) subTargets[pid] = [];
+                subTargets[pid].push(slotCode);
+            }
+        }
+
+        const nNodes = firstChar.length;
         const q = new Int32Array(nNodes);
         let head = 0;
         let tail = 0;
-        const rl = this.rootLut;
         for (let c = 0; c < 65536; c++) {
-            const child = rl[c];
+            const child = rootLut[c];
             if (child !== 0) {
-                this.fail[child] = 0;
-                this.dictFail[child] = -1;
+                fail[child] = 0;
+                dictFail[child] = -1;
                 q[tail++] = child;
             }
         }
-        const fcArr = this.firstChar;
-        const fnArr = this.firstChild;
-        const mmArr = this.multiMap;
-        const failArr = this.fail;
-        const outArr = this.outPat;
-        const dfArr = this.dictFail;
         const step = (state, ch) => {
             while (state !== 0) {
-                const fc = fcArr[state];
-                if (fc === ch) return fnArr[state];
+                const fc = firstChar[state];
+                if (fc === ch) return firstChild[state];
                 if (fc === -2) {
-                    const nxt = mmArr[state].get(ch);
+                    const nxt = multiMap[state].get(ch);
                     if (nxt !== undefined) return nxt;
                 }
-                state = failArr[state];
+                state = fail[state];
             }
-            return rl[ch];
+            return rootLut[ch];
         };
         while (head < tail) {
             const u = q[head++];
-            const fc = fcArr[u];
+            const fc = firstChar[u];
             if (fc >= 0) {
-                const v = fnArr[u];
-                const f = step(failArr[u], fc);
-                failArr[v] = f;
-                dfArr[v] = outArr[f] !== -1 ? f : dfArr[f];
+                const v = firstChild[u];
+                const f = step(fail[u], fc);
+                fail[v] = f;
+                dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
                 q[tail++] = v;
             } else if (fc === -2) {
-                for (const [ch, v] of mmArr[u]) {
-                    const f = step(failArr[u], ch);
-                    failArr[v] = f;
-                    dfArr[v] = outArr[f] !== -1 ? f : dfArr[f];
+                for (const [ch, v] of multiMap[u]) {
+                    const f = step(fail[u], ch);
+                    fail[v] = f;
+                    dictFail[v] = outPat[f] !== -1 ? f : dictFail[f];
                     q[tail++] = v;
                 }
             }
         }
-        this._patMap.clear();
+
+        this.rootLut = rootLut;
+        this.firstChar = firstChar;
+        this.firstChild = firstChild;
+        this.multiMap = multiMap;
+        this.fail = fail;
+        this.outPat = outPat;
+        this.dictFail = dictFail;
+        this.patLens = patLens;
+        this.subTargets = subTargets;
+        this.wordTargets = wordTargets;
+        this._jsBuilt = true;
+    }
+
+    build() {
         this.built = true;
     }
 
     scan(text, priHit, secCount, priCount = null) {
-        if (!this.built) this.build();
+        if (this._wasmPats.length === 0 || !text) return;
+        if (!this._jsBuilt) this._buildJsTrie();
         const patCount = this.patLens.length;
-        if (patCount === 0 || !text) return;
+        if (patCount === 0) return;
         const seen = new Uint8Array(patCount);
         const rl = this.rootLut;
         const fcArr = this.firstChar;
@@ -538,7 +542,7 @@ export function scanTextWithCache(index, text, textLower = null, isEmpty = false
     if (isEmpty || !text) {
         return { priHit: new Uint8Array(n), priCount: new Int32Array(n), secCount: new Int32Array(n) };
     }
-    const cacheKey = `${index.id}:${_hashTextSampled(text)}`;
+    const cacheKey = `${index.id}:${hashStrPair(text)}`;
     const hit = scanLru.get(cacheKey);
     if (hit) {
         scanLru.delete(cacheKey);
@@ -619,8 +623,9 @@ export function computeEntryScoreFast(index, entry, scanVec, bufferStateText, ma
     return primaryScore;
 }
 
-export async function prewarmBundlesInWorker(index, bundles, workerClient) {
-    if (!index || !Array.isArray(bundles) || !bundles.length || typeof workerClient?.prewarmWorldInfoBundles !== 'function') {
+export async function prewarmBundlesInWorker(index, bundles, workerClient = null) {
+    const client = workerClient || (typeof globalThis !== 'undefined' ? globalThis.__ST_V12_COMPUTE_WORKER__ : null);
+    if (!index || !Array.isArray(bundles) || !bundles.length || typeof client?.prewarmWorldInfoBundles !== 'function') {
         return null;
     }
     if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ === true) return null;
@@ -633,7 +638,7 @@ export async function prewarmBundlesInWorker(index, bundles, workerClient) {
             for (const kw of em.acSecKeys || []) keywords.push({ key: kw, eIdx: i, isSec: true });
         }
     }
-    return await workerClient.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
+    return await client.prewarmWorldInfoBundles(index.sig || index.id || 'default', index.n || 0, keywords, bundles);
 }
 
 export function clearWiV8Caches() {
@@ -641,4 +646,274 @@ export function clearWiV8Caches() {
     scanLru.clear();
     activeWasmLowerId = -1;
     activeWasmExactId = -1;
+}
+
+export function hasWholeWordAscii(haystack, needle) {
+    const nLen = needle.length;
+    if (nLen === 0) return true;
+    const hLen = haystack.length;
+    let pos = haystack.indexOf(needle, 0);
+    while (pos !== -1) {
+        const end = pos + nLen;
+        if ((pos === 0 || !_isAsciiWord(haystack.charCodeAt(pos - 1))) &&
+            (end === hLen || !_isAsciiWord(haystack.charCodeAt(end)))) {
+            return true;
+        }
+        pos = haystack.indexOf(needle, pos + 1);
+    }
+    return false;
+}
+
+function computeRegexCacheHardware(hostRamGB = null) {
+    const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);
+    const cpuCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+    const heapLimitMB = (typeof performance !== 'undefined' && performance.memory?.jsHeapSizeLimit)
+        ? Math.round(performance.memory.jsHeapSizeLimit / 1048576)
+        : (isMob ? 1024 : 4096);
+    const effRamGB = (typeof hostRamGB === 'number' && Number.isFinite(hostRamGB) && hostRamGB > 0) ? Math.round(hostRamGB) : null;
+    if (isMob && ((effRamGB ? effRamGB <= 4 : devMemGB <= 4) || heapLimitMB <= 1200)) {
+        return { tier: effRamGB ? `Điện thoại ${effRamGB} GB RAM` : 'Điện thoại / RAM thấp (≤4 GB)', recommended: 2500, maxSafe: 6000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: true };
+    }
+    if (isMob || (effRamGB ? effRamGB <= 6 : devMemGB <= 6) || heapLimitMB <= 2200) {
+        return { tier: isMob ? (effRamGB ? `Điện thoại ${effRamGB} GB RAM` : 'Điện thoại tầm trung (6–8 GB)') : (effRamGB ? `Laptop / PC ${effRamGB} GB RAM` : 'Laptop / PC RAM vừa (≤6 GB)'), recommended: 4000, maxSafe: 12000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob };
+    }
+    if (effRamGB && effRamGB >= 24) {
+        return { tier: `PC ${effRamGB} GB RAM (64-bit)`, recommended: 10000, maxSafe: 80000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+    }
+    if ((effRamGB && effRamGB >= 12) || (!effRamGB && cpuCores >= 12 && heapLimitMB >= 3500)) {
+        return { tier: effRamGB ? `PC ${effRamGB} GB RAM (64-bit)` : 'PC 64-bit (Đa nhân • trình duyệt ẩn RAM >8 GB)', recommended: 5000, maxSafe: 50000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+    }
+    return { tier: effRamGB ? `PC / Laptop ${effRamGB} GB RAM (64-bit)` : 'PC / Laptop (≥8 GB RAM, 64-bit)', recommended: 5000, maxSafe: 25000, hostRamGB: effRamGB, devMemGB, heapLimitMB, isMob: false };
+}
+
+function readSavedHostRamGB() {
+    try {
+        const v = Number(sessionStorage.getItem('st_speedboost_host_ram_gb'));
+        return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+        return null;
+    }
+}
+
+function readSavedRegexCacheMax(maxSafe, fallback) {
+    try {
+        const saved = JSON.parse(localStorage.getItem('st_speedboost_prefs_v2') || '{}');
+        if (typeof saved.wiRegexCacheMax === 'number' && Number.isFinite(saved.wiRegexCacheMax)) {
+            return Math.max(0, Math.min(maxSafe, Math.round(saved.wiRegexCacheMax)));
+        }
+    } catch {}
+    return fallback;
+}
+
+export function createWiRegexCacheController({ parseRegexFromString, escapeRegex, loadWorldInfo, getContext }) {
+    const cache = new Map();
+    let hw = computeRegexCacheHardware(readSavedHostRamGB());
+    let limit = readSavedRegexCacheMax(hw.maxSafe, hw.recommended);
+    let hits = 0;
+    let misses = 0;
+
+    const trim = () => {
+        if (limit <= 0) {
+            cache.clear();
+            return;
+        }
+        while (cache.size > limit) {
+            cache.delete(cache.keys().next().value);
+        }
+    };
+
+    const getCachedParsedRegex = (needle) => {
+        if (typeof needle !== 'string' || needle.length < 2 || needle.charCodeAt(0) !== 47) return null;
+        if (limit <= 0) return parseRegexFromString(needle);
+        const k = 'r:' + needle;
+        if (cache.has(k)) {
+            const re = cache.get(k);
+            if (cache.size >= limit * 0.9) {
+                cache.delete(k);
+                cache.set(k, re);
+            }
+            hits++;
+            if (re) re.lastIndex = 0;
+            return re;
+        }
+        misses++;
+        const re = parseRegexFromString(needle);
+        cache.set(k, re);
+        trim();
+        return re;
+    };
+
+    const getCachedWholeWordRegex = (transformed) => {
+        if (limit <= 0) {
+            return new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
+        }
+        const k = 'w:' + transformed;
+        if (cache.has(k)) {
+            const re = cache.get(k);
+            if (cache.size >= limit * 0.9) {
+                cache.delete(k);
+                cache.set(k, re);
+            }
+            hits++;
+            re.lastIndex = 0;
+            return re;
+        }
+        misses++;
+        const re = new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
+        cache.set(k, re);
+        trim();
+        return re;
+    };
+
+    const countKeysInList = (entries, isEmbedded) => {
+        let enabledEntries = 0;
+        let keys = 0;
+        let regexKeys = 0;
+        const uniqueSet = new Set();
+        for (const e of entries) {
+            if (!e) continue;
+            if (isEmbedded ? (e.enabled === false || e.disable === true) : e.disable) continue;
+            enabledEntries++;
+            const allKeys = isEmbedded
+                ? [
+                    ...(Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : [])),
+                    ...(Array.isArray(e.secondary_keys) ? e.secondary_keys : (Array.isArray(e.keysecondary) ? e.keysecondary : [])),
+                ]
+                : [
+                    ...(Array.isArray(e.key) ? e.key : []),
+                    ...(Array.isArray(e.keysecondary) ? e.keysecondary : []),
+                ];
+            for (const rawK of allKeys) {
+                if (typeof rawK !== 'string') continue;
+                const k = rawK.trim();
+                if (!k) continue;
+                keys++;
+                const isRegex = k.length >= 2 && k.charCodeAt(0) === 47 && parseRegexFromString(k) !== null;
+                if (isRegex) regexKeys++;
+                uniqueSet.add(isRegex ? ('r:' + k) : ('w:' + k.toLowerCase()));
+            }
+        }
+        return { enabledEntries, keys, regexKeys, uniqueSet };
+    };
+
+    const api = {
+        getHardwareProfile: () => ({ ...hw }),
+        setHostRamGB(gb) {
+            const n = Number(gb);
+            if (!Number.isFinite(n) || n <= 0) return { ...hw };
+            hw = computeRegexCacheHardware(n);
+            limit = readSavedRegexCacheMax(hw.maxSafe, Math.max(0, Math.min(hw.maxSafe, limit)));
+            trim();
+            return { ...hw };
+        },
+        getLimit: () => limit,
+        setLimit(val) {
+            const num = Number(val);
+            const raw = Number.isFinite(num) ? Math.round(num) : hw.recommended;
+            const clamped = raw > hw.maxSafe;
+            limit = Math.max(0, Math.min(hw.maxSafe, raw));
+            trim();
+            return { applied: limit, clamped, maxSafe: hw.maxSafe };
+        },
+        getStats() {
+            return {
+                size: cache.size,
+                limit,
+                hits,
+                misses,
+                maxSafe: hw.maxSafe,
+                recommended: hw.recommended,
+                tier: hw.tier,
+                hostRamGB: hw.hostRamGB,
+                heapLimitMB: hw.heapLimitMB,
+                estCurrentMB: +((cache.size * 0.9) / 1024).toFixed(2),
+                estLimitMB: +((limit * 0.9) / 1024).toFixed(2),
+            };
+        },
+        clear() {
+            cache.clear();
+            hits = 0;
+            misses = 0;
+        },
+        async scanActiveKeywords() {
+            const ctx = typeof getContext === 'function' ? getContext() : {};
+            const countBook = async (worldName) => {
+                const wi = await loadWorldInfo(worldName).catch(() => null);
+                if (!wi || !wi.entries) {
+                    return { name: worldName, enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };
+                }
+                return { name: worldName, ...countKeysInList(Object.values(wi.entries), false) };
+            };
+            const globalNames = Array.isArray(ctx.selectedWorldInfo) ? [...new Set(ctx.selectedWorldInfo.filter(Boolean))] : [];
+            const globalSeen = new Set(globalNames);
+            const character = (typeof ctx.thisChid !== 'undefined' && ctx.characters?.[ctx.thisChid]) ? ctx.characters[ctx.thisChid] : null;
+            const cardName = character?.name || '';
+            const cardWorldSet = new Set();
+            const baseWorld = character?.data?.extensions?.world;
+            if (baseWorld) cardWorldSet.add(baseWorld);
+            try {
+                if (character && typeof ctx.getCharaFilename === 'function') {
+                    const fileName = ctx.getCharaFilename(ctx.thisChid);
+                    const extraCharLore = ctx.worldInfo?.charLore?.find((e) => e.name === fileName);
+                    if (extraCharLore && Array.isArray(extraCharLore.extraBooks)) {
+                        for (const b of extraCharLore.extraBooks) if (b) cardWorldSet.add(b);
+                    }
+                }
+            } catch {}
+            const cardNames = [...cardWorldSet];
+            const extraNames = [];
+            const chatWorld = ctx.chatMetadata?.[ctx.metadataKey];
+            if (chatWorld && !globalSeen.has(chatWorld) && !cardWorldSet.has(chatWorld)) extraNames.push(chatWorld);
+            const personaWorld = ctx.powerUser?.persona_description_lorebook;
+            if (personaWorld && !globalSeen.has(personaWorld) && !cardWorldSet.has(personaWorld) && personaWorld !== chatWorld) extraNames.push(personaWorld);
+            const [globalRes, cardRes, extraRes] = await Promise.all([
+                Promise.all(globalNames.map(countBook)),
+                Promise.all(cardNames.map(countBook)),
+                Promise.all(extraNames.map(countBook)),
+            ]);
+            let emb = { enabledEntries: 0, keys: 0, regexKeys: 0, uniqueSet: new Set() };
+            if (cardNames.length === 0 && character?.data?.character_book?.entries) {
+                const embList = Array.isArray(character.data.character_book.entries)
+                    ? character.data.character_book.entries
+                    : Object.values(character.data.character_book.entries);
+                emb = countKeysInList(embList, true);
+            }
+            const summarize = (arr) => {
+                const u = new Set();
+                let enabledEntries = 0;
+                let keys = 0;
+                let regexKeys = 0;
+                const books = [];
+                for (const r of arr) {
+                    enabledEntries += r.enabledEntries;
+                    keys += r.keys;
+                    regexKeys += r.regexKeys;
+                    for (const x of r.uniqueSet) u.add(x);
+                    books.push({ name: r.name, enabledEntries: r.enabledEntries, keys: r.keys, uniqueKeys: r.uniqueSet.size, regexKeys: r.regexKeys });
+                }
+                return { books, enabledEntries, keys, uniqueKeys: u.size, regexKeys, uniqueSet: u };
+            };
+            const gSum = summarize(globalRes);
+            const cSum = summarize(cardRes);
+            const eSum = summarize(extraRes);
+            const allUnique = new Set([...gSum.uniqueSet, ...cSum.uniqueSet, ...eSum.uniqueSet, ...emb.uniqueSet]);
+            const cardOnlyBooks = cardRes.filter((r) => !globalSeen.has(r.name));
+            const totalEntries = gSum.enabledEntries + cardOnlyBooks.reduce((a, r) => a + r.enabledEntries, 0) + eSum.enabledEntries + emb.enabledEntries;
+            const totalKeys = gSum.keys + cardOnlyBooks.reduce((a, r) => a + r.keys, 0) + eSum.keys + emb.keys;
+            const totalRegexKeys = gSum.regexKeys + cardOnlyBooks.reduce((a, r) => a + r.regexKeys, 0) + eSum.regexKeys + emb.regexKeys;
+            const uniqueKeys = allUnique.size;
+            const estMB = +((uniqueKeys * 0.9) / 1024).toFixed(2);
+            const suggestedLimit = Math.min(hw.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));
+            return {
+                cardName,
+                global: { books: gSum.books, enabledEntries: gSum.enabledEntries, keys: gSum.keys, uniqueKeys: gSum.uniqueKeys, regexKeys: gSum.regexKeys },
+                card: { books: cSum.books, enabledEntries: cSum.enabledEntries + emb.enabledEntries, keys: cSum.keys + emb.keys, uniqueKeys: new Set([...cSum.uniqueSet, ...emb.uniqueSet]).size, regexKeys: cSum.regexKeys + emb.regexKeys, embeddedOnly: emb.enabledEntries > 0 },
+                extra: { books: eSum.books, enabledEntries: eSum.enabledEntries, keys: eSum.keys, uniqueKeys: eSum.uniqueKeys },
+                total: { enabledEntries: totalEntries, keys: totalKeys, uniqueKeys, regexKeys: totalRegexKeys, estMB, suggestedLimit },
+            };
+        },
+    };
+
+    return { getCachedParsedRegex, getCachedWholeWordRegex, api };
 }

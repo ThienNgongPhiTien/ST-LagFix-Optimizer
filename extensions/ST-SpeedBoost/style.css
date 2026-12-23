@@ -237,9 +237,9 @@ html.st-smooth-gpu #chat .mes:hover .avatar img {
     display: none !important;
 }
 
-html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html),
-html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-html),
-html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-language-html) {
+html.st-th-render-active:not(.st-v9-compat) #chat pre:not(.st-th-pre-revealed):has(> code.language-html),
+html.st-th-render-active:not(.st-v9-compat) #chat pre:not(.st-th-pre-revealed):has(> code.custom-html),
+html.st-th-render-active:not(.st-v9-compat) #chat pre:not(.st-th-pre-revealed):has(> code.custom-language-html) {
     display: none !important;
 }
 
@@ -616,8 +616,8 @@ html.st-regex-boost #saved_preset_scripts {
 html.st-regex-boost .regex-script-label {
     contain: layout style;
 }
-html.st-regex-boost dialog.popup:has(.regex_editor),
-html.st-regex-boost .popup:has(.regex_editor) {
+html.st-regex-boost:not(.st-v9-compat) dialog.popup:has(.regex_editor),
+html.st-regex-boost:not(.st-v9-compat) .popup:has(.regex_editor) {
     width: min(94vw, 1220px) !important;
     max-width: 96vw !important;
 }
@@ -638,7 +638,7 @@ html.st-regex-boost .regex_editor textarea.regex_replace_string {
     tab-size: 2;
 }
 
-html.st-regex-boost .TH-popup .popup:has(.TH-script-editor-container) {
+html.st-regex-boost:not(.st-v9-compat) .TH-popup .popup:has(.TH-script-editor-container) {
     width: min(92vw, 1140px) !important;
     max-width: 96vw !important;
 }
@@ -661,7 +661,7 @@ html.st-regex-boost .TH-popup.st-editor-fullscreen .vfm__content,
     max-height: 95vh !important;
 }
 
-html.st-regex-boost .TH-popup .popup:has(.TH-script-editor-container).st-editor-fullscreen,
+html.st-regex-boost:not(.st-v9-compat) .TH-popup .popup:has(.TH-script-editor-container).st-editor-fullscreen,
 html.st-regex-boost .TH-popup.st-editor-fullscreen .popup,
 html.st-regex-boost .TH-popup .popup.st-editor-fullscreen,
 html.st-regex-boost dialog.popup.st-editor-fullscreen,
@@ -1201,4 +1201,8 @@ textarea.st-preview-locked {
 #rightSendForm > #mes_stop[style*="block"] ~ :is(#send_but, #mes_continue, #mes_impersonate),
 body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes_impersonate) {
     display: none !important;
+}
+
+#chat .mes.st-heavy-regex-mes:not(.last_mes):not(.st-mes-recent) .mes_text {
+    contain: layout style;
 }

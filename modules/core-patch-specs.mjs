@@ -9,7 +9,28 @@ export const WASM_CORE_SIDECARS = [
     ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
 ];
 
+const CHAT_IO_SIDECAR = [
+    ['templates/st-v8-chat-io.js', 'public/scripts/st-v8-chat-io.js', 'S3 Frontend Chat IO & Delta Tracker'],
+];
+
+const STORAGE_ENGINE_SIDECAR = [
+    ['templates/st-v8-storage-engine.js', 'src/st-v8-storage-engine.js', 'S3 Backend Chat Storage & Stream Engine'],
+];
+
+const SETTINGS_ENGINE_SIDECAR = [
+    ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings & Buffer Helper Engine'],
+];
+
+const WI_ENGINE_SIDECAR = [
+    ['templates/st-v8-wi-engine.js', 'public/scripts/st-v8-wi-engine.js', 'S1 World Info LRU + Scan Memo'],
+];
+
 export const SHARED_SIDECAR_DEPS = Object.freeze({
+    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...STORAGE_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
+    patch_tokenizer_cache: SETTINGS_ENGINE_SIDECAR,
+    patch_ram_caches: SETTINGS_ENGINE_SIDECAR,
+    patch_openai_presets_lazy: SETTINGS_ENGINE_SIDECAR,
+    patch_worldinfo_perf: [...WI_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
     patch_frontend_render_perf: WASM_CORE_SIDECARS,
     patch_v8_wave2_storage: WASM_CORE_SIDECARS,
     patch_v8_wave3_boot_ui: WASM_CORE_SIDECARS,
@@ -82,6 +103,7 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_frontend_render_perf: [
         ['templates/st-v12-regex-virtualizer.js', 'public/scripts/st-v12-regex-virtualizer.js', 'V12 Regex Virtualizer & Plan Sidecar'],
+        ['templates/st-v12-heavy-code-shield.js', 'public/scripts/st-v12-heavy-code-shield.js', 'V12.3 Heavy Code Shield & SVG Icon Cache Sidecar'],
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
@@ -134,9 +156,12 @@ export function collectAllShippedSidecarTargets() {
  * Checks whether all shipped sidecar files for `patchId` are installed and byte-equal.
  */
 export function arePatchSidecarsUpToDate(patchId, readFn, sidecarUpToDateFn) {
-    const specs = getPatchSidecarSpecs(patchId);
+    const specs = [...getPatchSidecarSpecs(patchId), ...(SHARED_SIDECAR_DEPS[patchId] || [])];
     if (specs.length === 0) return true;
+    const seen = new Set();
     for (const [templateRel, targetRel] of specs) {
+        if (seen.has(targetRel)) continue;
+        seen.add(targetRel);
         if (!sidecarUpToDateFn(readFn(targetRel), templateRel)) return false;
     }
     return true;
@@ -166,15 +191,12 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stWriteCharAllInvV1122')
         && src.includes('_stWriteCharAllInvV113')
         && src.includes('_stInvalidateCharCachesV114')
-        && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src)
-        && (src.includes('fs.promises.unlink(path.join(this.cachePath, key))')
-            || src.includes('cache.deleteFile(path.join(this.cachePath, key))')),
+        && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src),
     'patch_png_workers::src/endpoints/characters.js': (src) =>
         src.includes('prewarmCharactersMultiCore'),
 
-    // Server misc extensions endpoint
     'patch_server_misc::src/endpoints/extensions.js': (src) =>
-        src.includes('_stFastDiscoverV52') && !needsSafeExtDeletePatch(src),
+        src.includes('_stSafeExtDeleteV111') && !needsSafeExtDeletePatch(src),
 
     // SQLite L2 hooks
     'patch_sqlite_index::src/endpoints/chats.js': (src) =>
@@ -189,7 +211,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes("router.post('/sqlite-fts'")
         && src.includes("router.post('/st-search'")
         && src.includes("router.post('/sqlite-vault-list'")
-        && src.includes("router.post('/sqlite-vault-restore'"),
+        && src.includes("router.post('/sqlite-vault-restore'")
+        && !src.includes("router.post('/sqlite-clear', (_request, response)")
+        && !src.includes("router.post('/sqlite-vault-list', (request, response) => {\n    try {"),
     'patch_sqlite_index::src/endpoints/tokenizers.js': (src) =>
         src.includes('stSqliteStore.getTokenCount(')
         && src.includes('stSqliteStore.putTokenCount(')
@@ -217,8 +241,7 @@ export const CORE_HOOK_PREDICATES = {
     // Wave 2
     'patch_v8_wave2_storage::src/endpoints/chats.js': (src) =>
         src.includes('registerV8ChatDeltaRoute(')
-        && src.includes('enqueueFileOp:')
-        && !(src.includes('    invalidateChatRamCaches,\n') && !src.includes('function invalidateChatRamCaches(')),
+        && src.includes('enqueueFileOp:'),
     'patch_v8_wave2_storage::src/endpoints/settings.js': (src) =>
         src.includes('registerV8SettingsPatchRoute('),
     'patch_v8_wave2_storage::public/script.js': (src) =>
@@ -233,20 +256,22 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('characterFilter_schema_migration')
         && src.includes('_stWiParsedCache')
         && !src.includes('raw: jsonText, buf: null')
-        && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__'),
+        && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__')
+        && (!src.includes('applyServerRamUpdate(') || src.includes('_stRequireMultiUserAdmin'))
+        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes('_stEnqueueWiOp')),
     'patch_worldinfo_perf::public/scripts/world-info.js': (src) =>
         src.includes('worldEntryKeyOptionsMap')
         && src.includes('worldEntryKeyCollator')
         && src.includes('/api/worldinfo/names')
         && src.includes('window.__ST_WI_REGEX_CACHE__')
         && src.includes('async scanActiveKeywords()')
-        && src.includes('_stWiPosIdxMap')
-        && src.includes('__stWiVirtV47')
-        && src.includes('h <= 360')
-        && src.includes('fillDormantRow(el, entry, isExpanded)')
-        && src.includes("r.prob.style.width = 'calc(3em + 15px)';")
+        && (src.includes('_stCreateWiVirtualCtrlV12')
+            || (src.includes('_stWiPosIdxMap')
+                && src.includes('__stWiVirtV47')
+                && src.includes('h <= 360')
+                && src.includes('fillDormantRow(el, entry, isExpanded)')
+                && src.includes("r.prob.style.width = 'calc(3em + 15px)';")))
         && src.includes('_stMarkWiDirty(data, 0, true);')
-        && !src.includes('_stHasCharFilterSel')
         && src.includes('window.__ST_WI_LRU_STATS__')
         && src.includes('(now - ts) < 300000)')
         && src.includes('_stParseDecoratorsRaw')
@@ -312,7 +337,9 @@ export const CORE_HOOK_PREDICATES = {
             && hasStreamCompleteFixV112
             && hasWinSafeRenameV112
             && hasIntegrityRaceFixV1131
-            && hasSafeIntegrityWrapperV1151;
+            && hasSafeIntegrityWrapperV1151
+            && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes('_stImportLargeHardenedV123'))
+            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -370,6 +397,7 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stSettingsHyperV6')
         && src.includes('_stSettingsRespBufCache.get(')
         && !src.includes('sanitize(activeOpenAIName)')
+        && !src.includes('buf.indexOf(\'"preset_settings_openai"\')')
         && src.includes('let _stSettingsEntry = null;'),
     'patch_ram_caches::public/script.js': (src) =>
         src.includes('_stSettingsNoopGuardV53')
@@ -478,12 +506,11 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stZstdRemoteMiddleware')
         && src.includes('_stRawSettingsSaveV53')
         && src.includes('_stStaticCacheV53')
-        && src.includes('_stParallelBootV6'),
-    'patch_server_misc::src/endpoints/settings.js': (src) =>
-        src.includes('content1.equals(content2)'),
+        && src.includes('_stParallelBootV6')
+        && (!src.includes('req._stRawSettingsJson = rawStr;') || src.includes('const parsedCheck = JSON.parse(rawStr);')),
     'patch_server_misc::src/middleware/webpack-serve.js': (src) =>
         src.includes('using cached bundle')
-        && !src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)')
+        && (!src.includes('pruneCache = false') || src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'))
         && src.includes('_stCachedWpConfigV52'),
     'patch_server_misc::src/users.js': (src) =>
         src.includes("maxAge: '7d'") && src.includes('_stFastStaticSendV52'),

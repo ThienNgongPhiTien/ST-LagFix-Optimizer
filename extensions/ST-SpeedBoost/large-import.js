@@ -66,10 +66,17 @@ export function installLargeChatImportButton() {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang nhập...</span>';
 
         const sizeMB = (file.size / 1048576).toFixed(1);
+        const safeFileName = String(file.name ?? '').replace(/[&<>"']/g, (ch) => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;',
+        }[ch]));
         let progressToast = null;
         try {
             progressToast = window.toastr?.info?.(
-                `Đang nhập streaming "${file.name}" (${sizeMB} MB)... Tự động dọn bản sao rác, giữ 100% lời thoại & Minh Nguyệt Thu Thanh. Đừng đóng tab!`,
+                `Đang nhập streaming "${safeFileName}" (${sizeMB} MB)... Tự động dọn bản sao rác, giữ 100% lời thoại & Minh Nguyệt Thu Thanh. Đừng đóng tab!`,
                 'ST-LagFix Import >500MB',
                 { timeOut: 0, extendedTimeOut: 0 },
             );
@@ -110,9 +117,16 @@ export function installLargeChatImportButton() {
             }
 
             const data = await resp.json().catch(() => null);
+            const escMsg = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;',
+            }[ch]));
             if (!resp.ok || !data?.ok) {
                 window.toastr?.error?.(
-                    data?.error || `Nhập save thất bại (HTTP ${resp.status})`,
+                    escMsg(data?.error || `Nhập save thất bại (HTTP ${resp.status})`),
                     'Import >500MB thất bại',
                     { timeOut: 10000 },
                 );
@@ -120,7 +134,7 @@ export function installLargeChatImportButton() {
             }
 
             window.toastr?.success?.(
-                `Đã nhập "${data.fileName}" (${data.beforeMB} MB → ${data.afterMB} MB, -${data.savedPct}%) • ${data.totalMessages} tin nhắn (giữ 100% lời thoại${data.keptLine0Tmn ? ' & Minh Nguyệt Thu Thanh' : ''}).`,
+                `Đã nhập "${escMsg(data.fileName)}" (${data.beforeMB} MB → ${data.afterMB} MB, -${data.savedPct}%) • ${data.totalMessages} tin nhắn (giữ 100% lời thoại${data.keptLine0Tmn ? ' & Minh Nguyệt Thu Thanh' : ''}).`,
                 'Import >500MB thành công!',
                 { timeOut: 10000 },
             );

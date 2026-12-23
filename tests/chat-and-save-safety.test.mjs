@@ -1237,3 +1237,100 @@ test('P121 [v11.3.1 Chat Integrity Race Fix]: serialized integrity+write, >300KB
         }
     });
 });
+
+test('D3a: inspectChatJsonl matches keepLine0Tmn estimate, scan-checklist reads fileMB and counts patched card COT', async () => {
+    const { inspectChatJsonl, cleanChatJsonl } = await import('../modules/chat-cleaner.mjs');
+    const { synthesizeScanChecklist } = await import('../modules/scan-checklist.mjs');
+
+    await withMockStSandbox({ prefix: 'st-d3a-' }, async (sb) => {
+        const line0Blob = 'T'.repeat(500 * 1024);
+        const msgBlob = 'M'.repeat(200 * 1024);
+        const chatPath = sb.write('data/default-user/chats/Hero/chat.jsonl', [
+            JSON.stringify({ chat_metadata: { variables: { mqzn_chat_data: line0Blob } } }),
+            JSON.stringify({ name: 'Hero', mes: 'hi', variables: [{ mqzn_chat_data: msgBlob }] }),
+            JSON.stringify({ name: 'User', mes: 'hello' }),
+        ].join('\n'));
+
+        const inspKeep = await inspectChatJsonl(chatPath, { keepLine0Tmn: true });
+        const inspDrop = await inspectChatJsonl(chatPath, { keepLine0Tmn: false });
+        assert.equal(inspKeep.ok, true);
+        assert.equal(inspKeep.keepLine0Tmn, true);
+        assert.equal(inspDrop.keepLine0Tmn, false);
+        assert.ok(inspKeep.breakdown.line0MqznMB >= 0.45);
+        assert.ok(inspKeep.estimatedSmartMB > inspDrop.estimatedSmartMB + 0.35);
+
+        const cleanKeep = await cleanChatJsonl(chatPath, { mode: 'smart', keepLine0Tmn: true });
+        assert.equal(cleanKeep.ok, true);
+        assert.ok(Math.abs(inspKeep.estimatedSmartMB - cleanKeep.afterMB) < 0.05);
+
+        const cleanDrop = await cleanChatJsonl(chatPath, { mode: 'smart', keepLine0Tmn: false });
+        assert.equal(cleanDrop.ok, true);
+        assert.ok(Math.abs(inspDrop.estimatedSmartMB - cleanDrop.afterMB) < 0.05);
+    });
+
+    const checklist = synthesizeScanChecklist({
+        sysInfo: { platform: 'win32', isAndroid: false, node: { hasNativeCrc32: true, hasNativeZstd: true }, bun: { installed: false } },
+        isAndroid: false,
+        isMac: false,
+        platform: 'win32',
+        stVersion: '1.20.1',
+        config: { memoryCacheCapacity: '1gb', lazyLoadCharacters: true, useDiskCache: true, thumbnailQuality: 95, maxUploadFileSizeMb: 500 },
+        settingsStats: { sizeMB: 1, orphanTempFiles: [], bloatedDisabledScripts: [], bloatedDisabledMB: 0, cotRedosCount: 0, cotPatchedCount: 0, fastUiMode: true, reducedMotion: true, noShadows: true, blurStrength: 0, renderDepth: 3, ejsPresent: false },
+        presetsStats: { totalFiles: 0, totalMB: 0, bloatedPresets: [], bloatedTotalMB: 0, cotRedosPresets: [], cotPatchedPresets: 0 },
+        worldsStats: { totalFiles: 0, scriptBoundWorlds: 0, bloatedWorlds: [], bloatedTotalMB: 0, cotRedosWorlds: [], cotPatchedWorlds: 0 },
+        cardStats: { cardCount: 1, cotRedosCards: [], cotPatchedCards: 1, duplicateCardScripts: [] },
+        duplicateExtensions: [],
+        charCacheStats: { count: 0, totalMB: 0 },
+        backupsStats: { count: 0, totalMB: 0 },
+        recommendations: { memoryCacheCapacity: '1gb', ultraLiteCache: '128mb', uvThreadpoolSize: 8, v8MaxOldSpaceMB: 4096, renderDepth: 3 },
+        xray: { bloatedChats: [{ char: 'Hero', fileMB: 450 }] },
+        core: {
+            startFastFile: 'Start-Fast-Node.bat',
+            startFastStatus: 'already_applied',
+            mobileBoostStatus: 'already_applied',
+            startBunFile: 'Start-Bun.bat',
+            startBunStatus: 'already_applied',
+            pngStatus: 'already_applied',
+            wiStatus: 'already_applied',
+            wiNeedsCollisionFix: false,
+            qrStatus: 'already_applied',
+            charsStatus: 'already_applied',
+            pngWorkersStatus: 'already_applied',
+            chatsStatus: 'already_applied',
+            tokStatus: 'already_applied',
+            ramCacheStatus: 'already_applied',
+            ramCacheDetails: [],
+            lazyOaiStatus: 'already_applied',
+            lazyOaiDetails: [],
+            macros2Status: 'not_applicable',
+            macros2Details: [],
+            frontendRenderStatus: 'already_applied',
+            frontendRenderDetails: [],
+            miscStatus: 'already_applied',
+            miscDetails: [],
+            sqliteStatus: 'already_applied',
+            sqliteDetails: [],
+            wave1Status: 'already_applied',
+            wave1Details: [],
+            wave2Status: 'already_applied',
+            wave2Details: [],
+            wave3Status: 'already_applied',
+            wave3Details: [],
+            wave4Status: 'already_applied',
+            wave4Details: [],
+            wave91Status: 'already_applied',
+            wave91Details: [],
+            wave92Status: 'already_applied',
+            wave92Details: [],
+            wave93Status: 'already_applied',
+            wave93Details: [],
+            v10PluginStatus: 'already_applied',
+            v10PluginDetails: [],
+            extHookStatus: 'already_applied',
+            extHookDetails: [],
+            hasPipelineProfiler: false,
+        },
+    });
+    assert.equal(checklist.checks.find((c) => c.id === 'cot_redos_fix')?.status, 'already_applied');
+    assert.ok(checklist.checks.some((c) => c.id === 'info_st120_large_upload_limit'));
+});

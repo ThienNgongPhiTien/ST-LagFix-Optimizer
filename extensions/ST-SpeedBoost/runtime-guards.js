@@ -329,16 +329,18 @@ export function installHiddenPopperGuard() {
         const origCreate = P.createPopper;
         if (typeof origCreate !== 'function') return;
         const wrappedCreate = function stGuardedCreatePopper(reference, popper, options = {}) {
-            const opts = options ? { ...options } : {};
-            const mods = Array.isArray(opts.modifiers) ? [...opts.modifiers] : [];
-            if (!mods.some(m => m && m.name === 'eventListeners')) {
-                mods.push({ name: 'eventListeners', options: { scroll: false, resize: false } });
-            }
-            opts.modifiers = mods;
-            const inst = origCreate.call(this, reference, popper, opts);
+            const inst = origCreate.call(this, reference, popper, options);
             if (inst && !inst.__stHiddenWrapped) {
                 inst.__stHiddenWrapped = true;
-                const isHidden = () => !popper || !popper.isConnected || popper.style?.display === 'none' || popper.getClientRects().length === 0;
+                const isHidden = () => (
+                    !popper
+                    || !popper.isConnected
+                    || popper.hidden === true
+                    || popper.style?.display === 'none'
+                    || popper.style?.visibility === 'hidden'
+                    || popper.classList?.contains?.('hidden') === true
+                    || popper.getAttribute?.('aria-hidden') === 'true'
+                );
                 const origForce = typeof inst.forceUpdate === 'function' ? inst.forceUpdate.bind(inst) : null;
                 const origUpd = typeof inst.update === 'function' ? inst.update.bind(inst) : null;
                 if (origForce) {
@@ -418,9 +420,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
     let lastSavedSettingsHash = '';
     let lastSavedSettingsAt = 0;
     let clearSavedTimer = null;
-    let inFlightCount = 0;
-    let inFlightSettingsBody = null;
-    let inFlightSettingsHash = '';
+    const pendingRequests = new Map();
     let saveReqSeq = 0;
 
     const clearLastSaved = () => {
@@ -444,8 +444,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
                 saveReqSeq++;
                 clearLastSaved();
                 lastSavedSettingsBody = null;
-                inFlightSettingsBody = null;
-                inFlightSettingsHash = '';
+                pendingRequests.clear();
                 return origFetch.apply(this, arguments);
             }
             const rawBody = init?.body;
@@ -455,13 +454,15 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
                 const bodyVal = isStr ? rawBody : (rawBody instanceof Uint8Array ? rawBody : new Uint8Array(rawBody));
                 const fp = isStr ? fastStringFingerprint(bodyVal) : fastBytesFingerprint(bodyVal);
                 const now = Date.now();
-                const isSameInFlight =
-                    inFlightCount > 0 &&
-                    inFlightSettingsBody !== null &&
-                    fp === inFlightSettingsHash &&
-                    bodiesEqualExact(bodyVal, inFlightSettingsBody);
+                let isSameInFlight = false;
+                for (const pending of pendingRequests.values()) {
+                    if (fp === pending.hash && bodiesEqualExact(bodyVal, pending.body)) {
+                        isSameInFlight = true;
+                        break;
+                    }
+                }
                 const isSameIdle =
-                    inFlightCount === 0 &&
+                    pendingRequests.size === 0 &&
                     lastSavedSettingsBody !== null &&
                     (now - lastSavedSettingsAt) < SAVE_GUARD_TTL_MS &&
                     fp === lastSavedSettingsHash &&
@@ -476,9 +477,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
                 }
                 const snapshotBody = isStr ? bodyVal : bodyVal.slice();
                 const mySeq = ++saveReqSeq;
-                inFlightCount++;
-                inFlightSettingsBody = snapshotBody;
-                inFlightSettingsHash = fp;
+                pendingRequests.set(mySeq, { body: snapshotBody, hash: fp });
                 clearLastSaved();
                 return origFetch.apply(this, arguments).then((resp) => {
                     if (resp && resp.ok && mySeq === saveReqSeq) {
@@ -491,11 +490,7 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
                     }
                     return resp;
                 }).finally(() => {
-                    inFlightCount = Math.max(0, inFlightCount - 1);
-                    if (inFlightCount === 0) {
-                        inFlightSettingsBody = null;
-                        inFlightSettingsHash = '';
-                    }
+                    pendingRequests.delete(mySeq);
                 });
             }
         }

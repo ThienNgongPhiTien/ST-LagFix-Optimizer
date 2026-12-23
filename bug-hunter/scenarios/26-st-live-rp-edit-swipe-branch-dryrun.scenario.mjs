@@ -81,19 +81,17 @@ export default {
             })()`, _t(6000));
 
             // 1. Test Swipe right -> Branch B, then Swipe left -> back to Branch A
-            const swRightRc = await br.realClick('#chat .mes[mesid="0"] .swipe_right', { pauseMs: 180, label: 'Swipe Right' });
+            await br.realClick('#chat .mes[mesid="0"] .swipe_right', { pauseMs: 180, label: 'Swipe Right' });
             const gotB = await br.waitFor(`(() => {
                 const t = document.querySelector('#chat .mes[mesid="0"] .mes_text')?.textContent || '';
                 return t.includes('nhánh B');
             })()`, _t(2500)).then(() => true).catch(() => false);
             if (!gotB) {
-                if (!swRightRc?.ok || swRightRc?.covered || true) {
-                    await br.evaluate(`(() => {
-                        const sw = document.querySelector('#chat .mes[mesid="0"] .swipe_right');
-                        if (window.jQuery && sw) window.jQuery(sw).trigger('click');
-                        else sw?.click?.();
-                    })()`);
-                }
+                await br.evaluate(`(() => {
+                    const sw = document.querySelector('#chat .mes[mesid="0"] .swipe_right');
+                    if (window.jQuery && sw) window.jQuery(sw).trigger('click');
+                    else sw?.click?.();
+                })()`);
                 await br.waitFor(`(() => {
                     const t = document.querySelector('#chat .mes[mesid="0"] .mes_text')?.textContent || '';
                     return t.includes('nhánh B');
@@ -105,19 +103,17 @@ export default {
                 const r = sw.getBoundingClientRect();
                 return r.width > 0 && r.height > 0;
             })()`, _t(6000));
-            const swLeftRc = await br.realClick('#chat .mes[mesid="0"] .swipe_left', { pauseMs: 180, label: 'Swipe Left' });
+            await br.realClick('#chat .mes[mesid="0"] .swipe_left', { pauseMs: 180, label: 'Swipe Left' });
             const gotA = await br.waitFor(`(() => {
                 const t = document.querySelector('#chat .mes[mesid="0"] .mes_text')?.textContent || '';
                 return t.includes('Lời mở đầu gốc A');
             })()`, _t(2500)).then(() => true).catch(() => false);
             if (!gotA) {
-                if (!swLeftRc?.ok || swLeftRc?.covered || true) {
-                    await br.evaluate(`(() => {
-                        const sw = document.querySelector('#chat .mes[mesid="0"] .swipe_left');
-                        if (window.jQuery && sw) window.jQuery(sw).trigger('click');
-                        else sw?.click?.();
-                    })()`);
-                }
+                await br.evaluate(`(() => {
+                    const sw = document.querySelector('#chat .mes[mesid="0"] .swipe_left');
+                    if (window.jQuery && sw) window.jQuery(sw).trigger('click');
+                    else sw?.click?.();
+                })()`);
                 await br.waitFor(`(() => {
                     const t = document.querySelector('#chat .mes[mesid="0"] .mes_text')?.textContent || '';
                     return t.includes('Lời mở đầu gốc A');

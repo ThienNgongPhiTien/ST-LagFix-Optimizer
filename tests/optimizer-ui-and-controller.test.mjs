@@ -189,6 +189,7 @@ test('P61 [Wave 2 #6]: OptimizerController serves routes cleanly with mocked dep
         installLagProfiler: async () => ({ ok: true, message: 'Installed' }),
         removeLagProfiler: () => ({ ok: true, message: 'Removed' }),
         auditBrowserEnvironment: async () => mockAudit,
+        isTcpPortBusy: async () => false,
         existsSync: () => true,
         onShutdown: () => { shutdownCalled += 1; },
     });
@@ -230,12 +231,17 @@ test('P61 [Wave 2 #6]: OptimizerController serves routes cleanly with mocked dep
             assert.equal(rJs.status, 200, `Expected 200 for ${asset}`);
             assert.ok((rJs.headers.get('content-type') || '').includes('application/javascript'));
         }
-        for (const badPath of ['/js/..%2Findex.html', '/js/..%2Fapp.mjs', '/js/missing.mjs', '/js/foo/bar.mjs']) {
+        const rCss = await fetch(`${base}/css/optimizer.css`);
+        assert.equal(rCss.status, 200, 'Expected 200 for /css/optimizer.css');
+        assert.ok((rCss.headers.get('content-type') || '').includes('text/css'));
+        assert.ok(htmlText.includes('/css/optimizer.css'));
+
+        for (const badPath of ['/js/..%2Findex.html', '/js/..%2Fapp.mjs', '/js/missing.mjs', '/js/foo/bar.mjs', '/css/..%2Findex.html', '/css/missing.css', '/css/foo/bar.css']) {
             const rBad = await fetch(`${base}${badPath}`);
             assert.equal(rBad.status, 404, `Expected 404 for ${badPath}`);
         }
         // Also verify raw un-normalized traversal paths are rejected with 404
-        for (const rawBad of ['/js/../app.mjs', '/js/%2e%2e/app.mjs']) {
+        for (const rawBad of ['/js/../app.mjs', '/js/%2e%2e/app.mjs', '/css/../app.mjs', '/css/%2e%2e/app.mjs']) {
             const rawStatus = await new Promise((resolve, reject) => {
                 http.get({ host: '127.0.0.1', port: addr.port, path: rawBad }, res => {
                     res.resume();
@@ -473,4 +479,138 @@ test('P142 [v11.4.5 Deep RouteRegistrar]: rejects duplicate registrations fail-f
 
     const ctrl = createOptimizerController({ logger: createNoopLogger(), svc: {} });
     assert.ok(ctrl.routes instanceof Map && ctrl.routes.size >= 39);
+});
+
+test('D1a: backend mutation mutex returns 409 OP_IN_PROGRESS and ST port guard returns 409 ST_RUNNING unless forceWhenRunning', async () => {
+    let releaseApply;
+    const applyGate = new Promise((resolve) => { releaseApply = resolve; });
+    let portBusy = false;
+    const mockSys = {
+        platform: 'win32',
+        isAndroid: false,
+        cpu: { model: 'Test CPU', threads: 8 },
+        ram: { totalGB: 16, freeGB: 8 },
+        gpus: [],
+        disks: [],
+        node: { version: process.version, hasNativeCrc32: true, hasNativeZstd: true },
+        bun: { installed: false },
+    };
+    const server = createOptimizerServer({
+        appRootDir: ROOT_DIR,
+        publicDir: path.join(ROOT_DIR, 'public'),
+        logger: createNoopLogger(),
+        getSystemInfo: async () => mockSys,
+        scanSillyTavern: async (p) => ({ ok: true, stPath: p, recommendations: { serverMaxRamMinMB: 1024, serverMaxRamSafeMB: 6144, v8MaxOldSpaceMB: 4096, uvThreadpoolSize: 8 } }),
+        listBackups: () => [],
+        listPermanentBackups: () => [],
+        applyOptimizations: async () => {
+            if (!portBusy) await applyGate;
+            return { ok: true, summary: { applied: 1, skipped: 0, failed: 0 }, results: [] };
+        },
+        restoreBackup: () => ({ ok: true, restoredCount: 1 }),
+        toggleUltraLiteMode: async () => ({ ok: true, enabled: true, message: 'ON' }),
+        cleanChatJsonl: async () => ({ ok: true, beforeMB: 10, afterMB: 5, savedPct: 50 }),
+        isTcpPortBusy: async () => portBusy,
+        existsSync: () => true,
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+        const pApply = fetch(`${base}/api/apply`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: 'D:\\MockST', selectedIds: ['config_cache_backups'] }),
+        });
+        await new Promise((r) => setTimeout(r, 25));
+        const rConflict = await fetch(`${base}/api/restore`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: 'D:\\MockST', backupId: 'bk-1' }),
+        });
+        const jConflict = await rConflict.json();
+        assert.equal(rConflict.status, 409);
+        assert.equal(jConflict.code, 'OP_IN_PROGRESS');
+
+        releaseApply();
+        const rFirst = await pApply;
+        assert.equal(rFirst.status, 200);
+
+        const rAfter = await fetch(`${base}/api/restore`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: 'D:\\MockST', backupId: 'bk-1' }),
+        });
+        assert.equal(rAfter.status, 200);
+
+        portBusy = true;
+        const guardedCalls = [
+            ['/api/apply', { stPath: 'D:\\MockST', selectedIds: ['config_cache_backups'] }],
+            ['/api/restore', { stPath: 'D:\\MockST', backupId: 'bk-1' }],
+            ['/api/ultra-lite', { stPath: 'D:\\MockST', enabled: true }],
+            ['/api/save-server-ram', { stPath: 'D:\\MockST', v8MaxOldSpaceMB: 2048 }],
+            ['/api/chat-clean/run', { filePath: 'D:\\MockST\\chat.jsonl' }],
+        ];
+        for (const [route, payload] of guardedCalls) {
+            const rBusy = await fetch(`${base}${route}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const jBusy = await rBusy.json();
+            assert.equal(rBusy.status, 409, `${route} must return 409 when ST port is busy`);
+            assert.equal(jBusy.code, 'ST_RUNNING');
+        }
+
+        const rForce = await fetch(`${base}/api/apply`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stPath: 'D:\\MockST', selectedIds: ['config_cache_backups'], forceWhenRunning: true }),
+        });
+        assert.equal(rForce.status, 200);
+    } finally {
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test('D2a: api() returns structured Vietnamese errors for network failure, non-JSON, 409, and 200 responses', async () => {
+    const { api } = await import('../public/js/api-client.mjs');
+    const prevFetch = globalThis.fetch;
+    try {
+        globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+        const netErr = await api('/api/system');
+        assert.equal(netErr.ok, false);
+        assert.equal(netErr.status, 0);
+        assert.equal(netErr.networkError, true);
+        assert.ok(netErr.error.includes('Không thể kết nối'));
+
+        globalThis.fetch = async () => ({ ok: false, status: 502, text: async () => '<html>Bad Gateway</html>' });
+        const parseErr = await api('/api/system');
+        assert.equal(parseErr.ok, false);
+        assert.equal(parseErr.status, 502);
+        assert.equal(parseErr.parseError, true);
+        assert.ok(parseErr.error.includes('JSON'));
+
+        globalThis.fetch = async () => ({
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ ok: false, code: 'ST_RUNNING', error: 'ST đang chạy' }),
+        });
+        const conflict = await api('/api/apply', { method: 'POST', body: '{}' });
+        assert.equal(conflict.ok, false);
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.code, 'ST_RUNNING');
+        assert.equal(conflict.error, 'ST đang chạy');
+
+        globalThis.fetch = async () => ({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, value: 42 }),
+        });
+        const okRes = await api('/api/system');
+        assert.equal(okRes.ok, true);
+        assert.equal(okRes.status, 200);
+        assert.equal(okRes.value, 42);
+    } finally {
+        globalThis.fetch = prevFetch;
+    }
 });

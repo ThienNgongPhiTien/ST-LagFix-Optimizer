@@ -11,10 +11,10 @@ const TARGETS = [
     { file: 'extensions/ST-SpeedBoost/index.js', re: /(toolVersion:\s*')\d+\.\d+\.\d+(')/g },
     { file: 'extensions/ST-SpeedBoost/diagnostics-telemetry.js', re: /(toolVersion\s*=\s*')\d+\.\d+\.\d+(')/g },
     { file: 'templates/st-v10-server-plugin.mjs', re: /(version:\s*')\d+\.\d+\.\d+(')/g },
-    { file: 'public/index.html', re: /(ST-SpeedBoost &amp; LagLog v)\d+\.\d+\.\d+/g },
     { file: 'public/js/main.mjs', re: /(state\.toolVersion\s*\|\|\s*')\d+\.\d+\.\d+(')/g },
     { file: 'README.md', re: /(Phiên bản hiện tại:\*\*\s*`v)\d+\.\d+\.\d+(`)/g },
     { file: 'SECURITY.md', re: /(ST-LagFix-Optimizer-v)\d+\.\d+\.\d+(\.zip)/g },
+    { file: 'templates/st-v12-wasm-bridge.js', re: /(const WASM_ASSET_VERSION\s*=\s*')\d+\.\d+\.\d+(')/g },
 ];
 
 const arg = String(process.argv[2] || '').trim();
