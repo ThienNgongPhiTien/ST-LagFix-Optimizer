@@ -131,6 +131,7 @@
     }
   ],
   "ignorePatterns": [
+    "types/**",
     "tests/fixtures/**",
     "logs/**",
     "graphify-out/**",
