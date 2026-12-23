@@ -121,8 +121,10 @@ const FE_RENDER_SPECS = [
             || !s.includes('_stSlicedShowMoreV114')
             || (s.includes('export function messageFormatting(') && !s.includes('_stFormatFragmentV13'))
             || s.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
+            || (s.includes('for (let offset = 0; offset < messages.length; offset++) {') && !s.includes('_stRenderGenGuardV131'))
+            || (s.includes('if (_stChatRef !== chat) return;') && !s.includes('_stShowMoreGenGuardV131'))
             || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123')),
-        appliedDetail: 'public/script.js: Đã bật xuất DocumentFragment cho stream HTML, nhường khung hình scheduler.yield/MessageChannel & lá chắn <pre><code> nặng (v13.0.0)',
+        appliedDetail: 'public/script.js: Đã bật chốt hủy thế hệ chống lẫn tin nhắn khi đổi thẻ, xuất DocumentFragment cho stream HTML, scheduler.yield/MessageChannel & lá chắn <pre><code> nặng (v13.1.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
             : (!(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
@@ -138,7 +140,10 @@ const FE_RENDER_SPECS = [
                                 : ((s.includes('export function messageFormatting(') && !s.includes('_stFormatFragmentV13'))
                                     || s.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
                                     ? 'public/script.js: Nâng cấp v13.0.0 (xuất DocumentFragment cho stream HTML + nhường khung hình scheduler.yield/MessageChannel)'
-                                    : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))))),
+                                    : (((s.includes('for (let offset = 0; offset < messages.length; offset++) {') && !s.includes('_stRenderGenGuardV131'))
+                                        || (s.includes('if (_stChatRef !== chat) return;') && !s.includes('_stShowMoreGenGuardV131')))
+                                        ? 'public/script.js: Nâng cấp v13.1.0 (chốt hủy thế hệ sau await _stYield(), chống lẫn tin nhắn khi đổi thẻ nhanh)'
+                                        : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))))),
     },
     {
         file: 'public/scripts/PromptManager.js',

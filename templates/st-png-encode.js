@@ -7,9 +7,10 @@ const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 let _crcTable = null;
 /**
  * @param {Uint8Array} buf
+ * @param {number} [prevCrc]
  * @returns {number}
  */
-export function fallbackCrc32(buf) {
+export function fallbackCrc32(buf, prevCrc = 0) {
     if (!_crcTable) {
         _crcTable = new Uint32Array(256);
         for (let n = 0; n < 256; n++) {
@@ -18,7 +19,7 @@ export function fallbackCrc32(buf) {
             _crcTable[n] = c >>> 0;
         }
     }
-    let c = 0xFFFFFFFF;
+    let c = (prevCrc ^ 0xFFFFFFFF) >>> 0;
     for (let i = 0; i < buf.length; i++) c = _crcTable[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
     return (c ^ 0xFFFFFFFF) >>> 0;
 }

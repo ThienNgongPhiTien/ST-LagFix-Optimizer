@@ -6,7 +6,10 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-/** @type {((buf: Uint8Array) => number) | null} */
+const STREAM_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const SCRATCH_SIZE = 256 * 1024;
+const MAX_TEXT_CHUNK_BYTES = 32 * 1024 * 1024;
+/** @type {((buf: Uint8Array, prevCrc?: number) => number) | null} */
 let fallbackCrc32 = null;
 if (!hasNativeCrc32) {
     try {
@@ -17,11 +20,39 @@ if (!hasNativeCrc32) {
 }
 
 /**
- * @param {string} filePath
+ * @param {Uint8Array} slice
+ * @param {number} prevCrc
+ * @returns {number}
+ */
+function updateCrc32(slice, prevCrc) {
+    if (hasNativeCrc32) return zlib.crc32(slice, prevCrc) >>> 0;
+    if (fallbackCrc32) return fallbackCrc32(slice, prevCrc) >>> 0;
+    return -1;
+}
+
+/**
+ * @param {number} fd
+ * @param {Buffer} target
+ * @param {number} offset
+ * @param {number} length
+ * @param {number} position
+ * @returns {number}
+ */
+function readExactSync(fd, target, offset, length, position) {
+    let got = 0;
+    while (got < length) {
+        const n = fs.readSync(fd, target, offset + got, length - got, position + got);
+        if (n <= 0) return got;
+        got += n;
+    }
+    return got;
+}
+
+/**
+ * @param {Buffer} buf
  * @returns {string | null}
  */
-function readPngCardJson(filePath) {
-    const buf = fs.readFileSync(filePath);
+function readPngCardJsonFromBuffer(buf) {
     if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
 
     let idx = 8;
@@ -46,10 +77,7 @@ function readPngCardJson(filePath) {
         }
 
         const expectedCrc = buf.readUInt32BE(dataEnd);
-        const crcSlice = buf.subarray(typeStart, dataEnd);
-        const actualCrc = hasNativeCrc32
-            ? (zlib.crc32(crcSlice) >>> 0)
-            : (fallbackCrc32 ? fallbackCrc32(crcSlice) : -1);
+        const actualCrc = updateCrc32(buf.subarray(typeStart, dataEnd), 0);
         if (actualCrc < 0 || expectedCrc !== actualCrc) return null;
 
         if (name === 'tEXt' && !ccv3Data) {
@@ -78,22 +106,134 @@ function readPngCardJson(filePath) {
     return Buffer.from(rawB64, 'base64').toString('utf8');
 }
 
-/** @type {Array<{ cacheKey: string, filePath: string }>} */
-const items = Array.isArray(workerData?.items) ? workerData.items : [];
-/** @type {Array<{ cacheKey: string, json: string }>} */
-const out = [];
-for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    try {
-        const json = readPngCardJson(item.filePath);
-        if (typeof json === 'string' && json.length > 0) {
-            out.push({ cacheKey: item.cacheKey, json });
+/**
+ * @param {number} fd
+ * @param {number} fileSize
+ * @param {Buffer} work
+ * @returns {string | null}
+ */
+function readPngCardJsonStreaming(fd, fileSize, work) {
+    const hdr = work.subarray(0, 8);
+    if (readExactSync(fd, hdr, 0, 8, 0) !== 8 || !hdr.equals(PNG_SIGNATURE)) return null;
+
+    let pos = 8;
+    let ended = false;
+    let firstChunk = true;
+    let ccv3Data = null;
+    let charaData = null;
+    const tailBuf = Buffer.allocUnsafe(4);
+
+    while (pos < fileSize) {
+        if (pos + 8 > fileSize) return null;
+        if (readExactSync(fd, hdr, 0, 8, pos) !== 8) return null;
+        const length = hdr.readUInt32BE(0);
+        const t0 = hdr[4];
+        const t1 = hdr[5];
+        const t2 = hdr[6];
+        const t3 = hdr[7];
+        const isIhdr = t0 === 0x49 && t1 === 0x48 && t2 === 0x44 && t3 === 0x52;
+        const isText = t0 === 0x74 && t1 === 0x45 && t2 === 0x58 && t3 === 0x74;
+        const isIend = t0 === 0x49 && t1 === 0x45 && t2 === 0x4E && t3 === 0x44;
+        const dataStart = pos + 8;
+        const dataEnd = dataStart + length;
+        const crcEnd = dataEnd + 4;
+        if (crcEnd > fileSize) return null;
+
+        if (firstChunk) {
+            if (!isIhdr) return null;
+            firstChunk = false;
         }
-    } catch {
-        // Leave corrupted/special cards for main thread processCharacter fallback
+
+        let crc = updateCrc32(hdr.subarray(4, 8), 0);
+        if (crc < 0) return null;
+
+        if (isText && !ccv3Data && length > 0 && length <= MAX_TEXT_CHUNK_BYTES) {
+            const chunkData = Buffer.allocUnsafe(length);
+            if (readExactSync(fd, chunkData, 0, length, dataStart) !== length) return null;
+            crc = updateCrc32(chunkData, crc);
+            if (crc < 0 || readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) return null;
+            if (tailBuf.readUInt32BE(0) !== crc) return null;
+
+            const nulIdx = chunkData.indexOf(0);
+            if (nulIdx !== -1 && chunkData.indexOf(0, nulIdx + 1) === -1) {
+                const kw = chunkData.toString('latin1', 0, nulIdx).toLowerCase();
+                if (kw === 'ccv3') {
+                    ccv3Data = chunkData.toString('latin1', nulIdx + 1);
+                } else if (!charaData && kw === 'chara') {
+                    charaData = chunkData.toString('latin1', nulIdx + 1);
+                }
+            }
+        } else {
+            let remaining = length;
+            let curPos = dataStart;
+            while (remaining > 0) {
+                const toRead = Math.min(work.length, remaining);
+                const got = readExactSync(fd, work, 0, toRead, curPos);
+                if (got !== toRead) return null;
+                crc = updateCrc32(got === work.length ? work : work.subarray(0, got), crc);
+                if (crc < 0) return null;
+                curPos += got;
+                remaining -= got;
+            }
+            if (readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) return null;
+            if (tailBuf.readUInt32BE(0) !== crc) return null;
+        }
+
+        pos = crcEnd;
+        if (isIend) {
+            ended = true;
+            break;
+        }
+    }
+
+    if (!ended) return null;
+    const rawB64 = ccv3Data || charaData;
+    if (!rawB64) return null;
+    return Buffer.from(rawB64, 'base64').toString('utf8');
+}
+
+/**
+ * Reads character JSON from a PNG file, streaming chunks >= 4 MB with a reusable 256 KB buffer.
+ * @param {string} filePath
+ * @param {Buffer | null} [scratch]
+ * @returns {string | null}
+ */
+export function readPngCardJson(filePath, scratch = null) {
+    let fd;
+    try {
+        fd = fs.openSync(filePath, 'r');
+        const fileSize = fs.fstatSync(fd).size;
+        if (fileSize < 8) return null;
+        if (fileSize < STREAM_THRESHOLD_BYTES) {
+            fs.closeSync(fd);
+            fd = undefined;
+            return readPngCardJsonFromBuffer(fs.readFileSync(filePath));
+        }
+        const work = scratch && scratch.length >= 12 ? scratch : Buffer.allocUnsafe(SCRATCH_SIZE);
+        return readPngCardJsonStreaming(fd, fileSize, work);
+    } finally {
+        if (fd !== undefined) {
+            try { fs.closeSync(fd); } catch {}
+        }
     }
 }
 
-if (parentPort) {
+if (parentPort && Array.isArray(workerData?.items)) {
+    /** @type {Array<{ cacheKey: string, filePath: string }>} */
+    const items = workerData.items;
+    /** @type {Array<{ cacheKey: string, json: string }>} */
+    const out = [];
+    const scratch = Buffer.allocUnsafe(SCRATCH_SIZE);
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        try {
+            const json = readPngCardJson(item.filePath, scratch);
+            if (typeof json === 'string' && json.length > 0) {
+                out.push({ cacheKey: item.cacheKey, json });
+            }
+        } catch {
+            // Leave corrupted/special cards for main thread processCharacter fallback
+        }
+    }
     parentPort.postMessage(out);
 }

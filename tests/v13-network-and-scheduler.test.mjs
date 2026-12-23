@@ -1265,6 +1265,7 @@ test('1.3: frontend-render-patch.mjs upgrades _stYield to scheduler.yield() -> M
         const scriptAbs = path.join(dir, scriptRel);
         fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
         fs.writeFileSync(scriptAbs, [
+            'export async function redisplayChat({ targetChat = chat, startIndex = 0 } = {}) {',
             '    if (messages.length > 0) {',
             '        const newMessageElements = messages.map((message, offset) => {',
             '            const i = startIndex + offset;',
@@ -1273,6 +1274,7 @@ test('1.3: frontend-render-patch.mjs upgrades _stYield to scheduler.yield() -> M
             '            return messageElement[0];',
             '        });',
             '    }',
+            '}',
             '',
             'export async function showMoreMessages(messagesToLoad = null) {',
             "    const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');",
@@ -1472,6 +1474,7 @@ test('1.3: yieldToMain() handles sync throws & async rejections in scheduler.yie
             const scriptAbs = path.join(feDir, 'public/script.js');
             fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
             fs.writeFileSync(scriptAbs, [
+                'export async function redisplayChat({ targetChat = chat, startIndex = 0 } = {}) {',
                 '    if (messages.length > 0) {',
                 '        const newMessageElements = messages.map((message, offset) => {',
                 '            const i = startIndex + offset;',
@@ -1480,6 +1483,7 @@ test('1.3: yieldToMain() handles sync throws & async rejections in scheduler.yie
                 '            return messageElement[0];',
                 '        });',
                 '    }',
+                '}',
             ].join('\n'), 'utf8');
             const backup = new BackupSession(feDir, 'default-user', ['patch_frontend_render_perf']);
             await applyFrontendRenderPatch({

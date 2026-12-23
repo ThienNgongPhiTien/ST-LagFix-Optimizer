@@ -288,7 +288,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '13.0.0',
+    toolVersion = '13.1.0',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,

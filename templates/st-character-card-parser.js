@@ -8,6 +8,163 @@ import encode, { fallbackCrc32 } from './png/encode.js';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+const STREAM_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const SCRATCH_SIZE = 256 * 1024;
+const MAX_TEXT_CHUNK_BYTES = 32 * 1024 * 1024;
+
+/**
+ * @param {Uint8Array} slice
+ * @param {number} prevCrc
+ * @returns {number}
+ */
+function updateCrc32(slice, prevCrc) {
+    return hasNativeCrc32 ? (zlib.crc32(slice, prevCrc) >>> 0) : (fallbackCrc32(slice, prevCrc) >>> 0);
+}
+
+/**
+ * @param {number} fd
+ * @param {Buffer} target
+ * @param {number} offset
+ * @param {number} length
+ * @param {number} position
+ * @returns {number}
+ */
+function readExactSync(fd, target, offset, length, position) {
+    let got = 0;
+    while (got < length) {
+        const n = fs.readSync(fd, target, offset + got, length - got, position + got);
+        if (n <= 0) return got;
+        got += n;
+    }
+    return got;
+}
+
+/**
+ * @param {string | URL} cardUrl
+ * @returns {string}
+ */
+function readPngFileStreaming(cardUrl) {
+    let fd;
+    try {
+        fd = fs.openSync(cardUrl, 'r');
+        const fileSize = fs.fstatSync(fd).size;
+        if (fileSize < STREAM_THRESHOLD_BYTES) {
+            fs.closeSync(fd);
+            fd = undefined;
+            return read(fs.readFileSync(cardUrl));
+        }
+
+        const work = Buffer.allocUnsafe(SCRATCH_SIZE);
+        const hdr = work.subarray(0, 8);
+        if (readExactSync(fd, hdr, 0, 8, 0) !== 8 || !hdr.equals(PNG_SIGNATURE)) {
+            throw new Error('Invalid .png file header');
+        }
+
+        let pos = 8;
+        let ended = false;
+        let firstChunk = true;
+        let hasAnyText = false;
+        /** @type {Buffer | null} */
+        let ccv3ChunkData = null;
+        /** @type {Buffer | null} */
+        let charaChunkData = null;
+        const tailBuf = Buffer.allocUnsafe(4);
+
+        while (pos < fileSize) {
+            if (pos + 8 > fileSize) {
+                throw new Error('PNG ended prematurely, missing chunk header');
+            }
+            if (readExactSync(fd, hdr, 0, 8, pos) !== 8) {
+                throw new Error('PNG ended prematurely, missing chunk header');
+            }
+            const length = hdr.readUInt32BE(0);
+            const name = hdr.toString('ascii', 4, 8);
+            const dataStart = pos + 8;
+            const dataEnd = dataStart + length;
+            const crcEnd = dataEnd + 4;
+            if (crcEnd > fileSize) {
+                throw new Error('PNG ended prematurely, missing chunk data');
+            }
+
+            if (firstChunk) {
+                if (name !== 'IHDR') {
+                    throw new Error('IHDR header missing');
+                }
+                firstChunk = false;
+            }
+
+            let crc = updateCrc32(hdr.subarray(4, 8), 0);
+
+            if (name === 'tEXt' && !ccv3ChunkData && length <= MAX_TEXT_CHUNK_BYTES) {
+                hasAnyText = true;
+                const chunkData = Buffer.allocUnsafe(length);
+                if (readExactSync(fd, chunkData, 0, length, dataStart) !== length) {
+                    throw new Error('PNG ended prematurely, missing chunk data');
+                }
+                crc = updateCrc32(chunkData, crc);
+                if (readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) {
+                    throw new Error('PNG ended prematurely, missing chunk data');
+                }
+                if (tailBuf.readUInt32BE(0) !== crc) {
+                    throw new Error(`CRC for "${name}" header is invalid, file is likely corrupted`);
+                }
+
+                const kw = getTextChunkKeyword(chunkData).toLowerCase();
+                if (!ccv3ChunkData && kw === 'ccv3') {
+                    ccv3ChunkData = chunkData;
+                } else if (!charaChunkData && kw === 'chara') {
+                    charaChunkData = chunkData;
+                }
+            } else {
+                if (name === 'tEXt') hasAnyText = true;
+                let remaining = length;
+                let curPos = dataStart;
+                while (remaining > 0) {
+                    const toRead = Math.min(work.length, remaining);
+                    const got = readExactSync(fd, work, 0, toRead, curPos);
+                    if (got !== toRead) {
+                        throw new Error('PNG ended prematurely, missing chunk data');
+                    }
+                    crc = updateCrc32(got === work.length ? work : work.subarray(0, got), crc);
+                    curPos += got;
+                    remaining -= got;
+                }
+                if (readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) {
+                    throw new Error('PNG ended prematurely, missing chunk data');
+                }
+                if (tailBuf.readUInt32BE(0) !== crc) {
+                    throw new Error(`CRC for "${name}" header is invalid, file is likely corrupted`);
+                }
+            }
+
+            pos = crcEnd;
+            if (name === 'IEND') {
+                ended = true;
+                break;
+            }
+        }
+
+        if (!ended) {
+            throw new Error('.png file ended prematurely: no IEND header was found');
+        }
+        if (!hasAnyText) {
+            console.error('PNG metadata does not contain any text chunks.');
+            throw new Error('No PNG metadata.');
+        }
+
+        const targetChunkData = ccv3ChunkData || charaChunkData;
+        if (targetChunkData) {
+            return Buffer.from(decodeTextChunkValue(targetChunkData), 'base64').toString('utf8');
+        }
+
+        console.error('PNG metadata does not contain any character data.');
+        throw new Error('No PNG metadata.');
+    } finally {
+        if (fd !== undefined) {
+            try { fs.closeSync(fd); } catch {}
+        }
+    }
+}
 
 /**
  * Extracts PNG chunks with zero-copy Buffer slices and native SIMD CRC32 verification.
@@ -191,8 +348,7 @@ export const parse = async (cardUrl, format) => {
 
     switch (fileFormat) {
         case 'png': {
-            const buffer = fs.readFileSync(cardUrl);
-            return read(buffer);
+            return readPngFileStreaming(cardUrl);
         }
     }
 
