@@ -1147,10 +1147,10 @@ test('C2b-3 & C2c: context-aware _stExtractActiveOpenAINameFromBuf, backup scan 
     }
 });
 
-test('C2d & C2e: ST 1.20.1+ direct 3-arg checkChatIntegrity, no legacy fillCharacterAndTagOptionsHelper, and Wave3 rejects <=1.19 backfill', async () => {
+test('C2d & C2e: ST 1.20.1+ direct 3-arg checkChatIntegrity, restored <=1.19 fillCharacterAndTagOptionsHelper, and Wave3 supports both <=1.19 and 1.20+ backfill', async () => {
     const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
     const wiPatcherSrc = fs.readFileSync(path.join(process.cwd(), 'modules/patches/worldinfo-client-patch.mjs'), 'utf8');
-    assert.equal(wiPatcherSrc.includes('fillCharacterAndTagOptionsHelper'), false);
+    assert.equal(wiPatcherSrc.includes('fillCharacterAndTagOptionsHelper'), true);
     assert.equal(wiPatcherSrc.includes('oldPatchedListFetch'), false);
     assert.equal(wiPatcherSrc.includes('v180LazySelect2Block'), false);
 
@@ -1329,7 +1329,8 @@ function addMissingWorldInfoFields(data) {
 
         fs.writeFileSync(wiPath, legacyBackfill, 'utf8');
         const legacyInc = await runWave3Wi();
-        assert.ok(legacyInc.some((f) => f.checkId === 'patch_v8_wave3_boot_ui' && f.rel === 'public/scripts/world-info.js'));
+        assert.equal(legacyInc.some((f) => f.checkId === 'patch_v8_wave3_boot_ui' && f.rel === 'public/scripts/world-info.js'), false);
+        assert.ok(fs.readFileSync(wiPath, 'utf8').includes('fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate)'));
 
         fs.writeFileSync(wiPath, v120Backfill, 'utf8');
         const v120Inc = await runWave3Wi();

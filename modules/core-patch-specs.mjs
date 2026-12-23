@@ -211,7 +211,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes("router.post('/sqlite-fts'")
         && src.includes("router.post('/st-search'")
         && src.includes("router.post('/sqlite-vault-list'")
-        && src.includes("router.post('/sqlite-vault-restore'"),
+        && src.includes("router.post('/sqlite-vault-restore'")
+        && !src.includes("router.post('/sqlite-clear', (_request, response)")
+        && !src.includes("router.post('/sqlite-vault-list', (request, response) => {\n    try {"),
     'patch_sqlite_index::src/endpoints/tokenizers.js': (src) =>
         src.includes('stSqliteStore.getTokenCount(')
         && src.includes('stSqliteStore.putTokenCount(')
@@ -254,7 +256,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('characterFilter_schema_migration')
         && src.includes('_stWiParsedCache')
         && !src.includes('raw: jsonText, buf: null')
-        && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__'),
+        && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__')
+        && (!src.includes('applyServerRamUpdate(') || src.includes('_stRequireMultiUserAdmin'))
+        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes('_stEnqueueWiOp')),
     'patch_worldinfo_perf::public/scripts/world-info.js': (src) =>
         src.includes('worldEntryKeyOptionsMap')
         && src.includes('worldEntryKeyCollator')
@@ -333,7 +337,9 @@ export const CORE_HOOK_PREDICATES = {
             && hasStreamCompleteFixV112
             && hasWinSafeRenameV112
             && hasIntegrityRaceFixV1131
-            && hasSafeIntegrityWrapperV1151;
+            && hasSafeIntegrityWrapperV1151
+            && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes('_stImportLargeHardenedV123'))
+            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -500,7 +506,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stZstdRemoteMiddleware')
         && src.includes('_stRawSettingsSaveV53')
         && src.includes('_stStaticCacheV53')
-        && src.includes('_stParallelBootV6'),
+        && src.includes('_stParallelBootV6')
+        && (!src.includes('req._stRawSettingsJson = rawStr;') || src.includes('const parsedCheck = JSON.parse(rawStr);')),
     'patch_server_misc::src/middleware/webpack-serve.js': (src) =>
         src.includes('using cached bundle')
         && (!src.includes('pruneCache = false') || src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'))

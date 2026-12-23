@@ -193,6 +193,20 @@ app.post('/api/settings/save', (req, res, next) => {
                     out = out.replace(bpAnchor, rawSaveMw + bpAnchor);
                     didChange = true;
                 }
+            } else if (out.includes('req._stRawSettingsJson = rawStr;') && !out.includes('const parsedCheck = JSON.parse(rawStr);')) {
+                const rawJsonValidateBlock = [
+                    '        try {',
+                    '            const parsedCheck = JSON.parse(rawStr);',
+                    "            if (!parsedCheck || typeof parsedCheck !== 'object' || Array.isArray(parsedCheck)) {",
+                    "                return res.status(400).send('Invalid JSON object');",
+                    '            }',
+                    '        } catch {',
+                    "            return res.status(400).send('Invalid JSON object');",
+                    '        }',
+                    '        req._stRawSettingsJson = rawStr;',
+                ].join('\n');
+                out = out.replace('        req._stRawSettingsJson = rawStr;', () => rawJsonValidateBlock);
+                didChange = true;
             }
 
             if (!out.includes('_stStaticCacheV53')) {

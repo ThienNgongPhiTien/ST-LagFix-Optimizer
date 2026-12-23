@@ -81,6 +81,10 @@ export async function applyWave9And10Patches(ctx) {
                 const getChatDataCheckAnchor = '        if (Array.isArray(data) && data.length > 0) {';
                 const getChatCatchAnchor = '    } catch (error) {\n        // [ST-LagFix v5.1.0] _stSafeGetChatGuard:';
                 const getChatFinallyAnchor = '    } finally {\n        _stIsChatLoading = false;\n    }';
+                const getChatFinallyAnchorAlt = '    }\n finally {\n        _stIsChatLoading = false;\n    }';
+                const matchedFinallyAnchor = src.includes(getChatFinallyAnchor)
+                    ? getChatFinallyAnchor
+                    : (src.includes(getChatFinallyAnchorAlt) ? getChatFinallyAnchorAlt : null);
 
                 const getChatDeclV120 = 'export async function getChat() {\n    // An open that was overtaken before its load started must not make the newer load look out of date.\n    if (selected_group || this_chid === undefined) {\n        return;\n    }\n    const isOutdated = startChatLoad();\n    const characterId = this_chid;\n    // A load that is answered after the user opened another chat must not fill that chat.\n    const isStale = () => isOutdated() || selected_group || this_chid !== characterId;\n\n    let data;\n    try {';
                 const getChatCatchV120 = "    } catch (error) {\n        if (isStale()) {\n            console.warn('Ignored an error from a chat load that is out of date:', error);\n            return;\n        }\n        return await reloadAfterChatLoadError(error);\n    }";
@@ -105,7 +109,7 @@ export async function applyWave9And10Patches(ctx) {
                     !src.includes(getChatFetchAnchor) ||
                     !src.includes(getChatDataCheckAnchor) ||
                     !src.includes(getChatCatchAnchor) ||
-                    !src.includes(getChatFinallyAnchor)
+                    !matchedFinallyAnchor
                 ) {
                     return { status: 'incompatible' };
                 }
@@ -116,7 +120,7 @@ export async function applyWave9And10Patches(ctx) {
                 out = out.replace(getChatFetchAnchor, () => `${getChatFetchAnchor}\n            signal: _v9Load.signal,`);
                 out = out.replace(getChatDataCheckAnchor, () => `        if (!_v9SwitchGuard.isCurrent(_v9Load.gen)) return;\n${getChatDataCheckAnchor}`);
                 out = out.replace(getChatCatchAnchor, () => `    } catch (error) {\n        if (error?.name === 'AbortError' || !_v9SwitchGuard.isCurrent(_v9Load.gen)) return;\n        // [ST-LagFix v5.1.0] _stSafeGetChatGuard:`);
-                out = out.replace(getChatFinallyAnchor, () => `    } finally {\n        _v9SwitchGuard.finishLoad(_v9Load.gen);\n        if (_v9SwitchGuard.isCurrent(_v9Load.gen)) _stIsChatLoading = false;\n    }`);
+                out = out.replace(matchedFinallyAnchor, () => `    } finally {\n        _v9SwitchGuard.finishLoad(_v9Load.gen);\n        if (_v9SwitchGuard.isCurrent(_v9Load.gen)) _stIsChatLoading = false;\n    }`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v9_wave1_foundation', 'public/script.js', rScriptV9, 'hook public/script.js (S2-v9+A2-v9)', appliedParts, failedParts);

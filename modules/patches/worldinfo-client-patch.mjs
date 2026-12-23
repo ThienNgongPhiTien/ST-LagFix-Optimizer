@@ -462,8 +462,72 @@ function clearEntryList($list) {
     characterFilter.one('focus mousedown pointerdown touchstart select2:opening', populateAll);
 }`;
 
+        const oldFillCharPre120 = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {\n    const characters = getContext().characters;\n    characters.forEach((character) => {\n        const option = document.createElement('option');\n        const name = character.avatar.replace(/\\.[^/.]+$/, '') ?? character.name;\n        option.innerText = name;\n        option.selected = entry.characterFilter?.names?.includes(name);\n        option.setAttribute('data-type', 'character');\n        characterFilter.append(option);\n    });\n    const tags = getContext().tags;\n    tags.forEach((tag) => {\n        const option = document.createElement('option');\n        option.innerText = \`[Tag] \${tag.name}\`;\n        option.selected = entry.characterFilter?.tags?.includes(tag.id);\n        option.value = tag.id;\n        option.setAttribute('data-type', 'tag');\n        characterFilter.append(option);\n    });\n}`;
+        const newFillCharPre120 = `function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {
+    const selEl = characterFilter[0];
+    if (!selEl) return;
+    const selectedNames = new Set(Array.isArray(entry.characterFilter?.names) ? entry.characterFilter.names : []);
+    const selectedTags = new Set(Array.isArray(entry.characterFilter?.tags) ? entry.characterFilter.tags : []);
+    if (selectedNames.size || selectedTags.size) {
+        const initFrag = document.createDocumentFragment();
+        const chars = getContext().characters || [];
+        for (let i = 0; i < chars.length; i++) {
+            const c = chars[i];
+            const cname = c.avatar.replace(/\\.[^/.]+$/, '') ?? c.name;
+            if (!selectedNames.has(cname)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = cname;
+            opt.selected = true;
+            opt.setAttribute('data-type', 'character');
+            initFrag.appendChild(opt);
+        }
+        const tags = getContext().tags || [];
+        for (let i = 0; i < tags.length; i++) {
+            const tag = tags[i];
+            if (!selectedTags.has(tag.id)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = \`[Tag] \${tag.name}\`;
+            opt.selected = true;
+            opt.value = tag.id;
+            opt.setAttribute('data-type', 'tag');
+            initFrag.appendChild(opt);
+        }
+        selEl.appendChild(initFrag);
+    }
+    let fullPopulated = false;
+    const populateAll = () => {
+        if (fullPopulated) return;
+        fullPopulated = true;
+        const frag = document.createDocumentFragment();
+        const chars = getContext().characters || [];
+        for (let i = 0; i < chars.length; i++) {
+            const c = chars[i];
+            const cname = c.avatar.replace(/\\.[^/.]+$/, '') ?? c.name;
+            if (selectedNames.has(cname)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = cname;
+            opt.setAttribute('data-type', 'character');
+            frag.appendChild(opt);
+        }
+        const tags = getContext().tags || [];
+        for (let i = 0; i < tags.length; i++) {
+            const tag = tags[i];
+            if (selectedTags.has(tag.id)) continue;
+            const opt = document.createElement('option');
+            opt.textContent = \`[Tag] \${tag.name}\`;
+            opt.value = tag.id;
+            opt.setAttribute('data-type', 'tag');
+            frag.appendChild(opt);
+        }
+        selEl.appendChild(frag);
+    };
+    characterFilter.one('focus mousedown pointerdown touchstart select2:opening', populateAll);
+}`;
         if (out.includes(oldFillCharV120)) {
             out = out.replace(oldFillCharV120, () => newFillCharV120);
+            didChange = true;
+        } else if (out.includes(oldFillCharPre120)) {
+            out = out.replace(oldFillCharPre120, () => newFillCharPre120);
             didChange = true;
         }
 

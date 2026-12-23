@@ -523,7 +523,7 @@ function patchGetChatAndSaveChat(src) {
         if (!out.includes('let _stIsChatLoading') && out.includes(oldGetChatHdr) && out.includes(oldGetChatTail)) {
             out = out
                 .replace(oldGetChatHdr, () => 'let _stIsChatLoading = false;\nexport async function getChat() {\n    _stIsChatLoading = true;\n    try {')
-                .replace(oldGetChatTail, () => `${oldGetChatTail.slice(0, -1)} finally {\n        _stIsChatLoading = false;\n    }\n}`);
+                .replace(oldGetChatTail, () => `${oldGetChatTail.slice(0, -2)} finally {\n        _stIsChatLoading = false;\n    }\n}`);
             changed = true;
         }
         if (out.includes(oldTrimmed)) {

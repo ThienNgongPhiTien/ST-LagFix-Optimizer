@@ -585,11 +585,28 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
                 '    mes = DOMPurify.sanitize(mes, config);',
                 "    if (_stHasStyle || /<custom-style/i.test(mes)) mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
             ].join('\n');
-            if (out.includes(msgFmtDecl) && out.includes(oldMsgFmtBody)) {
+            const oldAfterMdBlock = [
+                '',
+                '        mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,',
+                '            { ch_name, isSystem, isUser, messageId, isReasoning },',
+                '        );',
+            ].join('\n');
+            const newAfterMdBlock = [
+                '        mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,',
+                '            { ch_name, isSystem, isUser, messageId, isReasoning },',
+                '        );',
+            ].join('\n');
+            const oldMsgFmtBodyPre119 = oldMsgFmtBody.replace(`${oldAfterMdBlock}\n`, '');
+            const newMsgFmtBodyPre119 = newMsgFmtBody.replace(`${newAfterMdBlock}\n`, '');
+            if (out.includes(msgFmtDecl) && (out.includes(oldMsgFmtBody) || out.includes(oldMsgFmtBodyPre119))) {
                 if (!out.includes('const _ST_QUOTE_TEST_RE =')) {
                     out = out.replace(msgFmtDecl, `const _ST_QUOTE_TEST_RE = /["\\u201C\\u00AB\\u300C\\u300E\\uFF02]/;\n${msgFmtDecl}`);
                 }
-                out = out.replace(oldMsgFmtBody, () => newMsgFmtBody);
+                if (out.includes(oldMsgFmtBody)) {
+                    out = out.replace(oldMsgFmtBody, () => newMsgFmtBody);
+                } else {
+                    out = out.replace(oldMsgFmtBodyPre119, () => newMsgFmtBodyPre119);
+                }
                 didChange = true;
             }
         }

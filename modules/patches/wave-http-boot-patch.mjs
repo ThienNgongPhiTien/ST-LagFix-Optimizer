@@ -493,14 +493,19 @@ export async function applyWave8Patches(ctx) {
                 }
                 const impAnchor = "import { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';";
                 const listAnchor = `        $('#world_info').find('option[value!=""]').remove();\n        $('#world_editor_select').find('option[value!=""]').remove();\n\n        world_names.forEach((item, i) => {\n            const globalListOption = new Option(item, i.toString());\n            globalListOption.selected = selected_world_info.includes(item);\n            const editorListOption = new Option(item, i.toString());\n            editorListOption.selected = editorSelected === item;\n            $('#world_info').append(globalListOption);\n            $('#world_editor_select').append(editorListOption);\n        });`;
+                const backfillAnchor = `function addMissingWorldInfoFields(data) {\n    data.forEach((entry) => {\n        // Add missing fields from the template\n        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {\n            if (!Object.hasOwn(entry, key)) {\n                entry[key] = structuredClone(value);\n            }\n        });\n\n        // Ensure that the key is always an array\n        if (!Array.isArray(entry.key)) {\n            console.debug('[WI] Fixing invalid "key" field for entry', entry);\n            entry.key = [];\n        }\n\n        // Ensure that the keysecondary is always an array\n        if (!Array.isArray(entry.keysecondary)) {\n            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);\n            entry.keysecondary = [];\n        }\n\n        // Ensure that the characterFilter is an object with the expected structure\n        if (!entry.characterFilter || typeof entry.characterFilter !== 'object' || Array.isArray(entry.characterFilter)) {\n            entry.characterFilter = {\n                isExclude: false,\n                names: [],\n                tags: [],\n            };\n        }\n    });\n\n    return data;\n}`;
                 const backfillAnchorV120 = `function addMissingWorldInfoFields(data) {\n    data.forEach((entry) => {\n        // Add missing fields from the template\n        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {\n            if (!Object.hasOwn(entry, key)) {\n                entry[key] = structuredClone(value);\n            }\n        });\n\n        // Ensure that the key is always an array\n        if (!Array.isArray(entry.key)) {\n            console.debug('[WI] Fixing invalid "key" field for entry', entry);\n            entry.key = [];\n        }\n\n        // Ensure that the keysecondary is always an array\n        if (!Array.isArray(entry.keysecondary)) {\n            console.debug('[WI] Fixing invalid "keysecondary" field for entry', entry);\n            entry.keysecondary = [];\n        }\n\n        // Ensure that the characterFilter is a valid array (migrate old format if needed)\n        migrateCharacterFilter(entry);\n    });\n\n    return data;\n}`;
-                if (!src.includes(impAnchor) || !src.includes(listAnchor) || !src.includes(backfillAnchorV120)) {
+                const useBackfillV120 = src.includes(backfillAnchorV120);
+                if (!src.includes(impAnchor) || !src.includes(listAnchor) || (!useBackfillV120 && !src.includes(backfillAnchor))) {
                     return { status: 'incompatible' };
                 }
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields } from './st-v9-wi-client.js';`);
                 out = out.replace(listAnchor, () => `        batchPopulateWorldInfoSelects({\n            worldNames: world_names,\n            selectedWorldInfo: selected_world_info,\n            editorSelected,\n            worldInfoEl: document.getElementById('world_info'),\n            worldEditorEl: document.getElementById('world_editor_select'),\n        });`);
-                out = out.replace(backfillAnchorV120, () => `function addMissingWorldInfoFields(data) {\n    return fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate, migrateCharacterFilter);\n}`);
+                const backfillCall = useBackfillV120
+                    ? 'fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate, migrateCharacterFilter)'
+                    : 'fastBackfillWorldInfoFields(data, newWorldInfoEntryTemplate)';
+                out = out.replace(useBackfillV120 ? backfillAnchorV120 : backfillAnchor, () => `function addMissingWorldInfoFields(data) {\n    return ${backfillCall};\n}`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'public/scripts/world-info.js', rWiUiHook, 'hook public/scripts/world-info.js (A4)', appliedParts, failedParts);
@@ -675,11 +680,12 @@ export async function applyWave8Patches(ctx) {
                     return { status: 'applied', content: src.replaceAll('./scripts/st-v8-dom-quarantine.js', './scripts/st-v9-closed-dom.js') };
                 }
                 const impAnchor = "import { installChatMediaBlobLru } from './scripts/st-v8-media-lru.js';";
+                const getChatDataAnchor = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            chat.length = 0;';
                 const getChatDataAnchorV120 = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            chat.splice(0, chat.length, ...data);';
                 const getChatDataAnchorV1151Long = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;';
                 const getChatDataAnchorV1151Short = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard\n            chat.length = 0;';
                 const readyHookAnchor = '    installChatMediaBlobLru({ eventSource, event_types });\n    await eventSource.emit(event_types.APP_READY);';
-                const matchedChatDataAnchor = [getChatDataAnchorV1151Long, getChatDataAnchorV1151Short, getChatDataAnchorV120].find((a) => src.includes(a));
+                const matchedChatDataAnchor = [getChatDataAnchorV1151Long, getChatDataAnchorV1151Short, getChatDataAnchorV120, getChatDataAnchor].find((a) => src.includes(a));
                 if (!src.includes(impAnchor) || !matchedChatDataAnchor || !src.includes(readyHookAnchor)) {
                     return { status: 'incompatible' };
                 }

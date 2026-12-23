@@ -8043,3 +8043,151 @@ test('P192 [v12.4.0 AuditHardening]: covers 4-wave ST 1.20.1 anchor compatibilit
         fs.rmSync(tmpUp, { recursive: true, force: true });
     }
 });
+
+test('P193 [v12.4.0 Complete Bugfix Sweep]: scanSillyTavern(undefined sysInfo), plugin multi-user guards, ui-s81 class, fastNodeKey style/img, and v12.3.1 in-place upgrades', async () => {
+    // 1. scanSillyTavern without sysInfo must not crash when Start-Fast-Bun is missing
+    const { scanSillyTavern } = await import('../modules/scanner.mjs');
+    const tmpScan = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-scan-'));
+    try {
+        fs.writeFileSync(path.join(tmpScan, 'server.js'), '// stub\n');
+        fs.writeFileSync(path.join(tmpScan, 'package.json'), JSON.stringify({ name: 'SillyTavern', version: '1.20.1' }));
+        fs.writeFileSync(path.join(tmpScan, 'config.yaml'), 'port: 8000\nlisten: false\n');
+        fs.mkdirSync(path.join(tmpScan, 'data', 'default-user'), { recursive: true });
+        fs.writeFileSync(path.join(tmpScan, 'data', 'default-user', 'settings.json'), JSON.stringify({ power_user: {} }));
+        const scanRes = await scanSillyTavern(tmpScan);
+        assert.equal(typeof scanRes.healthScore, 'number');
+    } finally {
+        fs.rmSync(tmpScan, { recursive: true, force: true });
+    }
+
+    // 2. st-v10-server-plugin enforces requireMultiUserSession on /host-ram, GET /telemetry, POST /telemetry
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const tmpPlug = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-plug-'));
+    try {
+        fs.writeFileSync(path.join(tmpPlug, 'config.yaml'), 'enableUserAccounts: true\n');
+        const routes = { get: new Map(), post: new Map() };
+        await plugin.init(
+            { get: (p, h) => routes.get.set(p, h), post: (p, h) => routes.post.set(p, h) },
+            { serverDirectory: tmpPlug, enableUserAccounts: true, telemetryPath: path.join(tmpPlug, 'tel.json') },
+        );
+        const invoke = async (method, routePath, reqExtra = {}) => {
+            let status = 200;
+            let body = null;
+            const res = {
+                status(c) { status = c; return this; },
+                json(d) { body = d; return this; },
+            };
+            await routes[method].get(routePath)({ body: { ts: 1, bootMs: 100 }, ...reqExtra }, res);
+            return { status, body };
+        };
+        for (const [m, r] of [['get', '/host-ram'], ['get', '/telemetry'], ['post', '/telemetry']]) {
+            const unauth = await invoke(m, r, { user: null });
+            assert.equal(unauth.status, 403, `${m.toUpperCase()} ${r} must return 403 without session in multi-user mode`);
+            const authed = await invoke(m, r, { user: { profile: { handle: 'u1', admin: false } } });
+            assert.equal(authed.status, 200, `${m.toUpperCase()} ${r} must return 200 with session`);
+        }
+    } finally {
+        fs.rmSync(tmpPlug, { recursive: true, force: true });
+    }
+
+    // 3. public/js/main.mjs preserves ui-s81 when resetting #serverRamWarn
+    const mainSrc = fs.readFileSync(path.join(ROOT_DIR, 'public/js/main.mjs'), 'utf8');
+    assert.ok(mainSrc.includes("$('serverRamWarn').className = 'alert alert-amber hidden ui-s81';"));
+
+    // 4. stream-steady-read.js fastNodeKey hashes inline style and nested img src
+    const ssrSrc = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/stream-steady-read.js'), 'utf8');
+    assert.ok(ssrSrc.includes("const styleAttr = n.getAttribute?.('style') || '';"));
+    assert.ok(ssrSrc.includes("n.getElementsByTagName('img')"));
+    assert.ok(ssrSrc.includes('|${styleAttr}|${edgeTags}|${imgSig}|'));
+
+    // 5. In-place upgrade of v12.3.1 worldinfo.js & server-main.js injects guards and passes predicates
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { applyServerMiscPatch } = await import('../modules/patches/server-misc-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { BackupSession } = await import('../modules/patch-primitives.mjs');
+    const tmpUp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p193-up-'));
+    try {
+        const wiEp = path.join(tmpUp, 'src/endpoints/worldinfo.js');
+        const srvMain = path.join(tmpUp, 'src/server-main.js');
+        fs.mkdirSync(path.dirname(wiEp), { recursive: true });
+        fs.writeFileSync(wiEp, [
+            "import fs from 'node:fs';",
+            "import { applyServerRamUpdate, buildServerRamPayload, clearServerRamCaches, scanServerRamDirs } from '../st-server-ram-core.js';",
+            'export const router = express.Router();',
+            "const _stBuildServerRamPayload = () => buildServerRamPayload({ stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== 'undefined' ? stSqliteStore : null });",
+            "router.get('/host-ram', (_request, response) => response.send(_stBuildServerRamPayload()));",
+            "router.post('/server-ram', (request, response) => {",
+            '    const out = applyServerRamUpdate(request.body, { stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== \'undefined\' ? stSqliteStore : null, writeAtomicFn: typeof writeFileAtomicSync === \'function\' ? writeFileAtomicSync : null });',
+            '    return response.status(out.status).send(out.body);',
+            '});',
+            "router.post('/server-ram-scan', async (request, response) => {",
+            '    try {',
+            '        return response.send(await scanServerRamDirs(request.user?.directories || {}));',
+            '    } catch (err) {',
+            "        return response.status(500).send({ ok: false, error: err?.message || 'Scan failed' });",
+            '    }',
+            '});',
+            "router.post('/server-ram-clear', (_request, response) => {",
+            "    return response.send(clearServerRamCaches({ stRoot: process.cwd(), sqliteStore: typeof stSqliteStore !== 'undefined' ? stSqliteStore : null }));",
+            '});',
+            "router.post('/names', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
+            'const _stWiWriteQueues = new Map();',
+            'const _stWiParsedCache = new Map();',
+            'function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {',
+            '    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();',
+            '    const next = prev.catch(() => {}).then(async () => {',
+            '        const tmpPath = `${pathToFile}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;',
+            '        try {',
+            "            await fs.promises.writeFile(tmpPath, jsonText, 'utf8');",
+            '            await fs.promises.rename(tmpPath, pathToFile);',
+            '        } catch {',
+            '            try { await fs.promises.unlink(tmpPath); } catch {}',
+            '            writeFileAtomicSync(pathToFile, jsonText);',
+            '        }',
+            '        try {',
+            '            const st = await fs.promises.stat(pathToFile);',
+            '            _stPrewarmWorldInfoCache(pathToFile, jsonText, st);',
+            '            if (bookObj) _stWiUpdateParsedMeta(pathToFile, st, bookObj);',
+            '            else _stWiParsedCache.delete(pathToFile);',
+            '        } catch {',
+            "            if (typeof _deleteWorldInfoRaw === 'function') _deleteWorldInfoRaw(pathToFile);",
+            '            _stWiParsedCache.delete(pathToFile);',
+            '        }',
+            "        if (typeof worldInfoMetaCache !== 'undefined') worldInfoMetaCache.delete(pathToFile);",
+            '        try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
+            '    });',
+            '    _stWiWriteQueues.set(pathToFile, next);',
+            '    next.finally(() => {',
+            '        if (_stWiWriteQueues.get(pathToFile) === next) _stWiWriteQueues.delete(pathToFile);',
+            '    }).catch(() => {});',
+            '    return next;',
+            '}',
+        ].join('\n'));
+        fs.writeFileSync(srvMain, [
+            '// isLoopback compression({ _stZstdRemoteMiddleware _stRawSettingsSaveV53 _stStaticCacheV53 _stParallelBootV6',
+            'app.post(\'/api/settings/save\', (req, res, next) => {',
+            '    req.on(\'end\', () => {',
+            '        const rawStr = "{}";',
+            '        req._stRawSettingsJson = rawStr;',
+            '        next();',
+            '    });',
+            '});',
+        ].join('\n'));
+        const bak = new BackupSession(tmpUp, ['patch_worldinfo_perf', 'patch_server_misc']);
+        const rWi = await patchWorldInfoServer({ stPath: tmpUp, backup: bak });
+        assert.equal(rWi.status, 'applied');
+        const wiAfter = fs.readFileSync(wiEp, 'utf8');
+        assert.equal(isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', wiAfter), true);
+        assert.ok(wiAfter.includes('_stRequireMultiUserAdmin'));
+        assert.ok(wiAfter.includes('_stEnqueueWiOp'));
+
+        const results = [];
+        await applyServerMiscPatch({ stPath: tmpUp, backup: bak, selected: new Set(['patch_server_misc']), results, incompatibleFiles: [] });
+        const srvAfter = fs.readFileSync(srvMain, 'utf8');
+        assert.equal(isCoreHookApplied('patch_server_misc', 'src/server-main.js', srvAfter), true);
+        assert.ok(srvAfter.includes('const parsedCheck = JSON.parse(rawStr);'));
+    } finally {
+        fs.rmSync(tmpUp, { recursive: true, force: true });
+    }
+});

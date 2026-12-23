@@ -373,10 +373,24 @@ html.${ROOT_CLASS}.${STREAMING_CLASS} #chat * {
             const name = n.getAttribute?.('name') || '';
             const type = n.getAttribute?.('type') || '';
             const hold = n.getAttribute?.('data-st-hold-tag') || '';
+            const styleAttr = n.getAttribute?.('style') || '';
             const edgeTags = childCount > 0
                 ? `${n.firstElementChild?.tagName || ''}:${n.lastElementChild?.tagName || ''}`
                 : '';
-            return `#e:${n.tagName || ''}|${n.id || ''}|${cls}|${childCount}|${attrLen}|${src}|${href}|${name}|${type}|${hold}|${edgeTags}|${txt.length}:${hashTextFnv1a(txt)}`;
+            let imgSig = '';
+            if (childCount > 0 && typeof n.getElementsByTagName === 'function') {
+                const imgs = n.getElementsByTagName('img');
+                if (imgs && imgs.length > 0) {
+                    const max = Math.min(imgs.length, 8);
+                    const parts = [String(imgs.length)];
+                    for (let i = 0; i < max; i++) {
+                        const s = imgs[i].getAttribute?.('src') || imgs[i].src || '';
+                        parts.push(`${s.length}:${hashTextFnv1a(s)}`);
+                    }
+                    imgSig = parts.join(',');
+                }
+            }
+            return `#e:${n.tagName || ''}|${n.id || ''}|${cls}|${childCount}|${attrLen}|${src}|${href}|${name}|${type}|${hold}|${styleAttr}|${edgeTags}|${imgSig}|${txt.length}:${hashTextFnv1a(txt)}`;
         }
         if (n.nodeType === 3) return '#t:' + (n.textContent || '');
         if (n.nodeType === 8) return '#c:' + (n.textContent || '');

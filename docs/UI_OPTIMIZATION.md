@@ -49,8 +49,8 @@ Ràng buộc bất biến giữ nguyên xuyên suốt mọi đợt:
 
 ### Cổng Kiểm Chứng (Gates)
 
-- [ ] **GATE 1** (sau Đợt 1 + Đợt 2): Đối chiếu độ tương phản WCAG, kiểm tra bàn phím toàn bộ trang (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Esc`), xác nhận focus trap & focus return trên 4 `<dialog>`
-- [ ] **GATE 2** (sau Đợt 3 + Đợt 4): `node --check` cho mọi file `.mjs` đã sửa, `npm run test:dot`, xác minh live trên Chromium desktop (`1440x900`, `1280x720`) và mobile (`390x844`), `0` lỗi console, `0` thanh cuộn ngang
+- [x] **GATE 1** (sau Đợt 1 + Đợt 2): Đối chiếu độ tương phản WCAG, kiểm tra bàn phím toàn bộ trang (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Esc`), xác nhận focus trap & focus return trên 4 `<dialog>`
+- [x] **GATE 2** (sau Đợt 3 + Đợt 4): `node --check` cho mọi file `.mjs` đã sửa, `npm run test:dot`, xác minh live trên Chromium desktop (`1440x900`, `1280x720`) và mobile (`390x844`), `0` lỗi console, `0` thanh cuộn ngang
 
 ---
 

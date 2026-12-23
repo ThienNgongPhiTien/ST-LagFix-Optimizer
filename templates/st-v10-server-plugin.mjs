@@ -562,7 +562,8 @@ export async function init(router, deps = {}) {
         }
     });
 
-    router.get('/host-ram', (_req, res) => {
+    router.get('/host-ram', (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         return res.json(buildServerRamPayload());
     });
 
@@ -664,6 +665,7 @@ export async function init(router, deps = {}) {
     });
 
     router.post('/telemetry', async (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         try {
             const body = await ensureBodyParsed(req);
             const snap = sanitizeTelemetrySnapshot(body);
@@ -682,7 +684,8 @@ export async function init(router, deps = {}) {
         }
     });
 
-    router.get('/telemetry', (_req, res) => {
+    router.get('/telemetry', (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
         const doc = readJsonSafe(telemetryPath, { version: 1, baseline: null, history: [] });
         const history = Array.isArray(doc?.history) ? doc.history.map(sanitizeTelemetrySnapshot) : [];
         const baseline = doc?.baseline && typeof doc.baseline === 'object' ? sanitizeTelemetrySnapshot(doc.baseline) : null;

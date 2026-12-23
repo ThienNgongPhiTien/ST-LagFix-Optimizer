@@ -639,8 +639,8 @@ export function synthesizeScanChecklist(facts) {
                     ? `Đã có sẵn ${core.startBunFile} bản mới nhất (đồng bộ 100% Trần RAM BUN_JSC + ST_SERVER_RAM_BUDGET_MB + UV_THREADPOOL_SIZE)`
                     : (hasStartBunPrimary
                         ? `${core.startBunFile} đang là bản cũ thiếu BUN_JSC_gcMaxHeapSize / ST_SERVER_RAM_BUDGET_MB → sẽ nâng cấp tự động để đồng bộ 100% với Node.js`
-                        : (sysInfo.bun?.installed
-                            ? `Máy đã cài sẵn Bun v${sysInfo.bun.version} — chỉ cần tạo file ${core.startBunFile} (đồng bộ 100% tính năng mới)`
+                        : (sysInfo?.bun?.installed
+                            ? `Máy đã cài sẵn Bun v${sysInfo?.bun?.version} — chỉ cần tạo file ${core.startBunFile} (đồng bộ 100% tính năng mới)`
                             : 'Chưa cài Bun trên máy (bạn có thể bấm nút "Cài đặt Bun tự động" ở khung Node.js vs Bun bên trên)')),
             ],
         }] : []),

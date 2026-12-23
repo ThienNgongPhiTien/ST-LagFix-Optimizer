@@ -106,6 +106,12 @@ export async function patchWorldInfoServer(ctx) {
                     }
                 }
                 if (didChange) ensureRamCoreImport();
+            } else if (!out.includes('_stRequireMultiUserAdmin')) {
+                const legacyCoreHostRamRe = /const _stBuildServerRamPayload = \(\) => buildServerRamPayload\(\{ stRoot: process\.cwd\(\), sqliteStore: typeof stSqliteStore !== 'undefined' \? stSqliteStore : null \}\);\s*router\.get\('\/host-ram', \(_request, response\) => response\.send\(_stBuildServerRamPayload\(\)\)\);\s*router\.post\('\/server-ram', \(request, response\) => \{\s*const out = applyServerRamUpdate\(request\.body, \{ stRoot: process\.cwd\(\), sqliteStore: typeof stSqliteStore !== 'undefined' \? stSqliteStore : null, writeAtomicFn: typeof writeFileAtomicSync === 'function' \? writeFileAtomicSync : null \}\);\s*return response\.status\(out\.status\)\.send\(out\.body\);\s*\}\);\s*router\.post\('\/server-ram-scan', async \(request, response\) => \{\s*try \{\s*return response\.send\(await scanServerRamDirs\(request\.user\?\.directories \|\| \{\}\)\);\s*\} catch \(err\) \{\s*return response\.status\(500\)\.send\(\{ ok: false, error: err\?\.message \|\| 'Scan failed' \}\);\s*\}\s*\}\);\s*router\.post\('\/server-ram-clear', \(_request, response\) => \{\s*return response\.send\(clearServerRamCaches\(\{ stRoot: process\.cwd\(\), sqliteStore: typeof stSqliteStore !== 'undefined' \? stSqliteStore : null \}\)\);\s*\}\);/;
+                if (legacyCoreHostRamRe.test(out)) {
+                    out = out.replace(legacyCoreHostRamRe, () => hostRamRoute);
+                    didChange = true;
+                }
             }
 
             // Clean up any stray worldInfoMetaCache.delete inside getWorldInfoRawCached from earlier patch
@@ -380,6 +386,80 @@ router.post('/edit', async (request, response) => {
                 const migrationGuard = `        const _stPatchHasArrayFilter = Object.values(request.body.patches).some(\n            (e) => e && typeof e === 'object' && Array.isArray(e.characterFilter),\n        );\n        if (_stPatchHasArrayFilter) {\n            const _stHasLegacyFilterOnDisk = Object.values(book.entries).some(\n                (e) => e && typeof e === 'object' && e.characterFilter && typeof e.characterFilter === 'object' && !Array.isArray(e.characterFilter),\n            );\n            if (_stHasLegacyFilterOnDisk) {\n                return response.status(409).send({ ok: false, fallbackFullSave: true, reason: 'characterFilter_schema_migration' });\n            }\n        }`;
                 if (invRe.test(out)) {
                     out = out.replace(invRe, `$1\n${migrationGuard}`);
+                    didChange = true;
+                }
+            }
+
+            if (out.includes('function _stWriteWorldInfoAtomic(') && !out.includes('_stEnqueueWiOp')) {
+                const oldWiWriteBlock = [
+                    'function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {',
+                    '    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();',
+                    '    const next = prev.catch(() => {}).then(async () => {',
+                    '        const tmpPath = `${pathToFile}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;',
+                    '        try {',
+                    "            await fs.promises.writeFile(tmpPath, jsonText, 'utf8');",
+                    '            await fs.promises.rename(tmpPath, pathToFile);',
+                    '        } catch {',
+                    '            try { await fs.promises.unlink(tmpPath); } catch {}',
+                    '            writeFileAtomicSync(pathToFile, jsonText);',
+                    '        }',
+                    '        try {',
+                    '            const st = await fs.promises.stat(pathToFile);',
+                    '            _stPrewarmWorldInfoCache(pathToFile, jsonText, st);',
+                    '            if (bookObj) _stWiUpdateParsedMeta(pathToFile, st, bookObj);',
+                    '            else _stWiParsedCache.delete(pathToFile);',
+                    '        } catch {',
+                    "            if (typeof _deleteWorldInfoRaw === 'function') _deleteWorldInfoRaw(pathToFile);",
+                    '            _stWiParsedCache.delete(pathToFile);',
+                    '        }',
+                    "        if (typeof worldInfoMetaCache !== 'undefined') worldInfoMetaCache.delete(pathToFile);",
+                    '        try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
+                    '    });',
+                    '    _stWiWriteQueues.set(pathToFile, next);',
+                    '    next.finally(() => {',
+                    '        if (_stWiWriteQueues.get(pathToFile) === next) _stWiWriteQueues.delete(pathToFile);',
+                    '    }).catch(() => {});',
+                    '    return next;',
+                    '}',
+                ].join('\n');
+                const newWiWriteBlock = [
+                    "const _stWiForbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);",
+                    'function _stEnqueueWiOp(pathToFile, fn) {',
+                    '    const prev = _stWiWriteQueues.get(pathToFile) || Promise.resolve();',
+                    '    const next = prev.catch(() => {}).then(fn);',
+                    '    _stWiWriteQueues.set(pathToFile, next);',
+                    '    next.finally(() => {',
+                    '        if (_stWiWriteQueues.get(pathToFile) === next) _stWiWriteQueues.delete(pathToFile);',
+                    '    }).catch(() => {});',
+                    '    return next;',
+                    '}',
+                    'async function _stWriteWorldInfoAtomicDirect(pathToFile, jsonText, bookObj) {',
+                    '    const tmpPath = `${pathToFile}.sttmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;',
+                    '    try {',
+                    "        await fs.promises.writeFile(tmpPath, jsonText, 'utf8');",
+                    '        await fs.promises.rename(tmpPath, pathToFile);',
+                    '    } catch {',
+                    '        try { await fs.promises.unlink(tmpPath); } catch {}',
+                    '        writeFileAtomicSync(pathToFile, jsonText);',
+                    '    }',
+                    '    try {',
+                    '        const st = await fs.promises.stat(pathToFile);',
+                    '        _stPrewarmWorldInfoCache(pathToFile, jsonText, st);',
+                    '        if (bookObj) _stWiUpdateParsedMeta(pathToFile, st, bookObj);',
+                    '        else _stWiParsedCache.delete(pathToFile);',
+                    '    } catch {',
+                    "        if (typeof _deleteWorldInfoRaw === 'function') _deleteWorldInfoRaw(pathToFile);",
+                    '        _stWiParsedCache.delete(pathToFile);',
+                    '    }',
+                    "    if (typeof worldInfoMetaCache !== 'undefined') worldInfoMetaCache.delete(pathToFile);",
+                    '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
+                    '}',
+                    'function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {',
+                    '    return _stEnqueueWiOp(pathToFile, () => _stWriteWorldInfoAtomicDirect(pathToFile, jsonText, bookObj));',
+                    '}',
+                ].join('\n');
+                if (out.includes(oldWiWriteBlock)) {
+                    out = out.replace(oldWiWriteBlock, () => newWiWriteBlock);
                     didChange = true;
                 }
             }

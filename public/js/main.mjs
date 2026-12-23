@@ -479,7 +479,7 @@ function renderScanReport(scan) {
     srvRamIn.step = isAndr ? '128' : '512';
     srvRamIn.value = String(Math.max(minSafeRam, Math.min(maxSafeRam, curSrvRam)));
     $('serverRamSub').textContent = formatServerRamSub(Number(srvRamIn.value), rec, maxSafeRam, isAndr);
-    $('serverRamWarn').className = 'alert alert-amber hidden';
+    $('serverRamWarn').className = 'alert alert-amber hidden ui-s81';
     $('recNote').textContent = '💡 Đề xuất tự động: ' + rec.cacheReason;
 
     const groups = groupScanChecks(scan.checks);
