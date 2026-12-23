@@ -460,78 +460,102 @@ test('1.9 Smart pingServer() short-circuits only on recent 200 (<6000ms) and res
         assert.equal(await ctx.pingServer(), true);
         assert.equal(calls.length, 8);
 
-        // 5. Same-origin 200 updates timestamp -> skips next ping
-        await ctx.fetch('/api/chats/save', { method: 'POST' });
-        assert.equal(calls.length, 9);
-        nowMs += 1000;
-        assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 9);
-
-        // 5b. Same-origin URL object updates timestamp on 200 and resets on non-200 & network error
+        // 5. Same-origin non-API static asset 200 (e.g. SW-cached /scripts/utils.js) must NOT refresh TTL
         nowMs += 7000;
         mockStatus = 200;
-        await ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' });
-        assert.equal(calls.length, 10);
+        await ctx.fetch('/scripts/utils.js');
+        assert.equal(calls.length, 9);
+        assert.equal(await ctx.pingServer(), true);
+        assert.equal(calls.length, 10, '200 on /scripts/utils.js must not short-circuit pingServer');
+
+        nowMs += 7000;
+        await ctx.fetch(new URL('/scripts/utils.js', ctx.location.origin));
+        assert.equal(calls.length, 11);
+        assert.equal(await ctx.pingServer(), true);
+        assert.equal(calls.length, 12, '200 on same-origin URL /scripts/utils.js must not short-circuit pingServer');
+
+        // 5a. Same-origin /api/ 200 updates timestamp -> skips next ping
+        nowMs += 7000;
+        await ctx.fetch('/api/settings/get', { method: 'POST' });
+        assert.equal(calls.length, 13);
         nowMs += 1000;
         assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 10);
+        assert.equal(calls.length, 13, '200 on /api/settings/get must short-circuit pingServer');
 
-        mockStatus = 500;
-        await ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' });
-        assert.equal(calls.length, 11);
-        mockStatus = 200;
-        assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 12);
-
-        mockError = new Error('URL_ECONNRESET');
-        await assert.rejects(() => ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' }), /URL_ECONNRESET/);
-        assert.equal(calls.length, 13);
+        // 5a2. Same-origin non-API network error still resets TTL -> next pingServer MUST ping
+        mockError = new Error('STATIC_ECONNRESET');
+        await assert.rejects(() => ctx.fetch('/scripts/utils.js'), /STATIC_ECONNRESET/);
+        assert.equal(calls.length, 14);
         mockError = null;
         mockStatus = 200;
         assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 14);
+        assert.equal(calls.length, 15, 'Same-origin network error on static asset must reset TTL');
 
-        // 5c. Wrapped fetch bound to a non-global object must still invoke curFetch with globalThis
-        lastFetchThis = null;
-        await ctx.fetch.call({ customReceiver: true }, '/api/chats/save', { method: 'POST' });
-        assert.equal(lastFetchThis, vmGlobalThis, 'curFetch must receive globalThis when invoked via .call(other)');
-        assert.equal(calls.length, 15);
-        lastFetchThis = null;
-        const holder = { fetch: ctx.fetch };
-        await holder.fetch('/api/chats/save', { method: 'POST' });
-        assert.equal(lastFetchThis, vmGlobalThis, 'curFetch must receive globalThis when invoked as a method on another object');
+        // 5b. Same-origin /api/ URL object updates timestamp on 200 and resets on non-200 & network error
+        nowMs += 7000;
+        mockStatus = 200;
+        await ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' });
+        assert.equal(calls.length, 16);
+        nowMs += 1000;
+        assert.equal(await ctx.pingServer(), true);
         assert.equal(calls.length, 16);
 
-        // 6. Non-200 status (500 or 204) resets immediately -> next pingServer MUST ping
         mockStatus = 500;
-        await ctx.fetch('/api/chats/save', { method: 'POST' });
+        await ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' });
         assert.equal(calls.length, 17);
         mockStatus = 200;
         assert.equal(await ctx.pingServer(), true);
         assert.equal(calls.length, 18);
 
-        // 7. Network error resets immediately -> next pingServer MUST ping
-        mockError = new Error('ECONNRESET');
-        await assert.rejects(() => ctx.fetch('/api/settings/save', { method: 'POST' }), /ECONNRESET/);
+        mockError = new Error('URL_ECONNRESET');
+        await assert.rejects(() => ctx.fetch(new URL('/api/chats/save', ctx.location.origin), { method: 'POST' }), /URL_ECONNRESET/);
         assert.equal(calls.length, 19);
         mockError = null;
         mockStatus = 200;
         assert.equal(await ctx.pingServer(), true);
         assert.equal(calls.length, 20);
 
+        // 5c. Wrapped fetch bound to a non-global object must still invoke curFetch with globalThis
+        lastFetchThis = null;
+        await ctx.fetch.call({ customReceiver: true }, '/api/chats/save', { method: 'POST' });
+        assert.equal(lastFetchThis, vmGlobalThis, 'curFetch must receive globalThis when invoked via .call(other)');
+        assert.equal(calls.length, 21);
+        lastFetchThis = null;
+        const holder = { fetch: ctx.fetch };
+        await holder.fetch('/api/chats/save', { method: 'POST' });
+        assert.equal(lastFetchThis, vmGlobalThis, 'curFetch must receive globalThis when invoked as a method on another object');
+        assert.equal(calls.length, 22);
+
+        // 6. Non-200 status (500 or 204) from /api/ resets immediately -> next pingServer MUST ping
+        mockStatus = 500;
+        await ctx.fetch('/api/chats/save', { method: 'POST' });
+        assert.equal(calls.length, 23);
+        mockStatus = 200;
+        assert.equal(await ctx.pingServer(), true);
+        assert.equal(calls.length, 24);
+
+        // 7. Network error resets immediately -> next pingServer MUST ping
+        mockError = new Error('ECONNRESET');
+        await assert.rejects(() => ctx.fetch('/api/settings/save', { method: 'POST' }), /ECONNRESET/);
+        assert.equal(calls.length, 25);
+        mockError = null;
+        mockStatus = 200;
+        assert.equal(await ctx.pingServer(), true);
+        assert.equal(calls.length, 26);
+
         // 8. visibilitychange (tab wake) resets immediately -> next pingServer MUST ping
         assert.equal(typeof docListeners.get('visibilitychange'), 'function');
         docListeners.get('visibilitychange')();
         assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 21);
+        assert.equal(calls.length, 27);
 
         // 9. Real ST /api/ping returning 204 still returns true
         nowMs += 10000;
         mockStatus = 204;
         assert.equal(await ctx.pingServer(), true);
-        assert.equal(calls.length, 22);
+        assert.equal(calls.length, 28);
 
-        // 10. Without location.origin, protocol-relative URLs are still rejected while relative paths count
+        // 10. Without location.origin, protocol-relative URLs and non-/api/ static paths do not short-circuit, while /api/ paths do
         let noLocNow = 10000;
         const noLocCalls = [];
         const noLocCtx = vm.createContext({
@@ -552,11 +576,16 @@ test('1.9 Smart pingServer() short-circuits only on recent 200 (<6000ms) and res
         assert.equal(await noLocCtx.pingServer(), true);
         assert.equal(noLocCalls.length, 2, 'Protocol-relative URL without location.origin must not short-circuit pingServer');
         noLocNow += 7000;
-        await noLocCtx.fetch('/api/chats/save');
+        await noLocCtx.fetch('/scripts/utils.js');
         assert.equal(noLocCalls.length, 3);
+        assert.equal(await noLocCtx.pingServer(), true);
+        assert.equal(noLocCalls.length, 4, 'Static non-/api/ path without location.origin must not short-circuit pingServer');
+        noLocNow += 7000;
+        await noLocCtx.fetch('/api/settings/get');
+        assert.equal(noLocCalls.length, 5);
         noLocNow += 1000;
         assert.equal(await noLocCtx.pingServer(), true);
-        assert.equal(noLocCalls.length, 3, 'Relative path without location.origin should short-circuit pingServer');
+        assert.equal(noLocCalls.length, 5, 'Relative /api/ path without location.origin should short-circuit pingServer');
     }
 });
 
@@ -652,7 +681,7 @@ test('1.9 Hoist getRegexScripts(): invokes once per Generate() instead of N time
     }
 });
 
-test('1.9 Read-only typing pre-warm: 450 ms debounce, warms ComputeWorker & token LRU with zero mutations', async () => {
+test('1.9 Read-only typing pre-warm: 450 ms debounce, warms token LRU with zero ComputeWorker slot-0 eviction and zero mutations', async () => {
     const sample = [
         'async function boot() {',
         '    await eventSource.emit(event_types.APP_READY);',
@@ -663,9 +692,11 @@ test('1.9 Read-only typing pre-warm: 450 ms debounce, warms ComputeWorker & toke
     assert.equal(res.status, 'applied');
     assert.ok(res.content.includes('_stTypingPrewarmV13'));
     assert.equal(res.content.includes('selected_world_info'), false, 'Must not reference unimported selected_world_info');
+    assert.equal(res.content.includes('prewarmWorldInfoBundles'), false, 'Must not call prewarmWorldInfoBundles and evict WASM AC slot 0');
     assert.equal(applyTypingPrewarmPatch(res.content).status, 'already_applied');
 
     const docListeners = new Map();
+    const docListenerOpts = new Map();
     const timers = [];
     const cleared = [];
     let wiPrewarmCalls = [];
@@ -693,7 +724,10 @@ test('1.9 Read-only typing pre-warm: 450 ms debounce, warms ComputeWorker & toke
         saveChatConditional: async () => { saveCalls++; },
         getTokenCountAsync: async (txt) => { tokWarmCalls.push(txt); return txt.length; },
         document: {
-            addEventListener(ev, fn) { docListeners.set(ev, fn); },
+            addEventListener(ev, fn, opts) {
+                docListeners.set(ev, fn);
+                docListenerOpts.set(ev, opts);
+            },
             getElementById(id) { return id === 'send_textarea' ? textareaEl : null; },
         },
         setTimeout: (fn, ms) => {
@@ -715,6 +749,7 @@ test('1.9 Read-only typing pre-warm: 450 ms debounce, warms ComputeWorker & toke
 
     const inputHandler = docListeners.get('input');
     assert.equal(typeof inputHandler, 'function');
+    assert.equal(docListenerOpts.get('input')?.passive, true);
 
     // Rapid typing clears prior timer and always uses 450 ms debounce
     inputHandler({ target: textareaEl });
@@ -729,86 +764,30 @@ test('1.9 Read-only typing pre-warm: 450 ms debounce, warms ComputeWorker & toke
     assert.equal(wiPrewarmCalls.length, 0);
     assert.equal(tokWarmCalls.length, 0);
 
-    // Fire debounced timer
+    // Fire debounced timer -> warms token LRU only, never touches ComputeWorker WI slot 0
     await timers[1].fn();
-    assert.equal(wiPrewarmCalls.length, 1);
-    assert.equal(wiPrewarmCalls[0].indexKey, 'typing:alice.png|GlobalLore');
-    assert.equal(wiPrewarmCalls[0].bundles[0].text, 'draft hello world');
-    assert.ok(wiPrewarmCalls[0].keywords.some((k) => k.key === 'dragon'));
-    assert.ok(tokWarmCalls.includes('draft hello world'));
-    assert.ok(tokWarmCalls.includes('Previous assistant message'));
-    assert.ok(tokWarmCalls.includes('System prompt text'));
+    assert.equal(wiPrewarmCalls.length, 0, 'Typing pre-warm must NEVER call cw.prewarmWorldInfoBundles');
+    assert.deepEqual(tokWarmCalls, ['draft hello world', 'Previous assistant message', 'System prompt text']);
 
-    // Repeated typing pause with same character & lorebook deduplicates ComputeWorker WI prewarm
+    // Repeated typing pause warms updated draft only (deduplicates unchanged lastMes & preset), still zero WI calls
     textareaEl.value = 'draft hello world extended';
     inputHandler({ target: textareaEl });
     await timers[timers.length - 1].fn();
-    assert.equal(wiPrewarmCalls.length, 1, 'Repeated typing pause must deduplicate prewarmWorldInfoBundles');
-    assert.ok(tokWarmCalls.includes('draft hello world extended'));
+    assert.equal(wiPrewarmCalls.length, 0, 'Repeated typing pause must NEVER call cw.prewarmWorldInfoBundles');
+    assert.deepEqual(tokWarmCalls, ['draft hello world', 'Previous assistant message', 'System prompt text', 'draft hello world extended']);
 
-    // Changing world_info.globalSelect invalidates WI signature and re-warms
+    // Changing world_info.globalSelect must still never evict WASM AC slot 0
     worldInfoObj.globalSelect = ['GlobalLore', 'ExtraLore'];
+    textareaEl.value = 'draft after worldbook switch';
     inputHandler({ target: textareaEl });
     await timers[timers.length - 1].fn();
-    assert.equal(wiPrewarmCalls.length, 2);
-    assert.equal(wiPrewarmCalls[1].indexKey, 'typing:alice.png|GlobalLore,ExtraLore');
+    assert.equal(wiPrewarmCalls.length, 0, 'WorldInfo change during typing must NEVER call cw.prewarmWorldInfoBundles');
+    assert.ok(tokWarmCalls.includes('draft after worldbook switch'));
 
     // Zero mutations invariant
     assert.equal(JSON.stringify(chatArr), chatSnapshot);
     assert.equal(JSON.stringify(metaObj), metaSnapshot);
     assert.equal(saveCalls, 0);
-
-    // Cards without embedded character_book keywords must make zero ComputeWorker calls
-    const emptyDocListeners = new Map();
-    const emptyTimers = [];
-    const emptyWiCalls = [];
-    const emptyTokCalls = [];
-    const emptyTa = { id: 'send_textarea', value: 'hello without embedded book' };
-    const emptyCtx = vm.createContext({
-        eventSource: { emit: async () => {} },
-        event_types: { APP_READY: 'APP_READY' },
-        is_send_press: false,
-        main_api: 'openai',
-        chat: [{ mes: 'hi' }],
-        chat_metadata: { note: 'unchanged' },
-        characters: [
-            { avatar: 'linked-only.png', data: {} },
-            { avatar: 'disabled-only.png', data: { character_book: { entries: [{ key: ['dragon'], disable: true }] } } },
-        ],
-        this_chid: 0,
-        world_info: { globalSelect: ['LinkedGlobalBook'] },
-        oai_settings: { preset_settings_openai: 'MyPreset', prompts: [] },
-        getTokenCountAsync: async (txt) => { emptyTokCalls.push(txt); return txt.length; },
-        document: {
-            addEventListener(ev, fn) { emptyDocListeners.set(ev, fn); },
-            getElementById(id) { return id === 'send_textarea' ? emptyTa : null; },
-        },
-        setTimeout: (fn, ms) => {
-            const handle = { fn, ms, id: emptyTimers.length + 1 };
-            emptyTimers.push(handle);
-            return handle;
-        },
-        clearTimeout: () => {},
-        __ST_V12_COMPUTE_WORKER__: {
-            prewarmWorldInfoBundles: async (indexKey, entryCount, keywords, bundles) => {
-                emptyWiCalls.push({ indexKey, entryCount, keywords, bundles });
-                return new Map();
-            },
-        },
-    });
-    emptyCtx.globalThis = emptyCtx;
-    vm.runInContext(`${res.content}\nthis.boot = boot;`, emptyCtx);
-    await emptyCtx.boot();
-    const emptyInput = emptyDocListeners.get('input');
-    emptyInput({ target: emptyTa });
-    await emptyTimers[emptyTimers.length - 1].fn();
-    emptyCtx.this_chid = 1;
-    emptyTa.value = 'still no enabled keywords';
-    emptyInput({ target: emptyTa });
-    await emptyTimers[emptyTimers.length - 1].fn();
-    assert.equal(emptyWiCalls.length, 0, 'Must skip ComputeWorker prewarmWorldInfoBundles when keywords.length === 0');
-    assert.ok(emptyTokCalls.includes('hello without embedded book'));
-    assert.ok(emptyTokCalls.includes('still no enabled keywords'));
 });
 
 test('1.7 + 1.9 ST 1.18-1.20.1+ LF & CRLF compatibility + node --check on patched script.js', async () => {
@@ -1207,5 +1186,183 @@ test('1.9 patch_v9_wave3_final reports incompatible when a triggered v13 sub-pat
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
+    }
+});
+
+test('I6: end-to-end v12.5.0 -> v13.0.0 upgrade transitions wave3Status, wave92Status, wave93Status to already_applied with 0 incompatible files', async () => {
+    const dir = makeTmpDir('st-v13-e2e-upgrade-');
+    try {
+        const w = (rel, txt) => {
+            const abs = path.join(dir, rel);
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            fs.writeFileSync(abs, txt, 'utf8');
+        };
+
+        // Pre-patched v12.5.0 fixture: wave3, wave92, wave93 hooks already present, but missing all v13 additions
+        w('public/index.html', [
+            '<!DOCTYPE html>',
+            '<html>',
+            '<head>',
+            '    <title>SillyTavern</title>',
+            '    <base href="/">',
+            '</head>',
+            '<body>',
+            '    <script type="module" src="script.js"></script>',
+            '</body>',
+            '</html>',
+            '',
+        ].join('\n'));
+        w('src/server-main.js', [
+            "import http from 'node:http';",
+            "import https from 'node:https';",
+            "import { serverDirectory } from './server-directory.js';",
+            "import { registerV8HttpOptimizer } from './st-v8-http-engine.js';",
+            'http.globalAgent = new http.Agent({ keepAlive: cliArgs.enableKeepAlive });',
+            'https.globalAgent = new https.Agent({ keepAlive: cliArgs.enableKeepAlive });',
+            'const requestFilterOptions = {',
+            '    enableKeepAlive: cliArgs.enableKeepAlive,',
+            '};',
+            'initRequestProxy({ enabled: cliArgs.requestProxyEnabled, enableKeepAlive: cliArgs.enableKeepAlive });',
+            'registerV8HttpOptimizer(app, { serverDirectory });',
+            "app.use(express.static(path.join(serverDirectory, 'public'), {}));",
+            '',
+        ].join('\n'));
+        w('src/endpoints/extensions.js', "import express from 'express';\nimport { registerV8BootRoutes } from '../st-v8-boot-engine.js';\nexport const router = express.Router();\nregisterV8BootRoutes(router, { PUBLIC_DIRECTORIES });\n");
+        w('public/scripts/extensions.js', "import { fetchExtensionsBundleWithFallback } from './st-v8-ext-loader.js';\nasync function load() { return fetchExtensionsBundleWithFallback(fetch, {}, '/api/extensions/st-v8-manifests'); }\n");
+        w('public/scripts/filters.js', "import { fastSearchWorldInfoUI, fastSearchEntitiesUI } from './st-v9-wi-client.js';\nfunction searchFilter(data) { return fastSearchEntitiesUI(fastSearchWorldInfoUI(data)); }\n");
+        w('src/endpoints/worldinfo.js', "import { registerV9WorldInfoPagerRoutes } from '../st-v9-wi-pager.js';\nregisterV9WorldInfoPagerRoutes(router, {});\n");
+        w('public/scripts/world-info.js', [
+            "import { batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields, fetchWorldInfoPage, markWorldEntryKeyOptionsPending, guardPartialWorldSave } from './st-v9-wi-client.js';",
+            'void [batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields, fetchWorldInfoPage, markWorldEntryKeyOptionsPending, guardPartialWorldSave];',
+            'function demo() { batchPopulateWorldInfoSelects({}); fastBackfillWorldInfoFields([]); fetchWorldInfoPage(); markWorldEntryKeyOptionsPending([]); guardPartialWorldSave(); }',
+            '',
+        ].join('\n'));
+        w('server.js', "import { enableV9CompileCache } from './src/st-v9-compile-cache.js';\nenableV9CompileCache(serverDirectory);\n");
+        w('src/endpoints/chats.js', "import { createAsyncChatPrewarmerAndLanZstd } from '../st-v9-chat-async-prewarm.js';\ncreateAsyncChatPrewarmerAndLanZstd({});\n");
+        w('src/endpoints/presets.js', "router.post('/st-v9-etags', (_req, res) => res.json({ ok: true }));\n");
+        w('public/scripts/openai.js', "import { installV9PresetMirror } from './st-v9-preset-mirror.js';\ninstallV9PresetMirror();\n");
+        w('public/script.js', [
+            "import { installChatMediaBlobLru } from './scripts/st-v8-media-lru.js';",
+            "import { installV9IframeAndVibrantScheduler } from './scripts/st-v9-iframe-scheduler.js';",
+            "import { installV9SelectionGuard } from './scripts/st-v9-selection-guard.js';",
+            "import { installV9LazyDom } from './scripts/st-v9-closed-dom.js';",
+            "import { createCharListVirtualController } from './scripts/st-v9-charlist-virtual.js';",
+            "import { memoizePromptRegexTurn, clearPromptTurnMemo } from './scripts/st-v9-prompt-memo.js';",
+            "import { getRegexedString, getRegexScripts, regex_placement } from './scripts/extensions/regex/engine.js';",
+            'const _v9CharVirt = createCharListVirtualController({ threshold: 24 });',
+            'installV9IframeAndVibrantScheduler();',
+            'installV9SelectionGuard();',
+            'function initCharacterSearch() { /* _stFastCharSearchV1149 */ }',
+            'function showStopButton() { /* _stStopBtnSyncV1201 */ }',
+            'function unblockGeneration() { /* _stKeepStopBtnForActiveExtGen */ }',
+            'function focusImported() { _v9CharVirt.scrollToAvatar("a.png"); _v9CharVirt.scrollToGroupId("g1"); }',
+            'export async function pingServer() {',
+            '    try {',
+            "        const result = await fetch('api/ping', {",
+            "            method: 'POST',",
+            '            headers: getRequestHeaders({ omitContentType: true }),',
+            '        });',
+            '        if (!result.ok) return false;',
+            '        return true;',
+            '    } catch (error) {',
+            "        console.error('Error pinging server', error);",
+            '        return false;',
+            '    }',
+            '}',
+            'async function Generate(coreChat) {',
+            '    coreChat = await Promise.all(coreChat.map(async (chatItem, index) => {',
+            '        let message = chatItem.mes;',
+            '        let regexType = chatItem.is_user ? regex_placement.USER_INPUT : regex_placement.AI_OUTPUT;',
+            '        let options = { isPrompt: true, depth: (coreChat.length - index - 1) };',
+            '        let _v9Scripts = null;',
+            '        try { _v9Scripts = getRegexScripts(); } catch {}',
+            '        let regexedMessage = memoizePromptRegexTurn({',
+            '            message,',
+            '            regexType,',
+            '            depth: options.depth,',
+            '            index,',
+            '            totalLen: coreChat.length,',
+            '            scripts: _v9Scripts,',
+            "            charKey: String(characters[this_chid]?.avatar || this_chid || ''),",
+            "            personaKey: String(name1 || ''),",
+            '            computeFn: () => getRegexedString(message, regexType, options),',
+            '        });',
+            '        return { ...chatItem, mes: regexedMessage };',
+            '    }));',
+            '    clearPromptTurnMemo();',
+            '    return coreChat;',
+            '}',
+            'async function boot() {',
+            '    installChatMediaBlobLru({ eventSource, event_types });',
+            '    installV9LazyDom();',
+            '    await eventSource.emit(event_types.APP_READY);',
+            '}',
+            '',
+        ].join('\n'));
+
+        const preInsp = inspectCorePatches(dir, false, 'win32');
+        assert.equal(preInsp.wave3Status, 'needs_patch');
+        assert.equal(preInsp.wave93Status, 'needs_patch');
+
+        const selected = new Set(['patch_v8_wave3_boot_ui', 'patch_v9_wave2_boot_dom', 'patch_v9_wave3_final']);
+        const backup = new BackupSession(dir, 'default-user', [...selected]);
+        const results = [];
+        const incompatibleFiles = [];
+        const recordHookOutcome = makeHookRecorder(incompatibleFiles);
+
+        await applyWave8Patches({
+            stPath: dir,
+            selected,
+            backup,
+            results,
+            incompatibleFiles,
+            recordHookOutcome,
+        });
+        await applyWave9And10Patches({
+            stPath: dir,
+            configPath: path.join(dir, 'config.yaml'),
+            selected,
+            backup,
+            results,
+            incompatibleFiles,
+            recordHookOutcome,
+        });
+
+        assert.deepEqual(incompatibleFiles, []);
+        execFileSync(process.execPath, ['--check', path.join(dir, 'src/server-main.js')]);
+        execFileSync(process.execPath, ['--check', path.join(dir, 'public/script.js')]);
+
+        const postInsp = inspectCorePatches(dir, false, 'win32');
+        assert.equal(postInsp.wave3Status, 'already_applied', JSON.stringify(postInsp.wave3Details));
+        assert.equal(postInsp.wave92Status, 'already_applied', JSON.stringify(postInsp.wave92Details));
+        assert.equal(postInsp.wave93Status, 'already_applied', JSON.stringify(postInsp.wave93Details));
+
+        // Second pass must be a clean no-op
+        const results2 = [];
+        const incompat2 = [];
+        const backup2 = new BackupSession(dir, 'default-user', [...selected]);
+        await applyWave8Patches({
+            stPath: dir,
+            selected,
+            backup: backup2,
+            results: results2,
+            incompatibleFiles: incompat2,
+            recordHookOutcome: makeHookRecorder(incompat2),
+        });
+        await applyWave9And10Patches({
+            stPath: dir,
+            configPath: path.join(dir, 'config.yaml'),
+            selected,
+            backup: backup2,
+            results: results2,
+            incompatibleFiles: incompat2,
+            recordHookOutcome: makeHookRecorder(incompat2),
+        });
+        assert.deepEqual(incompat2, []);
+        for (const id of selected) {
+            assert.equal(results2.find((r) => r.id === id)?.status, 'skipped', `${id} must be skipped on idempotent re-run`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

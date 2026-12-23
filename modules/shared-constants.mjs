@@ -231,5 +231,6 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     LAUNCHER_COMPILE_CACHE_ENV: 'NODE_COMPILE_CACHE=',
     LAUNCHER_UV_THREADPOOL_ENV: 'UV_THREADPOOL_SIZE',
     LAUNCHER_MAX_OLD_SPACE_FLAG: '--max-old-space-size=',
+    LAUNCHER_MAX_SEMI_SPACE_FLAG: '--max-semi-space-size=',
     LAUNCHER_BUN_HEAP_ENV: 'BUN_JSC_gcMaxHeapSize=',
 });

@@ -13,6 +13,7 @@ import { createSqliteStore } from '../templates/st-sqlite-store.js';
 import { applyPngAndCharsPatches } from '../modules/patches/png-and-chars.mjs';
 import { applySqliteIndexPatch } from '../modules/patches/sqlite-index-patch.mjs';
 import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
+import { inspectCorePatches } from '../modules/core-patch-inspector.mjs';
 import { BackupSession } from '../modules/patch-primitives.mjs';
 import {
     buildStartFastNodeBat,
@@ -192,6 +193,10 @@ test('FM2.3: patched calculateChatSize, __ST_INVALIDATE_CHAR_CHAT_STATS__, and z
         assert.ok(patchedSrc.includes('async function _stLoadCharsAllBulkV13('), 'Expected _stLoadCharsAllBulkV13 helper');
         assert.equal(isCoreHookApplied('patch_characters_cache', 'src/endpoints/characters.js', patchedSrc), true);
         assert.equal(isCoreHookApplied('patch_sqlite_index', 'src/endpoints/characters.js', patchedSrc), true);
+        assert.ok(
+            patchedSrc.includes('!isAndroid && memoryCache.set(cacheKey, result);'),
+            'Patched readCharacterData must preserve !isAndroid && memoryCache.set(cacheKey, result);',
+        );
 
         // Execute patched helpers directly inside an isolated sandbox with real SQLite + real files
         const dataDir = path.join(stPath, 'runtime-data');
@@ -353,9 +358,12 @@ test('FM2.3: patched calculateChatSize, __ST_INVALIDATE_CHAR_CHAT_STATS__, and z
             const untouched = sandbox._assemble(exactSameJson, s4.chatSize, s4.dateLastChat);
             assert.equal(untouched, exactSameJson);
 
-            // Fallback signal on legacy/missing fields
+            // Fallback signal on legacy/missing fields and escaped \uXXXX keys
             assert.equal(sandbox._assemble('{"foo":1}', 10, 20), null);
             assert.equal(sandbox._assemble('{broken', 10, 20), null);
+            assert.equal(sandbox._assemble('{"\\u006eame":"Alice","date_last_chat":1,"chat_size":2}', 10, 20), null);
+            assert.equal(sandbox._assemble('{"\\u006eame":"Bob","name":"Alice","date_last_chat":1,"chat_size":2}', 10, 20), null);
+            assert.equal(sandbox._assemble('{"name":"Alice","\\u0063hat_size":2,"date_last_chat":1}', 10, 20), null);
         } finally {
             store.close();
         }
@@ -486,6 +494,40 @@ test('FM2.5: PC launchers emit --max-semi-space-size=32/64 and Android omits it'
     const android = buildStartFastSh(1024, 4, { isMac: false, isAndroid: true });
     assert.ok(android.includes('export NODE_OPTIONS="--max-old-space-size=1024"'));
     assert.equal(android.includes('--max-semi-space-size'), false);
+});
+
+test('I6: inspectLaunchers flags stale v12.5.0 PC launchers missing --max-semi-space-size= while keeping Android already_applied', async () => {
+    await withTempDir('st-v13-launcher-insp-', async (tmpDir) => {
+        const winV125 = buildStartFastNodeBat(8, 4096, { totalRamGB: 16 }).replace(' --max-semi-space-size=64', '');
+        assert.equal(winV125.includes('--max-semi-space-size='), false);
+        fs.writeFileSync(path.join(tmpDir, 'Start-Fast-Node.bat'), winV125, 'utf8');
+        assert.notEqual(inspectCorePatches(tmpDir, false, 'win32').startFastStatus, 'already_applied');
+
+        fs.writeFileSync(path.join(tmpDir, 'Start-Fast-Node.bat'), buildStartFastNodeBat(8, 2048, { totalRamGB: 8 }), 'utf8');
+        assert.equal(inspectCorePatches(tmpDir, false, 'win32').startFastStatus, 'already_applied');
+
+        fs.writeFileSync(path.join(tmpDir, 'Start-Fast-Node.bat'), buildStartFastNodeBat(8, 4096, { totalRamGB: 16 }), 'utf8');
+        assert.equal(inspectCorePatches(tmpDir, false, 'win32').startFastStatus, 'already_applied');
+
+        const linuxV125 = buildStartFastSh(2048, 8, { isMac: false, isAndroid: false, totalRamGB: 8 }).replace(' --max-semi-space-size=32', '');
+        fs.writeFileSync(path.join(tmpDir, 'start-fast.sh'), linuxV125, 'utf8');
+        assert.notEqual(inspectCorePatches(tmpDir, false, 'linux').startFastStatus, 'already_applied');
+
+        fs.writeFileSync(path.join(tmpDir, 'start-fast.sh'), buildStartFastSh(2048, 8, { isMac: false, isAndroid: false, totalRamGB: 8 }), 'utf8');
+        assert.equal(inspectCorePatches(tmpDir, false, 'linux').startFastStatus, 'already_applied');
+
+        const macSh = buildStartFastSh(4096, 8, { isMac: true, isAndroid: false, isCommand: false, totalRamGB: 16 });
+        const macCmdV125 = buildStartFastSh(4096, 8, { isMac: true, isAndroid: false, isCommand: true, totalRamGB: 16 }).replace(' --max-semi-space-size=64', '');
+        fs.writeFileSync(path.join(tmpDir, 'start-fast.sh'), macSh, 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'Start-Fast-Node.command'), macCmdV125, 'utf8');
+        assert.notEqual(inspectCorePatches(tmpDir, false, 'darwin').startFastStatus, 'already_applied');
+
+        fs.writeFileSync(path.join(tmpDir, 'Start-Fast-Node.command'), buildStartFastSh(4096, 8, { isMac: true, isAndroid: false, isCommand: true, totalRamGB: 16 }), 'utf8');
+        assert.equal(inspectCorePatches(tmpDir, false, 'darwin').startFastStatus, 'already_applied');
+
+        fs.writeFileSync(path.join(tmpDir, 'start-fast.sh'), buildStartFastSh(1024, 4, { isMac: false, isAndroid: true }), 'utf8');
+        assert.equal(inspectCorePatches(tmpDir, true, 'android').startFastStatus, 'already_applied');
+    });
 });
 
 test('FM2.6: png-and-chars and sqlite-index-patch apply idempotently on LF/CRLF ST 1.18-1.20.1 and v12.5.0 upgrades with zero duplicate anchors', async () => {

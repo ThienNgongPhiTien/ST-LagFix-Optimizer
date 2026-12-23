@@ -49,12 +49,12 @@ Tất cả số liệu dưới đây được đo cô lập (không chạm repo 
 - **W1.1 — Keep-Alive + `/preconnect-llm` (`1.1`):**
   - Bật mặc định `enableKeepAlive: true` trong luồng vá `config.yaml` / `server-main.js` (giữ công tắc tắt cho người dùng có proxy kén socket idle), cấu hình `keepAliveMsecs` / `keepAliveTimeout` an toàn (`25–45s`) tương thích `PrivateRequestAgent` / `ProxyAgent`.
   - Thêm route `POST /api/plugins/st-lagfix-server/preconnect-llm` (đồng bộ vào `PLUGIN_ROUTES` trong `modules/shared-constants.mjs`): chỉ mở sẵn socket TLS khi người dùng đang gõ vào `#send_textarea` (debounce `450 ms`, cách lần ấm trước `> 45s`), **không** gửi API key hay prompt body, đi qua `private-request-filter` và `requireMultiUserSession`, tự bỏ qua êm khi `enableServerPlugins: false`.
-  - Tự retry `1` lần duy nhất khi socket tái sử dụng bị `ECONNRESET` ở pha chưa gửi xong request body.
+  - Ship helper `retryOnceOnPreBodyReset` (đã kiểm thử đơn vị) trong `modules/patches/wave-http-boot-patch.mjs` để chỉ retry tối đa `1` lần khi socket tái sử dụng bị `ECONNRESET` trước pha gửi body; việc nối tự động vào từng HTTP client gọi LLM upstream được **chủ động dời lại** nhằm tránh gửi trùng `POST` không lũy đẳng khi thiếu tín hiệu `body-sent` riêng theo từng client.
 - **W1.2 — `scheduler.yield()` & `scheduler.postTask()` (`1.3`):**
   - Thay `setTimeout(..., 0)` bằng helper `yieldToMain()` (`scheduler.yield()` → fallback `MessageChannel` → `setTimeout(0)`) trên toàn bộ `12+` vòng cắt lát nóng: `st-v8-chat-io.js`, `st-v8-event-lanes.js`, `st-v8-settings-client.js`, `st-v8-token-client.js`, `st-v12-wasm-bridge.js`, `frontend-render-patch.mjs`, và các vòng cắt lát `script.js`.
   - Dùng `scheduler.postTask(..., { priority: 'background' })` (fallback tự động) cho tác vụ nền không gấp.
 - **W1.3 — Nạp lạnh `/api/characters/all` Bulk SQLite + `chat_dir_stats` + `FTS5 Trigram` + Semi-Space (`1.6`):**
-  - Thêm bảng `chat_dir_stats (char_name PRIMARY KEY, dir_mtime_ms, total_bytes, file_count)` trong `templates/st-sqlite-store.js`, xóa cache theo nhân vật qua hook `__ST_INVALIDATE_CHAR_CHAT_STATS__` khi ghi/xóa chat.
+  - Thêm bảng `chat_dir_stats (char_name PRIMARY KEY, dir_mtime_ms, total_bytes, file_count)` trong `templates/st-sqlite-store.js`, xóa cache theo nhân vật qua hook `__ST_INVALIDATE_CHAR_CHAT_STATS__` khi ghi/xóa chat (toàn bộ route ghi/nối/đổi tên/xóa chat của ST trong `chats-buffer-server-patch.mjs` và `st-v8-storage-engine.js` đều vô hiệu hóa `chat_dir_stats` qua `__ST_INVALIDATE_CHAR_CHAT_STATS__`; các thao tác sửa trực tiếp tệp bên ngoài ST tự làm mới khi xóa cache hoặc khi `mtime` thư mục thay đổi).
   - Bổ sung hàm đọc hàng loạt 1-query dùng `stmt.setReturnArrays(true)` (tự lùi về object mode nếu bản Node/Bun cũ không có) + kiểm tra `fs.promises.stat` song song có giới hạn concurrency + ghép chuỗi JSON mảng trực tiếp (`'[' + parts.join(',') + ']'`) không `JSON.parse`/`JSON.stringify` lại.
   - Bỏ qua ghi hàng nghìn file nhỏ `node-persist` khi SQLite L2 đang sẵn sàng.
   - Thêm tùy chọn bật `FTS5 trigram` trên PC còn dư ổ trống (tắt mặc định trên Android để tiết kiệm bộ nhớ).
@@ -65,7 +65,7 @@ Tất cả số liệu dưới đây được đo cô lập (không chạm repo 
 - **W1.5 — Dọn chuỗi chờ Pre-Send ở client (`1.9`):**
   - Rút ngắn `pingServer()`: bỏ qua gọi `/api/ping` nếu vừa có HTTP `200` từ server trong `5–8 giây` gần nhất (vẫn ping thật sau lỗi mạng hoặc sau khi tab ngủ dậy).
   - Đưa `getRegexScripts()` ra ngoài vòng `coreChat.map` (cache theo epoch trong phạm vi 1 lượt `Generate()`).
-  - Đệm ấm chỉ-đọc khi người dùng đang gõ (`450 ms` debounce): làm ấm LRU token cho tin/preset mới nhất và đảm bảo Aho-Corasick của WorldInfo đã sẵn trong `ComputeWorker` (không chạm `saveChatConditional` hay thứ tự `MESSAGE_SENT`).
+  - Đệm ấm chỉ-đọc khi người dùng đang gõ (`450 ms` debounce, listener `{ passive: true }`): chỉ làm ấm LRU token (`getTokenCountAsync`) cho bản nháp, tin chat cuối và preset đang dùng — **không** gọi `prewarmWorldInfoBundles` bằng khóa tổng hợp để tránh đẩy mất slot 0 Aho-Corasick WASM trước khi gửi (không chạm `chat[]`, `chat_metadata`, `saveChatConditional` hay thứ tự `MESSAGE_SENT`).
 
 ### Chặng 2 (Wave 2 — Stream, CSS, Giảm RAM DOM/Ảnh, `LoAF` & WASM)
 

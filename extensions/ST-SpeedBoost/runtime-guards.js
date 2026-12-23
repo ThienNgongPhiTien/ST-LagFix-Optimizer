@@ -274,6 +274,9 @@ export function installLlmPreconnectTrigger({
     let lastSentAt = -Infinity;
     let pluginDisabled = false;
     let destroyed = false;
+    /** @type {Set<string>} */
+    const blockedOrigins = new Set();
+    const MAX_BLOCKED_ORIGINS = 32;
 
     const triggerPreconnect = async () => {
         if (destroyed || pluginDisabled || globalThis.__ST_V10_PLUGIN_AVAIL__ === false) return;
@@ -282,7 +285,7 @@ export function installLlmPreconnectTrigger({
         let ctx = null;
         try { ctx = getContextFn?.() || null; } catch {}
         const origin = resolveActiveLlmOrigin(ctx);
-        if (!origin) return;
+        if (!origin || blockedOrigins.has(origin)) return;
         lastSentAt = now;
         /** @type {Record<string, string>} */
         let headers = { 'Content-Type': 'application/json' };
@@ -300,11 +303,13 @@ export function installLlmPreconnectTrigger({
                 cache: 'no-store',
             });
             if (resp && resp.status === 404) {
-                const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();
-                if (!ct.includes('application/json')) {
-                    pluginDisabled = true;
-                    globalThis.__ST_V10_PLUGIN_AVAIL__ = false;
+                pluginDisabled = true;
+            } else if (resp && resp.status === 403) {
+                if (blockedOrigins.size >= MAX_BLOCKED_ORIGINS) {
+                    const oldest = blockedOrigins.values().next().value;
+                    if (oldest !== undefined) blockedOrigins.delete(oldest);
                 }
+                blockedOrigins.add(origin);
             }
         } catch {}
     };

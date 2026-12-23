@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { PLUGIN_ROUTES } from '../modules/shared-constants.mjs';
-import { updateConfigYamlText } from '../modules/patches/config-and-settings.mjs';
+import { applyConfigAndSettingsPatches, updateConfigYamlText } from '../modules/patches/config-and-settings.mjs';
 import {
     applyKeepAliveAgentPatch,
     applyWave8Patches,
@@ -120,6 +120,51 @@ test('FM1: updateConfigYamlText enables enableKeepAlive safely and respects opt-
     assert.deepEqual(explicitOptOut.changes, []);
 });
 
+test('FM1: applyConfigAndSettingsPatches forwards options.disableKeepAlive to updateConfigYamlText', async () => {
+    const dir = makeTempDir('st-v13-cfg-ka-');
+    try {
+        const configPath = path.join(dir, 'config.yaml');
+        const userDir = path.join(dir, 'data', 'default-user');
+        fs.mkdirSync(userDir, { recursive: true });
+        const stockCfg = 'port: 8000\nenableKeepAlive: false\n';
+        fs.writeFileSync(configPath, stockCfg, 'utf8');
+
+        const resultsOff = [];
+        await applyConfigAndSettingsPatches({
+            stPath: dir,
+            configPath,
+            userDir,
+            settingsPath: path.join(userDir, 'settings.json'),
+            presetsDir: path.join(userDir, 'OpenAI Settings'),
+            charsDir: path.join(userDir, 'characters'),
+            worldsDir: path.join(userDir, 'worlds'),
+            selected: new Set(['config_cache_backups']),
+            backup: new BackupSession(dir, 'default-user', ['config_cache_backups']),
+            results: resultsOff,
+            options: { disableKeepAlive: true },
+        });
+        assert.equal(fs.readFileSync(configPath, 'utf8'), stockCfg, 'disableKeepAlive: true must keep enableKeepAlive: false');
+
+        const resultsOn = [];
+        await applyConfigAndSettingsPatches({
+            stPath: dir,
+            configPath,
+            userDir,
+            settingsPath: path.join(userDir, 'settings.json'),
+            presetsDir: path.join(userDir, 'OpenAI Settings'),
+            charsDir: path.join(userDir, 'characters'),
+            worldsDir: path.join(userDir, 'worlds'),
+            selected: new Set(['config_cache_backups']),
+            backup: new BackupSession(dir, 'default-user', ['config_cache_backups']),
+            results: resultsOn,
+            options: {},
+        });
+        assert.match(fs.readFileSync(configPath, 'utf8'), /^enableKeepAlive: true$/m);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('FM1: applyKeepAliveAgentPatch patches ST 1.18-1.20.1+ (LF & CRLF) idempotently and preserves PrivateRequestAgent/ProxyAgent', () => {
     const stockLf = [
         "import http from 'node:http';",
@@ -203,18 +248,28 @@ test('FM1: applyKeepAliveAgentPatch opt-out env yields cliArgs.enableKeepAlive a
         assert.ok(patched.includes('_stKeepAliveAgentV13'));
         assert.equal((patched.match(/registerV8HttpOptimizer\(app,/g) || []).length, 1);
 
-        // Runtime semantics check with ST_LAGFIX_DISABLE_KEEPALIVE=1 vs unset
+        // Runtime semantics check for all 3 cases: (a) true/undefined, (b) cliArgs false, (c) env opt-out
         const match = patched.match(/const _stKeepAliveAgentV13[\s\S]*?timeout: 45000 \}\s*: \{ keepAlive: false \};/);
         assert.ok(match, 'Expected Keep-Alive options snippet in patched server-main.js');
         const evalOpts = new Function('cliArgs', 'process', `${match[0]}\nreturn _stKeepAliveOptsV13;`);
-        const onOpts = evalOpts({ enableKeepAlive: false }, { env: {} });
-        assert.equal(onOpts.keepAlive, true);
-        assert.equal(onOpts.keepAliveMsecs, 30000);
-        assert.equal(onOpts.maxFreeSockets, 16);
-        assert.equal(onOpts.timeout, 45000);
 
-        const offOpts = evalOpts({ enableKeepAlive: true }, { env: { ST_LAGFIX_DISABLE_KEEPALIVE: '1' } });
-        assert.equal(offOpts.keepAlive, false);
+        const onTrueOpts = evalOpts({ enableKeepAlive: true }, { env: {} });
+        assert.equal(onTrueOpts.keepAlive, true);
+        assert.equal(onTrueOpts.keepAliveMsecs, 30000);
+        assert.equal(onTrueOpts.maxFreeSockets, 16);
+        assert.equal(onTrueOpts.timeout, 45000);
+
+        const onUndefOpts = evalOpts({}, { env: {} });
+        assert.equal(onUndefOpts.keepAlive, true);
+        assert.equal(onUndefOpts.keepAliveMsecs, 30000);
+        assert.equal(onUndefOpts.maxFreeSockets, 16);
+        assert.equal(onUndefOpts.timeout, 45000);
+
+        const offCliOpts = evalOpts({ enableKeepAlive: false }, { env: {} });
+        assert.equal(offCliOpts.keepAlive, false);
+
+        const offEnvOpts = evalOpts({ enableKeepAlive: true }, { env: { ST_LAGFIX_DISABLE_KEEPALIVE: '1' } });
+        assert.equal(offEnvOpts.keepAlive, false);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -578,8 +633,9 @@ test('FM1: client preconnect trigger debounces 450ms, enforces 45s cooldown, omi
         handle.destroy();
     }
 
-    // Non-JSON 404 (enableServerPlugins: false) silently disables further calls
+    // 404 disables local preconnect ONLY without poisoning globalThis.__ST_V10_PLUGIN_AVAIL__
     let calls404 = 0;
+    globalThis.__ST_V10_PLUGIN_AVAIL__ = true;
     const handle404 = installLlmPreconnectTrigger({
         targetWindow: /** @type {any} */ (fakeWin),
         targetDocument: /** @type {any} */ (fakeDoc),
@@ -595,14 +651,63 @@ test('FM1: client preconnect trigger debounces 450ms, enforces 45s cooldown, omi
         emitInput();
         await flushTimer();
         assert.equal(calls404, 1);
-        assert.equal(globalThis.__ST_V10_PLUGIN_AVAIL__, false);
+        assert.equal(globalThis.__ST_V10_PLUGIN_AVAIL__, true, '404 on /preconnect-llm must not poison globalThis.__ST_V10_PLUGIN_AVAIL__');
 
         nowMs += 60_000;
         emitInput();
         await flushTimer();
-        assert.equal(calls404, 1);
+        assert.equal(calls404, 1, '404 must still suppress subsequent local preconnect calls');
     } finally {
         handle404.destroy();
+    }
+
+    // 403 suppresses repeat preconnect POSTs for that origin while allowing other origins
+    /** @type {string[]} */
+    const origins403 = [];
+    let activeOriginUrl = 'https://lan-llm.example.local/v1';
+    const handle403 = installLlmPreconnectTrigger({
+        targetWindow: /** @type {any} */ (fakeWin),
+        targetDocument: /** @type {any} */ (fakeDoc),
+        nowFn: () => nowMs,
+        getContextFn: () => ({
+            main_api: 'openai',
+            oai_settings: { chat_completion_source: 'custom', custom_url: activeOriginUrl },
+        }),
+        fetchFn: async (_url, init) => {
+            const origin = JSON.parse(String(init?.body || '{}')).origin;
+            origins403.push(origin);
+            if (origin === 'https://lan-llm.example.local') {
+                return new Response(JSON.stringify({ ok: false, error: 'blocked' }), {
+                    status: 403,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({ ok: true, preconnected: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        },
+    });
+    try {
+        nowMs += 60_000;
+        emitInput();
+        await flushTimer();
+        assert.deepEqual(origins403, ['https://lan-llm.example.local']);
+
+        // Repeating after cooldown must NOT spam another 403 for the blocked origin
+        nowMs += 60_000;
+        emitInput();
+        await flushTimer();
+        assert.deepEqual(origins403, ['https://lan-llm.example.local']);
+
+        // Switching to an allowed public origin still preconnects cleanly
+        activeOriginUrl = 'https://api.openai.com/v1/chat/completions';
+        nowMs += 60_000;
+        emitInput();
+        await flushTimer();
+        assert.deepEqual(origins403, ['https://lan-llm.example.local', 'https://api.openai.com']);
+    } finally {
+        handle403.destroy();
         globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
     }
 });

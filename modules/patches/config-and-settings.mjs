@@ -198,6 +198,7 @@ export function updateConfigYamlText(text, opts) {
  *     v8MaxOldSpaceMB?: number,
  *     totalRamGB?: number,
  *     enableKeepAlive?: boolean,
+ *     disableKeepAlive?: boolean,
  *   },
  * }} ctx
  * @returns {Promise<{ aborted: { ok: false, backupId?: string | null, error: string } } | null>}
@@ -768,7 +769,8 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const raw = fs.readFileSync(configPath, 'utf8');
                 const updated = updateConfigYamlText(raw, {
                     memoryCacheCapacity: options.memoryCacheCapacity || '1gb',
-                    enableKeepAlive: options.enableKeepAlive !== false && process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1',
+                    enableKeepAlive: options.enableKeepAlive !== false && options.disableKeepAlive !== true && process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1',
+                    disableKeepAlive: options.disableKeepAlive === true,
                 });
                 if (updated.changes.length > 0) {
                     backup.backupFile(configPath);

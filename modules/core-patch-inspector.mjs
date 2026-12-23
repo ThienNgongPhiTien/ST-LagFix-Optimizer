@@ -85,12 +85,14 @@ function inspectLaunchers(stPath, isAndroid, platform) {
         const fastSrc = readTextSafe(startFastFull) || '';
         const ramMatch = fastSrc.match(/ST_SERVER_RAM_BUDGET_MB=(\d+)/) || fastSrc.match(/--max-old-space-size=(\d+)/);
         if (ramMatch) currentServerRamMB = Number(ramMatch[1]) || null;
+        const semiSpaceOk = isAndroid || fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_SEMI_SPACE_FLAG);
         const primaryOk = fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) &&
+            semiSpaceOk &&
             (useUnixLauncher ? (fastSrc.includes('/opt/homebrew/bin') && fastSrc.includes('BASH_SOURCE[0]')) : (fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_OLD_SPACE_FLAG)));
         let cmdOk = true;
         if (isMac) {
             const cmdSrc = readTextSafe(startFastCmdFull) || '';
-            cmdOk = Boolean(cmdSrc && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) && cmdSrc.includes('/opt/homebrew/bin') && cmdSrc.includes('BASH_SOURCE[0]'));
+            cmdOk = Boolean(cmdSrc && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) && cmdSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_SEMI_SPACE_FLAG) && cmdSrc.includes('/opt/homebrew/bin') && cmdSrc.includes('BASH_SOURCE[0]'));
         }
         startFastStatus = (primaryOk && cmdOk) ? 'already_applied' : 'needs_patch';
     }

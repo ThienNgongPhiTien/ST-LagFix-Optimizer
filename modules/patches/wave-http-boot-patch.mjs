@@ -93,7 +93,7 @@ export function applyKeepAliveAgentPatch(src) {
     const indent = match[1];
     const eol = match[2];
     const replacement = [
-        `${indent}const _stKeepAliveAgentV13 = process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1';`,
+        `${indent}const _stKeepAliveAgentV13 = process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false;`,
         `${indent}const _stKeepAliveOptsV13 = _stKeepAliveAgentV13`,
         `${indent}    ? { keepAlive: true, keepAliveMsecs: 30000, maxFreeSockets: 16, timeout: 45000 }`,
         `${indent}    : { keepAlive: false };`,

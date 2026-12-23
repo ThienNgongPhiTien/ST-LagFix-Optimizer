@@ -352,6 +352,7 @@ export async function applyPngAndCharsPatches(ctx) {
                     '        const keyEndQuote = scanStringEnd();',
                     '        if (keyEndQuote < 0) return null;',
                     '        const key = rawJson.slice(keyStart, keyEndQuote);',
+                    '        if (key.includes(\'\\\\\')) return null;',
                     '        skipWs();',
                     '        if (i >= len || rawJson.charCodeAt(i) !== 58) return null;',
                     '        i++;',
