@@ -1,3 +1,15 @@
+// @ts-check
+/**
+ * @param {{
+ *   getSelection?: () => Selection | null,
+ *   isSwitching?: () => boolean,
+ *   now?: () => number,
+ *   cooldownMs?: number,
+ *   dragCoalesceMs?: number,
+ *   scheduleTimer?: (fn: () => void, ms: number) => any,
+ *   cancelTimer?: (id: any) => void,
+ * }} [options]
+ */
 export function createSelectionChangeThrottle({
     getSelection,
     isSwitching,
@@ -10,6 +22,7 @@ export function createSelectionChangeThrottle({
     let lastCollapsedAt = -Infinity;
     let wasActive = false;
     let lastDragAt = -Infinity;
+    /** @type {any} */
     let dragTimer = null;
     const stats = {
         totalEvents: 0,
@@ -29,9 +42,18 @@ export function createSelectionChangeThrottle({
     };
 
     return {
+        /**
+         * @template {Function} T
+         * @param {T} fn
+         * @returns {T}
+         */
         wrap(fn) {
             if (typeof fn !== 'function') return fn;
-            return function stV9SelectionWrapper(ev) {
+            /**
+             * @this {any}
+             * @param {Event} ev
+             */
+            const wrapped = function stV9SelectionWrapper(ev) {
                 stats.totalEvents++;
                 if (typeof globalThis !== 'undefined' && globalThis.__ST_V9_DISABLE_SELECTION_GUARD__ === true) {
                     return fn.call(this, ev);
@@ -90,6 +112,7 @@ export function createSelectionChangeThrottle({
                 stats.passedClear++;
                 return fn.call(this, ev);
             };
+            return /** @type {any} */ (wrapped);
         },
         getStats: () => ({ ...stats }),
     };
@@ -97,6 +120,9 @@ export function createSelectionChangeThrottle({
 
 let installed = false;
 
+/**
+ * @returns {boolean}
+ */
 export function installV9SelectionGuard() {
     if (typeof document === 'undefined' || installed) return false;
     installed = true;
@@ -117,6 +143,10 @@ export function installV9SelectionGuard() {
         coalescedDrag: 0,
     };
 
+    /**
+     * @param {(ev: Event) => any} listener
+     * @returns {(ev: Event) => any}
+     */
     const wrapForListener = (listener) => {
         const throttle = createSelectionChangeThrottle({
             getSelection: () => (typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null),
@@ -128,6 +158,10 @@ export function installV9SelectionGuard() {
         const inner = throttle.wrap(listener);
         aggregate.listenersWrapped++;
         let prev = { totalEvents: 0, passedActive: 0, passedClear: 0, suppressedCollapsed: 0, coalescedDrag: 0 };
+        /**
+         * @this {any}
+         * @param {Event} ev
+         */
         return function stV9SelectionAggregateWrapper(ev) {
             const ret = inner.call(this, ev);
             const cur = throttle.getStats();

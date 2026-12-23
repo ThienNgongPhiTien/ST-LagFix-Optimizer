@@ -1,3 +1,8 @@
+// @ts-check
+/**
+ * @param {any} v
+ * @returns {boolean}
+ */
 function isPlainObjOrArr(v) {
     if (!v || typeof v !== 'object') return false;
     if (Array.isArray(v)) return true;
@@ -5,6 +10,10 @@ function isPlainObjOrArr(v) {
     return proto === Object.prototype || proto === null;
 }
 
+/**
+ * @param {string} s
+ * @returns {string}
+ */
 function hashStrPair(s) {
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
@@ -17,6 +26,11 @@ function hashStrPair(s) {
     return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
+/**
+ * @param {any[]} chatData
+ * @param {{ keepMutableTail?: number, minSubtreeChars?: number, maxPoolEntries?: number, forceEnable?: boolean }} [options]
+ * @returns {{ scannedKeys: number, internedKeys: number, savedChars: number }}
+ */
 export function internChatVariables(chatData, { keepMutableTail = 5, minSubtreeChars = 512, maxPoolEntries = 4096, forceEnable = false } = {}) {
     const stats = { scannedKeys: 0, internedKeys: 0, savedChars: 0 };
     if (!Array.isArray(chatData) || (!forceEnable && globalThis.__ST_V8_ENABLE_VARS_INTERN__ !== true) || globalThis.__ST_V8_DISABLE_VARS_INTERN__ === true) {

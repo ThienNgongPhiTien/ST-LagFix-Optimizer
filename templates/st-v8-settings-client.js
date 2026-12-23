@@ -1,3 +1,4 @@
+// @ts-check
 import {
     awaitWasmReady,
     getHashBackend,
@@ -58,8 +59,13 @@ function isPlainObjectNoToJson(val) {
     );
 }
 
+/**
+ * @param {any} val
+ * @param {number} depth
+ * @returns {boolean}
+ */
 function isSliceableArray(val, depth) {
-    if (depth >= 7 || !Array.isArray(val) || typeof val.toJSON === 'function') return false;
+    if (depth >= 7 || !Array.isArray(val) || typeof (/** @type {any} */ (val)).toJSON === 'function') return false;
     if (val.length > 8) return true;
     if (depth < 6 && val.length > 0) {
         for (let i = 0; i < val.length; i++) {
@@ -92,6 +98,16 @@ function readByPath(rootObj, segs) {
 }
 
 export class SettingsSaveCoordinator {
+    /**
+     * @param {{
+     *   stats?: { exactHits: number, exactMisses: number, hashCalls: number, patchCalls: number, noopCalls: number } | null,
+     *   exactMaxTotalChars?: number,
+     *   exactThreshold?: number,
+     *   budgetMs?: number,
+     *   maxPatchBytes?: number,
+     *   fetchFn?: typeof fetch | null,
+     * }} [options]
+     */
     constructor({
         stats = null,
         exactMaxTotalChars = getDefaultExactMaxTotalChars(),
@@ -106,19 +122,28 @@ export class SettingsSaveCoordinator {
         this.budgetMs = budgetMs;
         this.maxPatchBytes = maxPatchBytes;
         this.fetchFn = fetchFn;
+        /** @type {Map<string, string>} */
         this.topSigs = new Map();
+        /** @type {Map<string, string>} */
         this.extSigs = new Map();
+        /** @type {Map<string, Map<string, any>>} */
         this.extDeepSigs = new Map();
+        /** @type {Map<string, string>} */
         this.prevExactStrings = new Map();
+        /** @type {Map<string, string>} */
         this.prevExactSigs = new Map();
+        /** @type {Map<string, { str: string, sig: string }>} */
         this.prevStringRefs = new Map();
+        /** @type {Map<string, number>} */
         this.topVerCounter = new Map();
         this.prevExactOnlyChars = 0;
         this.prevStringRefChars = 0;
         this.prevExactTotalChars = 0;
         this.baselineSynced = false;
+        /** @type {'wasm' | 'js' | null} */
         this.baselineBackend = null;
         this._activeForceJs = false;
+        /** @type {Set<string> | null} */
         this._seenRefKeys = null;
         this._sliceStart = 0;
     }
@@ -151,10 +176,11 @@ export class SettingsSaveCoordinator {
         }
         while (this.prevExactOnlyChars + raw.length > this.exactMaxTotalChars && this.prevExactStrings.size > 0) {
             const oldestKey = this.prevExactStrings.keys().next().value;
+            if (oldestKey === undefined) break;
             const oldestVal = this.prevExactStrings.get(oldestKey);
             this.prevExactStrings.delete(oldestKey);
             this.prevExactSigs.delete(oldestKey);
-            this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - oldestVal.length);
+            this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - (oldestVal?.length || 0));
         }
         if (this.prevExactOnlyChars + raw.length <= this.exactMaxTotalChars) {
             this.prevExactStrings.set(key, raw);
@@ -174,6 +200,7 @@ export class SettingsSaveCoordinator {
         }
         while ((this.prevStringRefs.size >= MAX_STRING_REFS || (this.prevStringRefChars + strVal.length) > maxRefChars) && this.prevStringRefs.size > 0) {
             const oldest = this.prevStringRefs.keys().next().value;
+            if (oldest === undefined) break;
             const oldestEntry = this.prevStringRefs.get(oldest);
             this.prevStringRefs.delete(oldest);
             this.prevStringRefChars = Math.max(0, this.prevStringRefChars - (oldestEntry?.str?.length || 0));
@@ -228,6 +255,13 @@ export class SettingsSaveCoordinator {
         return sig;
     }
 
+    /**
+     * @param {string} s
+     * @param {number} [budgetMs]
+     * @param {(() => boolean) | null} [isScrollingFn]
+     * @param {((ms?: number) => Promise<void>) | null} [waitScrollIdleFn]
+     * @returns {Promise<string>}
+     */
     async _hashStr128Async(s, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
         const t0 = performance.now();
         const out = await wasmHashStr128Async(s, budgetMs, isScrollingFn, waitScrollIdleFn, { forceJs: this._activeForceJs });
@@ -238,6 +272,14 @@ export class SettingsSaveCoordinator {
         return out;
     }
 
+    /**
+     * @param {string} keyPath
+     * @param {string} raw
+     * @param {number} [budgetMs]
+     * @param {(() => boolean) | null} [isScrollingFn]
+     * @param {((ms?: number) => Promise<void>) | null} [waitScrollIdleFn]
+     * @returns {Promise<string>}
+     */
     async _signatureForRawAsync(keyPath, raw, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
         if (raw.length <= 524288) {
             return this._signatureForRaw(keyPath, raw);
@@ -259,6 +301,14 @@ export class SettingsSaveCoordinator {
         return sig;
     }
 
+    /**
+     * @param {string} keyPath
+     * @param {string} strVal
+     * @param {number} [budgetMs]
+     * @param {(() => boolean) | null} [isScrollingFn]
+     * @param {((ms?: number) => Promise<void>) | null} [waitScrollIdleFn]
+     * @returns {Promise<string>}
+     */
     async _signatureForStringValueAsync(keyPath, strVal, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
         if (strVal.length >= this.exactThreshold && keyPath && this.exactMaxTotalChars > 0) {
             const prevRef = this.prevStringRefs.get(keyPath);
@@ -291,6 +341,18 @@ export class SettingsSaveCoordinator {
         return freedChars;
     }
 
+    /**
+     * @param {any} val
+     * @param {number} budgetMs
+     * @param {(() => boolean) | null | undefined} isScrollingFn
+     * @param {((ms?: number) => Promise<void>) | null | undefined} waitScrollIdleFn
+     * @param {number} [depth]
+     * @param {string} [keyPath]
+     * @param {string | null} [prevSig]
+     * @param {Map<string, any> | null} [deepOut]
+     * @param {string[] | null} [pathArr]
+     * @returns {Promise<string | null>}
+     */
     async _slicedJsonHash(
         val,
         budgetMs,
@@ -337,6 +399,8 @@ export class SettingsSaveCoordinator {
             return this._hashStrPair(joined);
         }
         const collectDeepHere = Boolean(deepOut && pathArr && pathArr.length < MAX_EXT_PATH_DEPTH && isPlainObjectNoToJson(val));
+        const activeDeepOut = collectDeepHere ? deepOut : null;
+        const activePathArr = collectDeepHere ? pathArr : null;
         if (isSliceableObject(val, depth) || collectDeepHere) {
             const keys = Object.keys(val);
             const parts = ['{'];
@@ -346,7 +410,7 @@ export class SettingsSaveCoordinator {
                 const k = keys[i];
                 const v = val[k];
                 if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
-                const childPathArr = collectDeepHere ? [...pathArr, k] : null;
+                const childPathArr = activePathArr ? [...activePathArr, k] : null;
                 const shouldRecurse = depth < 6
                     && v
                     && typeof v === 'object'
@@ -366,7 +430,7 @@ export class SettingsSaveCoordinator {
                     parts.push(JSON.stringify(k), ':', vs);
                     if (childSigs) childSigs.set(k, this._hashStrPair(vs));
                 } else {
-                    const subDeepOut = collectDeepHere && childPathArr.length < MAX_EXT_PATH_DEPTH ? deepOut : null;
+                    const subDeepOut = activeDeepOut && childPathArr && childPathArr.length < MAX_EXT_PATH_DEPTH ? activeDeepOut : null;
                     const sub = await this._slicedJsonHash(
                         v,
                         budgetMs,
@@ -387,9 +451,9 @@ export class SettingsSaveCoordinator {
                 await this._maybeYieldSlice(budgetMs, isScrollingFn, waitScrollIdleFn);
             }
             parts.push('}');
-            if (childSigs) {
-                deepOut.set(pathArr.join('\0'), {
-                    path: pathArr,
+            if (childSigs && activeDeepOut && activePathArr) {
+                activeDeepOut.set(activePathArr.join('\0'), {
+                    path: activePathArr,
                     isPlain: true,
                     children: childSigs,
                 });
@@ -471,7 +535,14 @@ export class SettingsSaveCoordinator {
         return walkNode([ek]);
     }
 
-    async captureBaseline(payload, budgetMs = this.budgetMs, isScrollingFn, waitScrollIdleFn) {
+    /**
+     * @param {any} payload
+     * @param {number} [budgetMs]
+     * @param {(() => boolean) | null} [isScrollingFn]
+     * @param {((ms?: number) => Promise<void>) | null} [waitScrollIdleFn]
+     * @returns {Promise<void>}
+     */
+    async captureBaseline(payload, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
         if (this.baselineBackend === null) {
             await awaitWasmReady(80);
         }
@@ -546,6 +617,11 @@ export class SettingsSaveCoordinator {
             state.bytes += str.length;
             if (state.bytes > maxBytes) state.aborted = true;
         };
+        /**
+         * @param {any} node
+         * @param {number} depth
+         * @returns {Promise<string | null | undefined>}
+         */
         const serialize = async (node, depth) => {
             if (state.aborted) return null;
             if (node === null || typeof node !== 'object' || typeof node.toJSON === 'function' || depth >= 7) {
@@ -569,7 +645,7 @@ export class SettingsSaveCoordinator {
                         ? (pushCount('null'), 'null')
                         : await serialize(el, depth + 1);
                     if (state.aborted) return null;
-                    parts.push(es === undefined ? 'null' : es);
+                    parts.push(es == null ? 'null' : es);
                     if (performance.now() - state.t0 > budgetMs || (typeof isScrollingFn === 'function' && isScrollingFn())) {
                         await yieldSlice(isScrollingFn, waitScrollIdleFn);
                         state.t0 = performance.now();
@@ -595,7 +671,7 @@ export class SettingsSaveCoordinator {
                 if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
                 const valStr = await serialize(v, depth + 1);
                 if (state.aborted) return null;
-                if (valStr === undefined) continue;
+                if (valStr == null) continue;
                 const kStr = JSON.stringify(k);
                 if (!first) { parts.push(','); pushCount(','); }
                 first = false;
@@ -612,9 +688,21 @@ export class SettingsSaveCoordinator {
             return state.aborted ? null : parts.join('');
         };
         const out = await serialize(val, 0);
-        return state.aborted ? null : out;
+        return state.aborted ? null : (out ?? null);
     }
 
+    /**
+     * @param {{
+     *   payload: any,
+     *   fallbackFullSaveFn: () => Promise<any>,
+     *   isScrollingFn?: (() => boolean) | null,
+     *   waitScrollIdleFn?: ((ms?: number) => Promise<void>) | null,
+     *   op: string,
+     *   precomputedBaseline?: { nextTop: Map<string, string>, nextExt: Map<string, string>, nextExtDeep?: Map<string, Map<string, any>>, backend?: 'wasm' | 'js' | null } | null,
+     *   extra?: Record<string, any>,
+     * }} options
+     * @returns {Promise<Record<string, any>>}
+     */
     async _fullSaveWithSafeBaseline({
         payload,
         fallbackFullSaveFn,
@@ -659,6 +747,16 @@ export class SettingsSaveCoordinator {
         return { ok: true, op, ...extra };
     }
 
+    /**
+     * @param {{
+     *   payload: any,
+     *   getHeadersFn?: (() => Record<string, string>) | null,
+     *   fallbackFullSaveFn: () => Promise<any>,
+     *   isScrollingFn?: (() => boolean) | null,
+     *   waitScrollIdleFn?: ((ms?: number) => Promise<void>) | null,
+     * }} options
+     * @returns {Promise<Record<string, any>>}
+     */
     async save({
         payload,
         getHeadersFn,
@@ -687,14 +785,23 @@ export class SettingsSaveCoordinator {
             });
         }
 
+        /** @type {Record<string, any>} */
         const set = {};
+        /** @type {string[]} */
         const del = [];
+        /** @type {Record<string, any>} */
         const extSet = {};
+        /** @type {string[]} */
         const extDel = [];
+        /** @type {any[]} */
         const extPathsSet = [];
+        /** @type {any[]} */
         const extPathsDel = [];
+        /** @type {Map<string, string>} */
         const nextTop = new Map();
+        /** @type {Map<string, string>} */
         const nextExt = new Map();
+        /** @type {Map<string, Map<string, any>>} */
         const nextExtDeep = new Map();
         const diffBackend = this.baselineBackend || curBackend;
         this._seenRefKeys = new Set();
@@ -763,6 +870,7 @@ export class SettingsSaveCoordinator {
             return { ok: true, op: 'noop', sentBytes: 0, patchedKeys: 0 };
         }
 
+        /** @type {Record<string, any>} */
         const patchBodyObj = {};
         if (Object.keys(set).length > 0) patchBodyObj.set = set;
         if (del.length > 0) patchBodyObj.del = del;
@@ -821,15 +929,24 @@ export class SettingsSaveCoordinator {
     }
 }
 
+/**
+ * @param {ConstructorParameters<typeof SettingsSaveCoordinator>[0]} [options]
+ * @returns {SettingsSaveCoordinator}
+ */
 export function createSettingsSaveCoordinator(options = {}) {
     return new SettingsSaveCoordinator(options);
 }
 
 const defaultCoordinator = createSettingsSaveCoordinator();
+/** @type {Promise<boolean> | null} */
 let primeBaselineInFlight = null;
 let lastAlignedAcuWrittenAt = 0;
 let lastAcuMidFlightEmitAt = 0;
 
+/**
+ * @param {any} payload
+ * @returns {number}
+ */
 export function readLatestAcuSettingsWrittenAt(payload) {
     const us = payload?.extension_settings?.__userscripts;
     if (!us || typeof us !== 'object') return 0;
@@ -844,6 +961,16 @@ export function readLatestAcuSettingsWrittenAt(payload) {
     return maxTs;
 }
 
+/**
+ * @param {any} payload
+ * @param {{
+ *   nowFn?: () => number,
+ *   sleepFn?: (ms: number) => Promise<any>,
+ *   targetGlobal?: any,
+ *   writtenAt?: number,
+ * }} [options]
+ * @returns {Promise<number>}
+ */
 export async function alignAcuSettingsConfirm(
     payload,
     {
@@ -854,7 +981,7 @@ export async function alignAcuSettingsConfirm(
     } = {},
 ) {
     if (!targetGlobal || targetGlobal.__ACU_STAR_DB_III_LOADED__ !== true) return 0;
-    const writtenAt = Number.isFinite(explicitWrittenAt) && explicitWrittenAt > 0
+    const writtenAt = typeof explicitWrittenAt === 'number' && Number.isFinite(explicitWrittenAt) && explicitWrittenAt > 0
         ? explicitWrittenAt
         : readLatestAcuSettingsWrittenAt(payload);
     if (!writtenAt) return 0;
@@ -871,6 +998,11 @@ export async function alignAcuSettingsConfirm(
     return 0;
 }
 
+/**
+ * @param {any} payload
+ * @param {{ budgetMs?: number, isScrollingFn?: (() => boolean) | null, waitScrollIdleFn?: ((ms?: number) => Promise<void>) | null }} [options]
+ * @returns {Promise<boolean>}
+ */
 export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrollingFn, waitScrollIdleFn } = {}) {
     if (defaultCoordinator.baselineSynced) return false;
     if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) return false;
@@ -884,12 +1016,18 @@ export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrolling
     return primeBaselineInFlight;
 }
 
+/**
+ * @returns {void}
+ */
 export function resetSettingsDeltaState() {
     lastAlignedAcuWrittenAt = 0;
     lastAcuMidFlightEmitAt = 0;
     defaultCoordinator.reset();
 }
 
+/**
+ * @returns {number}
+ */
 export function trimSettingsExactCache() {
     return defaultCoordinator.trimExactCache();
 }
@@ -898,6 +1036,10 @@ if (typeof globalThis !== 'undefined') {
     globalThis.__ST_V8_TRIM_SETTINGS_CACHE__ = trimSettingsExactCache;
 }
 
+/**
+ * @param {Parameters<SettingsSaveCoordinator['save']>[0]} opts
+ * @returns {Promise<Record<string, any>>}
+ */
 export async function saveSettingsWithDelta(opts) {
     if (primeBaselineInFlight) {
         await primeBaselineInFlight.catch(() => {});

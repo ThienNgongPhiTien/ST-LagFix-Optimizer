@@ -69,7 +69,7 @@ interface StLagFixGlobals {
         tryAttach?: () => void;
         [key: string]: any;
     };
-    __ST_V10_PLUGIN_AVAIL__?: boolean;
+    __ST_V10_PLUGIN_AVAIL__?: boolean | null;
     __ST_V10_PLUGIN_CLIENT__?: Record<string, any>;
     __ST_V8_DETACH_MEDIA_OBSERVER__?: () => void;
     __ST_V8_DISABLE_DELTA_SAVE__?: boolean;
@@ -84,6 +84,20 @@ interface Window extends StLagFixGlobals {
     $?: any;
     jQuery?: any;
     toastr?: any;
+    Vibrant?: any;
+    showChatuSettingsPanel?: (...args: any[]) => any;
+}
+
+interface Navigator {
+    readonly deviceMemory?: number;
+}
+
+interface Performance {
+    readonly memory?: {
+        jsHeapSizeLimit?: number;
+        totalJSHeapSize?: number;
+        usedJSHeapSize?: number;
+    };
 }
 
 declare var __ST_STREAM_ACTIVE__: boolean | undefined;
@@ -131,7 +145,7 @@ declare var __ST_LAG_PROFILER__: ({ setEnabled?: (enabled: boolean) => void; set
 declare var __ST_V9_TELEMETRY__: Record<string, any> | undefined;
 declare var __ST_CONSOLE_LOG_GUARD__: ({ installed?: boolean; [key: string]: any }) | undefined;
 declare var __ST_MVU_STOP_GUARD_V906__: ({ tryAttach?: () => void; [key: string]: any }) | undefined;
-declare var __ST_V10_PLUGIN_AVAIL__: boolean | undefined;
+declare var __ST_V10_PLUGIN_AVAIL__: boolean | null | undefined;
 declare var __ST_V10_PLUGIN_CLIENT__: Record<string, any> | undefined;
 declare var __ST_V8_DETACH_MEDIA_OBSERVER__: (() => void) | undefined;
 declare var __ST_V8_DISABLE_DELTA_SAVE__: boolean | undefined;
@@ -146,8 +160,13 @@ declare var jQuery: any;
 declare var toastr: any;
 
 declare var DATA_ROOT: string | undefined;
+declare var tokenizers: { Tokenizer?: any; [key: string]: any } | undefined;
 
 interface ExtendableEvent extends Event {
+    waitUntil(f: Promise<any>): void;
+}
+
+interface ExtendableMessageEvent extends MessageEvent {
     waitUntil(f: Promise<any>): void;
 }
 
@@ -161,4 +180,6 @@ interface Clients {
     matchAll(options?: Record<string, any>): Promise<readonly any[]>;
 }
 
+declare var clients: Clients;
+declare function skipWaiting(): Promise<void>;
 declare function importScripts(...urls: string[]): void;

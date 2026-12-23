@@ -1,8 +1,18 @@
+// @ts-check
 import { fetchPluginFirst } from './st-v10-plugin-client.js';
 
 const IDB_NAME = 'st_v9_preset_mirror_v1';
 const IDB_STORE = 'presets';
 
+/**
+ * @typedef {{ getAll: () => Promise<any[]>, put: (rec: any) => Promise<boolean>, del: (name: string) => Promise<boolean> }} PresetIdbBackend
+ */
+
+/**
+ * @template T
+ * @param {T} data
+ * @returns {T}
+ */
 function clonePresetData(data) {
     if (!data || typeof data !== 'object') return data;
     try {
@@ -13,8 +23,13 @@ function clonePresetData(data) {
     }
 }
 
+/**
+ * @param {{ maxEntries?: number, idbBackend?: PresetIdbBackend | null }} [options]
+ */
 export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } = {}) {
+    /** @type {Map<string, { etag: string, data: any }>} */
     const ramMap = new Map();
+    /** @type {Map<string, string>} */
     const etagIndex = new Map();
     const stats = {
         ramHits: 0,
@@ -25,15 +40,25 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
         etagSyncRuns: 0,
     };
 
+    /**
+     * @param {string} name
+     * @param {{ etag: string, data: any }} entry
+     */
     const touch = (name, entry) => {
         if (ramMap.has(name)) ramMap.delete(name);
         while (ramMap.size >= maxEntries && ramMap.size > 0) {
-            ramMap.delete(ramMap.keys().next().value);
+            const oldestKey = ramMap.keys().next().value;
+            if (oldestKey === undefined) break;
+            ramMap.delete(oldestKey);
         }
         ramMap.set(name, entry);
     };
 
     return {
+        /**
+         * @param {string} name
+         * @returns {any}
+         */
         getSync(name) {
             if (!name || (typeof globalThis !== 'undefined' && globalThis.__ST_V9_DISABLE_PRESET_MIRROR__ === true)) {
                 return null;
@@ -113,8 +138,12 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
     };
 }
 
+/**
+ * @returns {PresetIdbBackend | null}
+ */
 function openIdbBackend() {
     if (typeof indexedDB === 'undefined') return null;
+    /** @type {Promise<IDBDatabase> | null} */
     let dbPromise = null;
     const getDb = () => {
         if (dbPromise) return dbPromise;
@@ -178,6 +207,7 @@ function openIdbBackend() {
     };
 }
 
+/** @type {Record<string, any> | null} */
 let singletonMirror = null;
 
 export function installV9PresetMirror() {
@@ -185,6 +215,11 @@ export function installV9PresetMirror() {
     const idb = openIdbBackend();
     const store = createPresetMirrorStore({ maxEntries: 24, idbBackend: idb });
     let eventSourceAttached = false;
+    /**
+     * @param {any} eventSource
+     * @param {Record<string, any>} eventTypes
+     * @returns {boolean}
+     */
     const attachEventSource = (eventSource, eventTypes) => {
         if (eventSourceAttached || !eventSource || typeof eventSource.on !== 'function' || !eventTypes) return false;
         const evNames = [eventTypes.OAI_PRESET_SAVED, eventTypes.OAI_PRESET_CHANGED_AFTER].filter(Boolean);
@@ -207,6 +242,10 @@ export function installV9PresetMirror() {
         invalidate: (name) => store.invalidate(name),
         getStats: () => store.getStats(),
         attachEventSource,
+        /**
+         * @param {(() => Record<string, string>) | null} [getHeadersFn]
+         * @returns {Promise<number>}
+         */
         async warmFromServer(getHeadersFn) {
             try {
                 const ctx = globalThis.SillyTavern?.getContext?.();
@@ -215,6 +254,7 @@ export function installV9PresetMirror() {
             if (globalThis.__ST_V9_DISABLE_PRESET_MIRROR__ === true) return 0;
             try {
                 const headers = typeof getHeadersFn === 'function' ? getHeadersFn() : {};
+                /** @type {RequestInit} */
                 const reqInit = {
                     method: 'POST',
                     headers: { ...headers, 'Content-Type': 'application/json' },

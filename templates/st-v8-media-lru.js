@@ -1,7 +1,12 @@
+// @ts-check
 import { getHashBackend, hashStrPair as bridgeHashStrPair, isWasmCoreReady } from './st-v12-wasm-bridge.js';
 
 const DATA_IMG_RX = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
+/**
+ * @param {string} s
+ * @returns {string}
+ */
 function jsSampledHashPair(s) {
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
@@ -15,6 +20,10 @@ function jsSampledHashPair(s) {
     return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
+/**
+ * @param {string} b64Clean
+ * @returns {Uint8Array}
+ */
 function decodeBase64ToBytes(b64Clean) {
     if (typeof atob === 'function') {
         const bin = atob(b64Clean);
@@ -28,6 +37,10 @@ function decodeBase64ToBytes(b64Clean) {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
+/**
+ * @param {unknown} dataUri
+ * @returns {{ mime: string, bytes: Uint8Array } | null}
+ */
 export function decodeDataImageUri(dataUri) {
     if (typeof dataUri !== 'string' || !dataUri.startsWith('data:image/')) return null;
     const m = DATA_IMG_RX.exec(dataUri);
@@ -44,6 +57,10 @@ export function decodeDataImageUri(dataUri) {
     }
 }
 
+/**
+ * @param {any} img
+ * @returns {boolean}
+ */
 export function isChatu8ManagedImage(img) {
     if (!img || typeof img !== 'object') return false;
     if (typeof img.hasAttribute === 'function' && img.hasAttribute('data-full-src')) return true;
@@ -54,12 +71,16 @@ export function isChatu8ManagedImage(img) {
     return false;
 }
 
+/**
+ * @returns {Set<string>}
+ */
 function collectConnectedBlobKeys() {
+    /** @type {Set<string>} */
     const live = new Set();
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return live;
     const imgs = document.querySelectorAll('#chat img[data-st-v8-blob-key]');
     for (let i = 0; i < imgs.length; i++) {
-        const img = imgs[i];
+        const img = /** @type {HTMLImageElement} */ (imgs[i]);
         const k = img?.dataset?.stV8BlobKey;
         if (k && img.isConnected !== false) live.add(k);
     }
@@ -67,26 +88,46 @@ function collectConnectedBlobKeys() {
 }
 
 export class MediaBlobLru {
+    /**
+     * @param {{
+     *   maxEntries?: number,
+     *   maxBytes?: number,
+     *   minBase64Chars?: number,
+     *   getProtectedKeysFn?: (() => Set<string> | null) | null,
+     * }} [options]
+     */
     constructor({ maxEntries = 48, maxBytes = 64 * 1024 * 1024, minBase64Chars = 16384, getProtectedKeysFn = null } = {}) {
         this.maxEntries = maxEntries;
         this.maxBytes = maxBytes;
         this.minBase64Chars = minBase64Chars;
         this.getProtectedKeysFn = typeof getProtectedKeysFn === 'function' ? getProtectedKeysFn : null;
+        /** @type {Map<string, { key: string, url: string, mime: string, size: number, refCount: number }>} */
         this.entries = new Map();
         this.totalBytes = 0;
+        /** @type {'wasm' | 'js' | null} */
         this._keyBackend = null;
     }
 
+    /**
+     * @param {Set<string> | null} [extraSet]
+     * @returns {Set<string> | null}
+     */
     _resolveProtectedKeys(extraSet = null) {
         const base = this.getProtectedKeysFn ? this.getProtectedKeysFn() : null;
         if (!base && !extraSet) return null;
-        if (base && !extraSet) return base;
-        if (!base && extraSet) return extraSet;
+        if (!extraSet) return base;
+        if (!base) return extraSet;
         const merged = new Set(base);
         for (const k of extraSet) merged.add(k);
         return merged;
     }
 
+    /**
+     * @param {string} dataUri
+     * @param {(bytes: Uint8Array, mime: string) => string | null} createUrlFn
+     * @param {((url: string) => void) | null | undefined} [revokeUrlFn]
+     * @returns {{ key: string, url: string, size: number, reused: boolean } | null}
+     */
     acquire(dataUri, createUrlFn, revokeUrlFn) {
         if (typeof dataUri !== 'string' || dataUri.length < this.minBase64Chars) return null;
         if (this.entries.size === 0) {
@@ -121,6 +162,11 @@ export class MediaBlobLru {
         return { key, url: entry.url, size: entry.size, reused: false };
     }
 
+    /**
+     * @param {string} key
+     * @param {((url: string) => void) | null | undefined} [revokeUrlFn]
+     * @returns {boolean}
+     */
     release(key, revokeUrlFn) {
         const entry = this.entries.get(key);
         if (!entry) return false;
@@ -134,6 +180,11 @@ export class MediaBlobLru {
         return true;
     }
 
+    /**
+     * @param {((url: string) => void) | null | undefined} revokeUrlFn
+     * @param {Set<string> | null} [protectedKeys]
+     * @returns {number}
+     */
     clearUnused(revokeUrlFn, protectedKeys = null) {
         const prot = this._resolveProtectedKeys(protectedKeys);
         let removed = 0;
@@ -147,12 +198,23 @@ export class MediaBlobLru {
         return removed;
     }
 
+    /**
+     * @param {{ key: string, url: string, mime: string, size: number, refCount: number }} entry
+     * @param {((url: string) => void) | null | undefined} revokeUrlFn
+     * @returns {void}
+     */
     deleteEntry(entry, revokeUrlFn) {
         this.entries.delete(entry.key);
         this.totalBytes = Math.max(0, this.totalBytes - entry.size);
         try { revokeUrlFn?.(entry.url); } catch {}
     }
 
+    /**
+     * @param {((url: string) => void) | null | undefined} revokeUrlFn
+     * @param {string | null} [protectedKey]
+     * @param {Set<string> | null} [protectedKeys]
+     * @returns {void}
+     */
     evictIfNeeded(revokeUrlFn, protectedKey = null, protectedKeys = null) {
         const prot = this._resolveProtectedKeys(protectedKeys);
         for (const entry of [...this.entries.values()]) {
@@ -170,10 +232,15 @@ export class MediaBlobLru {
     }
 }
 
+/** @type {MediaBlobLru | null} */
 let installedMediaLru = null;
+/** @type {MutationObserver | null} */
 let installedObserver = null;
 let installedChatChangedHook = false;
 
+/**
+ * @returns {MediaBlobLru}
+ */
 export function getMediaBlobLruInstance() {
     if (!installedMediaLru) {
         const mem = typeof navigator !== 'undefined' ? Number(navigator.deviceMemory) : 0;
@@ -189,9 +256,23 @@ export function getMediaBlobLruInstance() {
     return installedMediaLru;
 }
 
-const defaultCreateBlobUrl = (bytes, mime) => URL.createObjectURL(new Blob([bytes], { type: mime }));
+/**
+ * @param {Uint8Array} bytes
+ * @param {string} mime
+ * @returns {string}
+ */
+const defaultCreateBlobUrl = (bytes, mime) => URL.createObjectURL(new Blob([/** @type {BlobPart} */ (bytes)], { type: mime }));
+/**
+ * @param {string} u
+ * @returns {void}
+ */
 const defaultRevokeBlobUrl = (u) => URL.revokeObjectURL(u);
 
+/**
+ * @param {Element | Document | null | undefined} [rootEl]
+ * @param {{ lru?: MediaBlobLru, createUrl?: typeof defaultCreateBlobUrl, revokeUrl?: typeof defaultRevokeBlobUrl, applyLazyAttrs?: boolean }} [options]
+ * @returns {number}
+ */
 export function sweepChatMediaBlobs(
     rootEl,
     {
@@ -240,6 +321,9 @@ export function sweepChatMediaBlobs(
     return converted;
 }
 
+/**
+ * @returns {boolean}
+ */
 export function detachChatMediaObserver() {
     if (!installedObserver) return false;
     try { installedObserver.disconnect(); } catch {}
@@ -247,6 +331,10 @@ export function detachChatMediaObserver() {
     return true;
 }
 
+/**
+ * @param {{ eventSource?: any, event_types?: Record<string, any> }} [options]
+ * @returns {MediaBlobLru | null}
+ */
 export function installChatMediaBlobLru({ eventSource, event_types } = {}) {
     if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof Blob === 'undefined') {
         return null;

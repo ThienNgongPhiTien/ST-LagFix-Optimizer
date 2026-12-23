@@ -1,3 +1,4 @@
+// @ts-check
 const VIBRANT_STORAGE_KEY = 'st_v9_vibrant_cache_v1';
 const SWATCH_NAMES = ['Vibrant', 'Muted', 'DarkVibrant', 'DarkMuted', 'LightVibrant', 'LightMuted'];
 
@@ -30,6 +31,12 @@ function rgbToHsl(rgb) {
     return [h, s, l];
 }
 
+/**
+ * @param {any} img
+ * @param {number} [colorCount]
+ * @param {number} [quality]
+ * @returns {string | null}
+ */
 export function buildVibrantCacheKey(img, colorCount = 64, quality = 5) {
     if (!img || typeof img !== 'object') return null;
     let src = String(img.currentSrc || img.src || '').trim();
@@ -42,8 +49,13 @@ export function buildVibrantCacheKey(img, colorCount = 64, quality = 5) {
     return `${src}|${w}x${h}|c=${Number(colorCount) || 64}|q=${Number(quality) || 5}`;
 }
 
+/**
+ * @param {Record<string, any> | null | undefined} swatchesObj
+ * @returns {Record<string, { rgb: number[], pop: number }> | null}
+ */
 export function serializeSwatches(swatchesObj) {
     if (!swatchesObj || typeof swatchesObj !== 'object') return null;
+    /** @type {Record<string, { rgb: number[], pop: number }>} */
     const out = {};
     let count = 0;
     for (let i = 0; i < SWATCH_NAMES.length; i++) {
@@ -61,7 +73,12 @@ export function serializeSwatches(swatchesObj) {
     return count > 0 ? out : null;
 }
 
+/**
+ * @param {Record<string, { rgb: number[], pop?: number }> | null | undefined} serialized
+ * @returns {Record<string, any>}
+ */
 export function hydrateSwatches(serialized) {
+    /** @type {Record<string, any>} */
     const out = {};
     if (!serialized || typeof serialized !== 'object') return out;
     for (let i = 0; i < SWATCH_NAMES.length; i++) {
@@ -71,7 +88,9 @@ export function hydrateSwatches(serialized) {
         const rgb = [clampByte(rec.rgb[0]), clampByte(rec.rgb[1]), clampByte(rec.rgb[2])];
         const pop = Number(rec.pop || 0);
         const yiq = (299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2]) / 1000;
+        /** @type {string | null} */
         let hexCache = null;
+        /** @type {number[] | null} */
         let hslCache = null;
         out[name] = {
             rgb,
@@ -87,8 +106,14 @@ export function hydrateSwatches(serialized) {
     return out;
 }
 
+/**
+ * @param {Storage | null} [storage]
+ * @param {number} [maxEntries]
+ */
 export function createVibrantCacheStore(storage = null, maxEntries = 256) {
+    /** @type {Map<string, any>} */
     const mem = new Map();
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let persistTimer = null;
 
     const loadFromStorage = () => {
@@ -109,6 +134,7 @@ export function createVibrantCacheStore(storage = null, maxEntries = 256) {
         persistTimer = null;
         if (!storage || typeof storage.setItem !== 'function') return;
         try {
+            /** @type {Record<string, any>} */
             const obj = {};
             for (const [k, v] of mem) obj[k] = v;
             storage.setItem(VIBRANT_STORAGE_KEY, JSON.stringify(obj));
@@ -123,6 +149,10 @@ export function createVibrantCacheStore(storage = null, maxEntries = 256) {
     loadFromStorage();
 
     return {
+        /**
+         * @param {string} key
+         * @returns {any}
+         */
         get(key) {
             if (!key || !mem.has(key)) return null;
             const val = mem.get(key);
@@ -130,11 +160,18 @@ export function createVibrantCacheStore(storage = null, maxEntries = 256) {
             mem.set(key, val);
             return val;
         },
+        /**
+         * @param {string} key
+         * @param {any} serialized
+         * @returns {boolean}
+         */
         set(key, serialized) {
             if (!key || !serialized || typeof serialized !== 'object') return false;
             if (mem.has(key)) mem.delete(key);
             while (mem.size >= maxEntries && mem.size > 0) {
-                mem.delete(mem.keys().next().value);
+                const oldestKey = mem.keys().next().value;
+                if (oldestKey === undefined) break;
+                mem.delete(oldestKey);
             }
             mem.set(key, serialized);
             schedulePersist();
@@ -148,6 +185,10 @@ export function createVibrantCacheStore(storage = null, maxEntries = 256) {
 const CRITICAL_TH_SCRIPT_ID_RE = /(?:mvu|zod|magvar|predefine|global)/i;
 const CRITICAL_TH_SCRIPT_BODY_RE = /\b(?:initializeGlobal|MagVarUpdate|registerMvuSchema|global_Mvu_initialized|exportGlobal)\b|(?:window|globalThis|parent)\.Mvu\s*=|TavernHelper\.register/;
 
+/**
+ * @param {any} el
+ * @returns {{ isMessage: boolean, mesId: number, slot: number }}
+ */
 export function parseThMessageOrder(el) {
     const id = String(el?.id || el?.name || '');
     const m = /^TH-message--(\d+)--(\d+)/.exec(id);
@@ -155,6 +196,11 @@ export function parseThMessageOrder(el) {
     return { isMessage: true, mesId: Number(m[1]), slot: Number(m[2]) };
 }
 
+/**
+ * @param {any} el
+ * @param {unknown} val
+ * @returns {boolean}
+ */
 export function shouldBypassThIframeStagger(el, val) {
     const id = String(el?.id || el?.name || '');
     if (id.startsWith('TH-message--')) return false;
@@ -164,6 +210,36 @@ export function shouldBypassThIframeStagger(el, val) {
     return false;
 }
 
+/**
+ * @typedef {{
+ *   el: any,
+ *   val: string,
+ *   isMessage: boolean,
+ *   mesId: number,
+ *   slot: number,
+ *   queuedAt: number,
+ *   readyAt: number,
+ * }} ThIframeQueueEntry
+ */
+
+/**
+ * @param {{
+ *   heavyBytes?: number,
+ *   messageHeavyBytes?: number,
+ *   messageSettleMs?: number,
+ *   chatSwitchMaxHoldMs?: number,
+ *   sameElDedupMs?: number,
+ *   perTick?: number,
+ *   applySrcdoc?: (el: any, val: string) => void,
+ *   scheduleTick?: (fn: () => void) => void,
+ *   scheduleDelay?: (fn: () => void, ms: number) => any,
+ *   nowFn?: () => number,
+ *   isChatSwitching?: () => boolean,
+ *   onUpdate?: (stats: Record<string, any>) => void,
+ *   shouldBypass?: ((el: any, val: any) => boolean) | null,
+ *   shouldPreDefer?: ((el: any, text: string, meta: { isMessage: boolean, mesId: number, slot: number }) => boolean) | null,
+ * }} [options]
+ */
 export function createThIframeScheduler({
     heavyBytes = 120000,
     messageHeavyBytes = 200000,
@@ -180,10 +256,14 @@ export function createThIframeScheduler({
     shouldBypass = shouldBypassThIframeStagger,
     shouldPreDefer = null,
 } = {}) {
+    /** @type {ThIframeQueueEntry[]} */
     const queue = [];
+    /** @type {Map<any, ThIframeQueueEntry>} */
     const pendingMap = new Map();
+    /** @type {WeakMap<object, { val: string, at: number }>} */
     const lastMountedByEl = new WeakMap();
     let scheduled = false;
+    /** @type {any} */
     let delayTimer = null;
     let delayToken = 0;
     const stats = {
@@ -285,6 +365,10 @@ export function createThIframeScheduler({
         return bestIdx;
     };
 
+    /**
+     * @param {ThIframeQueueEntry} entry
+     * @returns {boolean}
+     */
     const applyEntry = (entry) => {
         pendingMap.delete(entry.el);
         if (entry.el && entry.el.isConnected === false) {
@@ -304,7 +388,7 @@ export function createThIframeScheduler({
         if (entry.el && entry.isMessage && entry.val.length >= messageHeavyBytes) {
             lastMountedByEl.set(entry.el, { val: entry.val, at: nowFn() });
         }
-        applySrcdoc(entry.el, entry.val);
+        /** @type {(el: any, val: string) => void} */ (applySrcdoc)(entry.el, entry.val);
         stats.flushed++;
         return true;
     };
@@ -396,7 +480,7 @@ export function createThIframeScheduler({
                     lastMountedByEl.set(el, { val: text, at: nowFn() });
                 }
                 stats.immediate++;
-                applySrcdoc(el, text);
+                /** @type {(el: any, val: string) => void} */ (applySrcdoc)(el, text);
                 return 'immediate';
             }
 
@@ -430,7 +514,8 @@ export function createThIframeScheduler({
             return 'staggered';
         },
         getPendingSrcdoc(el) {
-            return pendingMap.has(el) ? pendingMap.get(el).val : null;
+            const pending = pendingMap.get(el);
+            return pending ? pending.val : null;
         },
         cancelQueued(el) {
             if (!el || !pendingMap.has(el)) return false;
@@ -455,7 +540,7 @@ export function createThIframeScheduler({
                 lastMountedByEl.set(el, { val: text, at: nowFn() });
             }
             stats.immediate++;
-            applySrcdoc(el, text);
+            /** @type {(el: any, val: string) => void} */ (applySrcdoc)(el, text);
             emitUpdate();
             return true;
         },
@@ -477,6 +562,9 @@ export function createThIframeScheduler({
 
 let installed = false;
 
+/**
+ * @returns {boolean}
+ */
 export function installV9IframeAndVibrantScheduler() {
     if (typeof window === 'undefined' || typeof document === 'undefined' || installed) return false;
     installed = true;
@@ -592,6 +680,7 @@ export function installV9IframeAndVibrantScheduler() {
             stats.preDeferred = s.preDeferred;
         };
 
+        /** @type {ReturnType<typeof createThIframeScheduler>} */
         const scheduler = createThIframeScheduler({
             heavyBytes: 120000,
             messageHeavyBytes: 100000,
@@ -603,7 +692,7 @@ export function installV9IframeAndVibrantScheduler() {
             scheduleTick: (fn) => {
                 requestAnimationFrame(() => setTimeout(fn, 0));
             },
-            onUpdate: syncStats,
+            onUpdate: (s) => syncStats(/** @type {any} */ (s)),
             shouldPreDefer: (el, text, meta) => (
                 typeof globalThis !== 'undefined' &&
                 typeof globalThis.__ST_PRE_DEFER_TH_IFRAME__ === 'function' &&
@@ -611,6 +700,10 @@ export function installV9IframeAndVibrantScheduler() {
             ),
         });
 
+        /**
+         * @param {any} el
+         * @returns {boolean}
+         */
         const isHeavyTarget = (el) => {
             if (!el || el.tagName !== 'IFRAME') return false;
             const id = String(el.id || el.name || '');

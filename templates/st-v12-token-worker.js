@@ -1,7 +1,13 @@
+// @ts-check
 // ST-LagFix v12.0.0 Sidecar (Trụ A): Browser Worker Tokenizer
 // Reuses SillyTavern's own pre-installed tiktoken lite WASM + encoders served
 // via the static allowlist route /api/plugins/st-lagfix-server/tokenizer-asset/:assetId.
 // Reuses ST's pre-installed tiktoken assets; the pure-math Rust/WASM kernel lives separately in st-lagfix-core.wasm.
+
+/**
+ * @typedef {{ get: (key: string) => number | undefined, set: (key: string, val: number) => void, clear: () => void }} FieldTokenCache
+ * @typedef {{ backend: 'tiktoken' | 'hf_json' | 'sp_model', modelKey: string, encoding?: string, assetId: string }} WorkerTokenizerSpec
+ */
 
 const TOKEN_ASSET_BASE = '/api/plugins/st-lagfix-server/tokenizer-asset';
 const CACHE_PREFIX = 'st-lagfix-tok-';
@@ -84,6 +90,10 @@ const MODEL_TO_ENCODING = new Map([
     ['gpt2', 'gpt2'],
 ]);
 
+/**
+ * @param {unknown} requestModel
+ * @returns {string}
+ */
 export function resolveStTokenizerModel(requestModel) {
     const m = String(requestModel || '');
     if (m === 'o1' || m.includes('o1-preview') || m.includes('o1-mini') || m.includes('o3-mini')) return 'o1';
@@ -135,6 +145,11 @@ const SP_MODEL_ASSET_MAP = new Map([
 const WEB_TOK_CHUNK_THRESHOLD = 8192;
 const WEB_TOK_CHUNK_TARGET = 3500;
 
+/**
+ * @param {unknown} modelOrTok
+ * @param {string} [mode]
+ * @returns {WorkerTokenizerSpec | null}
+ */
 export function resolveWorkerTokenizerSpec(modelOrTok, mode = 'openai_messages') {
     const raw = String(modelOrTok || '');
     const tikEnc = resolveTiktokenEncoding(raw, mode);
@@ -144,21 +159,27 @@ export function resolveWorkerTokenizerSpec(modelOrTok, mode = 'openai_messages')
     const resolved = mode === 'text' ? raw : resolveStTokenizerModel(raw);
     if (HF_JSON_ASSET_MAP.has(resolved)) {
         const modelKey = resolved === 'llama-3' ? 'llama3' : resolved;
-        return { backend: 'hf_json', modelKey, assetId: HF_JSON_ASSET_MAP.get(resolved) };
+        return { backend: 'hf_json', modelKey, assetId: HF_JSON_ASSET_MAP.get(resolved) || `${modelKey}.json` };
     }
     if (SP_MODEL_ASSET_MAP.has(resolved)) {
         const modelKey = resolved === 'gemini' ? 'gemma' : resolved;
-        return { backend: 'sp_model', modelKey, assetId: SP_MODEL_ASSET_MAP.get(resolved) };
+        return { backend: 'sp_model', modelKey, assetId: SP_MODEL_ASSET_MAP.get(resolved) || `${modelKey}.model` };
     }
     return null;
 }
 
 export function createActiveWebTokenizerSlot() {
+    /** @type {{ modelKey: string, backend: string, instance: any, sepLen: number } | null} */
     let active = null;
+    /** @type {Promise<any> | null} */
     let loadPromise = null;
     let loadingKey = '';
     let generation = 0;
 
+    /**
+     * @param {any} inst
+     * @returns {void}
+     */
     const disposeInstance = (inst) => {
         if (!inst) return;
         try {
@@ -243,6 +264,14 @@ function splitChunkedParagraphs(str) {
     return chunks.length > 1 ? chunks : null;
 }
 
+/**
+ * @param {any} tokenizer
+ * @param {unknown} str
+ * @param {FieldTokenCache | null} [fieldCache]
+ * @param {string} [cachePrefix]
+ * @param {number} [sepLen]
+ * @returns {{ count: number, unsupported?: undefined } | { unsupported: true, count?: undefined }}
+ */
 export function countWebTextChunkedWorker(tokenizer, str, fieldCache = null, cachePrefix = '', sepLen = 1) {
     if (typeof str !== 'string') return { unsupported: true };
     if (str.length === 0) return { count: 0 };
@@ -260,10 +289,10 @@ export function countWebTextChunkedWorker(tokenizer, str, fieldCache = null, cac
                 const c = chunks[i];
                 if (!c.length) continue;
                 const ck = fieldCache && c.length <= FIELD_CACHE_MAX_LEN ? `${cachePrefix}:${c}` : '';
-                let ch = ck ? fieldCache.get(ck) : undefined;
+                let ch = ck && fieldCache ? fieldCache.get(ck) : undefined;
                 if (ch === undefined) {
-                    ch = tokenizer.encode(c).length;
-                    if (ck) fieldCache.set(ck, ch);
+                    ch = /** @type {number} */ (tokenizer.encode(c).length);
+                    if (ck && fieldCache) fieldCache.set(ck, ch);
                 }
                 total += ch;
             }
@@ -277,10 +306,23 @@ export function countWebTextChunkedWorker(tokenizer, str, fieldCache = null, cac
     }
 }
 
+/**
+ * @param {any} tokenizer
+ * @param {unknown} str
+ * @param {FieldTokenCache | null} [fieldCache]
+ * @param {string} [cachePrefix]
+ * @returns {{ count: number, unsupported?: undefined } | { unsupported: true, count?: undefined }}
+ */
 export function countSpTextChunkedWorker(tokenizer, str, fieldCache = null, cachePrefix = '') {
     return countWebTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix, 1);
 }
 
+/**
+ * @param {any} msg
+ * @param {any} tokenizer
+ * @param {{ isSentencePiece?: boolean, sepLen?: number, fieldCache?: FieldTokenCache | null, cachePrefix?: string }} [options]
+ * @returns {{ count: number, unsupported?: undefined } | { unsupported: true, count?: undefined }}
+ */
 export function countWebOrSpMessageWorker(msg, tokenizer, { isSentencePiece = false, sepLen = 1, fieldCache = null, cachePrefix = '' } = {}) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
         return { unsupported: true };
@@ -302,11 +344,16 @@ export function countWebOrSpMessageWorker(msg, tokenizer, { isSentencePiece = fa
             ? countSpTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix)
             : countWebTextChunkedWorker(tokenizer, str, fieldCache, cachePrefix, sepLen);
         if (r.unsupported) return { unsupported: true };
-        total += r.count;
+        total += r.count ?? 0;
     }
     return { count: total };
 }
 
+/**
+ * @param {unknown} modelOrTok
+ * @param {string} [mode]
+ * @returns {string | null}
+ */
 export function resolveTiktokenEncoding(modelOrTok, mode = 'openai_messages') {
     const raw = String(modelOrTok || '');
     if (mode === 'text') {
@@ -324,21 +371,27 @@ export function resolveTiktokenEncoding(modelOrTok, mode = 'openai_messages') {
     return MODEL_TO_ENCODING.get(model) || null;
 }
 
+/**
+ * @param {number} [maxEntries]
+ * @returns {FieldTokenCache}
+ */
 export function createFieldTokenCache(maxEntries = FIELD_CACHE_MAX) {
+    /** @type {Map<string, number>} */
     const map = new Map();
     return {
         get(key) {
             if (!map.has(key)) return undefined;
             const v = map.get(key);
             map.delete(key);
-            map.set(key, v);
+            if (v !== undefined) map.set(key, v);
             return v;
         },
         set(key, val) {
             if (map.has(key)) {
                 map.delete(key);
             } else if (map.size >= maxEntries) {
-                map.delete(map.keys().next().value);
+                const oldest = map.keys().next().value;
+                if (oldest !== undefined) map.delete(oldest);
             }
             map.set(key, val);
         },
@@ -348,6 +401,11 @@ export function createFieldTokenCache(maxEntries = FIELD_CACHE_MAX) {
     };
 }
 
+/**
+ * @param {unknown} text
+ * @param {any} encoder
+ * @returns {{ count: number, unsupported?: undefined } | { unsupported: true, count?: undefined }}
+ */
 export function countTextWithEncoder(text, encoder) {
     if (typeof text !== 'string') return { unsupported: true };
     if (text.length === 0) return { count: 0 };
@@ -358,6 +416,12 @@ export function countTextWithEncoder(text, encoder) {
     }
 }
 
+/**
+ * @param {any} msg
+ * @param {any} encoder
+ * @param {{ is0301?: boolean, fieldCache?: FieldTokenCache | null, cachePrefix?: string }} [options]
+ * @returns {{ count: number, unsupported?: undefined } | { unsupported: true, count?: undefined }}
+ */
 export function countOpenAIMessageWithEncoder(msg, encoder, { is0301 = false, fieldCache = null, cachePrefix = '' } = {}) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
         return { unsupported: true };
@@ -379,7 +443,7 @@ export function countOpenAIMessageWithEncoder(msg, encoder, { is0301 = false, fi
             let fc = canCache ? fieldCache.get(ck) : undefined;
             if (fc === undefined) {
                 try {
-                    fc = encoder.encode(value).length;
+                    fc = /** @type {number} */ (encoder.encode(value).length);
                 } catch {
                     return { unsupported: true };
                 }
@@ -434,6 +498,11 @@ function isCacheEntryExpired(res, nowMs) {
     return (nowMs - dateMs) > Number(m[1]) * 1000;
 }
 
+/**
+ * @param {string} assetId
+ * @param {{ fetchFn?: typeof fetch, cachesApi?: CacheStorage | null, cacheName?: string, nowFn?: () => number }} [options]
+ * @returns {Promise<Response>}
+ */
 export async function fetchCachedAsset(
     assetId,
     {
@@ -444,7 +513,9 @@ export async function fetchCachedAsset(
     } = {},
 ) {
     const url = `${TOKEN_ASSET_BASE}/${assetId}`;
+    /** @type {Cache | null} */
     let cache = null;
+    /** @type {Response | null | undefined} */
     let hit = null;
     if (cachesApi && typeof cachesApi.open === 'function') {
         try {
@@ -463,6 +534,7 @@ export async function fetchCachedAsset(
         const expired = isCacheEntryExpired(hit, nowFn());
         if (etag || lastMod) {
             try {
+                /** @type {Record<string, string>} */
                 const headers = {};
                 if (etag) headers['If-None-Match'] = etag;
                 if (lastMod) headers['If-Modified-Since'] = lastMod;
@@ -496,8 +568,11 @@ export async function fetchCachedAsset(
     return net;
 }
 
+/** @type {Promise<any> | null} */
 let bgPromise = null;
+/** @type {Promise<any> | null} */
 let webTokLibPromise = null;
+/** @type {Map<string, Promise<any>>} */
 const encoderPromises = new Map();
 const workerFieldCache = createFieldTokenCache();
 const activeWebTokSlot = createActiveWebTokenizerSlot();
@@ -609,7 +684,7 @@ if (isDedicatedWorker) {
             const unsupportedIds = [];
 
             if (spec.backend === 'tiktoken') {
-                const encodingName = spec.encoding;
+                const encodingName = spec.encoding || spec.modelKey;
                 const encoder = await ensureEncoder(encodingName);
                 const is0301 = String(modelOrTok || '').includes('gpt-3.5-turbo-0301');
 

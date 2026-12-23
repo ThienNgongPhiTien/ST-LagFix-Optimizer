@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v12.0.0 Sidecar: Lightweight Compute Worker (<3 MB RAM, PC & Android)
 // Uses st-v12-wasm-bridge.js (XXH3-128, shared AC slot 0, Vietnamese fold) with silent JS fallback.
 import {
@@ -13,6 +14,10 @@ import {
     wasmFoldVietnamese,
 } from './st-v12-wasm-bridge.js';
 
+/**
+ * @param {string} s
+ * @returns {string}
+ */
 function foldText(s) {
     if (typeof s !== 'string' || !s) return '';
     if (isWasmCoreReady()) {
@@ -27,6 +32,11 @@ function foldText(s) {
         .toLowerCase();
 }
 
+/**
+ * @param {number[]} h
+ * @param {string} s
+ * @returns {number[]}
+ */
 function hashStrUpdate(h, s) {
     if (typeof s !== 'string') return h;
     let a = h[0];
@@ -41,8 +51,17 @@ function hashStrUpdate(h, s) {
     return h;
 }
 
+/**
+ * @typedef {{ key: string, eIdx: number, isSec: boolean }} WiKeywordSpec
+ * @typedef {{ next: Map<number, number>, fail: number, out: number[] }} TrieNode
+ */
+
+/**
+ * @param {WiKeywordSpec[]} keywords
+ * @returns {{ nodes: TrieNode[], keywords: WiKeywordSpec[] }}
+ */
 function buildTrie(keywords) {
-    // nodes: [{ next: Map<charCode, nodeId>, fail: number, out: number[] }]
+    /** @type {TrieNode[]} */
     const nodes = [{ next: new Map(), fail: 0, out: [] }];
     for (let p = 0; p < keywords.length; p++) {
         const kw = keywords[p];
@@ -60,6 +79,7 @@ function buildTrie(keywords) {
         }
         nodes[cur].out.push(p);
     }
+    /** @type {number[]} */
     const queue = [];
     for (const nxt of nodes[0].next.values()) {
         nodes[nxt].fail = 0;
@@ -82,6 +102,12 @@ function buildTrie(keywords) {
     return { nodes, keywords };
 }
 
+/**
+ * @param {{ nodes: TrieNode[], keywords: WiKeywordSpec[] }} trie
+ * @param {string} text
+ * @param {number} entryCount
+ * @returns {{ priHit: Uint32Array, secCount: Uint32Array }}
+ */
 function scanTrie(trie, text, entryCount) {
     const priHit = new Uint32Array(entryCount);
     const secCount = new Uint32Array(entryCount);
@@ -115,10 +141,17 @@ function scanTrie(trie, text, entryCount) {
 }
 
 export function createComputeKernel() {
+    /** @type {Map<string, { nodes: TrieNode[], keywords: WiKeywordSpec[] }>} */
     const trieCache = new Map();
     const MAX_TRIES = 8;
     let lastWasmSlot0Key = '';
 
+    /**
+     * @param {string} key
+     * @param {number} nEntries
+     * @param {WiKeywordSpec[]} normKw
+     * @returns {boolean}
+     */
     const loadWasmSlot0 = (key, nEntries, normKw) => {
         if (!isWasmCoreReady() || normKw.length === 0) return false;
         const slotSig = `${key}|${nEntries}|${normKw.length}`;
@@ -141,8 +174,18 @@ export function createComputeKernel() {
         return true;
     };
 
+    /**
+     * @param {unknown} str
+     * @returns {string}
+     */
+    const foldHelper = foldText;
+    void foldHelper;
     return {
-        wiScan({ indexKey, entryCount, keywords, bundles }) {
+        /**
+         * @param {{ indexKey?: string, entryCount?: number, keywords?: WiKeywordSpec[], bundles?: Array<{ id?: any, text?: string }> }} options
+         * @returns {{ results: Array<{ id: any, priHit: Uint32Array, secCount: Uint32Array }>, transfer: ArrayBufferLike[] }}
+         */
+        wiScan({ indexKey, entryCount = 0, keywords, bundles = [] }) {
             const key = String(indexKey || 'default');
             const nEntries = Math.max(0, entryCount | 0);
             let trie = trieCache.get(key);
@@ -153,12 +196,17 @@ export function createComputeKernel() {
                     isSec: Boolean(kw.isSec),
                 })).filter((kw) => kw.key.length > 0);
                 trie = buildTrie(normKw);
-                if (trieCache.size >= MAX_TRIES) trieCache.delete(trieCache.keys().next().value);
+                if (trieCache.size >= MAX_TRIES) {
+                    const oldestKey = trieCache.keys().next().value;
+                    if (oldestKey !== undefined) trieCache.delete(oldestKey);
+                }
                 trieCache.set(key, trie);
             }
             if (!trie) return { results: [], transfer: [] };
             const useWasm = loadWasmSlot0(key, nEntries, trie.keywords);
+            /** @type {Array<{ id: any, priHit: Uint32Array, secCount: Uint32Array }>} */
             const results = [];
+            /** @type {ArrayBufferLike[]} */
             const transfer = [];
             for (let i = 0; i < (bundles || []).length; i++) {
                 const b = bundles[i];
@@ -181,7 +229,10 @@ export function createComputeKernel() {
             return { results, transfer };
         },
 
-        buildCharIndex({ sig, descriptors }) {
+        /**
+         * @param {{ sig?: string, descriptors?: Array<Record<string, any>> }} options
+         */
+        buildCharIndex({ sig, descriptors = [] }) {
             const entries = [];
             for (let i = 0; i < (descriptors || []).length; i++) {
                 const d = descriptors[i];
@@ -203,7 +254,11 @@ export function createComputeKernel() {
             return { sig: String(sig || ''), entries };
         },
 
-        computeSaveHash({ chatId, characterId, groupId, messages, metadata }) {
+        /**
+         * @param {{ chatId?: any, characterId?: any, groupId?: any, messages?: any[], metadata?: any }} options
+         * @returns {string}
+         */
+        computeSaveHash({ chatId, characterId, groupId, messages = [], metadata }) {
             const len = Array.isArray(messages) ? messages.length : 0;
             let metaStr;
             try {
@@ -259,6 +314,9 @@ export function createComputeKernel() {
             return `${chatId ?? ''}|${characterId ?? ''}|${groupId ?? ''}|${len}|${h[0].toString(16)}:${h[1].toString(16)}|${metaStr}`;
         },
 
+        /**
+         * @param {boolean} enabled
+         */
         setWasmEnabled(enabled) {
             const on = Boolean(enabled);
             setWasmCoreEnabled(on);
@@ -282,7 +340,7 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typ
         try {
             if (msg.op === 'wi_scan') {
                 const out = kernel.wiScan(msg.payload || {});
-                self.postMessage({ id: msg.id, ok: true, result: out.results }, out.transfer);
+                /** @type {any} */ (self).postMessage({ id: msg.id, ok: true, result: out.results }, out.transfer);
             } else if (msg.op === 'char_index_build') {
                 const out = kernel.buildCharIndex(msg.payload || {});
                 self.postMessage({ id: msg.id, ok: true, result: out });

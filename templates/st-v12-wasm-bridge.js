@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v12.2.0 Deep Module: Single Rust-WASM Math Bridge with Silent JS Fallback
 // Exports streaming XXH3-128, shared UTF-16 Aho-Corasick (4 slots),
 // and table-verified Vietnamese fold. Always fails open to pure JS when WASM is absent, corrupted,
@@ -40,6 +41,29 @@ const DEFAULT_SECRET = new Uint8Array([
     0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
 ]);
 
+/**
+ * @typedef {{
+ *   instance: WebAssembly.Instance | null,
+ *   exports: Record<string, any> | null,
+ *   memory: WebAssembly.Memory | null,
+ *   ioPtr: number,
+ *   auxPtr: number,
+ *   abiVersion: number,
+ *   ready: boolean,
+ *   initPromise: Promise<{ ready: boolean, backend: string, abiVersion?: number, reason?: string }> | null,
+ *   failed: boolean,
+ *   lastError: string,
+ *   ops: number,
+ *   fallbacks: number,
+ *   overrideSource: (() => Promise<Uint8Array | ArrayBuffer> | Uint8Array | ArrayBuffer) | Uint8Array | ArrayBuffer | null,
+ *   forceDisabled: boolean,
+ *   slotOwners: string[],
+ *   slotPatCounts: number[],
+ *   slotPatChars: number[],
+ * }} WasmState
+ */
+
+/** @type {WasmState} */
 let wasmState = {
     instance: null,
     exports: null,
@@ -60,6 +84,7 @@ let wasmState = {
     slotPatChars: [0, 0, 0, 0],
 };
 
+/** @type {Promise<any>} */
 let asyncHashQueue = Promise.resolve();
 
 function isWasmDisabled() {
@@ -81,10 +106,14 @@ function isWasmDisabled() {
     return false;
 }
 
-let memViewCache = { buf: null, u8: null, u16: null, u32: null, dv: null };
+/** @type {{ buf: ArrayBuffer | null, u8: Uint8Array, u16: Uint16Array, u32: Uint32Array, dv: DataView }} */
+let memViewCache = /** @type {any} */ ({ buf: null, u8: null, u16: null, u32: null, dv: null });
 
+/**
+ * @returns {{ buf: ArrayBuffer | null, u8: Uint8Array, u16: Uint16Array, u32: Uint32Array, dv: DataView }}
+ */
 function getMemViews() {
-    const buf = wasmState.memory.buffer;
+    const buf = /** @type {WebAssembly.Memory} */ (wasmState.memory).buffer;
     if (memViewCache.buf === buf) return memViewCache;
     memViewCache = {
         buf,
@@ -96,12 +125,21 @@ function getMemViews() {
     return memViewCache;
 }
 
+/**
+ * @param {Uint8Array} u8
+ * @param {number} offset
+ * @returns {string}
+ */
 function formatHex16(u8, offset) {
     let out = '';
     for (let i = 0; i < 16; i++) out += HEX_LUT[u8[offset + i]];
     return out;
 }
 
+/**
+ * @param {string} [wasmUrl]
+ * @returns {Promise<Uint8Array | ArrayBuffer>}
+ */
 async function defaultLoadWasmBytes(wasmUrl) {
     if (wasmState.overrideSource) {
         if (typeof wasmState.overrideSource === 'function') {
@@ -122,6 +160,10 @@ async function defaultLoadWasmBytes(wasmUrl) {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
+/**
+ * @param {{ wasmUrl?: string, wasmBytes?: Uint8Array | ArrayBuffer }} [options]
+ * @returns {Promise<{ ready: boolean, backend: string, abiVersion?: number, reason?: string }>}
+ */
 export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
     if (isWasmDisabled()) {
         return { ready: false, backend: 'js-fallback', reason: 'disabled' };
@@ -148,7 +190,7 @@ export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
                 throw new Error(`Rejected WASM with ${imports.length} unexpected import(s)`);
             }
             const instance = await WebAssembly.instantiate(mod, {});
-            const exp = instance.exports;
+            const exp = /** @type {Record<string, any>} */ (instance.exports);
             if (!exp || typeof exp.abi_version !== 'function') {
                 throw new Error('Missing abi_version export');
             }
@@ -164,7 +206,7 @@ export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
             }
             wasmState.instance = instance;
             wasmState.exports = exp;
-            wasmState.memory = exp.memory;
+            wasmState.memory = /** @type {WebAssembly.Memory} */ (exp.memory);
             wasmState.ioPtr = exp.io_buf_ptr() >>> 0;
             wasmState.auxPtr = exp.aux_buf_ptr() >>> 0;
             wasmState.abiVersion = abi;
@@ -186,20 +228,34 @@ export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
     return await wasmState.initPromise;
 }
 
+/**
+ * @param {boolean} enabled
+ * @returns {void}
+ */
 export function setWasmCoreEnabled(enabled) {
     const on = Boolean(enabled);
     wasmState.forceDisabled = !on;
     globalThis.__ST_V12_DISABLE_WASM_CORE__ = !on;
 }
 
+/**
+ * @returns {boolean}
+ */
 export function isWasmCoreReady() {
     return !isWasmDisabled() && wasmState.ready && Boolean(wasmState.exports);
 }
 
+/**
+ * @returns {'wasm' | 'js'}
+ */
 export function getHashBackend() {
     return isWasmCoreReady() ? 'wasm' : 'js';
 }
 
+/**
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>}
+ */
 export async function awaitWasmReady(timeoutMs = 80) {
     if (isWasmCoreReady()) return true;
     if (isWasmDisabled() || wasmState.failed || !wasmState.initPromise) return false;
@@ -218,6 +274,9 @@ export async function awaitWasmReady(timeoutMs = 80) {
     return isWasmCoreReady();
 }
 
+/**
+ * @returns {{ ready: boolean, backend: string, disabled: boolean, abiVersion: number, memoryBytes: number, ops: number, fallbacks: number, lastError: string }}
+ */
 export function getWasmCoreStats() {
     const ready = isWasmCoreReady();
     return {
@@ -232,8 +291,12 @@ export function getWasmCoreStats() {
     };
 }
 
+/**
+ * @param {{ overrideSource?: WasmState['overrideSource'], forceDisabled?: boolean }} [options]
+ * @returns {void}
+ */
 export function resetWasmCoreForTest({ overrideSource = null, forceDisabled = false } = {}) {
-    memViewCache = { buf: null, u8: null, u16: null, u32: null, dv: null };
+    memViewCache = /** @type {any} */ ({ buf: null, u8: null, u16: null, u32: null, dv: null });
     wasmState = {
         instance: null,
         exports: null,
@@ -382,6 +445,8 @@ function refMergeAccs(acc, sec, secOff, start) {
 
 /**
  * Pure-JS BigInt reference XXH3-128 (seed = 0), returning 32-char lowercase hex (`hi64 || lo64`).
+ * @param {Uint8Array | ArrayBuffer | ArrayLike<number>} inputBytes
+ * @returns {string}
  */
 export function jsRefXxh3_128(inputBytes) {
     const b = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
@@ -464,8 +529,12 @@ export function jsRefXxh3_128(inputBytes) {
 // WASM Kernel Wrappers (Streaming XXH3-128, AC, Vietnamese Fold)
 // ============================================================================
 
+/**
+ * @param {Uint8Array | ArrayBuffer | ArrayLike<number>} bytes
+ * @returns {string | null}
+ */
 export function wasmXxh3_128Bytes(bytes) {
-    if (!isWasmCoreReady()) return null;
+    if (!isWasmCoreReady() || !wasmState.exports) return null;
     const exp = wasmState.exports;
     const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     wasmState.ops++;
@@ -483,6 +552,12 @@ export function wasmXxh3_128Bytes(bytes) {
     return formatHex16(u8, wasmState.auxPtr);
 }
 
+/**
+ * @param {string} str
+ * @param {number} start
+ * @param {number} len
+ * @returns {void}
+ */
 function writeStringU16Chunk(str, start, len) {
     const { u16 } = getMemViews();
     const base = wasmState.ioPtr >>> 1;
@@ -491,8 +566,12 @@ function writeStringU16Chunk(str, start, len) {
     }
 }
 
+/**
+ * @param {unknown} str
+ * @returns {string | null}
+ */
 export function wasmHashStringXxh3(str) {
-    if (!isWasmCoreReady()) return null;
+    if (!isWasmCoreReady() || !wasmState.exports) return null;
     const s = String(str ?? '');
     const exp = wasmState.exports;
     wasmState.ops++;
@@ -509,6 +588,11 @@ export function wasmHashStringXxh3(str) {
     return `x3:${s.length}:${formatHex16(u8, wasmState.auxPtr)}`;
 }
 
+/**
+ * @param {unknown} s
+ * @param {{ forceJs?: boolean } | null} [opts]
+ * @returns {string}
+ */
 export function hashStrPair(s, opts = null) {
     const str = String(s ?? '');
     if (opts?.forceJs === true) return jsHashStrPair(str);
@@ -517,6 +601,11 @@ export function hashStrPair(s, opts = null) {
     return jsHashStrPair(str);
 }
 
+/**
+ * @param {unknown} s
+ * @param {{ forceJs?: boolean } | null} [opts]
+ * @returns {string}
+ */
 export function hashStr128(s, opts = null) {
     const str = String(s ?? '');
     if (opts?.forceJs === true) return jsHashStr128(str);
@@ -525,6 +614,13 @@ export function hashStr128(s, opts = null) {
     return jsHashStr128(str);
 }
 
+/**
+ * @param {string} str
+ * @param {number} budgetMs
+ * @param {(() => boolean) | null} isScrollingFn
+ * @param {((ms?: number) => Promise<void>) | null} waitScrollIdleFn
+ * @returns {Promise<string>}
+ */
 async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn) {
     if (str.length <= 524288) return jsHashStr128(str);
     const len = str.length;
@@ -556,6 +652,14 @@ async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn)
     return `h128:${len}:${h1 >>> 0}:${h2 >>> 0}:${h3 >>> 0}:${h4 >>> 0}`;
 }
 
+/**
+ * @param {unknown} s
+ * @param {number} [budgetMs]
+ * @param {(() => boolean) | null} [isScrollingFn]
+ * @param {((ms?: number) => Promise<void>) | null} [waitScrollIdleFn]
+ * @param {{ forceJs?: boolean } | null} [opts]
+ * @returns {Promise<string>}
+ */
 export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, waitScrollIdleFn = null, opts = null) {
     const str = String(s ?? '');
     if (opts?.forceJs === true || !isWasmCoreReady()) {
@@ -604,8 +708,12 @@ export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, wai
     return resultPromise;
 }
 
+/**
+ * @param {Array<string | Uint8Array>} chunks
+ * @returns {string | null}
+ */
 export function hashStreamingChunks(chunks) {
-    if (!isWasmCoreReady()) return null;
+    if (!isWasmCoreReady() || !wasmState.exports) return null;
     const exp = wasmState.exports;
     wasmState.ops++;
     exp.xxh3_reset(0, 0);
@@ -638,8 +746,14 @@ export function hashStreamingChunks(chunks) {
     return `x3b:${totalBytes}:${formatHex16(u8, wasmState.auxPtr)}`;
 }
 
+/**
+ * @param {number} slot
+ * @param {number} entryCount
+ * @param {string} [ownerTag]
+ * @returns {boolean}
+ */
 export function wasmAcReset(slot, entryCount, ownerTag = '') {
-    if (!isWasmCoreReady()) return false;
+    if (!isWasmCoreReady() || !wasmState.exports) return false;
     const s = slot | 0;
     if (s < 0 || s >= 4) return false;
     const ok = wasmState.exports.ac_reset(s, entryCount | 0) === 1;
@@ -651,13 +765,25 @@ export function wasmAcReset(slot, entryCount, ownerTag = '') {
     return ok;
 }
 
+/**
+ * @param {number} slot
+ * @param {string} ownerTag
+ * @returns {boolean}
+ */
 export function wasmAcIsOwner(slot, ownerTag) {
     const s = slot | 0;
     return isWasmCoreReady() && s >= 0 && s < 4 && wasmState.slotOwners[s] === String(ownerTag || '');
 }
 
+/**
+ * @param {number} slot
+ * @param {string} pat
+ * @param {number} slotCode
+ * @param {boolean} isWholeWord
+ * @returns {boolean}
+ */
 export function wasmAcAddPattern(slot, pat, slotCode, isWholeWord) {
-    if (!isWasmCoreReady() || typeof pat !== 'string' || pat.length === 0 || pat.length > MAX_U16_PER_IO) {
+    if (!isWasmCoreReady() || !wasmState.exports || typeof pat !== 'string' || pat.length === 0 || pat.length > MAX_U16_PER_IO) {
         return false;
     }
     const s = slot | 0;
@@ -677,13 +803,25 @@ export function wasmAcAddPattern(slot, pat, slotCode, isWholeWord) {
     return ok;
 }
 
+/**
+ * @param {number} slot
+ * @returns {boolean}
+ */
 export function wasmAcBuild(slot) {
-    if (!isWasmCoreReady()) return false;
+    if (!isWasmCoreReady() || !wasmState.exports) return false;
     return wasmState.exports.ac_build(slot | 0) === 1;
 }
 
+/**
+ * @param {number} slot
+ * @param {unknown} text
+ * @param {Uint32Array | Uint8Array | null} priHit
+ * @param {Uint32Array | Int32Array | null} secCount
+ * @param {Uint32Array | Int32Array | null} [priCount]
+ * @returns {boolean}
+ */
 export function wasmAcScan(slot, text, priHit, secCount, priCount = null) {
-    if (!isWasmCoreReady()) return false;
+    if (!isWasmCoreReady() || !wasmState.exports) return false;
     const s = String(text ?? '');
     const exp = wasmState.exports;
     wasmState.ops++;
@@ -723,8 +861,12 @@ export function wasmAcScan(slot, text, priHit, secCount, priCount = null) {
     return true;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {string | null}
+ */
 export function wasmFoldVietnamese(text) {
-    if (!isWasmCoreReady() || typeof text !== 'string') return null;
+    if (!isWasmCoreReady() || !wasmState.exports || typeof text !== 'string') return null;
     if (text.length === 0) return '';
     if (text.length > MAX_FOLD_U16) return null;
     wasmState.ops++;

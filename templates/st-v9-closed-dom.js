@@ -1,3 +1,4 @@
+// @ts-check
 const QUARANTINE_CLASS = 'st-v8-quarantined';
 const STYLE_ID = 'st-v8-dom-quarantine-css';
 const CHATU8_TRIGGER_SEL = '#option_toggle_AN88, #chatu8-fab, .chatu8-fab, .st-chatu8-fab, #st-chatu8-fab, [id*="chatu8"][id*="fab"], [class*="chatu8"][class*="fab"], [id*="chatu8"][class*="ball"]';
@@ -7,6 +8,10 @@ export { QUARANTINE_CLASS, STYLE_ID };
 const TOP_DRAWER_BODY_HAS_RE = /\bbody:has\([^)]*(?:\.drawer-content\.(?:maximized|open)|#character_popup\.open)[^)]*\)\s*#top-settings-holder:has\(/i;
 const TH_POPUP_BODY_HAS_RE = /^\s*body:has\(\s*\.TH-popup\s*\)::?before\s*$/i;
 
+/**
+ * @param {unknown} selectorText
+ * @returns {'top-drawer-z' | 'th-popup' | null}
+ */
 export function isHotBodyHasSelector(selectorText) {
     if (typeof selectorText !== 'string' || !selectorText.includes(':has(')) return null;
     if (TOP_DRAWER_BODY_HAS_RE.test(selectorText)) return 'top-drawer-z';
@@ -26,6 +31,10 @@ export const PROTECTED_SELECT_IDS = new Set([
     'custom_chat_completion_source',
 ]);
 
+/**
+ * @param {any} el
+ * @returns {boolean}
+ */
 export function classifyQuarantineState(el) {
     if (!el || typeof el !== 'object') return false;
     if (el.id === 'st-chatu8-settings') return false;
@@ -47,6 +56,11 @@ export function classifyQuarantineState(el) {
     return false;
 }
 
+/**
+ * @param {any} el
+ * @param {DocumentFragment | null | undefined} frag
+ * @returns {number}
+ */
 export function stashElementChildren(el, frag) {
     if (!el || !frag) return 0;
     const nodeCount = typeof el.querySelectorAll === 'function' ? el.querySelectorAll('*').length : 0;
@@ -57,6 +71,11 @@ export function stashElementChildren(el, frag) {
     return nodeCount;
 }
 
+/**
+ * @param {any} el
+ * @param {DocumentFragment | null | undefined} frag
+ * @returns {boolean}
+ */
 export function restoreElementChildren(el, frag) {
     if (!el || !frag) return false;
     if (frag.childNodes && frag.childNodes.length > 0) {
@@ -79,6 +98,10 @@ function hasFrameworkMarker(el) {
     return false;
 }
 
+/**
+ * @param {any} selectEl
+ * @returns {boolean}
+ */
 export function shouldDehydrateSelect(selectEl) {
     if (!selectEl || selectEl.tagName !== 'SELECT') return false;
     if (selectEl.multiple) return false;
@@ -95,6 +118,20 @@ export function shouldDehydrateSelect(selectEl) {
     return true;
 }
 
+/**
+ * @typedef {{
+ *   frag: DocumentFragment,
+ *   keptOption: HTMLOptionElement | null,
+ *   keptIdx: number,
+ *   removedCount: number,
+ *   totalCount: number,
+ * }} SelectOptionsStash
+ */
+
+/**
+ * @param {HTMLSelectElement | null | undefined} selectEl
+ * @returns {SelectOptionsStash | null}
+ */
 export function dehydrateSelectOptions(selectEl) {
     if (!selectEl || !selectEl.options) return null;
     const opts = selectEl.options;
@@ -123,6 +160,11 @@ export function dehydrateSelectOptions(selectEl) {
     };
 }
 
+/**
+ * @param {any} selectEl
+ * @param {SelectOptionsStash | null | undefined} stash
+ * @returns {boolean}
+ */
 export function rehydrateSelectOptions(selectEl, stash) {
     if (!selectEl || !stash || !stash.frag) return false;
     try {
@@ -148,31 +190,53 @@ export function rehydrateSelectOptions(selectEl, stash) {
 }
 
 export class ClosedDomLifecycle {
+    /**
+     * @param {{ exposeGlobals?: boolean }} [options]
+     */
     constructor({ exposeGlobals = true } = {}) {
         this._exposeGlobals = exposeGlobals;
         this._quarantineInstalled = false;
         this._lazyInstalled = false;
+        /** @type {MutationObserver | null} */
         this._holderObserver = null;
+        /** @type {MutationObserver | null} */
         this._bodyObserver = null;
+        /** @type {MutationObserver | null} */
         this._headSheetObserver = null;
+        /** @type {MutationObserver | null} */
         this._thBodyObserver = null;
+        /** @type {MutationObserver | null} */
         this._movingDivsObserver = null;
+        /** @type {MutationObserver | null} */
         this._chatu8Obs = null;
+        /** @type {MutationObserver | null} */
         this._modalObs = null;
+        /** @type {MutationObserver | null} */
+        this._customStyleObserver = null;
+        /** @type {Element | null} */
+        this._customStyleEl = null;
+        this._themeEventsAttached = false;
         this._drawerRaf = false;
         this._chatu8Raf = false;
+        /** @type {HTMLElement | null} */
         this._modalRef = null;
+        /** @type {DocumentFragment | null} */
         this._modalFrag = null;
         this._isChatu8Stashed = false;
+        /** @type {ReturnType<typeof setTimeout> | null} */
         this._restashTimer = null;
         this._openingGraceUntil = 0;
+        /** @type {ReturnType<typeof setTimeout> | null} */
         this._bootPollTimer = null;
+        /** @type {ReturnType<typeof setTimeout> | null} */
         this._bootDeferTimer = null;
         this._neutralizedBodyHasTopDrawer = false;
         this._neutralizedBodyHasThPopup = false;
         this._thPopupBackdropCss = '';
         this._topDrawerZCss = '';
+        /** @type {Map<HTMLSelectElement, SelectOptionsStash>} */
         this._selectStashes = new Map();
+        /** @type {Array<() => void>} */
         this._cleanups = [];
         this.stats = exposeGlobals && typeof globalThis !== 'undefined'
             ? (globalThis.__ST_V9_LAZY_DOM_STATS__ ||= {
@@ -243,7 +307,7 @@ export class ClosedDomLifecycle {
         if (!this._lazyInstalled) return;
         const holder = document.getElementById('top-settings-holder');
         if (!holder || typeof holder.querySelectorAll !== 'function') return;
-        const openSelects = holder.querySelectorAll('.drawer-content:not(.closedDrawer) select[data-st-v9-select-dehydrated]');
+        const openSelects = /** @type {NodeListOf<HTMLSelectElement>} */ (holder.querySelectorAll('.drawer-content:not(.closedDrawer) select[data-st-v9-select-dehydrated]'));
         for (let i = 0; i < openSelects.length; i++) {
             const sel = openSelects[i];
             const st = this._selectStashes.get(sel);
@@ -344,12 +408,12 @@ export class ClosedDomLifecycle {
         const sheets = document.styleSheets;
         for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
             const sheet = sheets[sIdx];
-            if (!sheet || sheet.ownerNode?.id === STYLE_ID) continue;
+            if (!sheet || /** @type {any} */ (sheet.ownerNode)?.id === STYLE_ID) continue;
             let rules;
             try { rules = sheet.cssRules; } catch { continue; }
             if (!rules) continue;
             for (let i = rules.length - 1; i >= 0; i--) {
-                const rule = rules[i];
+                const rule = /** @type {any} */ (rules[i]);
                 const kind = isHotBodyHasSelector(rule?.selectorText);
                 if (!kind) continue;
                 try {
@@ -382,17 +446,18 @@ export class ClosedDomLifecycle {
             for (let i = 0; i < records.length; i++) {
                 const rec = records[i];
                 if (rec.type === 'attributes' || rec.type === 'characterData') {
-                    const t = rec.target?.nodeType === 1 ? rec.target : rec.target?.parentElement;
+                    const tgt = /** @type {any} */ (rec.target);
+                    const t = tgt?.nodeType === 1 ? tgt : tgt?.parentElement;
                     if (t && t.id === 'custom-style') needCheck = true;
                     continue;
                 }
-                if (rec.target?.id === 'custom-style') {
+                if (/** @type {any} */ (rec.target)?.id === 'custom-style') {
                     needCheck = true;
                     continue;
                 }
                 const added = rec.addedNodes;
                 for (let j = 0; j < added.length; j++) {
-                    const n = added[j];
+                    const n = /** @type {any} */ (added[j]);
                     if (!n || n.nodeType !== 1 || n.id === STYLE_ID) continue;
                     if (n.tagName === 'STYLE') {
                         needCheck = true;
@@ -584,52 +649,65 @@ export class ClosedDomLifecycle {
 
     _dehydrateClosedDrawerSelects() {
         if (!this._lazyInstalled || globalThis.__ST_V9_DISABLE_LAZY_DOM__ === true) return;
-        const selects = document.querySelectorAll('#top-settings-holder .drawer-content.closedDrawer select');
-        for (let i = 0; i < selects.length; i++) {
-            const sel = selects[i];
-            if (this._selectStashes.has(sel) || !shouldDehydrateSelect(sel)) continue;
-            const stash = dehydrateSelectOptions(sel);
-            if (!stash) continue;
-            this._selectStashes.set(sel, stash);
-            this.stats.dehydratedSelects++;
-            this.stats.dehydratedOptions += stash.removedCount;
-            const rehydrateThis = () => {
-                const st = this._selectStashes.get(sel);
-                if (!st) return;
-                this._selectStashes.delete(sel);
-                rehydrateSelectOptions(sel, st);
-                this.stats.rehydratedSelects++;
-            };
-            const valueDesc = typeof HTMLSelectElement !== 'undefined'
-                ? Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')
-                : null;
-            if (valueDesc && valueDesc.get && valueDesc.set) {
-                try {
-                    Object.defineProperty(sel, 'value', {
-                        configurable: true,
-                        enumerable: true,
-                        get() {
-                            return valueDesc.get.call(this);
-                        },
-                        set(nextVal) {
-                            rehydrateThis();
-                            valueDesc.set.call(this, nextVal);
-                        },
-                    });
-                } catch {}
-            }
+            const selects = /** @type {NodeListOf<HTMLSelectElement>} */ (document.querySelectorAll('#top-settings-holder .drawer-content.closedDrawer select'));
+            for (let i = 0; i < selects.length; i++) {
+                const sel = selects[i];
+                if (this._selectStashes.has(sel) || !shouldDehydrateSelect(sel)) continue;
+                const stash = dehydrateSelectOptions(sel);
+                if (!stash) continue;
+                this._selectStashes.set(sel, stash);
+                this.stats.dehydratedSelects++;
+                this.stats.dehydratedOptions += stash.removedCount;
+                const rehydrateThis = () => {
+                    const st = this._selectStashes.get(sel);
+                    if (!st) return;
+                    this._selectStashes.delete(sel);
+                    rehydrateSelectOptions(sel, st);
+                    this.stats.rehydratedSelects++;
+                };
+                const valueDesc = typeof HTMLSelectElement !== 'undefined'
+                    ? Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')
+                    : null;
+                if (valueDesc && valueDesc.get && valueDesc.set) {
+                    const origGet = valueDesc.get;
+                    const origSet = valueDesc.set;
+                    try {
+                        Object.defineProperty(sel, 'value', {
+                            configurable: true,
+                            enumerable: true,
+                            get() {
+                                return origGet.call(this);
+                            },
+                            set(nextVal) {
+                                rehydrateThis();
+                                origSet.call(this, nextVal);
+                            },
+                        });
+                    } catch {}
+                }
             sel.addEventListener('pointerdown', rehydrateThis, { once: true, capture: true });
             sel.addEventListener('focus', rehydrateThis, { once: true, capture: true });
             sel.addEventListener('keydown', rehydrateThis, { once: true, capture: true });
         }
     }
 
+    /**
+     * @param {string} fnName
+     */
     _wrapGlobalFn(fnName) {
         try {
-            let currentFn = typeof window[fnName] === 'function' ? window[fnName] : undefined;
+            let currentFn = typeof (/** @type {any} */ (window))[fnName] === 'function' ? (/** @type {any} */ (window))[fnName] : undefined;
+            /**
+             * @param {any} fn
+             * @returns {any}
+             */
             const wrap = (fn) => {
                 if (typeof fn !== 'function' || fn.__stV9HydrateWrapped) return fn;
                 const self = this;
+                /**
+                 * @this {any}
+                 * @param {...any} args
+                 */
                 const wrapped = function (...args) {
                     self._hydrateChatu8Sync();
                     return fn.apply(this, args);
@@ -784,20 +862,33 @@ export class ClosedDomLifecycle {
     }
 }
 
+/**
+ * @param {{ exposeGlobals?: boolean }} [options]
+ * @returns {ClosedDomLifecycle}
+ */
 export function createClosedDomLifecycle(options = {}) {
     return new ClosedDomLifecycle(options);
 }
 
 const defaultLifecycle = new ClosedDomLifecycle({ exposeGlobals: true });
 
+/**
+ * @returns {boolean}
+ */
 export function installDomQuarantine() {
     return defaultLifecycle.installQuarantine();
 }
 
+/**
+ * @returns {boolean}
+ */
 export function installV9LazyDom() {
     return defaultLifecycle.installLazyDom();
 }
 
+/**
+ * @returns {boolean}
+ */
 export function installClosedDomLifecycle() {
     const q = defaultLifecycle.installQuarantine();
     const l = defaultLifecycle.installLazyDom();

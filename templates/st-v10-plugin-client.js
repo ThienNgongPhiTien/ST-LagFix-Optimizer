@@ -1,14 +1,25 @@
+// @ts-check
 const AVAIL_KEY = '__ST_V10_PLUGIN_AVAIL__';
 
+/**
+ * @returns {boolean | null}
+ */
 export function getPluginAvailability() {
     const val = globalThis[AVAIL_KEY];
     return val === true || val === false ? val : null;
 }
 
+/**
+ * @returns {void}
+ */
 export function resetPluginAvailability() {
     globalThis[AVAIL_KEY] = null;
 }
 
+/**
+ * @param {Response | null | undefined} resp
+ * @returns {boolean}
+ */
 export function isMissingPlugin404(resp) {
     if (!resp || resp.status !== 404) return false;
     const ct = typeof resp.headers?.get === 'function'
@@ -17,6 +28,13 @@ export function isMissingPlugin404(resp) {
     return !ct.includes('application/json');
 }
 
+/**
+ * @param {string} pluginUrl
+ * @param {string | null | undefined} fallbackUrl
+ * @param {RequestInit} [init]
+ * @param {{ fetchFn?: typeof fetch | null, checkOk?: ((resp: Response) => boolean) | null, fallbackOnJson404?: boolean }} [options]
+ * @returns {Promise<Response | null>}
+ */
 export async function fetchPluginFirst(pluginUrl, fallbackUrl, init = undefined, options = {}) {
     const {
         fetchFn = globalThis.fetch,

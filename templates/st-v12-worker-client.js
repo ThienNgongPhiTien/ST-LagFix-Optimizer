@@ -1,13 +1,17 @@
+// @ts-check
 // ST-LagFix v12.0.0 Sidecar: Lazy Client for st-v12-compute-worker.js with silent fallback
 
 const CALL_TIMEOUT_MS = 2500;
+/** @type {Worker | null} */
 let worker = null;
 let workerBroken = false;
 let reqSeq = 1;
+/** @type {Map<number, { resolve: (val: any) => void, reject: (err: any) => void, timer: any, t0: number }>} */
 const pending = new Map();
 const stats = { ops: 0, fallbacks: 0, totalMs: 0 };
 
 let lastCharIndexSig = '';
+/** @type {Map<string, any> | null} */
 let readyCharIndexMap = null;
 let buildingCharIndexSig = '';
 
@@ -67,6 +71,11 @@ function getWorker() {
     }
 }
 
+/**
+ * @param {string} op
+ * @param {Record<string, any>} payload
+ * @returns {Promise<any>}
+ */
 function callWorker(op, payload) {
     const w = getWorker();
     if (!w) return Promise.reject(new Error('Compute worker unavailable'));
@@ -91,6 +100,13 @@ function callWorker(op, payload) {
     });
 }
 
+/**
+ * @param {string} indexKey
+ * @param {number} entryCount
+ * @param {Array<{ key: string, eIdx: number, isSec: boolean }>} keywords
+ * @param {Array<{ id?: any, text?: string }>} bundles
+ * @returns {Promise<Map<any, { priHit: Uint32Array, secCount: Uint32Array }> | null>}
+ */
 export async function prewarmWorldInfoBundles(indexKey, entryCount, keywords, bundles) {
     if (!isWorkerEnabled() || !Array.isArray(bundles) || bundles.length === 0) return null;
     try {
@@ -107,6 +123,11 @@ export async function prewarmWorldInfoBundles(indexKey, entryCount, keywords, bu
     }
 }
 
+/**
+ * @param {string} sig
+ * @param {Array<Record<string, any>>} descriptors
+ * @returns {void}
+ */
 export function scheduleCharIndexBuild(sig, descriptors) {
     if (!sig || !isWorkerEnabled() || !Array.isArray(descriptors) || descriptors.length === 0) return;
     if (sig === lastCharIndexSig || sig === buildingCharIndexSig) return;
@@ -127,11 +148,20 @@ export function scheduleCharIndexBuild(sig, descriptors) {
     });
 }
 
+/**
+ * @param {string} sig
+ * @returns {Map<string, any> | null}
+ */
 export function getReadyCharIndex(sig) {
     if (!sig || sig !== lastCharIndexSig) return null;
     return readyCharIndexMap;
 }
 
+/**
+ * @param {Record<string, any>} payload
+ * @param {(() => any) | null | undefined} [syncFallbackFn]
+ * @returns {Promise<any>}
+ */
 export async function computeSaveHashWorker(payload, syncFallbackFn) {
     if (!isWorkerEnabled()) {
         return typeof syncFallbackFn === 'function' ? syncFallbackFn() : null;
@@ -144,11 +174,18 @@ export async function computeSaveHashWorker(payload, syncFallbackFn) {
     }
 }
 
+/**
+ * @param {boolean} enabled
+ * @returns {void}
+ */
 export function setComputeWorkerWasmEnabled(enabled) {
     if (!worker) return;
     void callWorker('set_wasm_enabled', { enabled: Boolean(enabled) }).catch(() => {});
 }
 
+/**
+ * @returns {{ active: boolean, enabled: boolean, ops: number, fallbacks: number, avgMs: number }}
+ */
 export function getComputeWorkerStats() {
     return {
         active: Boolean(worker),

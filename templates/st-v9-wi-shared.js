@@ -1,5 +1,26 @@
+// @ts-check
 const MAX_WI_SEARCH_WEIGHT = 60;
 
+/**
+ * @typedef {{
+ *   uid: any,
+ *   sig: string,
+ *   comment: string,
+ *   group: string,
+ *   keyLower: string,
+ *   secLower: string,
+ *   commentLower: string,
+ *   groupLower: string,
+ *   contentLower: string,
+ *   uidLower: string,
+ *   autoLower: string,
+ * }} WiSearchRecord
+ */
+
+/**
+ * @param {Record<string, any>} entry
+ * @returns {WiSearchRecord}
+ */
 export function buildWiSearchRecord(entry) {
     const keyStr = Array.isArray(entry.key) ? entry.key.join('\n') : String(entry.key || '');
     const secStr = Array.isArray(entry.keysecondary) ? entry.keysecondary.join('\n') : String(entry.keysecondary || '');
@@ -23,10 +44,20 @@ export function buildWiSearchRecord(entry) {
     };
 }
 
+/**
+ * @param {unknown} rawTerm
+ * @returns {string[]}
+ */
 export function tokenizeWiQuery(rawTerm) {
     return String(rawTerm || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
 
+/**
+ * @param {WiSearchRecord | null | undefined} rec
+ * @param {string[]} tokens
+ * @param {number} [maxWeight]
+ * @returns {number | null}
+ */
 export function scoreWiSearchTokens(rec, tokens, maxWeight = MAX_WI_SEARCH_WEIGHT) {
     if (!rec) return null;
     let weighted = 0;

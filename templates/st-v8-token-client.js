@@ -1,14 +1,19 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (S2 Frontend): Cross-Chat Token LRU + Microtask Batch Coalescer + Idle Pre-Warmer
 
 const GLOBAL_LRU_MAX = 20000;
 const COALESCE_WINDOW_MS = 4;
 const MAX_CLIENT_BATCH = 250;
 
+/** @type {Map<string, number>} */
 const globalTokenLru = new Map();
+/** @type {Map<string, Promise<number>>} */
 const inFlightByKey = new Map();
+/** @type {Map<string, { mode: string, modelOrTok: string, getHeadersFn: (() => Record<string, string>) | null | undefined, entries: Map<string, { payload: any, fallbackFn: () => Promise<any>, resolvers: Array<{ resolve: (n: number) => void, reject: (err: any) => void }> }>, timer: any }>} */
 const pendingQueues = new Map(); // queueKey -> { mode, modelOrTok, getHeadersFn, entries: Map<sig, { payload, resolvers }> , timer }
 
 let prewarmerInstalled = false;
+/** @type {ReturnType<typeof setTimeout> | null} */
 let prewarmTimer = null;
 
 const TOKEN_WORKER_URL = '/scripts/st-v12-token-worker.js';
@@ -16,10 +21,12 @@ const TOKEN_WORKER_FIRST_TIMEOUT_MS = 6500;
 const TOKEN_WORKER_TIMEOUT_MS = 2500;
 const MOBILE_UA_RE = /Android|webOS|iPhone|iPad|iPod|Mobile/i;
 
+/** @type {Worker | null} */
 let _tokWorker = null;
 let _tokWorkerFailed = false;
 let _tokWorkerReady = false;
 let _tokWorkerSeq = 1;
+/** @type {Map<number, { resolve: (msg: any) => void, timer: any }>} */
 const _tokWorkerPending = new Map();
 const _tokWorkerStats = {
     workerHits: 0,
@@ -29,6 +36,10 @@ const _tokWorkerStats = {
     lastModel: '',
 };
 
+/**
+ * @param {{ global?: any, document?: Document, navigator?: Navigator, hostRamGB?: number, deviceMemory?: number } | null} [env]
+ * @returns {boolean}
+ */
 export function shouldEnableTokenWorker(env = null) {
     const g = env?.global ?? globalThis;
     if (g.__ST_V12_DISABLE_TOKEN_WORKER__ === true) return false;
@@ -55,6 +66,9 @@ export function shouldEnableTokenWorker(env = null) {
     return true;
 }
 
+/**
+ * @returns {{ enabled: boolean, workerHits: number, serverFallbacks: number, workerErrors: number, workerReady: boolean, lastBackend: string, lastModel: string }}
+ */
 export function getTokenWorkerStats() {
     return {
         enabled: shouldEnableTokenWorker() && !_tokWorkerFailed,
@@ -148,24 +162,39 @@ function hashStrPair(s) {
     return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
+/**
+ * @param {string} key
+ * @returns {number | undefined}
+ */
 export function getGlobalTokenLru(key) {
     if (!globalTokenLru.has(key)) return undefined;
     const val = globalTokenLru.get(key);
     globalTokenLru.delete(key);
-    globalTokenLru.set(key, val);
+    if (val !== undefined) globalTokenLru.set(key, val);
     return val;
 }
 
+/**
+ * @param {string} key
+ * @param {number} val
+ * @returns {void}
+ */
 export function setGlobalTokenLru(key, val) {
     if (!Number.isFinite(val)) return;
     if (globalTokenLru.has(key)) {
         globalTokenLru.delete(key);
     } else if (globalTokenLru.size >= GLOBAL_LRU_MAX) {
-        globalTokenLru.delete(globalTokenLru.keys().next().value);
+        const oldestKey = globalTokenLru.keys().next().value;
+        if (oldestKey !== undefined) globalTokenLru.delete(oldestKey);
     }
     globalTokenLru.set(key, val);
 }
 
+/**
+ * @param {string} model
+ * @param {any} serializedOrObj
+ * @returns {number | undefined}
+ */
 export function getCachedOpenAIMsg(model, serializedOrObj) {
     let str;
     try {
@@ -339,6 +368,18 @@ function enqueueCoalescedItem(queueKey, mode, modelOrTok, sig, payload, getHeade
     return promise;
 }
 
+/**
+ * @param {{
+ *   messages: any[] | any,
+ *   model: string,
+ *   full?: boolean,
+ *   cacheObject?: Record<string, number> | null,
+ *   getStringHashFn?: ((s: string) => string | number) | null,
+ *   getHeadersFn?: (() => Record<string, string>) | null,
+ *   fallbackSingleFn: (msg: any, model: string) => Promise<number> | number,
+ * }} options
+ * @returns {Promise<number>}
+ */
 export async function batchCountOpenAIMessages({
     messages,
     model,
@@ -400,6 +441,18 @@ export async function batchCountOpenAIMessages({
     return tokenCount;
 }
 
+/**
+ * @param {{
+ *   tokenizerKey: string,
+ *   text: unknown,
+ *   padding?: number,
+ *   cacheObject?: Record<string, number> | null,
+ *   stCacheKey: string,
+ *   getHeadersFn?: (() => Record<string, string>) | null,
+ *   fallbackSingleFn: (text: string) => Promise<number> | number,
+ * }} options
+ * @returns {Promise<number>}
+ */
 export async function coalescedCountText({
     tokenizerKey,
     text,
@@ -439,6 +492,10 @@ export async function coalescedCountText({
     return total;
 }
 
+/**
+ * @param {unknown} endpointUrl
+ * @returns {string | null}
+ */
 export function extractTokenizerKeyFromUrl(endpointUrl) {
     if (typeof endpointUrl !== 'string') return null;
     const m = endpointUrl.match(/\/api\/tokenizers\/([^/]+)\/(?:encode|count)/i);
@@ -448,6 +505,17 @@ export function extractTokenizerKeyFromUrl(endpointUrl) {
     return slug;
 }
 
+/**
+ * @param {{
+ *   eventSource?: any,
+ *   event_types?: Record<string, any>,
+ *   getMainApi?: () => string,
+ *   getModel?: () => string,
+ *   getTokenizerInfo?: () => string | null | undefined,
+ *   getHeadersFn?: (() => Record<string, string>) | null,
+ * }} options
+ * @returns {void}
+ */
 export function installTokenPrewarmer({
     eventSource,
     event_types,
@@ -594,6 +662,9 @@ export function installTokenPrewarmer({
     }
 }
 
+/**
+ * @returns {void}
+ */
 export function clearGlobalTokenClientCaches() {
     globalTokenLru.clear();
     inFlightByKey.clear();

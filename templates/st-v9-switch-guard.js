@@ -1,5 +1,15 @@
+// @ts-check
+/**
+ * @returns {{
+ *   beginLoad: () => { gen: number, signal: AbortSignal | undefined },
+ *   isCurrent: (gen: number) => boolean,
+ *   finishLoad: (gen: number) => void,
+ *   getStats: () => { generation: number, abortedCount: number },
+ * }}
+ */
 export function createChatSwitchGuard() {
     let generation = 0;
+    /** @type {AbortController | null} */
     let activeController = null;
     let abortedCount = 0;
 

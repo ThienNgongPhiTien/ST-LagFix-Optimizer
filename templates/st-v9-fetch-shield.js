@@ -1,3 +1,4 @@
+// @ts-check
 import { fetchPluginFirst } from './st-v10-plugin-client.js';
 
 const PROXY_RULES = [
@@ -24,6 +25,10 @@ export const ALLOWED_CDN_HOSTS = new Set([
 
 const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
 
+/**
+ * @param {string} rawUrl
+ * @returns {string}
+ */
 export function normalizeCdnCacheUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl.includes('?')) return rawUrl;
     try {
@@ -47,6 +52,11 @@ export function normalizeCdnCacheUrl(rawUrl) {
 
 export const normalizeCacheUrl = normalizeCdnCacheUrl;
 
+/**
+ * @param {string} urlStr
+ * @param {string} [method]
+ * @returns {boolean}
+ */
 export function shouldProxyExternalGet(urlStr, method = 'GET') {
     if (String(method || 'GET').toUpperCase() !== 'GET') return false;
     if (typeof urlStr !== 'string' || !urlStr.startsWith('https://')) return false;
@@ -58,6 +68,9 @@ export function shouldProxyExternalGet(urlStr, method = 'GET') {
 
 let shieldInstalled = false;
 
+/**
+ * @returns {boolean}
+ */
 export function installV9FetchShield() {
     if (typeof window === 'undefined' || typeof window.fetch !== 'function' || shieldInstalled) {
         return false;
@@ -72,14 +85,22 @@ export function installV9FetchShield() {
     });
 
     const origFetch = window.fetch.bind(window);
+    /** @type {Map<string, Promise<Response>>} */
     const inFlight = new Map();
 
+    /**
+     * @param {RequestInfo | URL} input
+     * @param {RequestInit | undefined} init
+     * @param {string} urlStr
+     * @returns {Promise<Response>}
+     */
     const proxyCdnFetch = async (input, init, urlStr) => {
         const canonicalUrl = normalizeCacheUrl(urlStr);
         const dedupKey = canonicalUrl;
-        if (inFlight.has(dedupKey)) {
+        const existing = inFlight.get(dedupKey);
+        if (existing) {
             telemetry.cdnDedups++;
-            const shared = await inFlight.get(dedupKey);
+            const shared = await existing;
             return shared.clone();
         }
 
@@ -114,11 +135,11 @@ export function installV9FetchShield() {
         if (globalThis.__ST_V9_DISABLE_FETCH_SHIELD__ === true) {
             return origFetch(input, init);
         }
-        const urlStr = typeof input === 'string' ? input : (input?.url || '');
+        const urlStr = typeof input === 'string' ? input : (/** @type {any} */ (input)?.url || '');
         if (!urlStr || urlStr.charCodeAt(0) !== 104 || !urlStr.startsWith('https://')) {
             return origFetch(input, init);
         }
-        const method = init?.method || (typeof input === 'object' && input?.method) || 'GET';
+        const method = init?.method || (typeof input === 'object' && /** @type {any} */ (input)?.method) || 'GET';
         if (!shouldProxyExternalGet(urlStr, method)) {
             return origFetch(input, init);
         }

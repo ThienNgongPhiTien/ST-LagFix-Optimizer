@@ -1,13 +1,24 @@
+// @ts-check
 let prewarmInstalled = false;
 
+/**
+ * @param {{ getCharacters?: () => any[], getCurrentChid?: () => number, getHeadersFn?: () => Record<string, string> }} [options]
+ * @returns {boolean}
+ */
 export function installHoverPrewarmer({ getCharacters, getCurrentChid, getHeadersFn } = {}) {
     if (typeof document === 'undefined' || prewarmInstalled) return false;
     prewarmInstalled = true;
 
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let hoverTimer = null;
+    /** @type {AbortController | null} */
     let activeAbort = null;
+    /** @type {Map<string, number>} */
     const recentCooldown = new Map();
 
+    /**
+     * @param {string | null | undefined} chidStr
+     */
     const triggerPrewarm = (chidStr) => {
         if (globalThis.__ST_V8_DISABLE_HOVER_PREWARM__ === true) return;
         const chars = typeof getCharacters === 'function' ? getCharacters() : null;
@@ -26,7 +37,8 @@ export function installHoverPrewarmer({ getCharacters, getCurrentChid, getHeader
         if ((now - (recentCooldown.get(key) || 0)) < 30000) return;
         recentCooldown.set(key, now);
         if (recentCooldown.size > 64) {
-            recentCooldown.delete(recentCooldown.keys().next().value);
+            const oldestKey = recentCooldown.keys().next().value;
+            if (oldestKey !== undefined) recentCooldown.delete(oldestKey);
         }
 
         if (activeAbort) {
@@ -42,9 +54,12 @@ export function installHoverPrewarmer({ getCharacters, getCurrentChid, getHeader
         }).catch(() => {});
     };
 
+    /**
+     * @param {Event} ev
+     */
     const handleEnter = (ev) => {
         if (globalThis.__ST_V8_DISABLE_HOVER_PREWARM__ === true) return;
-        const card = ev.target?.closest?.('.character_select[data-chid]');
+        const card = /** @type {any} */ (ev.target)?.closest?.('.character_select[data-chid]');
         if (!card) return;
         const chid = card.getAttribute('data-chid');
         if (hoverTimer) clearTimeout(hoverTimer);
@@ -54,8 +69,11 @@ export function installHoverPrewarmer({ getCharacters, getCurrentChid, getHeader
         }, 120);
     };
 
+    /**
+     * @param {Event} ev
+     */
     const handleLeave = (ev) => {
-        if (!ev.target?.closest?.('.character_select[data-chid]')) return;
+        if (!/** @type {any} */ (ev.target)?.closest?.('.character_select[data-chid]')) return;
         if (hoverTimer) {
             clearTimeout(hoverTimer);
             hoverTimer = null;

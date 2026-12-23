@@ -1,5 +1,10 @@
+// @ts-check
 const DYNAMIC_MACRO_RE = /(?:\{\{\s*(?:time|time_UTC|date|isodate|isotime|weekday|random|roll|pick|getvar|getglobalvar|setvar|setglobalvar|incvar|decvar|addvar|subvar|idle_duration|lastmessage|lastUserMessage|lastCharMessage|lastMessageId|lastSwipeId|currentSwipeId|outlet)\b|<%)/i;
 
+/**
+ * @param {string} s
+ * @returns {string}
+ */
 function fastHashStr(s) {
     const len = s.length;
     let h1 = (2166136261 ^ len) | 0;
@@ -12,11 +17,21 @@ function fastHashStr(s) {
     return `${h1 >>> 0}:${h2 >>> 0}`;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {boolean}
+ */
 export function hasDynamicPromptMacro(text) {
     if (typeof text !== 'string' || !text) return false;
     return DYNAMIC_MACRO_RE.test(text);
 }
 
+/**
+ * @param {any[] | null | undefined} scripts
+ * @param {number | string} regexType
+ * @param {number} depth
+ * @returns {boolean}
+ */
 export function hasDynamicScriptMacro(scripts, regexType, depth) {
     if (!Array.isArray(scripts)) return false;
     for (let i = 0; i < scripts.length; i++) {
@@ -34,6 +49,14 @@ export function hasDynamicScriptMacro(scripts, regexType, depth) {
     return false;
 }
 
+/**
+ * @param {any[] | null | undefined} scripts
+ * @param {number | string} regexType
+ * @param {number} depth
+ * @param {string} [charKey]
+ * @param {string} [personaKey]
+ * @returns {string}
+ */
 export function buildPromptRegexSignature(scripts, regexType, depth, charKey = '', personaKey = '') {
     const activeParts = [`t=${regexType}`, `c=${charKey}`, `p=${personaKey}`];
     if (Array.isArray(scripts)) {
@@ -53,7 +76,11 @@ export function buildPromptRegexSignature(scripts, regexType, depth, charKey = '
     return fastHashStr(activeParts.join('\u0001'));
 }
 
+/**
+ * @param {{ maxEntries?: number, recentSkipCount?: number, maxTotalChars?: number }} [options]
+ */
 export function createPromptTurnMemoizer({ maxEntries = 256, recentSkipCount = 3, maxTotalChars = 6 * 1024 * 1024 } = {}) {
+    /** @type {Map<string, { raw: string, out: any, chars: number }>} */
     const cache = new Map();
     let totalChars = 0;
     const stats = {
@@ -73,6 +100,20 @@ export function createPromptTurnMemoizer({ maxEntries = 256, recentSkipCount = 3
     };
 
     return {
+        /**
+         * @param {{
+         *   message: string,
+         *   regexType: number | string,
+         *   depth: number,
+         *   index?: number,
+         *   totalLen?: number,
+         *   scripts?: any[] | null,
+         *   charKey?: string,
+         *   personaKey?: string,
+         *   computeFn: () => any,
+         * }} params
+         * @returns {any}
+         */
         run({
             message,
             regexType,
@@ -157,10 +198,17 @@ if (typeof globalThis !== 'undefined') {
     globalThis.__ST_V9_TRIM_PROMPT_MEMO__ = () => singletonMemo.clear();
 }
 
+/**
+ * @param {Parameters<ReturnType<typeof createPromptTurnMemoizer>['run']>[0]} params
+ * @returns {any}
+ */
 export function memoizePromptRegexTurn(params) {
     return singletonMemo.run(params);
 }
 
+/**
+ * @returns {void}
+ */
 export function clearPromptTurnMemo() {
     singletonMemo.clear();
 }
