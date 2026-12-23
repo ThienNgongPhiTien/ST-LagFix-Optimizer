@@ -591,18 +591,90 @@ function isHeapPressureHigh() {
 }
 
 /**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function sanitizeDehydratedImgSrc(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1F || code === 0x7F) return '';
+    }
+    const safe = trimmed.replace(/[<>"'`]/g, '');
+    if (safe !== trimmed) return '';
+    if (/^data:/i.test(safe)) {
+        return /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp|x-icon);base64,[A-Za-z0-9+/=\s]+$/i.test(safe) ? safe : '';
+    }
+    try {
+        const parsed = new URL(safe, 'https://localhost.invalid/');
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'blob:') return '';
+    } catch {
+        return '';
+    }
+    return safe;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function sanitizeDehydratedImgSrcset(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1F || code === 0x7F) return '';
+    }
+    const safe = trimmed.replace(/[<>"'`]/g, '');
+    if (safe !== trimmed) return '';
+    const out = [];
+    let i = 0;
+    const len = safe.length;
+    while (i < len) {
+        while (i < len && (safe[i] === ' ' || safe[i] === '\t' || safe[i] === ',')) i++;
+        if (i >= len) break;
+        const urlStart = i;
+        while (i < len && safe[i] !== ' ' && safe[i] !== '\t' && safe[i] !== ',') i++;
+        if (safe.slice(urlStart, i).toLowerCase().startsWith('data:') && i < len && safe[i] === ',') {
+            i++;
+            while (i < len && safe[i] !== ' ' && safe[i] !== '\t' && safe[i] !== ',') i++;
+        }
+        const urlPart = safe.slice(urlStart, i);
+        let descPart = '';
+        while (i < len && (safe[i] === ' ' || safe[i] === '\t')) i++;
+        if (i < len && safe[i] !== ',') {
+            const descStart = i;
+            while (i < len && safe[i] !== ',') i++;
+            descPart = safe.slice(descStart, i).trim();
+            if (!/^\d+(?:\.\d+)?[xw]$/i.test(descPart)) return '';
+        }
+        if (i < len && safe[i] === ',') i++;
+        const cleanUrl = sanitizeDehydratedImgSrc(urlPart);
+        if (!cleanUrl || cleanUrl !== urlPart) return '';
+        out.push(descPart ? `${cleanUrl} ${descPart}` : cleanUrl);
+    }
+    return out.join(', ');
+}
+
+/**
  * @param {any} img
  * @param {string} [savedSrc]
  * @param {string} [savedSrcset]
  */
 function restoreDehydratedImage(img, savedSrc = '', savedSrcset = '') {
     if (!img) return;
-    const src = savedSrc || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-src') : '') || img.dataset?.stDehydSrc || '';
-    const srcset = savedSrcset || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-srcset') : '') || img.dataset?.stDehydSrcset || '';
-    if (src) img.src = src;
-    if (srcset) {
-        if (typeof img.setAttribute === 'function') img.setAttribute('srcset', srcset);
-        else img.srcset = srcset;
+    if (img.tagName && String(img.tagName).toUpperCase() !== 'IMG') return;
+    const rawSrc = savedSrc || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-src') : '') || img.dataset?.stDehydSrc || '';
+    const rawSrcset = savedSrcset || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-srcset') : '') || img.dataset?.stDehydSrcset || '';
+    const safeSrc = sanitizeDehydratedImgSrc(rawSrc);
+    const safeSrcset = sanitizeDehydratedImgSrcset(rawSrcset);
+    if (safeSrc) img.src = safeSrc;
+    if (safeSrcset) {
+        if (typeof img.setAttribute === 'function') img.setAttribute('srcset', safeSrcset);
+        else img.srcset = safeSrcset;
     }
     if (typeof img.removeAttribute === 'function') {
         img.removeAttribute('data-st-dehyd-src');

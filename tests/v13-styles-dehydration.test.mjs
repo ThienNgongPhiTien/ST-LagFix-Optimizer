@@ -693,6 +693,68 @@ test('FM5: offscreen img.src is saved to data-st-dehyd-src, cleared, and restore
     assert.equal(queriedImg, img);
 });
 
+test('FM5 security: rehydrateMessage restores safe img URLs/srcset and blocks unsafe schemes, quotes, and non-IMG tags', async () => {
+    const {
+        createOffscreenDehydrationState,
+        rehydrateMessage,
+    } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    const safeCases = [
+        ['/user/images/scene_heavy.png', '/user/images/scene_heavy.png 1x, /user/images/scene_heavy_2x.png 2x'],
+        ['/thumbnail?type=avatar&file=a%20b.png', ''],
+        ['https://example.com/pic.webp?w=800&h=600', 'https://example.com/pic_2x.webp 2x'],
+        ['blob:https://example.com/550e8400-e29b-41d4-a716-446655440000', ''],
+        ['data:image/png;base64,iVBORw0KGgo=', 'data:image/png;base64,iVBORw0KGgo= 1x, https://example.com/2x.png 2x'],
+    ];
+
+    for (const [src, srcset] of safeCases) {
+        const state = createOffscreenDehydrationState();
+        const img = makeDehydImg({ src: '', srcset: '', naturalWidth: 1000, naturalHeight: 800 });
+        img.tagName = 'IMG';
+        img.setAttribute('data-st-dehyd-src', src);
+        if (srcset) img.setAttribute('data-st-dehyd-srcset', srcset);
+        const mes = makeDehydMes({ mesid: 10, images: [img], height: 500 });
+        mes._mesText.children = [img];
+        rehydrateMessage(mes, state);
+        assert.equal(img.src, src, `safe src must be restored: ${src}`);
+        assert.equal(img.getAttribute('srcset'), srcset ? srcset : null, `safe srcset mismatch: ${srcset}`);
+        assert.equal(img.getAttribute('data-st-dehyd-src'), null);
+        assert.equal(img.getAttribute('data-st-dehyd-srcset'), null);
+    }
+
+    const unsafeCases = [
+        ['javascript:alert(1)', 'javascript:alert(1) 1x'],
+        ['vbscript:msgbox(1)', ''],
+        ['data:image/svg+xml;base64,PHN2Zz4=', ''],
+        ['data:text/html,<b>x</b>', ''],
+        ['"onerror="alert(1)', '/ok.png 1x, "onerror="x 2x'],
+    ];
+
+    for (const [src, srcset] of unsafeCases) {
+        const state = createOffscreenDehydrationState();
+        const img = makeDehydImg({ src: '', srcset: '', naturalWidth: 1000, naturalHeight: 800 });
+        img.tagName = 'IMG';
+        img.setAttribute('data-st-dehyd-src', src);
+        if (srcset) img.setAttribute('data-st-dehyd-srcset', srcset);
+        const mes = makeDehydMes({ mesid: 11, images: [img], height: 500 });
+        mes._mesText.children = [img];
+        rehydrateMessage(mes, state);
+        assert.equal(img.src, '', `unsafe src must be blocked: ${src}`);
+        assert.equal(img.getAttribute('srcset'), null, `unsafe srcset must be blocked: ${srcset}`);
+        assert.equal(img.getAttribute('data-st-dehyd-src'), null);
+        assert.equal(img.getAttribute('data-st-dehyd-srcset'), null);
+    }
+
+    const state = createOffscreenDehydrationState();
+    const fakeScript = makeDehydImg({ src: '', srcset: '', naturalWidth: 1000, naturalHeight: 800 });
+    fakeScript.tagName = 'SCRIPT';
+    fakeScript.setAttribute('data-st-dehyd-src', 'https://example.com/x.js');
+    const mes = makeDehydMes({ mesid: 12, images: [fakeScript], height: 500 });
+    mes._mesText.children = [fakeScript];
+    rehydrateMessage(mes, state);
+    assert.equal(fakeScript.src, '', 'non-IMG tagName must not be restored');
+});
+
 test('FM5: moveLiveIframePanel uses Element.moveBefore when available and falls back to insertBefore', async () => {
     const { moveLiveIframePanel } = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
 
