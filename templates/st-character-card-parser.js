@@ -1,7 +1,9 @@
+// @ts-check
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
 
+// @ts-ignore Deployed at src/character-card-parser.js alongside src/png/encode.js
 import encode, { fallbackCrc32 } from './png/encode.js';
 
 const hasNativeCrc32 = typeof zlib.crc32 === 'function';
@@ -21,6 +23,7 @@ function extractChunksFast(image) {
         throw new Error('Invalid .png file header');
     }
 
+    /** @type {Array<{ name: string; data: Buffer }>} */
     const chunks = [];
     let idx = 8;
     let ended = false;
@@ -68,12 +71,20 @@ function extractChunksFast(image) {
     return chunks;
 }
 
+/**
+ * @param {Buffer} chunkData
+ * @returns {string}
+ */
 function getTextChunkKeyword(chunkData) {
     const nulIdx = chunkData.indexOf(0);
     if (nulIdx === -1) return '';
     return chunkData.toString('latin1', 0, nulIdx);
 }
 
+/**
+ * @param {Buffer} chunkData
+ * @returns {string}
+ */
 function decodeTextChunkValue(chunkData) {
     const nulIdx = chunkData.indexOf(0);
     if (nulIdx === -1) return '';
@@ -83,6 +94,11 @@ function decodeTextChunkValue(chunkData) {
     return chunkData.toString('latin1', nulIdx + 1);
 }
 
+/**
+ * @param {string} keyword
+ * @param {string} content
+ * @returns {{ name: string; data: Buffer }}
+ */
 function encodeTextChunkFast(keyword, content) {
     const kwBuf = Buffer.from(keyword, 'latin1');
     const contentBuf = Buffer.from(content, 'latin1');
@@ -93,6 +109,11 @@ function encodeTextChunkFast(keyword, content) {
     return { name: 'tEXt', data: out };
 }
 
+/**
+ * @param {Buffer | Uint8Array} image
+ * @param {string} data
+ * @returns {Buffer}
+ */
 export const write = (image, data) => {
     const chunks = extractChunksFast(image);
 
@@ -122,6 +143,10 @@ export const write = (image, data) => {
     return encode(chunks);
 };
 
+/**
+ * @param {Buffer | Uint8Array} image
+ * @returns {string}
+ */
 export const read = (image) => {
     const chunks = extractChunksFast(image);
     const textChunks = chunks.filter((chunk) => chunk.name === 'tEXt');
@@ -131,7 +156,9 @@ export const read = (image) => {
         throw new Error('No PNG metadata.');
     }
 
+    /** @type {{ name: string; data: Buffer } | null} */
     let ccv3Chunk = null;
+    /** @type {{ name: string; data: Buffer } | null} */
     let charaChunk = null;
 
     for (const chunk of textChunks) {
@@ -154,6 +181,11 @@ export const read = (image) => {
     throw new Error('No PNG metadata.');
 };
 
+/**
+ * @param {string | URL} cardUrl
+ * @param {string} [format]
+ * @returns {Promise<string>}
+ */
 export const parse = async (cardUrl, format) => {
     let fileFormat = format === undefined ? 'png' : format;
 

@@ -21,12 +21,22 @@
     "modules/patches/*.mjs",
     "public/js/*.mjs",
     "scripts/*.mjs",
+    "templates/st-card-worker.js",
+    "templates/st-character-card-parser.js",
+    "templates/st-png-encode.js",
     "templates/st-server-ram-core.js",
     "templates/st-sqlite-store.js",
     "templates/st-v10-server-plugin.mjs",
+    "templates/st-v8-boot-engine.js",
+    "templates/st-v8-http-engine.js",
     "templates/st-v8-settings-engine.js",
     "templates/st-v8-storage-engine.js",
-    "templates/st-v9-cdn-cache.js"
+    "templates/st-v8-token-engine.js",
+    "templates/st-v9-cdn-cache.js",
+    "templates/st-v9-chat-async-prewarm.js",
+    "templates/st-v9-compile-cache.js",
+    "templates/st-v9-var-firewall.js",
+    "templates/st-v9-wi-pager.js"
   ],
   "exclude": [
     "node_modules",

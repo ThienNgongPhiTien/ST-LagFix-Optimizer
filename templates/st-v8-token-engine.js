@@ -1,3 +1,4 @@
+// @ts-check
 // ST-LagFix v8.0.0 Sidecar (S2 Backend): Batched Token Counting Route (/api/tokenizers/st-v8-batch-count)
 
 import crypto from 'node:crypto';
@@ -5,12 +6,20 @@ import crypto from 'node:crypto';
 const MAX_BATCH_ITEMS = 500;
 const _hasFastHash = typeof crypto.hash === 'function';
 
+/**
+ * @param {string} str
+ * @returns {string}
+ */
 function fastSha256(str) {
     return _hasFastHash
         ? crypto.hash('sha256', str, 'base64url')
         : crypto.createHash('sha256').update(str).digest('base64url');
 }
 
+/**
+ * @param {any} value
+ * @returns {string}
+ */
 function extractMultimodalText(value) {
     if (typeof value === 'string') return value;
     if (!Array.isArray(value)) return '';
@@ -30,12 +39,21 @@ function extractMultimodalText(value) {
     return parts.join('\n');
 }
 
+/**
+ * @param {any} msg
+ * @returns {any}
+ */
 function normalizeMessageForTokenCount(msg) {
     if (!msg || typeof msg !== 'object') return msg;
     if (!Array.isArray(msg.content)) return msg;
     return { ...msg, content: extractMultimodalText(msg.content) };
 }
 
+/**
+ * @param {any} deps
+ * @param {string} modelQuery
+ * @returns {(msg: any) => Promise<{ count: number, cached: boolean }>}
+ */
 function createOpenAIMessageCounter(deps, modelQuery) {
     const model = deps.getTokenizerModel(modelQuery);
     const is0301 = modelQuery.includes('gpt-3.5-turbo-0301');
@@ -119,6 +137,11 @@ function createOpenAIMessageCounter(deps, modelQuery) {
     };
 }
 
+/**
+ * @param {any} deps
+ * @param {string} tokKey
+ * @returns {(str: string) => Promise<{ count: number, cached: boolean }>}
+ */
 function createTextTokenizerCounter(deps, tokKey) {
     const spByKey = {
         llama: deps.tokenizers.llama,
@@ -174,6 +197,11 @@ function createTextTokenizerCounter(deps, tokKey) {
     };
 }
 
+/**
+ * @param {any} body
+ * @param {any} deps
+ * @returns {Promise<{ status: number, payload: Record<string, any> }>}
+ */
 export async function processTokenBatchRequest(body, deps) {
     if (!body || !Array.isArray(body.items)) {
         return { status: 400, payload: { error: 'Invalid batch payload: items array required' } };
@@ -184,10 +212,12 @@ export async function processTokenBatchRequest(body, deps) {
 
     const mode = body.mode === 'text' ? 'text' : 'openai_messages';
     const items = body.items;
+    /** @type {Record<string, number>} */
     const counts = {};
     let cacheHits = 0;
     let computed = 0;
 
+    /** @type {Map<string, number>} */
     const dedup = new Map();
     const countOne = mode === 'openai_messages'
         ? createOpenAIMessageCounter(deps, String(body.model || ''))
@@ -203,7 +233,7 @@ export async function processTokenBatchRequest(body, deps) {
             const serialized = JSON.stringify(msg);
             const dKey = `${serialized.length}:${fastSha256(serialized)}`;
             if (dedup.has(dKey)) {
-                counts[idStr] = dedup.get(dKey);
+                counts[idStr] = /** @type {number} */ (dedup.get(dKey));
                 cacheHits++;
                 continue;
             }
@@ -223,7 +253,7 @@ export async function processTokenBatchRequest(body, deps) {
             const text = typeof it.text === 'string' ? it.text : '';
             const dKey = `${text.length}:${fastSha256(text)}`;
             if (dedup.has(dKey)) {
-                counts[idStr] = dedup.get(dKey);
+                counts[idStr] = /** @type {number} */ (dedup.get(dKey));
                 cacheHits++;
                 continue;
             }
@@ -248,6 +278,11 @@ export async function processTokenBatchRequest(body, deps) {
     };
 }
 
+/**
+ * @param {any} router
+ * @param {any} deps
+ * @returns {void}
+ */
 export function registerV8TokenBatchRoute(router, deps) {
     if (!router || typeof router.post !== 'function') return;
     router.post('/st-v8-batch-count', async function (req, res) {

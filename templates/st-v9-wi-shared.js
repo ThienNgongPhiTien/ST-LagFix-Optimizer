@@ -45,6 +45,14 @@ export function scoreWiSearchTokens(rec, tokens, maxWeight = MAX_WI_SEARCH_WEIGH
     return Math.max(0.001, 1 - Math.min(maxWeight, weighted) / (maxWeight + 1));
 }
 
+/**
+ * @param {any[]} entries
+ * @param {Array<{ id: string, text: string, count: number }>} [cacheArr]
+ * @param {Map<string, { id: string, text: string, count: number }>} [cacheMap]
+ * @param {Intl.Collator | null} [collator]
+ * @param {((x: any) => string) | null} [getOptionId]
+ * @returns {Array<{ id: string, text: string, count: number }>}
+ */
 export function countWiEntryKeys(entries, cacheArr = [], cacheMap = new Map(), collator = null, getOptionId = null) {
     cacheArr.length = 0;
     cacheMap.clear();
