@@ -466,6 +466,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SHOW_MORE_V114)
         && (!src.includes('export function messageFormatting(') || src.includes('_stFormatFragmentV13'))
         && !src.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
+        && (!src.includes('for (let offset = 0; offset < messages.length; offset++) {') || src.includes(PATCH_ANCHOR_MARKERS.RENDER_GEN_GUARD_V131))
+        && (!src.includes('if (_stChatRef !== chat) return;') || src.includes(PATCH_ANCHOR_MARKERS.SHOW_MORE_GEN_GUARD_V131))
         && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)

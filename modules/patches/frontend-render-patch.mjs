@@ -749,7 +749,7 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
         if (!out.includes('_stProgressivePrintV7')) {
             const oldRedisplayLoop = `    if (messages.length > 0) {\n        const newMessageElements = messages.map((message, offset) => {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(message, { messageId: i });\n\n            return messageElement[0];\n        });`;
             const v62RedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v6.2.0] _stProgressivePrintV62\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 14) {\n                await new Promise((r) => setTimeout(r, 0));\n                _stPrT0 = performance.now();\n            }\n        }`;
-            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62 + _stProgressivePrintYieldV13\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYieldFallback = () => {\n            if (typeof MessageChannel === 'function') {\n                try {\n                    const ch = new MessageChannel();\n                    return new Promise((r) => {\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };\n                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}\n            }\n            return _stYieldFallback();\n        };\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                _stPrT0 = performance.now();\n            }\n        }`;
+            const newRedisplayLoop = `    if (messages.length > 0) {\n        // [ST-LagFix v7.0.0] _stProgressivePrintV7 + _stProgressivePrintV62 + _stProgressivePrintYieldV13\n        const newMessageElements = new Array(messages.length);\n        let _stPrT0 = performance.now();\n        const _stYieldFallback = () => {\n            if (typeof MessageChannel === 'function') {\n                try {\n                    const ch = new MessageChannel();\n                    return new Promise((r) => {\n                        ch.port1.onmessage = () => { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} r(undefined); };\n                        try { ch.port2.postMessage(null); } catch { ch.port1.onmessage = null; try { ch.port1.close(); } catch {} try { ch.port2.close(); } catch {} setTimeout(r, 0); }\n                    });\n                } catch {}\n            }\n            return new Promise((r) => setTimeout(r, 0));\n        };\n        const _stYield = () => {\n            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {\n                try { return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback()); } catch {}\n            }\n            return _stYieldFallback();\n        };\n        // [ST-LagFix v13.1.0] _stRenderGenGuardV131\n        const _stGenHost = typeof globalThis !== 'undefined' ? globalThis : {};\n        const _stMyGen = (_stGenHost._stRenderGenV131 = (Number(_stGenHost._stRenderGenV131) || 0) + 1);\n        const _stLoadCnt0 = typeof chatLoadCount === 'number' ? chatLoadCount : -1;\n        const _stChid0 = typeof this_chid !== 'undefined' ? this_chid : null;\n        const _stGrp0 = typeof selected_group !== 'undefined' ? selected_group : null;\n        const _stFirstMsg0 = messages[0];\n        const _stUsingGlobal = typeof chat !== 'undefined' && targetChat === chat;\n        const _stIsStale = () => (\n            _stGenHost._stRenderGenV131 !== _stMyGen\n            || (typeof chatLoadCount === 'number' && _stLoadCnt0 !== chatLoadCount)\n            || (typeof this_chid !== 'undefined' && _stChid0 !== this_chid)\n            || (typeof selected_group !== 'undefined' && _stGrp0 !== selected_group)\n            || (_stUsingGlobal && _stFirstMsg0 !== undefined && targetChat[startIndex] !== _stFirstMsg0)\n        );\n        for (let offset = 0; offset < messages.length; offset++) {\n            const i = startIndex + offset;\n            const messageElement = updateMessageElement(messages[offset], { messageId: i });\n            newMessageElements[offset] = messageElement[0];\n            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {\n                await _stYield();\n                if (_stIsStale()) return;\n                _stPrT0 = performance.now();\n            }\n        }\n        if (_stIsStale()) return;`;
             if (out.includes(v62RedisplayLoop)) {
                 out = out.replace(v62RedisplayLoop, () => newRedisplayLoop);
                 didChange = true;
@@ -782,6 +782,52 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
             ].join('\n');
             if (out.includes(legacyYieldLine)) {
                 out = out.replace(legacyYieldLine, () => hardenedYieldBlock);
+                didChange = true;
+            }
+        }
+
+        if (out.includes('_stProgressivePrintV7') && !out.includes('_stRenderGenGuardV131')) {
+            const oldPrintLoop = [
+                '        for (let offset = 0; offset < messages.length; offset++) {',
+                '            const i = startIndex + offset;',
+                '            const messageElement = updateMessageElement(messages[offset], { messageId: i });',
+                '            newMessageElements[offset] = messageElement[0];',
+                '            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {',
+                '                await _stYield();',
+                '                _stPrT0 = performance.now();',
+                '            }',
+                '        }',
+            ].join('\n');
+            const guardedPrintLoop = [
+                '        // [ST-LagFix v13.1.0] _stRenderGenGuardV131',
+                "        const _stGenHost = typeof globalThis !== 'undefined' ? globalThis : {};",
+                '        const _stMyGen = (_stGenHost._stRenderGenV131 = (Number(_stGenHost._stRenderGenV131) || 0) + 1);',
+                "        const _stLoadCnt0 = typeof chatLoadCount === 'number' ? chatLoadCount : -1;",
+                "        const _stChid0 = typeof this_chid !== 'undefined' ? this_chid : null;",
+                "        const _stGrp0 = typeof selected_group !== 'undefined' ? selected_group : null;",
+                '        const _stFirstMsg0 = messages[0];',
+                "        const _stUsingGlobal = typeof chat !== 'undefined' && targetChat === chat;",
+                '        const _stIsStale = () => (',
+                '            _stGenHost._stRenderGenV131 !== _stMyGen',
+                "            || (typeof chatLoadCount === 'number' && _stLoadCnt0 !== chatLoadCount)",
+                "            || (typeof this_chid !== 'undefined' && _stChid0 !== this_chid)",
+                "            || (typeof selected_group !== 'undefined' && _stGrp0 !== selected_group)",
+                '            || (_stUsingGlobal && _stFirstMsg0 !== undefined && targetChat[startIndex] !== _stFirstMsg0)',
+                '        );',
+                '        for (let offset = 0; offset < messages.length; offset++) {',
+                '            const i = startIndex + offset;',
+                '            const messageElement = updateMessageElement(messages[offset], { messageId: i });',
+                '            newMessageElements[offset] = messageElement[0];',
+                '            if (messages.length > 2 && offset + 1 < messages.length && performance.now() - _stPrT0 > 6) {',
+                '                await _stYield();',
+                '                if (_stIsStale()) return;',
+                '                _stPrT0 = performance.now();',
+                '            }',
+                '        }',
+                '        if (_stIsStale()) return;',
+            ].join('\n');
+            if (out.includes(oldPrintLoop)) {
+                out = out.replace(oldPrintLoop, () => guardedPrintLoop);
                 didChange = true;
             }
         }
@@ -863,7 +909,6 @@ export async function showMoreMessages(messagesToLoad = null) {
     if (_stShowMoreBusy) return;
     _stShowMoreBusy = true;
     try {
-        const _stChatRef = chat;
         const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');
         let messageId = Number(firstDisplayedMesId);
         let count = messagesToLoad || power_user.chat_truncation || Number.MAX_SAFE_INTEGER;
@@ -878,6 +923,20 @@ export async function showMoreMessages(messagesToLoad = null) {
 
         const firstId = clamp(messageId - count, 0, Infinity);
         const slice = chat.slice(firstId, messageId);
+        // [ST-LagFix v13.1.0] _stShowMoreGenGuardV131
+        const _stGenHost = typeof globalThis !== 'undefined' ? globalThis : {};
+        const _stMyGen = Number(_stGenHost._stRenderGenV131) || 0;
+        const _stLoadCnt0 = typeof chatLoadCount === 'number' ? chatLoadCount : -1;
+        const _stChid0 = typeof this_chid !== 'undefined' ? this_chid : null;
+        const _stGrp0 = typeof selected_group !== 'undefined' ? selected_group : null;
+        const _stFirstSlice0 = slice[0];
+        const _stIsStale = () => (
+            (Number(_stGenHost._stRenderGenV131) || 0) !== _stMyGen
+            || (typeof chatLoadCount === 'number' && _stLoadCnt0 !== chatLoadCount)
+            || (typeof this_chid !== 'undefined' && _stChid0 !== this_chid)
+            || (typeof selected_group !== 'undefined' && _stGrp0 !== selected_group)
+            || (_stFirstSlice0 !== undefined && chat[firstId] !== _stFirstSlice0)
+        );
         const frag = document.createDocumentFragment();
         const _stYieldFallback = () => {
             if (typeof MessageChannel === 'function') {
@@ -918,12 +977,12 @@ export async function showMoreMessages(messagesToLoad = null) {
             if (node) frag.appendChild(node);
             if (id + 1 < slice.length && performance.now() - _stSliceT0 > 4) {
                 await _stYield();
-                if (_stChatRef !== chat) return;
+                if (_stIsStale()) return;
                 _stSliceT0 = performance.now();
             }
         }
 
-        if (_stChatRef !== chat) return;
+        if (_stIsStale()) return;
         const prevHeight = chatElement.prop('scrollHeight');
         const prevScrollTop = chatElement.scrollTop() || 0;
         const btnEl = document.getElementById('show_more_messages') || showMoreButton[0];
@@ -952,6 +1011,73 @@ export async function showMoreMessages(messagesToLoad = null) {
 }`;
             if (out.includes(oldShowMore)) {
                 out = out.replace(oldShowMore, () => newShowMore);
+                didChange = true;
+            }
+        } else if (!out.includes('_stShowMoreGenGuardV131')) {
+            const oldLegacySmYield = [
+                "        const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function'",
+                '            ? () => scheduler.yield()',
+                '            : () => new Promise((r) => setTimeout(r, 0));',
+            ].join('\n');
+            const newSmYield = [
+                '        const _stYieldFallback = () => {',
+                "            if (typeof MessageChannel === 'function') {",
+                '                try {',
+                '                    const ch = new MessageChannel();',
+                '                    return new Promise((r) => {',
+                '                        ch.port1.onmessage = () => {',
+                '                            ch.port1.onmessage = null;',
+                '                            try { ch.port1.close(); } catch {}',
+                '                            try { ch.port2.close(); } catch {}',
+                '                            r(undefined);',
+                '                        };',
+                '                        try {',
+                '                            ch.port2.postMessage(null);',
+                '                        } catch {',
+                '                            ch.port1.onmessage = null;',
+                '                            try { ch.port1.close(); } catch {}',
+                '                            try { ch.port2.close(); } catch {}',
+                '                            setTimeout(r, 0);',
+                '                        }',
+                '                    });',
+                '                } catch {}',
+                '            }',
+                '            return new Promise((r) => setTimeout(r, 0));',
+                '        };',
+                '        const _stYield = () => {',
+                "            if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {",
+                '                try {',
+                '                    return Promise.resolve(scheduler.yield()).catch(() => _stYieldFallback());',
+                '                } catch {}',
+                '            }',
+                '            return _stYieldFallback();',
+                '        };',
+            ].join('\n');
+            const smAnchor = '        const slice = chat.slice(firstId, messageId);';
+            const smGuardBlock = [
+                smAnchor,
+                '        // [ST-LagFix v13.1.0] _stShowMoreGenGuardV131',
+                "        const _stGenHost = typeof globalThis !== 'undefined' ? globalThis : {};",
+                '        const _stMyGen = Number(_stGenHost._stRenderGenV131) || 0;',
+                "        const _stLoadCnt0 = typeof chatLoadCount === 'number' ? chatLoadCount : -1;",
+                "        const _stChid0 = typeof this_chid !== 'undefined' ? this_chid : null;",
+                "        const _stGrp0 = typeof selected_group !== 'undefined' ? selected_group : null;",
+                '        const _stFirstSlice0 = slice[0];',
+                '        const _stIsStale = () => (',
+                '            (Number(_stGenHost._stRenderGenV131) || 0) !== _stMyGen',
+                "            || (typeof chatLoadCount === 'number' && _stLoadCnt0 !== chatLoadCount)",
+                "            || (typeof this_chid !== 'undefined' && _stChid0 !== this_chid)",
+                "            || (typeof selected_group !== 'undefined' && _stGrp0 !== selected_group)",
+                '            || (_stFirstSlice0 !== undefined && chat[firstId] !== _stFirstSlice0)',
+                '        );',
+            ].join('\n');
+            if (out.includes(smAnchor) && out.includes('if (_stChatRef !== chat) return;')) {
+                if (out.includes(oldLegacySmYield)) {
+                    out = out.replace(oldLegacySmYield, () => newSmYield);
+                }
+                out = out.replace('        const _stChatRef = chat;\n', '');
+                out = out.replace(smAnchor, () => smGuardBlock);
+                out = out.replaceAll('if (_stChatRef !== chat) return;', 'if (_stIsStale()) return;');
                 didChange = true;
             }
         }

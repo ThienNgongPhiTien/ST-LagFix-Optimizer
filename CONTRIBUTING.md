@@ -51,4 +51,4 @@ Lệnh này tự đồng bộ `package.json`, `extensions/ST-SpeedBoost/*`, `tem
 
 ## 5. Giấy phép đóng góp
 
-Bằng việc gửi Pull Request vào repo này, bạn đồng ý đóng góp của mình được phát hành theo cùng giấy phép [**`CC BY-NC 4.0`**](LICENSE) của dự án.
+Bằng việc gửi Pull Request vào repo này, bạn đồng ý đóng góp của mình được phát hành theo cùng giấy phép [**`PolyForm Noncommercial 1.0.0`**](LICENSE) của dự án.

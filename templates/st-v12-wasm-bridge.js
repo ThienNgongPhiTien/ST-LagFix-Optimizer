@@ -46,7 +46,7 @@ export function yieldToMain() {
     }
     return yieldFallback();
 }
-const WASM_ASSET_VERSION = '13.0.0';
+const WASM_ASSET_VERSION = '13.1.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072

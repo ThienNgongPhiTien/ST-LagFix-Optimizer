@@ -19,6 +19,7 @@ KEEP_FILES = {
     'CHANGELOG.md',
     'CONTRIBUTING.md',
     'LICENSE',
+    'NOTICE',
     'SECURITY.md',
     'package.json',
     'Chay-ST-Optimizer.bat',

@@ -4,6 +4,23 @@
 
 ---
 
+## v13.1.0 (2026-12-24) — Chốt Hủy Thế Hệ Chống Lẫn Tin Nhắn, Đọc PNG Phân Khối `256 KB` & Giấy Phép PolyForm Noncommercial 1.0.0
+
+> Bản cập nhật vá lỗi đồng bộ giao diện khi đổi thẻ nhanh, giảm mạnh đỉnh RAM khi quét lạnh thẻ PNG nặng (đặc biệt trên Android/Termux) và chuyển sang giấy phép **PolyForm Noncommercial License 1.0.0** kèm dòng ghi công bắt buộc (`Required Notice:`). Giữ nguyên `0 npm install`, tương thích SillyTavern `1.18.0 – 1.20.1+`, giữ nguyên `100%` chất lượng AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Chốt hủy thế hệ sau `await _stYield()` trong `redisplayChat` và `showMoreMessages` ([modules/patches/frontend-render-patch.mjs](modules/patches/frontend-render-patch.mjs), [modules/core-patch-specs.mjs](modules/core-patch-specs.mjs), [modules/patch-units.mjs](modules/patch-units.mjs), [modules/shared-constants.mjs](modules/shared-constants.mjs)):**
+  - Sửa lỗi phiên vẽ tin cũ tỉnh dậy sau `await _stYield()` đổ nhầm tin nhắn thẻ cũ vào `#chat` thẻ mới (và sửa điều kiện `_stChatRef !== chat` bị vô hiệu do SillyTavern xóa mảng tại chỗ `chat.length = 0`).
+  - Dùng bộ đếm thế hệ tăng đơn điệu kết hợp `chatLoadCount` (ST `1.20+`), `this_chid`, `selected_group` và neo phần tử đầu, tự tương thích ngược với ST `1.18/1.19`.
+  - Đo thực tế bằng click chuột thật trên Edge 159 / Chrome 159: lẫn tin thẻ cũ giảm từ `1.200` / `850` node (`6/6` lượt dính) và `300` node (`Show more`) về **`0` node**; vẽ xong thẻ cuối nhanh hơn **`79.1%` / `66.7%`** (`513.8 → 107.4 ms` / `124.7 → 41.5 ms`); P95 khung hình về **`16.75 ms`**; **`0`** lần hủy nhầm khi dùng bình thường.
+- **Đọc PNG phân khối `256 KB` + `zlib.crc32` SIMD cuốn chiếu cho thẻ PNG `>= 4 MB` ([templates/st-card-worker.js](templates/st-card-worker.js), [templates/st-character-card-parser.js](templates/st-character-card-parser.js), [templates/st-png-encode.js](templates/st-png-encode.js)):**
+  - Thẻ `< 4 MB` giữ nguyên đường nhanh `fs.readFileSync()`; thẻ `>= 4 MB` đọc theo khối `256 KB` bằng 1 bộ đệm dùng lại + kiểm tra CRC32 cuốn chiếu `zlib.crc32(slice, prevCrc)` (mở rộng thêm `prevCrc` tương thích ngược cho `fallbackCrc32`).
+  - Đo quét lạnh `50` thẻ (`437.3 MB`, gồm `20` thẻ nặng `12–30 MB`): đỉnh RAM `RSS` giảm **`-58.4%`** (1 luồng), **`-68.8%`** (4 worker Android) và **`-66.7%`** (8 worker PC); đỉnh Buffer giảm **`-82.9%` / `-90.8%` / `-93.3%`**; tổng thời gian quét lạnh nhanh hơn **`28.0%` / `36.4%` / `36.8%`**, giữ `100%` kiểm tra CRC32 và khớp JSON từng byte.
+- **Chuyển giấy phép sang PolyForm Noncommercial License 1.0.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [package.json](package.json), [rust/st-lagfix-core/Cargo.toml](rust/st-lagfix-core/Cargo.toml), [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [scripts/pack-release-zip.py](scripts/pack-release-zip.py)):**
+  - Cập nhật `LICENSE` nguyên văn chuẩn SPDX `PolyForm-Noncommercial-1.0.0`, thêm tệp `NOTICE` chứa `Required Notice:` bắt buộc và tự động đóng gói `NOTICE` vào mọi file `.zip` phát hành.
+- **Kiểm thử hồi quy:** Bổ sung [tests/v13-render-guard-and-png-stream.test.mjs](tests/v13-render-guard-and-png-stream.test.mjs) kiểm tra cài mới/nâng cấp A1 (LF, CRLF, `v12.5`, `v13.0`), mô phỏng đổi thẻ tại chỗ có/không `chatLoadCount`, CRC32 cuốn chiếu, đọc PNG `< 4 MB` & `>= 4 MB` cả trên `worker_threads` và toàn bộ ca lỗi biên.
+
+---
+
 ## v13.0.0 (2026-12-23) — Keep-Alive & Preconnect, `scheduler.yield()`, Bulk SQLite, Stream 3 Tầng (`Element.setHTML()`), `adoptedStyleSheets`, Rút Ruột DOM/Ảnh, `LoAF` & WASM `SIMD128`
 
 > Đợt nâng cấp hiệu năng lớn trên cả đường mạng, khởi động, đọc/tìm kho thẻ SQLite, stream AI, cuộn thẻ nặng, đo khung hình giật và lõi Rust → WebAssembly (`0 npm install`, tương thích SillyTavern `1.18.0 – 1.20.1+`, giữ nguyên `100%` nội dung prompt và an toàn lưu chat theo `SAVE-SAFETY-INVARIANTS.md`).
