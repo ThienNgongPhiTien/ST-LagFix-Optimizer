@@ -249,6 +249,32 @@ fn len_129to240_128b(input: &[u8], secret: &[u8], seed: u64) -> (u64, u64) {
     (xxh3_avalanche(lo), 0u64.wrapping_sub(xxh3_avalanche(hi)))
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn accumulate_512(acc: &mut [u64; 8], input: &[u8], in_off: usize, secret: &[u8], sec_off: usize) {
+    use core::arch::wasm32::*;
+    assert!(in_off + STRIPE_LEN <= input.len());
+    assert!(sec_off + STRIPE_LEN <= secret.len());
+    unsafe {
+        let acc_ptr = acc.as_mut_ptr() as *mut v128;
+        let in_ptr = input.as_ptr().add(in_off) as *const v128;
+        let sec_ptr = secret.as_ptr().add(sec_off) as *const v128;
+        for k in 0..4 {
+            let acc_vec = v128_load(acc_ptr.add(k));
+            let data_vec = v128_load(in_ptr.add(k));
+            let key_vec = v128_load(sec_ptr.add(k));
+            let data_key = v128_xor(data_vec, key_vec);
+            // Multiply even u32 lane (lo) by odd u32 lane (hi) for each u64 element.
+            let dk_lo = u32x4_shuffle::<0, 2, 0, 2>(data_key, data_key);
+            let dk_hi = u32x4_shuffle::<1, 3, 1, 3>(data_key, data_key);
+            let prod = u64x2_extmul_low_u32x4(dk_lo, dk_hi);
+            let data_swap = u64x2_shuffle::<1, 0>(data_vec, data_vec);
+            v128_store(acc_ptr.add(k), u64x2_add(u64x2_add(acc_vec, data_swap), prod));
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[inline]
 fn accumulate_512(acc: &mut [u64; 8], input: &[u8], in_off: usize, secret: &[u8], sec_off: usize) {
     for i in 0..8 {
@@ -259,6 +285,26 @@ fn accumulate_512(acc: &mut [u64; 8], input: &[u8], in_off: usize, secret: &[u8]
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn scramble_acc(acc: &mut [u64; 8], secret: &[u8], sec_off: usize) {
+    use core::arch::wasm32::*;
+    assert!(sec_off + STRIPE_LEN <= secret.len());
+    let prime_vec = u64x2_splat(PRIME32_1);
+    unsafe {
+        let acc_ptr = acc.as_mut_ptr() as *mut v128;
+        let sec_ptr = secret.as_ptr().add(sec_off) as *const v128;
+        for k in 0..4 {
+            let acc_vec = v128_load(acc_ptr.add(k));
+            let key_vec = v128_load(sec_ptr.add(k));
+            let shifted = v128_xor(acc_vec, u64x2_shr(acc_vec, 47));
+            let keyed = v128_xor(shifted, key_vec);
+            v128_store(acc_ptr.add(k), i64x2_mul(keyed, prime_vec));
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 #[inline]
 fn scramble_acc(acc: &mut [u64; 8], secret: &[u8], sec_off: usize) {
     for i in 0..8 {
