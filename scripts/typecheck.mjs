@@ -59,4 +59,7 @@ if (result.error) {
     console.error(result.error.message);
     process.exit(1);
 }
-process.exit(result.status ?? 0);
+if (result.signal) {
+    console.error(`tsc terminated by signal ${result.signal}`);
+}
+process.exit(result.status ?? 1);

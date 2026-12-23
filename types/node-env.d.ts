@@ -249,7 +249,7 @@ declare module 'node:fs/promises' {
     export function access(path: any, mode?: number): Promise<void>;
     export function realpath(path: any, options?: any): Promise<string>;
     export function open(path: any, flags?: string | number, mode?: number | string): Promise<any>;
-    const fspDefault: any;
+    const fspDefault: typeof import('node:fs/promises');
     export default fspDefault;
 }
 
