@@ -2,6 +2,10 @@
 export const RECENT_UNVIRTUALIZED_MES_COUNT = 2;
 export const CV_VIRT_MIN_MES_COUNT = 12;
 export const CV_VIRT_KEEP_RECENT = 6;
+export const OFFSCREEN_DEHYD_MIN_DOM_NODES = 12000;
+export const OFFSCREEN_DEHYD_KEEP_RECENT = 25;
+export const OFFSCREEN_DEHYD_MIN_DISTANCE_PX = 2500;
+export const OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX = 1800;
 export const UI_SCROLL_LOCK_MS = 140;
 export const HEAVY_IDLE_SETTLE_MS = 950;
 
@@ -434,6 +438,319 @@ export function applyLazyChatMedia(rootEl) {
     if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ !== true && globalThis.__ST_V8_DISABLE_MEDIA_LRU__ !== true) {
         try { globalThis.__ST_V8_SWEEP_MEDIA_BLOBS__?.(chatEl || scope, { applyLazyAttrs: false }); } catch {}
     }
+}
+
+/**
+ * @typedef {{
+ *   el: HTMLImageElement,
+ *   src: string,
+ *   srcset: string,
+ * }} DehydratedImageSnapshot
+ * @typedef {{
+ *   html: string,
+ *   images: DehydratedImageSnapshot[],
+ *   height: number,
+ *   mesText: HTMLElement,
+ *   prevMesCv: string,
+ *   prevMesBoxSizing: string,
+ *   prevTextStyles: { boxSizing: string, contentVisibility: string, height: string, minHeight: string },
+ * }} DehydratedMessageSnapshot
+ * @typedef {{
+ *   snapshots: Map<Element, DehydratedMessageSnapshot>,
+ *   stats: { dehydrated: number, rehydrated: number },
+ * }} OffscreenDehydrationState
+ */
+
+/**
+ * @returns {OffscreenDehydrationState}
+ */
+export function createOffscreenDehydrationState() {
+    return {
+        snapshots: new Map(),
+        stats: { dehydrated: 0, rehydrated: 0 },
+    };
+}
+
+/**
+ * @param {any} img
+ * @returns {boolean}
+ */
+function shouldDehydrateImage(img) {
+    if (!img) return false;
+    const origSrc = (typeof img.getAttribute === 'function' ? img.getAttribute('src') : null) || img.src || '';
+    if (!origSrc || typeof origSrc !== 'string') return false;
+    const nw = Number(img.naturalWidth) || 0;
+    const nh = Number(img.naturalHeight) || 0;
+    if (nw > 0 && nh > 0 && nw * nh < 1024 && origSrc.length < 512) return false;
+    return true;
+}
+
+/**
+ * @param {any} mesEl
+ * @param {OffscreenDehydrationState | null | undefined} state
+ * @param {{ distancePx?: number, minDistancePx?: number, activeElement?: Element | null }} [options]
+ * @returns {boolean}
+ */
+export function dehydrateOffscreenMessage(mesEl, state, options = {}) {
+    if (!mesEl || !state?.snapshots) return false;
+    if (mesEl.dataset?.stDehydrated === '1' || state.snapshots.has(mesEl)) return false;
+    if (mesEl.classList?.contains?.('last_mes') || mesEl.classList?.contains?.('st-mes-recent')) return false;
+    if (typeof mesEl.querySelector === 'function' && mesEl.querySelector('.edit_textarea')) return false;
+    const doc = mesEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const activeEl = options.activeElement !== undefined ? options.activeElement : (doc?.activeElement || null);
+    if (activeEl && typeof mesEl.contains === 'function' && mesEl.contains(activeEl)) return false;
+    const minDist = typeof options.minDistancePx === 'number' ? options.minDistancePx : OFFSCREEN_DEHYD_MIN_DISTANCE_PX;
+    if (typeof options.distancePx === 'number' && !(options.distancePx > minDist)) return false;
+
+    const mesText = typeof mesEl.querySelector === 'function' ? mesEl.querySelector('.mes_text') : null;
+    if (!mesText) return false;
+
+    const mesStyle = mesEl.style || null;
+    const textStyle = mesText.style || null;
+    const prevMesCv = mesStyle ? (mesStyle.contentVisibility || '') : '';
+    const prevMesBoxSizing = mesStyle ? (mesStyle.boxSizing || '') : '';
+    const prevTextStyles = {
+        boxSizing: textStyle ? (textStyle.boxSizing || '') : '',
+        contentVisibility: textStyle ? (textStyle.contentVisibility || '') : '',
+        height: textStyle ? (textStyle.height || '') : '',
+        minHeight: textStyle ? (textStyle.minHeight || '') : '',
+    };
+
+    // Force border-box and visible content-visibility before measuring to avoid intrinsic-size drift.
+    if (textStyle) textStyle.boxSizing = 'border-box';
+    if (mesStyle) mesStyle.boxSizing = 'border-box';
+    if (mesStyle) mesStyle.contentVisibility = 'visible';
+    if (textStyle) textStyle.contentVisibility = 'visible';
+
+    const rect = typeof mesText.getBoundingClientRect === 'function' ? mesText.getBoundingClientRect() : null;
+    const h = rect ? rect.height : 0;
+    if (!(Number.isFinite(h) && h > 0)) {
+        if (mesStyle) {
+            mesStyle.contentVisibility = prevMesCv;
+            mesStyle.boxSizing = prevMesBoxSizing;
+        }
+        if (textStyle) {
+            textStyle.contentVisibility = prevTextStyles.contentVisibility;
+            textStyle.boxSizing = prevTextStyles.boxSizing;
+        }
+        return false;
+    }
+
+    const origHtml = typeof mesText.innerHTML === 'string' ? mesText.innerHTML : '';
+    /** @type {DehydratedImageSnapshot[]} */
+    const images = [];
+    if (typeof mesText.querySelectorAll === 'function') {
+        const imgs = mesText.querySelectorAll('img');
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            if (!shouldDehydrateImage(img)) continue;
+            const origSrc = (typeof img.getAttribute === 'function' ? img.getAttribute('src') : null) || img.src || '';
+            const origSrcset = (typeof img.getAttribute === 'function' ? img.getAttribute('srcset') : null) || '';
+            if (typeof img.setAttribute === 'function') img.setAttribute('data-st-dehyd-src', origSrc);
+            else if (img.dataset) img.dataset.stDehydSrc = origSrc;
+            if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+            else img.src = '';
+            if (origSrcset) {
+                if (typeof img.setAttribute === 'function') img.setAttribute('data-st-dehyd-srcset', origSrcset);
+                else if (img.dataset) img.dataset.stDehydSrcset = origSrcset;
+                if (typeof img.removeAttribute === 'function') img.removeAttribute('srcset');
+            }
+            images.push({ el: img, src: origSrc, srcset: origSrcset });
+        }
+    }
+
+    state.snapshots.set(mesEl, {
+        html: origHtml,
+        images,
+        height: h,
+        mesText,
+        prevMesCv,
+        prevMesBoxSizing,
+        prevTextStyles,
+    });
+
+    if (textStyle) {
+        textStyle.height = `${h}px`;
+        textStyle.minHeight = `${h}px`;
+        textStyle.boxSizing = 'border-box';
+    }
+    if (mesEl.dataset) mesEl.dataset.stDehydrated = '1';
+    if (typeof mesText.replaceChildren === 'function') mesText.replaceChildren();
+    else mesText.innerHTML = '';
+
+    if (mesStyle) {
+        mesStyle.contentVisibility = prevMesCv;
+        mesStyle.boxSizing = prevMesBoxSizing;
+    }
+    if (textStyle) textStyle.contentVisibility = prevTextStyles.contentVisibility;
+    state.stats.dehydrated++;
+    return true;
+}
+
+/**
+ * @returns {boolean}
+ */
+function isHeapPressureHigh() {
+    try {
+        const mem = typeof performance !== 'undefined' ? performance.memory : null;
+        if (!mem || !mem.usedJSHeapSize || !mem.jsHeapSizeLimit || mem.jsHeapSizeLimit <= 0) return false;
+        return (mem.usedJSHeapSize / mem.jsHeapSizeLimit) >= 0.65;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * @param {any} img
+ * @param {string} [savedSrc]
+ * @param {string} [savedSrcset]
+ */
+function restoreDehydratedImage(img, savedSrc = '', savedSrcset = '') {
+    if (!img) return;
+    const src = savedSrc || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-src') : '') || img.dataset?.stDehydSrc || '';
+    const srcset = savedSrcset || (typeof img.getAttribute === 'function' ? img.getAttribute('data-st-dehyd-srcset') : '') || img.dataset?.stDehydSrcset || '';
+    if (src) img.src = src;
+    if (srcset) {
+        if (typeof img.setAttribute === 'function') img.setAttribute('srcset', srcset);
+        else img.srcset = srcset;
+    }
+    if (typeof img.removeAttribute === 'function') {
+        img.removeAttribute('data-st-dehyd-src');
+        img.removeAttribute('data-st-dehyd-srcset');
+    } else if (img.dataset) {
+        delete img.dataset.stDehydSrc;
+        delete img.dataset.stDehydSrcset;
+    }
+}
+
+/**
+ * @param {any} mesEl
+ * @param {OffscreenDehydrationState | null | undefined} state
+ * @returns {boolean}
+ */
+export function rehydrateMessage(mesEl, state) {
+    if (!mesEl || !state?.snapshots) return false;
+    const snap = state.snapshots.get(mesEl);
+    if (!snap) {
+        const fallbackText = typeof mesEl.querySelector === 'function' ? mesEl.querySelector('.mes_text') : null;
+        if (fallbackText && typeof fallbackText.querySelectorAll === 'function') {
+            const imgs = fallbackText.querySelectorAll('img[data-st-dehyd-src]');
+            for (let i = 0; i < imgs.length; i++) restoreDehydratedImage(imgs[i]);
+        }
+        if (mesEl.dataset?.stDehydrated) delete mesEl.dataset.stDehydrated;
+        return false;
+    }
+
+    const mesText = snap.mesText || (typeof mesEl.querySelector === 'function' ? mesEl.querySelector('.mes_text') : null);
+    if (mesText) {
+        if (typeof snap.html === 'string') mesText.innerHTML = snap.html;
+        if (Array.isArray(snap.images)) {
+            for (let i = 0; i < snap.images.length; i++) {
+                const entry = snap.images[i];
+                restoreDehydratedImage(entry.el, entry.src, entry.srcset);
+            }
+        }
+        if (typeof mesText.querySelectorAll === 'function') {
+            const lingeringImgs = mesText.querySelectorAll('img[data-st-dehyd-src]');
+            for (let i = 0; i < lingeringImgs.length; i++) restoreDehydratedImage(lingeringImgs[i]);
+        }
+        if (mesText.style && snap.prevTextStyles) {
+            mesText.style.height = snap.prevTextStyles.height;
+            mesText.style.minHeight = snap.prevTextStyles.minHeight;
+            mesText.style.boxSizing = snap.prevTextStyles.boxSizing;
+            mesText.style.contentVisibility = snap.prevTextStyles.contentVisibility;
+        }
+    }
+    if (mesEl.style) {
+        mesEl.style.contentVisibility = snap.prevMesCv;
+        mesEl.style.boxSizing = snap.prevMesBoxSizing;
+    }
+    if (mesEl.dataset) delete mesEl.dataset.stDehydrated;
+    else if (typeof mesEl.removeAttribute === 'function') mesEl.removeAttribute('data-st-dehydrated');
+    state.snapshots.delete(mesEl);
+    state.stats.rehydrated++;
+    return true;
+}
+
+/**
+ * @param {Element | null | undefined} chatEl
+ * @param {OffscreenDehydrationState | null | undefined} state
+ * @param {{
+ *   enabled?: boolean,
+ *   domNodeCount?: number,
+ *   forceForHeapPressure?: boolean,
+ *   keepRecent?: number,
+ *   minDistancePx?: number,
+ *   minDomNodes?: number,
+ *   viewportHeight?: number,
+ *   activeElement?: Element | null,
+ * }} [options]
+ * @returns {number}
+ */
+export function dehydrateOffscreenMessages(chatEl, state, options = {}) {
+    if (!chatEl || !state?.snapshots || options.enabled === false) return 0;
+    const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const minDomNodes = typeof options.minDomNodes === 'number' ? options.minDomNodes : OFFSCREEN_DEHYD_MIN_DOM_NODES;
+    const domNodes = typeof options.domNodeCount === 'number'
+        ? options.domNodeCount
+        : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
+    if (!options.forceForHeapPressure && !(domNodes > minDomNodes)) return 0;
+
+    const rows = chatEl.children;
+    if (!rows) return 0;
+    const mesList = [];
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
+    }
+    const keepRecent = typeof options.keepRecent === 'number' ? options.keepRecent : OFFSCREEN_DEHYD_KEEP_RECENT;
+    const minDistancePx = typeof options.minDistancePx === 'number' ? options.minDistancePx : OFFSCREEN_DEHYD_MIN_DISTANCE_PX;
+    const eligibleEnd = Math.max(0, mesList.length - Math.max(0, keepRecent));
+    if (eligibleEnd <= 0) return 0;
+
+    const chatRect = typeof chatEl.getBoundingClientRect === 'function' ? chatEl.getBoundingClientRect() : null;
+    const vpH = typeof options.viewportHeight === 'number' && options.viewportHeight > 0
+        ? options.viewportHeight
+        : ((typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900);
+    const vpTop = chatRect && chatRect.height > 0 ? chatRect.top : 0;
+    const vpBottom = chatRect && chatRect.height > 0 ? chatRect.bottom : vpH;
+    const activeEl = options.activeElement !== undefined ? options.activeElement : (doc?.activeElement || null);
+
+    let count = 0;
+    for (let i = 0; i < eligibleEnd; i++) {
+        const mes = /** @type {any} */ (mesList[i]);
+        if (!mes || typeof mes.getBoundingClientRect !== 'function') continue;
+        const rect = mes.getBoundingClientRect();
+        let distancePx = 0;
+        if (rect.bottom < vpTop) distancePx = vpTop - rect.bottom;
+        else if (rect.top > vpBottom) distancePx = rect.top - vpBottom;
+        if (!(distancePx > minDistancePx)) continue;
+        if (dehydrateOffscreenMessage(mes, state, { distancePx, minDistancePx, activeElement: activeEl })) {
+            count++;
+        }
+    }
+    return count;
+}
+
+/**
+ * Relocates a live iframe panel without reloading when Element.moveBefore() is supported.
+ * @param {Element | null | undefined} parent
+ * @param {Node | null | undefined} node
+ * @param {Node | null} [refNode]
+ * @returns {'moveBefore' | 'insertBefore' | 'none'}
+ */
+export function moveLiveIframePanel(parent, node, refNode = null) {
+    if (!parent || !node) return 'none';
+    if (typeof /** @type {any} */ (parent).moveBefore === 'function') {
+        try {
+            /** @type {any} */ (parent).moveBefore(node, refNode);
+            return 'moveBefore';
+        } catch {}
+    }
+    if (typeof parent.insertBefore === 'function') {
+        parent.insertBefore(node, refNode);
+        return 'insertBefore';
+    }
+    return 'none';
 }
 
 /**
@@ -966,6 +1283,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     /** @type {Set<any>} */
     const chatChangeTimers = new Set();
     const chatStyleState = createChatStyleDedupeState();
+    const dehydrationState = createOffscreenDehydrationState();
+    /** @type {IntersectionObserver | null} */
+    let dehydObs = null;
+    /** @type {Element | null} */
+    let dehydObsRoot = null;
+    let dehydListenersInstalled = false;
     let chatHoverLockInstalled = false;
     let panelHoverLockInstalled = false;
     /** @type {any} */
@@ -1637,6 +1960,9 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (prefs.contentVisibility && !(typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true)) {
             dedupeChatMessageStyles(chatEl, chatStyleState, { keepRecent: prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT });
         }
+        if (prefs.offscreenDehydration !== false && !(typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true)) {
+            scheduleOffscreenDehydration();
+        }
         if (dirtyVirtSet.size > 0) scheduleMessageVirtualization(true);
     }
 
@@ -1754,6 +2080,125 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         return iframeLifeObs;
     }
 
+    function ensureDehydrationObserver(chatEl) {
+        if (!chatEl || typeof IntersectionObserver === 'undefined') return null;
+        if (dehydObs && dehydObsRoot === chatEl) return dehydObs;
+        if (dehydObs) {
+            try { dehydObs.disconnect(); } catch {}
+            dehydObs = null;
+        }
+        dehydObsRoot = chatEl;
+        dehydObs = new IntersectionObserver((entries) => {
+            for (let i = 0; i < entries.length; i++) {
+                const e = entries[i];
+                if (!e.isIntersecting) continue;
+                const target = /** @type {HTMLElement} */ (e.target);
+                if (!target || target.dataset?.stDehydrated !== '1') {
+                    try { dehydObs?.unobserve(target); } catch {}
+                    continue;
+                }
+                rehydrateMessage(target, dehydrationState);
+                try { dehydObs?.unobserve(target); } catch {}
+            }
+        }, { root: chatEl, rootMargin: `${OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX}px 0px` });
+        return dehydObs;
+    }
+
+    function rehydrateAllMessages() {
+        const keys = Array.from(dehydrationState.snapshots.keys());
+        for (let i = 0; i < keys.length; i++) {
+            const mes = keys[i];
+            rehydrateMessage(mes, dehydrationState);
+            try { dehydObs?.unobserve(mes); } catch {}
+        }
+        const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
+        if (chatEl && typeof chatEl.querySelectorAll === 'function') {
+            const leftovers = chatEl.querySelectorAll('.mes[data-st-dehydrated="1"]');
+            for (let i = 0; i < leftovers.length; i++) {
+                rehydrateMessage(leftovers[i], dehydrationState);
+                try { dehydObs?.unobserve(leftovers[i]); } catch {}
+            }
+        }
+    }
+
+    function runOffscreenDehydrationNow(opts = {}) {
+        if (prefs.offscreenDehydration === false) {
+            rehydrateAllMessages();
+            return 0;
+        }
+        if (typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true) return 0;
+        const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
+        if (!chatEl) return 0;
+        const count = dehydrateOffscreenMessages(chatEl, dehydrationState, {
+            enabled: true,
+            forceForHeapPressure: Boolean(opts.forceForHeapPressure) || isHeapPressureHigh(),
+            domNodeCount: opts.domNodeCount,
+        });
+        if (count > 0 || dehydrationState.snapshots.size > 0) {
+            const obs = ensureDehydrationObserver(chatEl);
+            if (obs) {
+                for (const mes of dehydrationState.snapshots.keys()) {
+                    obs.observe(mes);
+                }
+            }
+        }
+        return count;
+    }
+
+    function scheduleOffscreenDehydration(opts = {}) {
+        if (prefs.offscreenDehydration === false) {
+            scheduler.cancelJob('offscreen-dehyd');
+            rehydrateAllMessages();
+            return;
+        }
+        scheduler.scheduleWhenIdle('offscreen-dehyd', () => {
+            if (prefs.offscreenDehydration === false) return;
+            runOffscreenDehydrationNow(opts);
+        }, { settleMs: 250, useRic: true, ricTimeout: 800, cancelOnScroll: true });
+    }
+
+    function installDehydrationRehydrateListeners() {
+        if (dehydListenersInstalled || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        dehydListenersInstalled = true;
+        document.addEventListener('click', (e) => {
+            const t = /** @type {Element | null} */ (e.target);
+            const editBtn = t?.closest?.('.mes_edit');
+            if (!editBtn) return;
+            const mes = t?.closest?.('.mes');
+            if (mes && (/** @type {HTMLElement} */ (mes).dataset?.stDehydrated === '1' || dehydrationState.snapshots.has(mes))) {
+                rehydrateMessage(mes, dehydrationState);
+                try { dehydObs?.unobserve(mes); } catch {}
+            }
+        }, true);
+        document.addEventListener('focusin', (e) => {
+            const t = /** @type {Element | null} */ (e.target);
+            if (!t?.classList?.contains?.('edit_textarea')) return;
+            const mes = t.closest?.('.mes');
+            if (mes && (/** @type {HTMLElement} */ (mes).dataset?.stDehydrated === '1' || dehydrationState.snapshots.has(mes))) {
+                rehydrateMessage(mes, dehydrationState);
+                try { dehydObs?.unobserve(mes); } catch {}
+            }
+        }, true);
+        document.addEventListener('input', (e) => {
+            const t = /** @type {Element | null} */ (e.target);
+            if (t?.id === 'chat_search' || t?.id === 'rm_search_bar') {
+                rehydrateAllMessages();
+            }
+        }, true);
+    }
+
+    function syncOffscreenDehydration(opts = {}) {
+        if (prefs.offscreenDehydration === false) {
+            scheduler.cancelJob('offscreen-dehyd');
+            rehydrateAllMessages();
+            return 0;
+        }
+        installDehydrationRehydrateListeners();
+        if (opts.immediate) return runOffscreenDehydrationNow(opts);
+        scheduleOffscreenDehydration(opts);
+        return 0;
+    }
+
     function syncChatMesViewportObserver() {
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
@@ -1821,6 +2266,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                             node._stHasIframeWrap = undefined;
                             addedMesCount++;
                             needRescan = true;
+                        }
+                        if (node.classList?.contains('edit_textarea') || (node.childElementCount > 0 && node.querySelector?.('.edit_textarea'))) {
+                            const editMes = node.closest?.('.mes');
+                            if (editMes && (/** @type {HTMLElement} */ (editMes).dataset?.stDehydrated === '1' || dehydrationState.snapshots.has(editMes))) {
+                                rehydrateMessage(editMes, dehydrationState);
+                                try { dehydObs?.unobserve(editMes); } catch {}
+                            }
                         }
                         if (node.tagName === 'PRE' || (node.childElementCount > 0 && node.querySelector?.('pre > code'))) {
                             if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_SHIELD_HEAVY_PRE__ === 'function') {
@@ -1926,6 +2378,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         pendingRestoreSet.clear();
         pendingHibernationMap.clear();
         dirtyVirtSet.clear();
+        dehydrationState.snapshots.clear();
+        if (dehydObs) {
+            try { dehydObs.disconnect(); } catch {}
+            dehydObs = null;
+            dehydObsRoot = null;
+        }
         restoreChatMessageStyles(document.getElementById('chat'), chatStyleState);
         if (_chatMediaTimer) {
             if (typeof window?.cancelIdleCallback === 'function') { try { window.cancelIdleCallback(_chatMediaTimer); } catch {} }
@@ -1987,6 +2445,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         syncMessageLevelVirtualization,
         clearMessageVirtualization,
         markMessageHeightDirty,
+        syncOffscreenDehydration,
+        rehydrateAllMessages,
         onChatMutations,
         getScrollScheduler: () => scheduler,
         onStreamSettled,
