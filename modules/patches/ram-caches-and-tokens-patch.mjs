@@ -19,6 +19,7 @@ function ensureSettingsEngineImport(src, specifiers) {
         const parts = spec.split(/\s+as\s+/);
         const localName = parts[parts.length - 1].trim();
         if (new RegExp(`\\bas\\s+${localName}\\b`).test(src)) return false;
+        if (new RegExp(`(?:function|const|let|var)\\s+${localName}\\b`).test(src)) return false;
         if (new RegExp(`import\\s*\\{[^}]*\\b${localName}\\b[^}]*\\}\\s*from\\s*['"]\\.\\./st-v8-settings-engine\\.js['"]`).test(src)) return false;
         return true;
     });
@@ -76,10 +77,6 @@ export async function applyTokenizerCachePatch(ctx) {
 
         let out = ensureNodeBuiltinImport(src, 'crypto', 'crypto');
         out = ensureNodeBuiltinImport(out, 'os', 'os');
-        out = ensureSettingsEngineImport(out, [
-            'getSavedServerRamCfg as _stGetTokSavedCfg',
-            'splitTextByParagraphChunks',
-        ]);
 
         const liveTokBlock = `const tokenCountLruCache = new Map();
 const tokenCountInFlight = new Map();
@@ -395,6 +392,10 @@ function countWebTextChunked(tokenizer, wtId, str) {
             if (out.includes(oldTikLoop)) out = out.replace(oldTikLoop, newTikLoop);
         }
 
+        out = ensureSettingsEngineImport(out, [
+            'getSavedServerRamCfg as _stGetTokSavedCfg',
+            'splitTextByParagraphChunks',
+        ]);
         return { status: 'applied', content: out };
     });
 
@@ -461,11 +462,6 @@ export async function applyRamCachesPatch(ctx) {
 
         let out = ensureNodeBuiltinImport(src, 'os', 'os');
         out = ensureNodeBuiltinImport(out, 'zlib', 'zlib');
-        out = ensureSettingsEngineImport(out, [
-            'sendJsonBufFast as _stSendJsonBufFast',
-            'getSavedServerRamCfg as _stGetWiSavedCfg',
-            'compressColdLruEntries',
-        ]);
         let didChange = out !== src;
 
         const liveWiCacheBlock = `// [ST-LagFix v6.0.0] _stWiBufSendV6
@@ -647,6 +643,12 @@ function getWorldInfoRawCached(pathToWorldInfo) {
             }
         }
 
+        out = ensureSettingsEngineImport(out, [
+            'sendJsonBufFast as _stSendJsonBufFast',
+            'getSavedServerRamCfg as _stGetWiSavedCfg',
+            'compressColdLruEntries',
+        ]);
+        if (out !== src) didChange = true;
         return didChange ? { status: 'applied', content: out } : { status: 'already_applied' };
     });
     if (rWi.changed) appliedParts.push('RAM cache World Info (/get raw JSON + /list metadata không parse lại hàng trăm MB)');
@@ -666,11 +668,6 @@ function getWorldInfoRawCached(pathToWorldInfo) {
         }
 
         let out = ensureNodeBuiltinImport(src, 'crypto', 'crypto');
-        out = ensureSettingsEngineImport(out, [
-            'sendJsonBufFast as _stSendJsonBufFast',
-            'stripBomBuf as _stStripBomBuf',
-            'createSettingsBufferStore',
-        ]);
         let didChange = out !== src;
 
         const cacheDecls = `const presetFileCache = new Map();\nconst parsedDirFileCache = new Map();\nconst FILE_CACHE_MAX = 800;\nfunction setCappedMap(map, key, val) {\n    if (map.size >= FILE_CACHE_MAX) map.delete(map.keys().next().value);\n    map.set(key, val);\n}\n\n`;
@@ -764,6 +761,20 @@ function getWorldInfoRawCached(pathToWorldInfo) {
                 out = out.replace('_stSettingsRamCache.delete(pathToSettings);', '_stSettingsRamCache.delete(pathToSettings);\n        _stEvictRespForPath(pathToSettings);');
                 didChange = true;
             }
+            if (!out.includes('__ST_SETTINGS_FILE_QUEUES__')) {
+                const legacySaveRouteRe = /router\.post\('\/save',\s*(?:async\s+)?function\s*\(request,\s*response\)\s*\{\s*try\s*\{\s*const pathToSettings = path\.join\(request\.user\.directories\.root, SETTINGS_FILE\);[\s\S]*?_stWriteSettingsCoalesced\([^)]+\);[\s\S]*?triggerAutoSave\(request\.user\.profile\.handle\);\s*response\.send\(\{ result: 'ok' \}\);\s*\}\s*catch \(err\) \{[\s\S]*?\}\s*\}\);/;
+                if (legacySaveRouteRe.test(out)) {
+                    out = out.replace(legacySaveRouteRe, `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(() => _stWriteSettingsCoalesced(pathToSettings, typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body));\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`);
+                    didChange = true;
+                }
+            }
+            if (out.includes("const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.rawBuf?.length > 0;")) {
+                out = out.replace(
+                    "const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.rawBuf?.length > 0;",
+                    "const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;",
+                );
+                didChange = true;
+            }
         }
 
         if (!out.includes('_stSettingsRespBufCache.get(')) {
@@ -832,6 +843,12 @@ function getWorldInfoRawCached(pathToWorldInfo) {
             didChange = true;
         }
 
+        out = ensureSettingsEngineImport(out, [
+            'sendJsonBufFast as _stSendJsonBufFast',
+            'stripBomBuf as _stStripBomBuf',
+            'createSettingsBufferStore',
+        ]);
+        if (out !== src) didChange = true;
         return didChange ? { status: 'applied', content: out } : { status: 'already_applied' };
     });
     if (rSet.changed) appliedParts.push('RAM cache thư mục Preset & Config (bỏ đọc đĩa + JSON.parse thừa mỗi lần F5)');
@@ -1062,10 +1079,6 @@ export async function applyOpenAiPresetsLazyPatch(ctx) {
         const anchor = 'export const router = express.Router();';
         if (!src.includes(anchor)) return { status: 'incompatible' };
         let out = ensureNodeBuiltinImport(src, 'os', 'os');
-        out = ensureSettingsEngineImport(out, [
-            'sendJsonBufFast as _stSendPresetBufFast',
-            'createOaiPresetRamCache',
-        ]);
         const route = `// [ST-LagFix v6.0.0] _stPresetBufSendV6
 const _stPresetStore = createOaiPresetRamCache({
     calcMaxBytes: (mb) => (process.platform === 'android'
@@ -1150,6 +1163,10 @@ router.post('/save', async function (request, response) {
                 out = out.replace(oldPresetSaveOld, newPresetSaveAsync);
             }
         }
+        out = ensureSettingsEngineImport(out, [
+            'sendJsonBufFast as _stSendPresetBufFast',
+            'createOaiPresetRamCache',
+        ]);
         return { status: 'applied', content: out };
     });
     if (rPre.changed) appliedParts.push('API /api/presets/st-get-openai');

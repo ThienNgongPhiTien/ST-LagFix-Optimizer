@@ -156,9 +156,12 @@ export function collectAllShippedSidecarTargets() {
  * Checks whether all shipped sidecar files for `patchId` are installed and byte-equal.
  */
 export function arePatchSidecarsUpToDate(patchId, readFn, sidecarUpToDateFn) {
-    const specs = getPatchSidecarSpecs(patchId);
+    const specs = [...getPatchSidecarSpecs(patchId), ...(SHARED_SIDECAR_DEPS[patchId] || [])];
     if (specs.length === 0) return true;
+    const seen = new Set();
     for (const [templateRel, targetRel] of specs) {
+        if (seen.has(targetRel)) continue;
+        seen.add(targetRel);
         if (!sidecarUpToDateFn(readFn(targetRel), templateRel)) return false;
     }
     return true;

@@ -152,6 +152,8 @@ function renderHardware(sys) {
     if (isAndroid) {
         $('runtimeCompareCard').classList.add('hidden');
         $('androidTipsCard').classList.remove('hidden');
+        const sysDetails = $('groupSystemRuntime');
+        if (sysDetails) sysDetails.open = true;
         $('stPathInput').placeholder = 'Ví dụ: /data/data/com.termux/files/home/SillyTavern';
     } else {
         $('runtimeCompareCard').classList.remove('hidden');
@@ -293,7 +295,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '12.3.1';
+    const latestVer = state.toolVersion || '12.4.0';
     if (prof.installed && prof.unified && !(prof.legacyFolders && prof.legacyFolders.length)) {
         $('profilerBadge').className = 'pill pill-green';
         $('profilerBadge').textContent = `Đã gộp gọn v${prof.version || latestVer}`;
@@ -426,7 +428,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '12.3.1')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '12.4.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);
@@ -705,7 +707,7 @@ async function runCleanReinstall() {
         } catch (err) {
             showToast('Lỗi kết nối khi cài lại sạch từ gốc ST: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            btn.innerHTML = '🧹 Cài lại sạch từ gốc ST';
+            btn.textContent = 'Cài lại sạch';
         }
     });
 }
@@ -836,7 +838,7 @@ async function runRecoverGitConflicts() {
         } catch (err) {
             showToast('Lỗi kết nối khi cứu xung đột Git: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            if (btn) btn.innerHTML = '🛠️ Cứu xung đột Git &amp; Cài lại LagFix sạch';
+            if (btn) btn.textContent = 'Cứu xung đột Git & Cài lại LagFix sạch';
         }
     });
 }
@@ -873,7 +875,7 @@ async function runSafeStUpdateUi() {
         } catch (err) {
             showToast('Lỗi kết nối khi cập nhật ST An Toàn: ' + (err?.message || 'Không xác định'), 'error', 7000);
         } finally {
-            btn.innerHTML = '🔄 Cập nhật ST An Toàn';
+            btn.textContent = 'Cập nhật ST An Toàn';
         }
     });
 }
@@ -1076,7 +1078,7 @@ $('btnSaveServerRam').addEventListener('click', async () => {
             warnEl.textContent = '❌ Lỗi kết nối: ' + (err?.message || 'Không xác định');
             warnEl.classList.remove('hidden');
         } finally {
-            btn.textContent = '💾 Lưu Trần RAM';
+            btn.textContent = 'Lưu Trần RAM';
         }
     });
 });

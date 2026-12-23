@@ -7919,3 +7919,127 @@ test('P191 [v12.3.1 AcuConfirmAlign]: aligns SETTINGS_UPDATED only for active AC
         else globalThis.__ST_STREAM_ACTIVE__ = prevStreamFlag;
     }
 });
+
+// ---------------------------------------------------------------------------
+// Property 192 (v12.4.0): Audit hardening regressions (4-wave cascade, pre-restore snapshot,
+// replace_tail >60% size-drop guard, /api/st-v9/ext-cache auth, HTML spacing & rebuilt WASM)
+// ---------------------------------------------------------------------------
+test('P192 [v12.4.0 AuditHardening]: covers 4-wave ST 1.20.1 anchor compatibility, pre-perm-restore backupRelPath, guardChatSizeDrop opts forwarding, ext-cache auth, HTML spacing, and rebuilt WASM', async () => {
+    // 1. Wave 4 public/script.js matches shortened v11.5.1 _stSafeGetChatGuard comment AND v5.1.0 catch colon is preserved
+    const chatsCliSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/chats-buffer-client-patch.mjs'), 'utf8');
+    const wave4Src = fs.readFileSync(path.join(ROOT_DIR, 'modules/patches/wave-http-boot-patch.mjs'), 'utf8');
+    assert.ok(chatsCliSrc.includes('// [ST-LagFix v5.1.0] _stSafeGetChatGuard:'), 'ST < 1.20 catch anchor colon must be preserved');
+    assert.ok(wave4Src.includes('getChatDataAnchorV1151Short'), 'Wave 4 must match shortened v11.5.1 anchor emitted by chats-buffer-client-patch');
+
+    // 2. createPreRestoreSafetySnapshot writes backupRelPath so restoreBackup() restores modified files cleanly
+    const permBackupSrc = fs.readFileSync(path.join(ROOT_DIR, 'modules/permanent-backup.mjs'), 'utf8');
+    assert.ok(/backupRelPath\s*=/.test(permBackupSrc) && /backupRelPath,/.test(permBackupSrc), 'pre-perm-restore snapshot manifest must include backupRelPath');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-restore-'));
+    try {
+        const { restoreBackup } = await import('../modules/patch-primitives.mjs');
+        const snapDir = path.join(tmpDir, '_st_optimizer_backups', 'pre-perm-restore-test');
+        fs.mkdirSync(path.join(snapDir, 'files', 'data', 'default-user'), { recursive: true });
+        fs.mkdirSync(path.join(tmpDir, 'data', 'default-user'), { recursive: true });
+        const target = path.join(tmpDir, 'data', 'default-user', 'settings.json');
+        fs.writeFileSync(target, '{"corrupted":true}');
+        fs.writeFileSync(path.join(snapDir, 'files', 'data', 'default-user', 'settings.json'), '{"ok":true}');
+        fs.writeFileSync(path.join(snapDir, 'manifest.json'), JSON.stringify({
+            id: 'pre-perm-restore-test',
+            kind: 'pre_permanent_restore_snapshot',
+            entries: [{
+                action: 'modified',
+                relPath: 'data/default-user/settings.json',
+                backupRelPath: 'files/data/default-user/settings.json',
+                source: target,
+            }],
+        }));
+        const res = restoreBackup(tmpDir, 'pre-perm-restore-test');
+        assert.equal(res.ok, true);
+        assert.equal(res.restoredCount, 1);
+        assert.equal(fs.readFileSync(target, 'utf8'), '{"ok":true}');
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. StSqliteStore.guardChatSizeDrop forwards 7th opts arg & processChatDeltaSave passes { newBytes: validatedBytes }
+    const sqliteSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-sqlite-store.js'), 'utf8');
+    const storageSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v8-storage-engine.js'), 'utf8');
+    assert.ok(/guardChatSizeDrop\([^)]*opts\s*=\s*\{\}\)/.test(sqliteSrc), 'guardChatSizeDrop must accept 7th opts parameter');
+    assert.ok((storageSrc.match(/\{ newBytes: validatedBytes \}/g) || []).length >= 2, 'processChatDeltaSave must pass { newBytes: validatedBytes } on both size-drop guard calls');
+
+    // 4. /api/st-v9/ext-cache uses live multi-user account check (no dead __ST_ACCOUNTS_ENABLED__ global)
+    const cdnSrc = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-v9-cdn-cache.js'), 'utf8');
+    assert.equal(cdnSrc.includes('__ST_ACCOUNTS_ENABLED__'), false, 'Dead __ST_ACCOUNTS_ENABLED__ global must be removed');
+    const { registerV9CdnCacheRoutes } = await import('../templates/st-v9-cdn-cache.js');
+    const prevFlag = globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+    const tmpCdn = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-cdn-'));
+    try {
+        let routeHandler = null;
+        const fakeApp = {
+            get(route, fn) { if (route === '/api/st-v9/ext-cache') routeHandler = fn; },
+            use() {},
+        };
+        registerV9CdnCacheRoutes(fakeApp, { serverDirectory: tmpCdn, dataRoot: tmpCdn });
+        assert.ok(routeHandler);
+        globalThis.__ST_ENABLE_USER_ACCOUNTS__ = true;
+        let statusCode = 0;
+        let body = null;
+        routeHandler(
+            { query: {}, user: null },
+            { status(c) { statusCode = c; return this; }, json(b) { body = b; return this; } },
+            () => {},
+        );
+        assert.equal(statusCode, 401);
+        assert.equal(body?.ok, false);
+    } finally {
+        if (prevFlag === undefined) delete globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+        else globalThis.__ST_ENABLE_USER_ACCOUNTS__ = prevFlag;
+        fs.rmSync(tmpCdn, { recursive: true, force: true });
+    }
+
+    // 5. public/index.html has 0 glued closing inline tags
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+    const gluedMatches = html.match(/<\/(?:strong|b|code|span)>[^\s<.,:;!?)\]}—–\-\/'"“”’]/gu) || [];
+    assert.equal(gluedMatches.length, 0, `Expected 0 glued closing inline tags, got ${gluedMatches.length}: ${gluedMatches.slice(0, 5).join(' | ')}`);
+
+    // 6. Rebuilt templates/st-lagfix-core.wasm has 0 imports, <= 48126 B, and drops removed scan_stream_blocks export
+    const wasmBuf = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm'));
+    const wasmMod = new WebAssembly.Module(wasmBuf);
+    const expNames = WebAssembly.Module.exports(wasmMod).map((e) => e.name);
+    assert.equal(WebAssembly.Module.imports(wasmMod).length, 0);
+    assert.ok(wasmBuf.byteLength > 0 && wasmBuf.byteLength < 48126, `Expected rebuilt smaller WASM (<48126 B), got ${wasmBuf.byteLength}`);
+    assert.equal(expNames.includes('scan_stream_blocks'), false, 'Removed scan_stream_blocks must not exist in rebuilt WASM');
+    assert.equal(expNames.includes('ac_add_pattern'), true);
+
+    // 7. Upgrading legacy v12.3.1 settings.js (inline _stStripBomBuf / _stSendJsonBufFast) must import them AFTER deleting inline block
+    const tmpUp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p192-set-up-'));
+    try {
+        const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+        const { BackupSession } = await import('../modules/patch-primitives.mjs');
+        const epDir = path.join(tmpUp, 'src', 'endpoints');
+        fs.mkdirSync(epDir, { recursive: true });
+        const settingsEp = path.join(epDir, 'settings.js');
+        const legacySettings = [
+            "import fs from 'node:fs';",
+            "import express from 'express';",
+            'const presetFileCache = new Map();',
+            'const _stSettingsRamCache = new Map();',
+            "function _stStripBomBuf(b) { return b; }",
+            "function _stSendJsonBufFast(req, res, buf) { return res.end(buf); }",
+            "const badLegacy = buf.indexOf('\"preset_settings_openai\"');",
+            'export const router = express.Router();',
+            "router.post('/get', (request, response) => { return _stSendJsonBufFast(request, response, _stStripBomBuf(Buffer.from('{}'))); });",
+            'export async function init() {}',
+        ].join('\n');
+        fs.writeFileSync(settingsEp, legacySettings);
+        const bak = new BackupSession(tmpUp, ['patch_ram_caches']);
+        await applyRamCachesPatch({ stPath: tmpUp, backup: bak, selected: new Set(['patch_ram_caches']), results: [], incompatibleFiles: [] });
+        const upgraded = fs.readFileSync(settingsEp, 'utf8');
+        assert.ok(upgraded.includes('stripBomBuf as _stStripBomBuf'), 'Upgraded settings.js must import _stStripBomBuf after removing inline block');
+        assert.ok(upgraded.includes('sendJsonBufFast as _stSendJsonBufFast'), 'Upgraded settings.js must import _stSendJsonBufFast after removing inline block');
+        assert.ok(upgraded.includes('createSettingsBufferStore'), 'Upgraded settings.js must import createSettingsBufferStore');
+        assert.equal(/function\s+_stStripBomBuf\b/.test(upgraded), false, 'Old inline _stStripBomBuf must be removed');
+    } finally {
+        fs.rmSync(tmpUp, { recursive: true, force: true });
+    }
+});

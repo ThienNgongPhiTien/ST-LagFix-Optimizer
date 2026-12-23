@@ -96,7 +96,15 @@ export function dedupeChatMessageStyles(chatEl, styleState, { keepRecent = 2, mi
                 container.id = styleState.containerId;
                 container.style.display = 'none';
                 if (typeof container.setAttribute === 'function') container.setAttribute('aria-hidden', 'true');
-                doc.head.appendChild(container);
+                if (doc.body && typeof doc.body.appendChild === 'function') {
+                    if (chatEl?.parentNode === doc.body && typeof doc.body.insertBefore === 'function') {
+                        doc.body.insertBefore(container, chatEl);
+                    } else {
+                        doc.body.appendChild(container);
+                    }
+                } else {
+                    doc.head.appendChild(container);
+                }
             }
             const sharedStyle = doc.createElement('style');
             if (typeof sharedStyle.setAttribute === 'function') sharedStyle.setAttribute('data-st-dedup-hash', hash);

@@ -4,9 +4,24 @@
 
 ---
 
-## [Unreleased] — Chuẩn Hóa UI/UX, Accessibility & Hợp Nhất `v12.3.1` (`perf/project-optimization`)
+## v12.4.0 (2026-12-23) — Giao Diện Mới WCAG AA, Gia Cố An Toàn ST `1.20.1+`, Build Lại WASM & Vá 4 Lỗi Kiểm Toán
 
-> Đồng bộ bản vá `v12.3.1` từ `main` (`a84e8f9`), hoàn thiện chuẩn hóa toàn diện giao diện Web UI Optimizer (`U1`–`U20` trong [docs/UI_OPTIMIZATION.md](docs/UI_OPTIMIZATION.md)), và dọn quy chuẩn code/test.
+> Hợp nhất toàn bộ nhánh tối ưu & giao diện mới (`perf/project-optimization`), biên dịch lại `st-lagfix-core.wasm` từ mã nguồn Rust (`41.136 B`, giảm ~7 KB), và khắc phục trọn vẹn các lỗi nghiêm trọng phát hiện khi kiểm thử cài mới sạch SillyTavern `1.20.1` cùng chế độ đa tài khoản.
+
+- **Sửa 4 lỗi nghiêm trọng trước khi phát hành:**
+  - **Cài mới sạch ST `1.20.1` không còn gãy dây chuyền 4 sóng ([modules/patches/chats-buffer-client-patch.mjs](modules/patches/chats-buffer-client-patch.mjs), [modules/patches/wave-http-boot-patch.mjs](modules/patches/wave-http-boot-patch.mjs)):** Hỗ trợ đồng thời cả comment `_stSafeGetChatGuard` ngắn/dài khi vá `patch_v8_wave4_final` và khôi phục dấu `:` cho mốc ST cũ.
+  - **Khôi phục được snapshot khẩn cấp `pre-perm-restore-*` ([modules/permanent-backup.mjs](modules/permanent-backup.mjs), [modules/patch-primitives.mjs](modules/patch-primitives.mjs)):** Bổ sung `backupRelPath` (và `targetAbs` có kiểm soát phạm vi) vào `manifest.json` để `restoreBackup()` không còn bỏ qua ngầm tệp backup.
+  - **Lá chắn chống tụt dung lượng chat `>60%` ở `replace_tail` ([templates/st-sqlite-store.js](templates/st-sqlite-store.js), [templates/st-v8-storage-engine.js](templates/st-v8-storage-engine.js)):** Chuyển tiếp tham số thứ 7 `{ newBytes: validatedBytes }` qua `StSqliteStore.guardChatSizeDrop()`.
+  - **Chốt phiên đa tài khoản trên `/api/st-v9/ext-cache` ([templates/st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js)):** Thay biến chết `__ST_ACCOUNTS_ENABLED__` bằng kiểm tra `globalThis.__ST_ENABLE_USER_ACCOUNTS__` kèm fallback đọc `config.yaml`.
+- **Biên dịch lại nhân Rust/WASM ([templates/st-lagfix-core.wasm](templates/st-lagfix-core.wasm)):** Đạt `41.136 B` (`40.17 KB`, `0 imports`, `ABI=1`), khớp chính xác mã nguồn sau khi gỡ `html_scanner.rs` và bổ sung giới hạn `MAX_AC_NODES = 65_536`.
+- **Gia cố nâng cấp & chất lượng mã nguồn:**
+  - `modules/patches/ram-caches-and-tokens-patch.mjs`: Chặn trùng khai báo khi tiêm import `st-v8-settings-engine.js`, bổ sung nâng cấp hàng đợi `__ST_SETTINGS_FILE_QUEUES__` và kiểm tra `isValidJson` cho nhánh nâng cấp `settings.js`.
+  - `modules/core-patch-specs.mjs`: `arePatchSidecarsUpToDate()` kiểm tra thêm cả `SHARED_SIDECAR_DEPS` cho các bản vá cài lẻ.
+  - `extensions/ST-SpeedBoost/chat-viewport.js`: Đặt container dedupe `<style>` hợp lệ trong `<body>` thay vì `<div>` trong `<head>` (giữ fallback mock thiếu `doc.body`).
+  - `.oxlintrc.json`: Thêm `templates/st-v12-heavy-code-shield.js` vào nhóm `env.browser`.
+- **Hoàn thiện giao diện mới (`public/index.html`, `public/js/main.mjs`, `public/js/chat-tools-panel.mjs`):** Sửa toàn bộ `106` chỗ mất dấu cách sau thẻ đóng inline (`</strong>`, `</b>`, `</code>`, `</span>`), bỏ emoji cũ còn sót khi khôi phục nhãn nút, và tự mở nhóm `Hệ Thống, Phần Cứng & Runtime` khi chạy trên Android.
+- **Kiểm thử hồi quy:** Bổ sung `P192` kiểm tra trọn gói cả 6 hạng mục trên.
+- *(Lưu ý tương thích: nhánh này tập trung tối ưu sạch cho **SillyTavern `1.20.1+`**, đã lược bỏ một số mốc vá tương thích ngược cũ cho ST `<= 1.19`.)*
 
 - **Chuẩn hóa tương phản, focus & chuyển động ([public/index.html](public/index.html), [public/css/optimizer.css](public/css/optimizer.css)):**
   - Thêm `color-scheme: dark`, design tokens rõ ràng trên `:root`, chỉnh màu nền `.btn-primary`, `.btn-success`, `.btn-ultra-on` đạt tương phản chữ `>= 4.5:1` (WCAG 1.4.3), nâng `--border-control` đạt `>= 3:1` (WCAG 1.4.11).

@@ -158,7 +158,7 @@ export function initChatToolsPanel(ctx) {
             box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
-            btn.innerHTML = '🔍 Soi Dung Lượng';
+            btn.textContent = 'Soi Dung Lượng';
         }
     });
 
@@ -204,7 +204,7 @@ export function initChatToolsPanel(ctx) {
                 box.classList.remove('hidden');
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = '🗜️ Chỉ Xuất File [DA-TOI-UU]';
+                btn.textContent = 'Chỉ Xuất File [DA-TOI-UU]';
             }
         });
     });
@@ -253,7 +253,7 @@ export function initChatToolsPanel(ctx) {
                 box.classList.remove('hidden');
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = '🛠️ Sửa Định Dạng Save (.jsonl)';
+                btn.textContent = 'Sửa Định Dạng Save (.jsonl)';
             }
         });
     });
@@ -315,7 +315,7 @@ export function initChatToolsPanel(ctx) {
                 box.classList.remove('hidden');
             } finally {
                 btn.disabled = false;
-                btn.innerHTML = '📥 Nhập Save Qua Local';
+                btn.textContent = 'Nhập Save Qua Local';
             }
         });
     });
@@ -345,7 +345,7 @@ export function initChatToolsPanel(ctx) {
             box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
-            btn.textContent = '🔍 Quét Save ≥10 MB Có Biến Rác';
+            btn.textContent = 'Quét Save ≥10 MB Có Biến Rác';
         }
     });
 
@@ -393,7 +393,7 @@ export function initChatToolsPanel(ctx) {
                 box.classList.remove('hidden');
             } finally {
                 btn.disabled = false;
-                btn.textContent = '🛡️ Sao Lưu & Dọn Khóa Đã Chọn';
+                btn.textContent = 'Sao Lưu & Dọn Khóa Đã Chọn';
             }
         });
     });
@@ -443,7 +443,7 @@ export function initChatToolsPanel(ctx) {
             box.classList.remove('hidden');
         } finally {
             btn.disabled = false;
-            btn.textContent = '📡 Quét Tác Nhân Gây Nặng';
+            btn.textContent = 'Quét Tác Nhân Gây Nặng';
         }
     });
 }

@@ -344,14 +344,14 @@ test('V12-5: WASM_ASSET_VERSION synced in bump-version, JS AC cap enforced, Rust
     assert.ok(acRs.includes('-> bool'));
     assert.ok(libRs.includes('AC_SLOTS[slot as usize].add_pattern(pat, slot_code, is_whole_word != 0)'));
 
-    // Enforce MAX_WASM_AC_SLOT_CHARS in JS wrapper (262,144 chars total)
     try {
         assert.equal((await bridge.initWasmCore()).ready, true);
         assert.equal(bridge.wasmAcReset(0, 10, 'test'), true);
-        const bigPat = 'z'.repeat(100_000);
-        assert.equal(bridge.wasmAcAddPattern(0, bigPat, 0, false), true);
-        assert.equal(bridge.wasmAcAddPattern(0, bigPat, 0, false), true);
-        assert.equal(bridge.wasmAcAddPattern(0, bigPat, 0, false), false, '3rd 100K pattern must exceed 262,144-char slot cap');
+        assert.equal(bridge.wasmAcAddPattern(0, 'z'.repeat(70_000), 0, false), false, 'Single pattern > MAX_AC_NODES (65,536) must be rejected by rebuilt WASM');
+        assert.equal(bridge.wasmAcReset(0, 10, 'test'), true);
+        assert.equal(bridge.wasmAcAddPattern(0, 'a'.repeat(30_000), 0, false), true);
+        assert.equal(bridge.wasmAcAddPattern(0, 'b'.repeat(30_000), 0, false), true);
+        assert.equal(bridge.wasmAcAddPattern(0, 'c'.repeat(10_000), 0, false), false, 'Cumulative nodes > MAX_AC_NODES (65,536) must be rejected by rebuilt WASM');
     } finally {
         bridge.resetWasmCoreForTest();
     }

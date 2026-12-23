@@ -74,6 +74,7 @@
         "templates/st-v9-switch-guard.js",
         "templates/st-v9-wi-client.js",
         "templates/st-v9-wi-shared.js",
+        "templates/st-v12-heavy-code-shield.js",
         "templates/st-v12-regex-virtualizer.js",
         "templates/st-v12-wi-virtualizer.js",
         "templates/st-v12-worker-client.js"

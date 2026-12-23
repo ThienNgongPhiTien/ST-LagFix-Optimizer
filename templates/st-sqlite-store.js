@@ -1130,8 +1130,10 @@ class StSqliteStore {
     }
 
     // --- 5. Chat Size-Drop Safety Backup Guard (Phase 2, hardened v9.0.8) ---
-    guardChatSizeDrop(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr) {
+    guardChatSizeDrop(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, opts = {}) {
+        const extraOpts = (opts && typeof opts === 'object') ? opts : {};
         return guardChatSizeDropFile(filePath, newJsonlData, newChatArray, backupDir, backupKey, timestampStr, {
+            ...extraOpts,
             getLastKnownChatMeta: (fp) => this.getLastKnownChatMeta(fp),
             onBackupCreated: ({ safeKey, prevItems }) => {
                 this.safetyBackups++;

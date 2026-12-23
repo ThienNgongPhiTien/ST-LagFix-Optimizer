@@ -4,7 +4,7 @@
 // ABI-mismatched, or disabled.
 
 export const EXPECTED_ABI_VERSION = 1;
-const WASM_ASSET_VERSION = '12.3.1';
+const WASM_ASSET_VERSION = '12.4.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072

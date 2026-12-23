@@ -676,20 +676,21 @@ export async function applyWave8Patches(ctx) {
                 }
                 const impAnchor = "import { installChatMediaBlobLru } from './scripts/st-v8-media-lru.js';";
                 const getChatDataAnchorV120 = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            chat.splice(0, chat.length, ...data);';
-                const getChatDataAnchorV1151 = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;';
+                const getChatDataAnchorV1151Long = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;';
+                const getChatDataAnchorV1151Short = '            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard\n            chat.length = 0;';
                 const readyHookAnchor = '    installChatMediaBlobLru({ eventSource, event_types });\n    await eventSource.emit(event_types.APP_READY);';
-                const useChatDataV1151 = src.includes(getChatDataAnchorV1151);
-                const useChatDataV120 = !useChatDataV1151 && src.includes(getChatDataAnchorV120);
-                if (!src.includes(impAnchor) || (!useChatDataV1151 && !useChatDataV120) || !src.includes(readyHookAnchor)) {
+                const matchedChatDataAnchor = [getChatDataAnchorV1151Long, getChatDataAnchorV1151Short, getChatDataAnchorV120].find((a) => src.includes(a));
+                if (!src.includes(impAnchor) || !matchedChatDataAnchor || !src.includes(readyHookAnchor)) {
                     return { status: 'incompatible' };
                 }
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { installDomQuarantine } from './scripts/st-v9-closed-dom.js';\nimport { internChatVariables } from './scripts/st-v8-vars-intern.js';\nimport { installHoverPrewarmer } from './scripts/st-v8-hover-prewarm.js';`);
                 out = out.replace(
-                    useChatDataV1151 ? getChatDataAnchorV1151 : getChatDataAnchorV120,
-                    () => useChatDataV1151
-                        ? `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            // [ST-LagFix v11.5.1] _stSafeGetChatGuard: loop push avoids call-stack overflow while preserving ST 1.20.0 reloadAfterChatLoadError\n            chat.length = 0;`
-                        : `            const chatHeader = data.shift();\n            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n            chat.splice(0, chat.length, ...data);`,
+                    matchedChatDataAnchor,
+                    () => matchedChatDataAnchor.replace(
+                        '            chat_metadata = chatHeader?.chat_metadata ?? {};\n',
+                        '            chat_metadata = chatHeader?.chat_metadata ?? {};\n            internChatVariables(data);\n',
+                    ),
                 );
                 out = out.replace(readyHookAnchor, () => `    installChatMediaBlobLru({ eventSource, event_types });\n    installDomQuarantine();\n    installHoverPrewarmer({ getCharacters: () => characters, getCurrentChid: () => this_chid, getHeadersFn: getRequestHeaders });\n    if (!globalThis.__ST_V8_DISABLE_SW__ && typeof navigator !== 'undefined' && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {\n        globalThis.__stV8ClearSwCache = async () => {\n            const regs = await navigator.serviceWorker.getRegistrations();\n            for (const r of regs) r.active?.postMessage?.({ type: 'ST_V8_CLEAR_CACHE' });\n        };\n        navigator.serviceWorker.register('/st-v8-sw.js', { scope: '/' }).then(async (reg) => {\n            try {\n                const mRes = await fetch('/api/st-v8/asset-manifest');\n                if (!mRes.ok) return;\n                const m = await mRes.json();\n                if (m?.ok) {\n                    const payload = { type: 'ST_V8_SYNC_MANIFEST', versionHash: m.versionHash, files: m.files };\n                    (reg.active || navigator.serviceWorker.controller || reg.installing || reg.waiting)?.postMessage?.(payload);\n                }\n            } catch {}\n        }).catch(() => {});\n    }\n    await eventSource.emit(event_types.APP_READY);`);
                 return { status: 'applied', content: out };

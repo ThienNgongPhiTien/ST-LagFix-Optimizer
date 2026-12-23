@@ -177,15 +177,22 @@ function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
     try {
         fs.mkdirSync(filesDir, { recursive: true });
         for (const pair of existingPairs) {
-            const bakAbs = path.resolve(filesDir, pair.entry.relPath);
+            const backupRelPath = path.posix.join('files', String(pair.entry.relPath).replace(/\\/g, '/'));
+            const bakAbs = path.resolve(snapDir, backupRelPath);
             assertInsideRoot(filesDir, bakAbs);
             fs.mkdirSync(path.dirname(bakAbs), { recursive: true });
             fs.copyFileSync(pair.dstAbs, bakAbs);
-            entries.push({
+            const entry = {
                 action: 'modified',
                 relPath: pair.entry.relPath,
+                backupRelPath,
                 source: pair.dstAbs,
-            });
+            };
+            const relToSt = path.relative(stPath, pair.dstAbs);
+            if (!relToSt || relToSt.startsWith('..') || path.isAbsolute(relToSt)) {
+                entry.targetAbs = pair.dstAbs;
+            }
+            entries.push(entry);
         }
         const snapManifest = {
             id: snapId,

@@ -317,13 +317,13 @@ export async function processChatDeltaSave(params, deps) {
             if (!force && st.size >= 4096 && expectedLines >= 4 && targetLines <= 2 && validatedBytes < st.size * 0.4) {
                 if (deps.guardChatSizeDrop) {
                     const safeKey = typeof deps.getBackupKey === 'function' ? deps.getBackupKey(cardName) : cardName;
-                    deps.guardChatSizeDrop(chatFilePath, '', new Array(targetLines), backupDirectory, safeKey, deps.generateTimestamp?.() || String(Date.now()));
+                    deps.guardChatSizeDrop(chatFilePath, '', new Array(targetLines), backupDirectory, safeKey, deps.generateTimestamp?.() || String(Date.now()), { newBytes: validatedBytes });
                 }
                 return { status: 400, payload: { error: 'integrity' } };
             }
             if (st.size >= 4096 && validatedBytes < st.size * 0.4 && deps.guardChatSizeDrop) {
                 const safeKey = typeof deps.getBackupKey === 'function' ? deps.getBackupKey(cardName) : cardName;
-                deps.guardChatSizeDrop(chatFilePath, '', new Array(targetLines), backupDirectory, safeKey, deps.generateTimestamp?.() || String(Date.now()));
+                deps.guardChatSizeDrop(chatFilePath, '', new Array(targetLines), backupDirectory, safeKey, deps.generateTimestamp?.() || String(Date.now()), { newBytes: validatedBytes });
             }
             await renameWithRetry(tmpPath, chatFilePath);
             renamed = true;

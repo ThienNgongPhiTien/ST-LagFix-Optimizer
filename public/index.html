@@ -72,9 +72,9 @@
 Chế độ tối giản 1 chạm dành riêng cho máy RAM 4–8 GB / GPU onboard yếu giúp chơi mượt các card siêu nặng 30–60 MB (như <b>Luân Hồi Lạc Viên zod</b>):
 </div>
           <ul class="ultra-lite-list">
-            <li><strong>Chống treo 0% CPU không gọi API:</strong>Tự tắt <code>EjsTemplate.compile_workers = false</code>(giữ <code>cache_enabled = 2</code>) để hết triệt để treo vô hạn khi gửi tin trên card dùng EJS.</li>
-            <li><strong>Cắt mạnh RAM &amp; GPU tab trình duyệt:</strong>Giới hạn <b>12 tin/chat</b>+ <b>Render Depth = 1</b>+ chỉ giữ <b>1 iframe mới nhất</b>, tắt hình nền nặng, blur, bóng đổ &amp; animation.</li>
-            <li><strong>Giữ trống RAM cho Windows &amp; trình duyệt:</strong>Khóa Trần Server ST siêu nhẹ (<code>1–1.5 GB</code>PC / <code>512–768 MB</code>ĐT, cache <code>128mb</code>, <code>4</code>luồng I/O) + <b>Bật/Tắt lại 1-click bất cứ lúc nào</b>cả ở đây lẫn ngay trong SillyTavern (<b>Extensions →  ST-SpeedBoost</b>; tắt đi tự khôi phục nguyên cài đặt cũ gồm cả <code>EjsTemplate</code>)!</li>
+            <li><strong>Chống treo 0% CPU không gọi API:</strong> Tự tắt <code>EjsTemplate.compile_workers = false</code> (giữ <code>cache_enabled = 2</code>) để hết triệt để treo vô hạn khi gửi tin trên card dùng EJS.</li>
+            <li><strong>Cắt mạnh RAM &amp; GPU tab trình duyệt:</strong> Giới hạn <b>12 tin/chat</b> + <b>Render Depth = 1</b> + chỉ giữ <b>1 iframe mới nhất</b>, tắt hình nền nặng, blur, bóng đổ &amp; animation.</li>
+            <li><strong>Giữ trống RAM cho Windows &amp; trình duyệt:</strong> Khóa Trần Server ST siêu nhẹ (<code>1–1.5 GB</code> PC / <code>512–768 MB</code> ĐT, cache <code>128mb</code>, <code>4</code> luồng I/O) + <b>Bật/Tắt lại 1-click bất cứ lúc nào</b> cả ở đây lẫn ngay trong SillyTavern (<b>Extensions → ST-SpeedBoost</b>; tắt đi tự khôi phục nguyên cài đặt cũ gồm cả <code>EjsTemplate</code>)!</li>
           </ul>
           <div id="ultraLiteMsg" class="alert alert-green hidden ui-s63" role="status" aria-live="polite"></div>
 </div>
@@ -130,12 +130,12 @@ Chưa có số liệu đo từ SillyTavern — hãy bật SillyTavern chơi ~10 
         <span id="profilerBadge" class="pill pill-gray">Chưa cài</span>
 </div>
       <p class="ui-s71">
-Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code></strong>(mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
+Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào duy nhất 1 extension <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code></strong> (mặc định TẮT bộ ghi nền để 0 tốn CPU; Scroll-Aware 120Hz+, CV Virt, Steady-Read tùy chọn, Tab Anti-Reset + Hộp đen Reset Tab, Khóa cột Regex Layout Lock, tìm kiếm kho Card O(N), Ngủ đông Iframe an toàn, Đọc .git 0-spawn &amp; Lười PromptManager):
       </p>
       <ol class="ui-s72">
-        <li>Tự động cài sẵn khi bạn bấm <strong>" Áp Dụng Tối Ưu"</strong>(hoặc bấm nút cài nhanh bên dưới nếu chỉ muốn cài riêng extension này).</li>
-        <li><strong>Chạy ngầm 0 vướng màn hình:</strong>tự ẩn hoàn toàn khi mượt, chỉ hiện thông báo nhỏ khi đơ thật ≥500ms rồi tự tắt sau 90 giây.</li>
-        <li>Mở <strong>Extensions → <code>ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</code></strong>để bật/tắt bộ ghi, xem chi tiết hoặc bấm <strong>Tải Log (.log)</strong>gửi chẩn đoán!</li>
+        <li>Tự động cài sẵn khi bạn bấm <strong>"Áp Dụng Tối Ưu"</strong> (hoặc bấm nút cài nhanh bên dưới nếu chỉ muốn cài riêng extension này).</li>
+        <li><strong>Chạy ngầm 0 vướng màn hình:</strong> tự ẩn hoàn toàn khi mượt, chỉ hiện thông báo nhỏ khi đơ thật ≥500ms rồi tự tắt sau 90 giây.</li>
+        <li>Mở <strong>Extensions → <code>ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</code></strong> để bật/tắt bộ ghi, xem chi tiết hoặc bấm <strong>Tải Log (.log)</strong> gửi chẩn đoán!</li>
       </ol>
       <div class="ui-s73">
         <button id="btnInstallProfiler" type="button" class="btn-primary">Cài ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></button>
@@ -187,8 +187,8 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
 
       <div class="apply-bar">
         <div>
-          <div class="ui-s82">Đã chọn <span id="selectedCount" class="ui-s83">0</span>hạng mục tối ưu</div>
-          <div class="ui-s11">Tự động sao lưu 100% file gốc vào <code>_st_optimizer_backups</code>&amp; kiểm tra cú pháp tự động</div>
+          <div class="ui-s82">Đã chọn <span id="selectedCount" class="ui-s83">0</span> hạng mục tối ưu</div>
+          <div class="ui-s11">Tự động sao lưu 100% file gốc vào <code>_st_optimizer_backups</code> &amp; kiểm tra cú pháp tự động</div>
 </div>
         <div class="ui-s61">
           <button id="btnSaveSafetyAudit" type="button" class="btn-ghost ui-s84" title="Kiểm tra an toàn lưu chat (3 giây)">Kiểm tra Save</button>
@@ -237,7 +237,7 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     <div class="alert alert-green ui-s40">
       <svg class="icon" aria-hidden="true"><use href="#ic-check"/></svg>
       <div id="rtTipBanner">
-        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong>Nên cập nhật lên <strong>Node.js <code>v26</code>(<code>v26.14.0+</code>)</strong>và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code>— với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong>và tương thích <strong>100%</strong>mọi extension/plugin! <strong>Bun</strong>(<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
+        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> — với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
 </div>
 </div>
 
@@ -248,8 +248,8 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
           <span class="pill pill-green">Nhanh nhất &amp; Ổn định 100% • Khuyên dùng</span>
 </div>
         <ul class="rt-list">
-          <li><strong>Ưu điểm:</strong>Khi chạy <strong>Node.js v26</strong>, tốc độ <strong>nhanh hơn Bun</strong>đồng thời tương thích <strong>100% tuyệt đối</strong>với mọi extension, server plugin và thư viện C++ (<code>sharp</code>xử lý ảnh, tokenizer, <code>node:sqlite</code>, nén gốc <code>zstd</code>); bật sẵn <code>NODE_COMPILE_CACHE</code>, <code>NODE_ENV=production</code>và đa luồng <code>UV_THREADPOOL_SIZE</code>.</li>
-          <li><strong>Khuyến nghị quan trọng:</strong>Nên cập nhật lên <strong>Node.js <code>v26</code>(<code>v26.14.0+</code>)</strong>tại <code>nodejs.org</code>để đạt tốc độ cao hơn Bun cùng đầy đủ <code>node:sqlite</code>, <code>zstd</code>và <code>zlib.crc32</code>SIMD.</li>
+          <li><strong>Ưu điểm:</strong> Khi chạy <strong>Node.js v26</strong>, tốc độ <strong>nhanh hơn Bun</strong> đồng thời tương thích <strong>100% tuyệt đối</strong> với mọi extension, server plugin và thư viện C++ (<code>sharp</code> xử lý ảnh, tokenizer, <code>node:sqlite</code>, nén gốc <code>zstd</code>); bật sẵn <code>NODE_COMPILE_CACHE</code>, <code>NODE_ENV=production</code> và đa luồng <code>UV_THREADPOOL_SIZE</code>.</li>
+          <li><strong>Khuyến nghị quan trọng:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> tại <code>nodejs.org</code> để đạt tốc độ cao hơn Bun cùng đầy đủ <code>node:sqlite</code>, <code>zstd</code> và <code>zlib.crc32</code> SIMD.</li>
         </ul>
 </div>
 
@@ -259,8 +259,8 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
           <span class="pill pill-amber">Tùy chọn phụ</span>
 </div>
         <ul class="rt-list">
-          <li><strong>Ưu điểm:</strong>Đồng bộ đầy đủ các tối ưu cơ bản giống <code class="js-node-launcher">Start-Fast-Node.bat</code>(<code>bun:sqlite</code>native, <code>NODE_ENV=production</code>, đa luồng <code>UV_THREADPOOL_SIZE</code>, Trần RAM <code>BUN_JSC_gcMaxHeapSize</code>và 5 kho RAM Cache <code>ST_SERVER_RAM_BUDGET_MB</code>). Có thể dùng thay thế trên máy chưa nâng cấp Node.js.</li>
-          <li><strong>Nhược điểm:</strong>So với <strong>Node.js v26</strong>, Bun <strong>chậm hơn</strong>(nhất là tải lạnh <code class="js-reload-key">Ctrl+F5</code>hoặc tạo nhiều thumbnail <code>sharp</code>), và một số ít server plugin C++ đặc thù có thể kén Bun — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code>với Node.js v26.</li>
+          <li><strong>Ưu điểm:</strong> Đồng bộ đầy đủ các tối ưu cơ bản giống <code class="js-node-launcher">Start-Fast-Node.bat</code> (<code>bun:sqlite</code> native, <code>NODE_ENV=production</code>, đa luồng <code>UV_THREADPOOL_SIZE</code>, Trần RAM <code>BUN_JSC_gcMaxHeapSize</code> và 5 kho RAM Cache <code>ST_SERVER_RAM_BUDGET_MB</code>). Có thể dùng thay thế trên máy chưa nâng cấp Node.js.</li>
+          <li><strong>Nhược điểm:</strong> So với <strong>Node.js v26</strong>, Bun <strong>chậm hơn</strong> (nhất là tải lạnh <code class="js-reload-key">Ctrl+F5</code> hoặc tạo nhiều thumbnail <code>sharp</code>), và một số ít server plugin C++ đặc thù có thể kén Bun — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> với Node.js v26.</li>
         </ul>
 </div>
 </div>
@@ -268,14 +268,14 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     <div class="alert alert-amber ui-s41">
       <svg class="icon" aria-hidden="true"><use href="#ic-warning"/></svg>
       <div id="rtMustUseNote">
-        <strong>LƯU Ý BẮT BUỘC KHI MỞ SILLYTAVERN:</strong>Từ sau khi tối ưu, hãy <strong>nâng cấp Node.js lên v26</strong>và <strong>LUÔN mở SillyTavern bằng <code class="js-node-launcher">Start-Fast-Node.bat</code></strong>(khuyên dùng mặc định) hoặc <code class="js-bun-launcher">Start-Bun.bat</code>(tùy chọn phụ) — <strong>KHÔNG</strong>dùng file <code class="js-old-launcher">Start.bat</code>cũ hay shortcut cũ! Chỉ file mới mới bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code>và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.
+        <strong>LƯU Ý BẮT BUỘC KHI MỞ SILLYTAVERN:</strong> Từ sau khi tối ưu, hãy <strong>nâng cấp Node.js lên v26</strong> và <strong>LUÔN mở SillyTavern bằng <code class="js-node-launcher">Start-Fast-Node.bat</code></strong> (khuyên dùng mặc định) hoặc <code class="js-bun-launcher">Start-Bun.bat</code> (tùy chọn phụ) — <strong>KHÔNG</strong> dùng file <code class="js-old-launcher">Start.bat</code> cũ hay shortcut cũ! Chỉ file mới mới bật <code>NODE_ENV=production</code>, <code>NODE_COMPILE_CACHE</code>, đa luồng <code>UV_THREADPOOL_SIZE</code> và Trần RAM Server <code>ST_SERVER_RAM_BUDGET_MB</code>.
 </div>
 </div>
 
     <div class="alert alert-green ui-s40">
       <svg class="icon" aria-hidden="true"><use href="#ic-info"/></svg>
       <div>
-        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code>và <code class="js-bun-launcher">Start-Bun.bat</code>dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code>cùng <strong>Node.js <code>v26.14.0+</code></strong>để đạt tốc độ nhanh nhất và ổn định nhất.
+        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code> và <code class="js-bun-launcher">Start-Bun.bat</code> dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> cùng <strong>Node.js <code>v26.14.0+</code></strong> để đạt tốc độ nhanh nhất và ổn định nhất.
 </div>
 </div>
 
@@ -292,9 +292,9 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
       <span class="pill pill-green">Đã tự động bật</span>
 </div>
     <ul class="rt-list ui-s44">
-      <li><strong>Bộ gộp <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code>(1 thư mục duy nhất trong Extensions):</strong>Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code>+ đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code>kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
-      <li><strong>Chống Android giết ngầm Termux (Signal 9 / OOM):</strong>Tự chia trần RAM cache an toàn (64–512 MB), mở khóa <code>shallowCache</code>siêu nhẹ cho danh sách thẻ, và tạo <code>start-fast.sh</code>kèm <code>termux-wake-lock</code>+ <code>UV_THREADPOOL_SIZE</code>+ giới hạn trần RAM V8.</li>
-      <li><strong>Mẹo Android 12–15:</strong>Luôn mở ST bằng <code>bash start-fast.sh</code>(không dùng <code>./start.sh</code>cũ). Trong Cài đặt điện thoại → Ứng dụng → <strong>Termux</strong>→ <strong>Pin</strong>→ chọn <strong>Không hạn chế (Unrestricted)</strong>để không bị mất kết nối server khi chuyển app!</li>
+      <li><strong>Bộ gộp <code>ST-SpeedBoost &amp; LagLog <span class="js-tool-version"></span></code> (1 thư mục duy nhất trong Extensions):</strong> Virtualizer dùng 100% template giao diện gốc SillyTavern khớp 0px mọi cột khi kéo nhanh 500–1000 entry/page (DOM ≤34 mục + Mở tất cả 100% Entry không đơ, lưu Delta 3 KB thay vì 26 MB), tìm kiếm kho Card siêu tốc O(N) bỏ dấu tiếng Việt, khóa cột chống trống Tab Regex, chỉnh trực tiếp Trần RAM tổng &amp; 5 kho RAM Cache Server (tự khóa an toàn cho Android Termux chống Signal 9, đổi nóng + tự lưu <code>st-server-ram.json</code> + đồng bộ <code>start-fast.sh</code>), tải lười OpenAI Presets, chống lưu settings trùng, Cache RegExp World Info, chống đơ Regex/Script Base64, Free Crop, <code>select2</code> kiểu PC cho Active World(s), chế độ Đứng chữ khi stream, LagLog &amp; GPU Lite.</li>
+      <li><strong>Chống Android giết ngầm Termux (Signal 9 / OOM):</strong> Tự chia trần RAM cache an toàn (64–512 MB), mở khóa <code>shallowCache</code> siêu nhẹ cho danh sách thẻ, và tạo <code>start-fast.sh</code> kèm <code>termux-wake-lock</code> + <code>UV_THREADPOOL_SIZE</code> + giới hạn trần RAM V8.</li>
+      <li><strong>Mẹo Android 12–15:</strong> Luôn mở ST bằng <code>bash start-fast.sh</code> (không dùng <code>./start.sh</code> cũ). Trong Cài đặt điện thoại → Ứng dụng → <strong>Termux</strong> → <strong>Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để không bị mất kết nối server khi chuyển app!</li>
     </ul>
   </section>
 </div>
@@ -323,7 +323,7 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
       <div id="gpuPrefFixRow" class="hidden ui-s8">
         <div class="ui-s9">
           <div class="ui-s10">Ép Trình Duyệt Chạy GPU Rời (Windows High Performance)</div>
-          <div id="gpuPrefDesc" class="ui-s11">Chỉ thiết lập riêng <code>HKCU\...\DirectX\UserGpuPreferences</code>cho file chạy trình duyệt (tự sao lưu &amp; giữ nguyên mọi token cũ, KHÔNG tắt iGPU).</div>
+          <div id="gpuPrefDesc" class="ui-s11">Chỉ thiết lập riêng <code>HKCU\...\DirectX\UserGpuPreferences</code> cho file chạy trình duyệt (tự sao lưu &amp; giữ nguyên mọi token cũ, KHÔNG tắt iGPU).</div>
 </div>
         <label class="visually-hidden" for="gpuPrefBrowserSelect">Chọn trình duyệt để đặt GPU rời</label>
         <select id="gpuPrefBrowserSelect" aria-describedby="gpuPrefDesc" class="ui-s12"></select>
@@ -355,11 +355,11 @@ Cổng ST:
         <div class="ui-s22">
           <div title="Thử tắt Skia Graphite nếu GPU NVIDIA GTX 9xx/10xx hoặc Chrome/Edge có hiện tượng sượng cuộn hoặc disable_graphite_d3d11_delay_flush." class="ui-s20">
             <input id="flagDisableSkiaGraphite" type="checkbox" class="shortcut-flag-cb" value="--disable-features=SkiaGraphite" />
-            <label for="flagDisableSkiaGraphite" class="ui-s23"><code>--disable-features=SkiaGraphite</code>(về Skia Ganesh D3D11)</label>
+            <label for="flagDisableSkiaGraphite" class="ui-s23"><code>--disable-features=SkiaGraphite</code> (về Skia Ganesh D3D11)</label>
 </div>
           <div title="Tắt Smooth Scrolling của Chromium/Edge nếu thấy cuộn chuột bị trễ/lờ đờ." class="ui-s20">
             <input id="flagDisableSmoothScroll" type="checkbox" class="shortcut-flag-cb" value="--disable-smooth-scrolling" />
-            <label for="flagDisableSmoothScroll" class="ui-s23"><code>--disable-smooth-scrolling</code>(cuộn phản hồi tức thì)</label>
+            <label for="flagDisableSmoothScroll" class="ui-s23"><code>--disable-smooth-scrolling</code> (cuộn phản hồi tức thì)</label>
 </div>
           <div title="Ngăn trình duyệt bóp timer nền khi chuyển tab lúc AI đang tạo." class="ui-s20">
             <input id="flagDisableBgThrottle" type="checkbox" class="shortcut-flag-cb" value="--disable-background-timer-throttling" />
@@ -377,42 +377,42 @@ Cổng ST:
               <code>edge://flags/#skia-graphite</code>
               <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://flags/#skia-graphite">Copy</button>
 </div>
-            <strong>Đổi gì:</strong>Default → <b>Disabled</b>(nếu có lỗi cuộn trên GTX/Edge).<br>
-            <strong>Tại sao &amp; tác động:</strong>Quay về Skia D3D11 truyền thống; tốn thêm chút CPU raster trên một số trang WebGPU mới.<br>
-            <strong>Khôi phục:</strong>Chỉnh lại về <b>Default</b>và bấm Relaunch.
+            <strong>Đổi gì:</strong> Default → <b>Disabled</b> (nếu có lỗi cuộn trên GTX/Edge).<br>
+            <strong>Tại sao &amp; tác động:</strong> Quay về Skia D3D11 truyền thống; tốn thêm chút CPU raster trên một số trang WebGPU mới.<br>
+            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b> và bấm Relaunch.
 </div>
           <div class="ui-s28">
             <div class="ui-s29">
               <code>edge://flags/#smooth-scrolling</code>
               <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://flags/#smooth-scrolling">Copy</button>
 </div>
-            <strong>Đổi gì:</strong>Default → <b>Disabled</b>.<br>
-            <strong>Tại sao &amp; tác động:</strong>Bỏ nội suy lăn chuột của Edge giúp giảm cảm giác trễ/khựng trên chat dài; cuộn sẽ nhảy theo từng nấc bánh xe chuột.<br>
-            <strong>Khôi phục:</strong>Chỉnh lại về <b>Default</b>.
+            <strong>Đổi gì:</strong> Default → <b>Disabled</b>.<br>
+            <strong>Tại sao &amp; tác động:</strong> Bỏ nội suy lăn chuột của Edge giúp giảm cảm giác trễ/khựng trên chat dài; cuộn sẽ nhảy theo từng nấc bánh xe chuột.<br>
+            <strong>Khôi phục:</strong> Chỉnh lại về <b>Default</b>.
 </div>
           <div class="ui-s28">
             <div class="ui-s29">
               <code>edge://settings/system</code>
               <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="edge://settings/system">Copy</button>
 </div>
-            <strong>Đổi gì:</strong>Bật <b>Use graphics/hardware acceleration</b>; Tắt <b>Efficiency Mode</b>/ thêm <code>127.0.0.1</code>vào ngoại lệ Sleeping Tabs.<br>
-            <strong>Khôi phục:</strong>Bật/tắt lại công tắc tương ứng trong System and Performance.
+            <strong>Đổi gì:</strong> Bật <b>Use graphics/hardware acceleration</b>; Tắt <b>Efficiency Mode</b>/ thêm <code>127.0.0.1</code> vào ngoại lệ Sleeping Tabs.<br>
+            <strong>Khôi phục:</strong> Bật/tắt lại công tắc tương ứng trong System and Performance.
 </div>
           <div class="ui-s28">
             <div class="ui-s29">
               <code>chrome://settings/system</code>
               <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="chrome://settings/system">Copy</button>
 </div>
-            <strong>Đổi gì:</strong>Bật <b>Use graphics acceleration when available</b>; tại <code>chrome://settings/performance</code>→ mục "Always keep these sites active" thêm đúng dạng <code>127.0.0.1:8000</code>hoặc <code>localhost:8000</code>(không ghi <code>http://</code>); nếu tab vẫn bị reset khi thiếu RAM máy, vào <code>chrome://discards</code>bỏ tích <b>Auto Discardable</b>cho tab SillyTavern.<br>
-            <strong>Khôi phục:</strong>Bật lại trong Settings → System / Performance.
+            <strong>Đổi gì:</strong> Bật <b>Use graphics acceleration when available</b>; tại <code>chrome://settings/performance</code> → mục "Always keep these sites active" thêm đúng dạng <code>127.0.0.1:8000</code> hoặc <code>localhost:8000</code> (không ghi <code>http://</code>); nếu tab vẫn bị reset khi thiếu RAM máy, vào <code>chrome://discards</code> bỏ tích <b>Auto Discardable</b> cho tab SillyTavern.<br>
+            <strong>Khôi phục:</strong> Bật lại trong Settings → System / Performance.
 </div>
           <div class="ui-s28">
             <div class="ui-s29">
               <code>chrome://discards</code>
               <button type="button" class="btn-ghost js-copy-uri ui-s30" data-uri="chrome://discards">Copy</button>
 </div>
-            <strong>Đổi gì:</strong>Chống Chrome tự reset tab ST khi đổi sang tab khác: tìm dòng SillyTavern và bấm <b>[Toggle]</b>ở cột <i>Auto Discardable</i>để chuyển từ Bật thành <b>×</b>(áp dụng theo phiên mở Chrome).<br>
-            <strong>Khôi phục:</strong>Bấm Toggle lại về Bật hoặc đóng mở lại Chrome.
+            <strong>Đổi gì:</strong> Chống Chrome tự reset tab ST khi đổi sang tab khác: tìm dòng SillyTavern và bấm <b>[Toggle]</b> ở cột <i>Auto Discardable</i>để chuyển từ Bật thành <b>×</b> (áp dụng theo phiên mở Chrome).<br>
+            <strong>Khôi phục:</strong> Bấm Toggle lại về Bật hoặc đóng mở lại Chrome.
 </div>
 </div>
       </details>
@@ -428,7 +428,7 @@ Cổng ST:
 </div>
 </div>
     <p id="gpuLogDesc" class="ui-s34">
-Mở tab mới trên trình duyệt đang chạy SillyTavern → dán <code>chrome://gpu</code>hoặc <code>edge://gpu</code>→ bấm <strong>Copy Report to Clipboard</strong>(hoặc Ctrl+A, Ctrl+C) → dán vào ô dưới đây rồi bấm Phân Tích (hữu ích cả khi chẩn đoán hộ máy bạn bè).
+Mở tab mới trên trình duyệt đang chạy SillyTavern → dán <code>chrome://gpu</code> hoặc <code>edge://gpu</code> → bấm <strong>Copy Report to Clipboard</strong> (hoặc Ctrl+A, Ctrl+C) → dán vào ô dưới đây rồi bấm Phân Tích (hữu ích cả khi chẩn đoán hộ máy bạn bè).
     </p>
     <label class="visually-hidden" for="gpuLogInput">Nội dung báo cáo chrome://gpu hoặc edge://gpu</label>
     <textarea id="gpuLogInput" rows="4" spellcheck="false" autocorrect="off" autocapitalize="none" aria-describedby="gpuLogDesc" placeholder="Dán toàn bộ nội dung từ chrome://gpu hoặc edge://gpu tại đây..." class="ui-s35"></textarea>
@@ -462,8 +462,8 @@ Mở tab mới trên trình duyệt đang chạy SillyTavern → dán <code>chro
       <span class="pill pill-blue">Bỏ qua giới hạn 500 MB • Giữ 100% file gốc</span>
 </div>
     <p id="chatCleanDesc" class="ui-s48">
-Nhập thẳng file save <code>.jsonl</code>nặng <b>500 MB – 5 GB</b>vào thư mục thẻ nhân vật qua ổ đĩa cục bộ (vượt qua lỗi không import được <code>&gt;500 MB</code>trên trình duyệt) hoặc xuất bản <code>[DA-TOI-UU].jsonl</code>. Đặc biệt giữ nguyên biến <b>Minh Nguyệt Thu Thanh (TMN)</b>ở dòng đầu để chơi tiếp bình thường mà không bị phình lặp lại!<br>
-      <span class="ui-s49"> <b>Mẹo sử dụng:</b>Sau khi bấm Tối Ưu &amp; khởi động lại SillyTavern, nút <b>Import &gt;500MB</b>nằm <u>ngay cạnh nút Import Chat</u>trong hộp <b>Chat History</b>để nhập file save cực lớn mà không bị nghẽn — nguyên bản nội dung chat, lời thoại, multi-swipe và biến của bạn luôn được giữ nguyên vẹn 100%!</span>
+Nhập thẳng file save <code>.jsonl</code> nặng <b>500 MB – 5 GB</b> vào thư mục thẻ nhân vật qua ổ đĩa cục bộ (vượt qua lỗi không import được <code>&gt;500 MB</code> trên trình duyệt) hoặc xuất bản <code>[DA-TOI-UU].jsonl</code>. Đặc biệt giữ nguyên biến <b>Minh Nguyệt Thu Thanh (TMN)</b> ở dòng đầu để chơi tiếp bình thường mà không bị phình lặp lại!<br>
+      <span class="ui-s49"> <b>Mẹo sử dụng:</b> Sau khi bấm Tối Ưu &amp; khởi động lại SillyTavern, nút <b>Import &gt;500MB</b> nằm <u>ngay cạnh nút Import Chat</u>trong hộp <b>Chat History</b> để nhập file save cực lớn mà không bị nghẽn — nguyên bản nội dung chat, lời thoại, multi-swipe và biến của bạn luôn được giữ nguyên vẹn 100%!</span>
     </p>
     <div class="path-row">
       <label class="visually-hidden" for="chatCleanPathInput">Đường dẫn file save chat .jsonl</label>
@@ -477,7 +477,7 @@ Nhập thẳng file save <code>.jsonl</code>nặng <b>500 MB – 5 GB</b>vào th
 </div>
     <div class="ui-s50">
       <input id="chatKeepLine0Tmn" type="checkbox" checked />
-      <label for="chatKeepLine0Tmn" class="ui-s21"><strong>Giữ nguyên dữ liệu <code>Minh Nguyệt Thu Thanh (TMN)</code>ở dòng đầu (~3 MB)</strong>— chỉ dọn các bản sao bị MVU chép lặp trên từng tin nhắn (giảm ~389 MB mà TMN vẫn hoạt động 100%!).</label>
+      <label for="chatKeepLine0Tmn" class="ui-s21"><strong>Giữ nguyên dữ liệu <code>Minh Nguyệt Thu Thanh (TMN)</code> ở dòng đầu (~3 MB)</strong>— chỉ dọn các bản sao bị MVU chép lặp trên từng tin nhắn (giảm ~389 MB mà TMN vẫn hoạt động 100%!).</label>
 </div>
     <div class="ui-s51">
       <button id="btnInspectChatJsonl" class="btn-ghost" type="button">Soi Dung Lượng</button>
@@ -504,7 +504,7 @@ Nhập thẳng file save <code>.jsonl</code>nặng <b>500 MB – 5 GB</b>vào th
 </div>
     <div class="ui-s52">
       <div class="ui-s56">
-        <span class="ui-s57">Quét &amp; Dọn Khóa Ngoại Lai Trong <code>chat_metadata.variables</code>(B7 • Backup Bắt Buộc)</span>
+        <span class="ui-s57">Quét &amp; Dọn Khóa Ngoại Lai Trong <code>chat_metadata.variables</code> (B7 • Backup Bắt Buộc)</span>
         <button id="btnScanForeignMeta" class="btn-ghost" type="button">Quét Save &ge;10 MB Có Biến Rác</button>
 </div>
       <div class="ui-s58">
@@ -555,7 +555,7 @@ ST-LagFix Optimizer • Tối ưu cục bộ, giữ nguyên dữ liệu SillyTav
       <button id="btnCloseLogModal" type="button" class="btn-ghost ui-s85">× Đóng</button>
 </div>
     <p class="ui-s91">
-Toàn bộ thao tác quét, sửa lỗi, kiểm tra cú pháp và lỗi (nếu có) đều được tự động lưu trong thư mục <code>logs/</code>(không chứa API key hay nội dung chat). Nếu máy gặp lỗi hoặc khác phiên bản ST, hãy tải file log này gửi lại để hỗ trợ cập nhật!
+Toàn bộ thao tác quét, sửa lỗi, kiểm tra cú pháp và lỗi (nếu có) đều được tự động lưu trong thư mục <code>logs/</code> (không chứa API key hay nội dung chat). Nếu máy gặp lỗi hoặc khác phiên bản ST, hãy tải file log này gửi lại để hỗ trợ cập nhật!
     </p>
     <div class="ui-s92">
       <label class="visually-hidden" for="logFileSelect">Chọn file nhật ký log</label>

@@ -386,9 +386,27 @@ export function registerV9CdnCacheRoutes(app, { serverDirectory, dataRoot } = {}
     const store = getSharedCdnCacheStore({ cacheDir });
     const comfyBreaker = createComfyCircuitBreaker({ cooldownMs: 45000 });
 
+    let _cachedAccountsEnabled = null;
+    const isMultiUserAccountsEnabled = () => {
+        if (typeof globalThis.__ST_ENABLE_USER_ACCOUNTS__ === 'boolean') {
+            return globalThis.__ST_ENABLE_USER_ACCOUNTS__;
+        }
+        if (_cachedAccountsEnabled !== null) return _cachedAccountsEnabled;
+        try {
+            const cfgPath = path.join(serverDirectory || process.cwd(), 'config.yaml');
+            if (fs.existsSync(cfgPath)) {
+                const cfgText = fs.readFileSync(cfgPath, 'utf8');
+                _cachedAccountsEnabled = /^enableUserAccounts:\s*true\b/m.test(cfgText);
+                return _cachedAccountsEnabled;
+            }
+        } catch {}
+        _cachedAccountsEnabled = false;
+        return false;
+    };
+
     const extCacheHandler = createCdnCacheRequestHandler(store, { cacheHeader: 'X-ST-V9-Cache' });
     app.get('/api/st-v9/ext-cache', (req, res, next) => {
-        if (globalThis.__ST_ACCOUNTS_ENABLED__ === true && !req.user?.profile?.handle) {
+        if (isMultiUserAccountsEnabled() && !req.user?.profile?.handle) {
             return res.status(401).json({ ok: false, error: 'Authentication required' });
         }
         return extCacheHandler(req, res, next);
