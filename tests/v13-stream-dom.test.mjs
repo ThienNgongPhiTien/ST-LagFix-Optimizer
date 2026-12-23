@@ -16,6 +16,7 @@ import { BackupSession } from '../modules/patch-primitives.mjs';
 import { applyFrontendRenderPatch } from '../modules/patches/frontend-render-patch.mjs';
 import { applyWave8Patches } from '../modules/patches/wave-http-boot-patch.mjs';
 import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
+import { inspectCorePatches } from '../modules/core-patch-inspector.mjs';
 
 const ROOT_DIR = path.resolve('.');
 
@@ -1148,6 +1149,75 @@ test('wave-http-boot-patch wires formatFragmentFn on vanilla & v12.5.0 upgrades 
             const r2 = await runWave1();
             assert.equal(fs.readFileSync(scriptAbs, 'utf8'), patched, `${label}: second pass must be byte-identical`);
             assert.equal(r2[0].status, 'skipped', `${label}: second pass must skip`);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('inspectCorePatches flags v12.5 public/script.js missing _stFormatFragmentV13 or legacy _stYield and clears after applyFrontendRenderPatch', async () => {
+    const legacyYieldLine = "        const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));";
+    const v125Base = [
+        'const _stMid = Number(messageId);',
+        'const _stChatScrollRafHandler = null;',
+        'const _stBaseStreamInterval = 0;',
+        'const _stSvgTextCache = new Map();',
+        'const _stInstantDrawerSwitch = true;',
+        'const _stInstantExtraBtns = true;',
+        'const _stChatFrag = true;',
+        'const _stPopperNoScroll = true;',
+        '// _stRawSettingsObjV6 _stFastMsgFmtV6 _stCharFragV6 _stProgressivePrintV7 _stHyperV7 _stSlicedShowMoreV114',
+        'export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {',
+        '    const config = { RETURN_DOM: false, RETURN_DOM_FRAGMENT: false, RETURN_TRUSTED_TYPE: false };',
+        '    const _stHasStyle = /<style/i.test(mes);',
+        '    if (_stHasStyle) mes = encodeStyleTags(mes);',
+        '    mes = DOMPurify.sanitize(mes, config);',
+        "    if (_stHasStyle || /<custom-style/i.test(mes)) mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
+        '    return mes;',
+        '}',
+        'export async function redisplay() {',
+        legacyYieldLine,
+        '    await _stYield();',
+        '}',
+        '',
+    ].join('\n');
+
+    const cases = [
+        ['missing-fragment-and-legacy-yield', v125Base],
+        ['missing-fragment-only', v125Base.replace(legacyYieldLine, '        // _stProgressivePrintYieldV13')],
+        ['legacy-yield-only', v125Base.replace('export function messageFormatting(', '// _stFormatFragmentV13\nexport function messageFormatting(')],
+    ];
+
+    for (const [label, src] of cases) {
+        const dir = makeTmpDir(`st-v13-fe-insp-${label}-`);
+        try {
+            const scriptAbs = path.join(dir, 'public/script.js');
+            fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
+            fs.writeFileSync(scriptAbs, src, 'utf8');
+
+            const before = inspectCorePatches(dir, false, process.platform);
+            assert.equal(before.frontendRenderStatus, 'needs_patch', `${label}: expected needs_patch before upgrade`);
+
+            if (label === 'missing-fragment-and-legacy-yield') {
+                const backup = new BackupSession(dir, 'test', ['patch_frontend_render_perf']);
+                const results = [];
+                await applyFrontendRenderPatch({
+                    stPath: dir,
+                    selected: new Set(['patch_frontend_render_perf']),
+                    backup,
+                    results,
+                    incompatibleFiles: [],
+                });
+                await backup.commitJsBatch();
+
+                const after = inspectCorePatches(dir, false, process.platform);
+                assert.equal(after.frontendRenderStatus, 'already_applied', `${label}: expected already_applied after upgrade`);
+                const patched = fs.readFileSync(scriptAbs, 'utf8');
+                assert.ok(patched.includes('_stFormatFragmentV13'));
+                assert.ok(patched.includes('_stMessageFormattingToFragment'));
+                assert.ok(patched.includes('_stProgressivePrintYieldV13'));
+                assert.ok(!patched.includes(legacyYieldLine));
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

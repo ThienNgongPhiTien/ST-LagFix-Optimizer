@@ -9,6 +9,8 @@ import test from 'node:test';
 
 import { PLUGIN_ROUTES } from '../modules/shared-constants.mjs';
 import { applyConfigAndSettingsPatches, updateConfigYamlText } from '../modules/patches/config-and-settings.mjs';
+import { parseConfigYaml } from '../modules/st-workspace.mjs';
+import { synthesizeScanChecklist } from '../modules/scan-checklist.mjs';
 import {
     applyKeepAliveAgentPatch,
     applyWave8Patches,
@@ -118,6 +120,104 @@ test('FM1: updateConfigYamlText enables enableKeepAlive safely and respects opt-
     const explicitOptOut = updateConfigYamlText(lfYaml, { enableKeepAlive: true, disableKeepAlive: true });
     assert.equal(explicitOptOut.content, lfYaml);
     assert.deepEqual(explicitOptOut.changes, []);
+});
+
+test('FM1: parseConfigYaml tri-state enableKeepAlive & synthesizeScanChecklist flags false', () => {
+    const dir = makeTempDir('st-v13-ka-scan-');
+    const prevEnv = process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
+    try {
+        delete process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
+        const pFalse = path.join(dir, 'false.yaml');
+        const pTrue = path.join(dir, 'true.yaml');
+        const pAbsent = path.join(dir, 'absent.yaml');
+        fs.writeFileSync(pFalse, 'port: 8000\nollama:\n  keepAlive: -1\nenableKeepAlive: false\n', 'utf8');
+        fs.writeFileSync(pTrue, 'port: 8000\nenableKeepAlive: true # on\n', 'utf8');
+        fs.writeFileSync(pAbsent, 'port: 8000\n', 'utf8');
+
+        assert.equal(parseConfigYaml(pFalse).enableKeepAlive, false);
+        assert.equal(parseConfigYaml(pTrue).enableKeepAlive, true);
+        assert.equal(parseConfigYaml(pAbsent).enableKeepAlive, null);
+
+        const baseFacts = (enableKeepAlive) => ({
+            sysInfo: { isAndroid: false, isMac: false, platform: 'win32', node: { hasNativeCrc32: true } },
+            isAndroid: false,
+            isMac: false,
+            platform: 'win32',
+            config: {
+                exists: true,
+                port: 8000,
+                dataRoot: './data',
+                memoryCacheCapacity: '2gb',
+                lazyLoadCharacters: true,
+                useDiskCache: true,
+                numberOfBackups: 50,
+                maxTotalBackups: -1,
+                thumbnailQuality: 95,
+                listen: false,
+                enableUserAccounts: false,
+                enableKeepAlive,
+                privateAddressWhitelistMode: null,
+                trustedProxies: [],
+                maxUploadFileSizeMb: null,
+            },
+            settingsStats: {
+                ultraLiteEnabled: false,
+                fastUiMode: true,
+                reducedMotion: true,
+                noShadows: true,
+                blurStrength: 0,
+                orphanTempFiles: [],
+                bloatedDisabledScripts: [],
+                bloatedDisabledMB: 0,
+                ejsPresent: false,
+                cotRedosCount: 0,
+                cotPatchedCount: 0,
+                sizeMB: 0.1,
+            },
+            presetsStats: { cotRedosPresets: [], cotPatchedPresets: 0, bloatedPresets: [], bloatedTotalMB: 0, totalFiles: 0, totalMB: 0 },
+            worldsStats: { cotRedosWorlds: [], cotPatchedWorlds: 0, bloatedWorlds: [], bloatedTotalMB: 0, totalFiles: 0, scriptBoundWorlds: 0 },
+            cardStats: { cotRedosCards: [], cotPatchedCards: 0, duplicateCardScripts: [], cardCount: 0 },
+            duplicateExtensions: [],
+            charCacheStats: { count: 0, sizeMB: 0 },
+            backupsStats: { count: 0, sizeMB: 0 },
+            recommendations: { memoryCacheCapacity: '2gb', ultraLiteCache: '128mb', renderDepth: 3, v8MaxOldSpaceMB: 4096, uvThreadpoolSize: 8, cacheReason: '' },
+            core: {
+                extHookDetails: [],
+                frontendRenderDetails: [],
+                lazyOaiDetails: [],
+                macros2Details: [],
+                miscDetails: [],
+                ramCacheDetails: [],
+                sqliteDetails: [],
+                v10PluginDetails: [],
+                wave1Details: [],
+                wave2Details: [],
+                wave3Details: [],
+                wave4Details: [],
+                wave91Details: [],
+                wave92Details: [],
+                wave93Details: [],
+            },
+        });
+
+        const getCfgCheck = (enableKeepAlive) =>
+            synthesizeScanChecklist(baseFacts(enableKeepAlive)).checks.find((c) => c.id === 'config_cache_backups');
+
+        const chkFalse = getCfgCheck(false);
+        assert.equal(chkFalse?.status, 'needs_patch');
+        assert.equal(chkFalse?.defaultSelected, true);
+        assert.ok(chkFalse?.details?.some((d) => d.includes('enableKeepAlive: false → true')));
+
+        assert.equal(getCfgCheck(true)?.status, 'already_applied');
+        assert.equal(getCfgCheck(null)?.status, 'already_applied');
+
+        process.env.ST_LAGFIX_DISABLE_KEEPALIVE = '1';
+        assert.equal(getCfgCheck(false)?.status, 'already_applied');
+    } finally {
+        if (prevEnv === undefined) delete process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
+        else process.env.ST_LAGFIX_DISABLE_KEEPALIVE = prevEnv;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('FM1: applyConfigAndSettingsPatches forwards options.disableKeepAlive to updateConfigYamlText', async () => {

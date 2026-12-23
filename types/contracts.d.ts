@@ -10,6 +10,7 @@ interface ParsedStConfig {
     thumbnailQuality: number;
     listen: boolean;
     enableUserAccounts: boolean;
+    enableKeepAlive?: boolean | null;
     privateAddressWhitelistMode: string | null;
     trustedProxies: string[];
     maxUploadFileSizeMb: number | null;

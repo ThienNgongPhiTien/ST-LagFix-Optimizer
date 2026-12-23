@@ -20,6 +20,7 @@ export function parseConfigYaml(configPath) {
         thumbnailQuality: 95,
         listen: false,
         enableUserAccounts: false,
+        enableKeepAlive: null,
         privateAddressWhitelistMode: null,
         trustedProxies: [],
         maxUploadFileSizeMb: null,
@@ -56,6 +57,7 @@ export function parseConfigYaml(configPath) {
             if (key === 'dataRoot' && val) result.dataRoot = val;
             if (key === 'listen' && val) result.listen = val === 'true';
             if (key === 'enableUserAccounts' && val) result.enableUserAccounts = val === 'true';
+            if (key === 'enableKeepAlive' && val) result.enableKeepAlive = val === 'true';
         } else if (indent <= 2) {
             if (!val) {
                 subSection = key;
