@@ -267,13 +267,13 @@ export function resolveCleanCoreSource(stPath, relPath, { preferGitHead = true, 
 
 /**
  * @param {{
- *   targetRoot: string,
+ *   targetRoot?: string,
  *   sourceStPath?: string,
  *   backup?: import('./patch-primitives.mjs').BackupSession | null,
  *   relPaths?: string[],
  *   readOnlySource?: boolean,
  *   forceReset?: boolean,
- * }} options
+ * }} [options]
  */
 export function prepareCleanCoreFiles({
     targetRoot,
@@ -282,7 +282,7 @@ export function prepareCleanCoreFiles({
     relPaths = [],
     readOnlySource = false,
     forceReset = false,
-}) {
+} = {}) {
     const absTarget = path.resolve(String(targetRoot || ''));
     const absSource = path.resolve(String(sourceStPath || absTarget));
     const resetFiles = [];
