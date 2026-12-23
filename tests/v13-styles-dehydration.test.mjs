@@ -453,7 +453,9 @@ function makeDehydMes({
         },
         querySelectorAll(sel) {
             if (sel === 'img') return images;
-            if (sel === 'img[data-st-dehyd-src]') return images.filter((im) => im.getAttribute('data-st-dehyd-src'));
+            if (sel === 'img[data-st-dehyd-src]' || sel === 'img[data-st-dehyd-src], img[data-st-dehyd-srcset]') {
+                return this.children.filter((im) => im.getAttribute?.('data-st-dehyd-src') || im.getAttribute?.('data-st-dehyd-srcset'));
+            }
             return [];
         },
         getBoundingClientRect() {
@@ -650,18 +652,45 @@ test('FM5: offscreen img.src is saved to data-st-dehyd-src, cleared, and restore
     });
 
     const state = createOffscreenDehydrationState();
+    let imgSrcAtReplace = 'NOT_CALLED';
+    let dehydSrcAtReplace = 'NOT_CALLED';
+    const origReplace = mes._mesText.replaceChildren.bind(mes._mesText);
+    mes._mesText.replaceChildren = (...next) => {
+        imgSrcAtReplace = img.src;
+        dehydSrcAtReplace = img.getAttribute('data-st-dehyd-src');
+        origReplace(...next);
+    };
     assert.equal(dehydrateOffscreenMessage(mes, state, { distancePx: 3500 }), true);
+    const snap = state.snapshots.get(mes);
+    assert.ok(snap, 'snapshot entry must exist while dehydrated');
+    assert.equal(snap.images, undefined, 'snapshot must not retain detached <img> DOM references');
+    assert.equal(imgSrcAtReplace, '', 'img.src must be cleared before replaceChildren()');
+    assert.equal(dehydSrcAtReplace, '/user/images/scene_heavy.png', 'data-st-dehyd-src must be set before replaceChildren()');
     assert.equal(img.getAttribute('data-st-dehyd-src'), '/user/images/scene_heavy.png');
     assert.equal(img.getAttribute('data-st-dehyd-srcset'), '/user/images/scene_heavy_2x.png 2x');
     assert.equal(img.src, '');
     assert.equal(tinyIcon.src, '/img/icon.png', 'tiny inline icon should not be cleared unnecessarily');
 
+    // Simulate lingering data-st-dehyd-* img restored inside mesText on rehydrate.
+    const restoredImg = makeDehydImg({ src: '', srcset: '', naturalWidth: 1920, naturalHeight: 1080 });
+    restoredImg.setAttribute('data-st-dehyd-src', '/user/images/scene_heavy.png');
+    restoredImg.setAttribute('data-st-dehyd-srcset', '/user/images/scene_heavy_2x.png 2x');
+    Object.defineProperty(mes._mesText, 'innerHTML', {
+        configurable: true,
+        get() { return this._html ?? ''; },
+        set(v) {
+            this._html = v;
+            if (v) this.children = [restoredImg];
+        },
+    });
     assert.equal(rehydrateMessage(mes, state), true);
-    assert.equal(img.src, '/user/images/scene_heavy.png');
-    assert.equal(img.getAttribute('srcset'), '/user/images/scene_heavy_2x.png 2x');
-    assert.equal(img.getAttribute('data-st-dehyd-src'), null);
-    assert.equal(img.getAttribute('data-st-dehyd-srcset'), null);
+    const [queriedImg] = mes._mesText.querySelectorAll('img');
     assert.equal(mes._mesText.innerHTML, '<img src="/user/images/scene_heavy.png" srcset="/user/images/scene_heavy_2x.png 2x">');
+    assert.equal(mes._mesText.children[0].src, '/user/images/scene_heavy.png');
+    assert.equal(mes._mesText.children[0].getAttribute('srcset'), '/user/images/scene_heavy_2x.png 2x');
+    assert.equal(mes._mesText.children[0].getAttribute('data-st-dehyd-src'), null);
+    assert.equal(mes._mesText.children[0].getAttribute('data-st-dehyd-srcset'), null);
+    assert.equal(queriedImg, img);
 });
 
 test('FM5: moveLiveIframePanel uses Element.moveBefore when available and falls back to insertBefore', async () => {
@@ -974,6 +1003,22 @@ test('FM5: auto-rehydration triggers on IntersectionObserver (1800px), edit, sea
         assert.equal(mesList[0].dataset.stDehydrated, '1');
         ctrl.handleChatChanged();
         assert.equal(dehydIo.disconnected, true);
+
+        // 6. Calling syncMessageLevelVirtualization() before syncOffscreenDehydration() still installs rehydrate listeners.
+        const virtListeners = new Map();
+        globalThis.document.addEventListener = (type, fn) => {
+            if (!virtListeners.has(type)) virtListeners.set(type, []);
+            virtListeners.get(type).push(fn);
+        };
+        const virtCtrl = createChatViewportController({
+            prefs: { offscreenDehydration: true, contentVisibility: true, lazyIframes: false },
+            stats: {},
+        });
+        virtCtrl.syncMessageLevelVirtualization();
+        assert.equal((virtListeners.get('click') || []).length, 1, 'must install .mes_edit click listener');
+        assert.equal((virtListeners.get('focusin') || []).length, 1, 'must install .edit_textarea focusin listener');
+        assert.equal((virtListeners.get('input') || []).length, 1, 'must install search input listener');
+        virtCtrl.handleChatChanged();
     } finally {
         globalThis.document = prevDoc;
         globalThis.window = prevWin;

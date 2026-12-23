@@ -442,13 +442,7 @@ export function applyLazyChatMedia(rootEl) {
 
 /**
  * @typedef {{
- *   el: HTMLImageElement,
- *   src: string,
- *   srcset: string,
- * }} DehydratedImageSnapshot
- * @typedef {{
  *   html: string,
- *   images: DehydratedImageSnapshot[],
  *   height: number,
  *   mesText: HTMLElement,
  *   prevMesCv: string,
@@ -537,8 +531,6 @@ export function dehydrateOffscreenMessage(mesEl, state, options = {}) {
     }
 
     const origHtml = typeof mesText.innerHTML === 'string' ? mesText.innerHTML : '';
-    /** @type {DehydratedImageSnapshot[]} */
-    const images = [];
     if (typeof mesText.querySelectorAll === 'function') {
         const imgs = mesText.querySelectorAll('img');
         for (let i = 0; i < imgs.length; i++) {
@@ -555,13 +547,11 @@ export function dehydrateOffscreenMessage(mesEl, state, options = {}) {
                 else if (img.dataset) img.dataset.stDehydSrcset = origSrcset;
                 if (typeof img.removeAttribute === 'function') img.removeAttribute('srcset');
             }
-            images.push({ el: img, src: origSrc, srcset: origSrcset });
         }
     }
 
     state.snapshots.set(mesEl, {
         html: origHtml,
-        images,
         height: h,
         mesText,
         prevMesCv,
@@ -634,7 +624,7 @@ export function rehydrateMessage(mesEl, state) {
     if (!snap) {
         const fallbackText = typeof mesEl.querySelector === 'function' ? mesEl.querySelector('.mes_text') : null;
         if (fallbackText && typeof fallbackText.querySelectorAll === 'function') {
-            const imgs = fallbackText.querySelectorAll('img[data-st-dehyd-src]');
+            const imgs = fallbackText.querySelectorAll('img[data-st-dehyd-src], img[data-st-dehyd-srcset]');
             for (let i = 0; i < imgs.length; i++) restoreDehydratedImage(imgs[i]);
         }
         if (mesEl.dataset?.stDehydrated) delete mesEl.dataset.stDehydrated;
@@ -644,14 +634,8 @@ export function rehydrateMessage(mesEl, state) {
     const mesText = snap.mesText || (typeof mesEl.querySelector === 'function' ? mesEl.querySelector('.mes_text') : null);
     if (mesText) {
         if (typeof snap.html === 'string') mesText.innerHTML = snap.html;
-        if (Array.isArray(snap.images)) {
-            for (let i = 0; i < snap.images.length; i++) {
-                const entry = snap.images[i];
-                restoreDehydratedImage(entry.el, entry.src, entry.srcset);
-            }
-        }
         if (typeof mesText.querySelectorAll === 'function') {
-            const lingeringImgs = mesText.querySelectorAll('img[data-st-dehyd-src]');
+            const lingeringImgs = mesText.querySelectorAll('img[data-st-dehyd-src], img[data-st-dehyd-srcset]');
             for (let i = 0; i < lingeringImgs.length; i++) restoreDehydratedImage(lingeringImgs[i]);
         }
         if (mesText.style && snap.prevTextStyles) {
@@ -2129,6 +2113,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true) return 0;
         const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
         if (!chatEl) return 0;
+        installDehydrationRehydrateListeners();
         const count = dehydrateOffscreenMessages(chatEl, dehydrationState, {
             enabled: true,
             forceForHeapPressure: Boolean(opts.forceForHeapPressure) || isHeapPressureHigh(),
@@ -2151,6 +2136,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             rehydrateAllMessages();
             return;
         }
+        installDehydrationRehydrateListeners();
         scheduler.scheduleWhenIdle('offscreen-dehyd', () => {
             if (prefs.offscreenDehydration === false) return;
             runOffscreenDehydrationNow(opts);
