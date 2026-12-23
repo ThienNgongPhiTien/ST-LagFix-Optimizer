@@ -46,7 +46,7 @@ export function yieldToMain() {
     }
     return yieldFallback();
 }
-const WASM_ASSET_VERSION = '12.5.0';
+const WASM_ASSET_VERSION = '13.0.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
@@ -231,8 +231,12 @@ async function loadAndCompileWasmModule(wasmUrl, wasmBytes) {
         const res = await fetch(url, { cache: 'default' });
         if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
         const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
-        if (typeof WebAssembly.compileStreaming === 'function' && contentType.includes('application/wasm')) {
-            const fallbackRes = typeof res.clone === 'function' ? res.clone() : null;
+        const mediaType = contentType.split(';')[0].trim();
+        if (typeof WebAssembly.compileStreaming === 'function' && mediaType === 'application/wasm') {
+            let fallbackRes = null;
+            if (typeof res.clone === 'function') {
+                try { fallbackRes = res.clone(); } catch {}
+            }
             try {
                 const mod = await WebAssembly.compileStreaming(res);
                 fallbackRes?.body?.cancel?.().catch(() => {});

@@ -371,11 +371,15 @@ export async function applySqliteIndexPatch(ctx) {
                     const oldReadFn = `async function readCharacterData(inputFile, inputFormat = 'png') {\n    const cacheKey = getCacheKey(inputFile);\n    if (memoryCache.has(cacheKey)) {\n        return memoryCache.get(cacheKey);\n    }\n    if (useDiskCache) {\n        try {\n            const cache = await diskCache.instance();\n            const cachedData = await cache.getItem(cacheKey);\n            if (cachedData) {\n                memoryCache.set(cacheKey, cachedData);\n                return cachedData;\n            }\n        } catch (error) {\n            console.warn('Error while reading from disk cache:', error);\n        }\n    }\n\n    const result = await parse(inputFile, inputFormat);\n    !isAndroid && memoryCache.set(cacheKey, result);\n    if (useDiskCache) {`;
                     const oldReadFnNoGuard = oldReadFn.replace('!isAndroid && memoryCache.set', 'memoryCache.set');
                     const newReadFn = `// [ST-LagFix v13.0.0] _stSkipDiskCacheWhenSqlV13\nasync function readCharacterData(inputFile, inputFormat = 'png', skipDiskCache = false) {\n    const cacheKey = getCacheKey(inputFile);\n    if (memoryCache.has(cacheKey)) {\n        return memoryCache.get(cacheKey);\n    }\n    if (useDiskCache && !skipDiskCache) {\n        try {\n            const cache = await diskCache.instance();\n            const cachedData = await cache.getItem(cacheKey);\n            if (cachedData) {\n                memoryCache.set(cacheKey, cachedData);\n                return cachedData;\n            }\n        } catch (error) {\n            console.warn('Error while reading from disk cache:', error);\n        }\n    }\n\n    const result = await parse(inputFile, inputFormat);\n    !isAndroid && memoryCache.set(cacheKey, result);\n    if (useDiskCache && !skipDiskCache) {`;
+                    const newReadFnNoGuard = newReadFn.replace(
+                        '!isAndroid && memoryCache.set(cacheKey, result);',
+                        "(typeof isAndroid === 'undefined' ? process.platform !== 'android' : !isAndroid) && memoryCache.set(cacheKey, result);",
+                    );
                     if (out.includes(oldReadFn)) {
                         out = out.replace(oldReadFn, () => newReadFn);
                         changed = true;
                     } else if (out.includes(oldReadFnNoGuard)) {
-                        out = out.replace(oldReadFnNoGuard, () => newReadFn);
+                        out = out.replace(oldReadFnNoGuard, () => newReadFnNoGuard);
                         changed = true;
                     }
                     const oldProcRead = `        const imgData = await readCharacterData(imgFile);\n        if (imgData === undefined) throw new Error('Failed to read character file');`;

@@ -121,8 +121,10 @@ test('FM1: updateConfigYamlText enables enableKeepAlive safely and respects opt-
 });
 
 test('FM1: applyConfigAndSettingsPatches forwards options.disableKeepAlive to updateConfigYamlText', async () => {
+    const prevEnv = process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
     const dir = makeTempDir('st-v13-cfg-ka-');
     try {
+        delete process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
         const configPath = path.join(dir, 'config.yaml');
         const userDir = path.join(dir, 'data', 'default-user');
         fs.mkdirSync(userDir, { recursive: true });
@@ -161,6 +163,8 @@ test('FM1: applyConfigAndSettingsPatches forwards options.disableKeepAlive to up
         });
         assert.match(fs.readFileSync(configPath, 'utf8'), /^enableKeepAlive: true$/m);
     } finally {
+        if (prevEnv === undefined) delete process.env.ST_LAGFIX_DISABLE_KEEPALIVE;
+        else process.env.ST_LAGFIX_DISABLE_KEEPALIVE = prevEnv;
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
