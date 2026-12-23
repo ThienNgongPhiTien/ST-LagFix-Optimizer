@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';

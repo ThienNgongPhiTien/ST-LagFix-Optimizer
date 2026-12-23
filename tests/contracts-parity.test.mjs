@@ -208,9 +208,9 @@ test('BACKUP_MANIFEST_KEYS matches per-key ownership in patch-primitives.mjs, pe
         'BACKUP_MANIFEST_KEYS must match the exact audited backup manifest key set',
     );
 
-    for (const key of keyValues) {
+    for (const [constName, key] of Object.entries(BACKUP_MANIFEST_KEYS)) {
         const owners = expectedOwners[key];
-        const fieldRegex = new RegExp(`(?:\\.|\\b)${key}(?:\\s*:|\\b)`);
+        const fieldRegex = new RegExp(`(?:\\.|\\b)${key}(?:\\s*:|\\b)|BACKUP_MANIFEST_KEYS\\.${constName}\\b`);
         if (owners.includes('primitives')) {
             assert.match(primitivesSrc, fieldRegex, `patch-primitives.mjs missing backup key "${key}"`);
         }
@@ -246,14 +246,18 @@ test('PATCH_ANCHOR_MARKERS appear in modules/patches/*.mjs and core-patch-specs/
     assert.equal(new Set(values).size, values.length, 'PATCH_ANCHOR_MARKERS values must be unique');
     assert.ok(values.length > 0, 'PATCH_ANCHOR_MARKERS must not be empty');
 
+    assert.match(specsSrc, /import\s+\{[^}]*\bPATCH_ANCHOR_MARKERS\b[^}]*\}\s+from\s+'\.\/shared-constants\.mjs'/);
+    assert.match(inspectorSrc, /import\s+\{[^}]*\bPATCH_ANCHOR_MARKERS\b[^}]*\}\s+from\s+'\.\/shared-constants\.mjs'/);
+
     for (const [name, marker] of Object.entries(PATCH_ANCHOR_MARKERS)) {
         assert.ok(
             combinedPatchersSrc.includes(marker),
             `PATCH_ANCHOR_MARKERS.${name} ("${marker}") not found in modules/patches/*.mjs`,
         );
+        const constRefRe = new RegExp(`\\bPATCH_ANCHOR_MARKERS\\.${name}\\b`);
         assert.ok(
-            combinedInspectorsSrc.includes(marker),
-            `PATCH_ANCHOR_MARKERS.${name} ("${marker}") not found in core-patch-specs.mjs or core-patch-inspector.mjs`,
+            constRefRe.test(combinedInspectorsSrc) || combinedInspectorsSrc.includes(marker),
+            `PATCH_ANCHOR_MARKERS.${name} ("${marker}") not referenced in core-patch-specs.mjs or core-patch-inspector.mjs`,
         );
     }
 });

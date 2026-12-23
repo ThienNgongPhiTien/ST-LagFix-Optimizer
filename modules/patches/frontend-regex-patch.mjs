@@ -27,6 +27,12 @@ const UI_SIDECAR_IMPORTS = [
 
 const EXISTING_SIDECAR_IMPORT_RE = /import\s*\{([^}]*)\}\s*from\s*['"]\.\.\/\.\.\/st-v12-regex-virtualizer\.js['"]\s*;/;
 
+/**
+ * @param {string} src
+ * @param {string[]} importSpecs
+ * @param {string | null} [anchorImport]
+ * @returns {string}
+ */
 function ensureRegexSidecarImports(src, importSpecs, anchorImport = null) {
     const existingMatch = EXISTING_SIDECAR_IMPORT_RE.exec(src);
     const bodyWithoutImport = existingMatch
@@ -816,6 +822,10 @@ const REGEX_UI_A5_NEW = `    for (const { selector, setter, getter } of sortable
         });
     }`;
 
+/**
+ * @param {string} src
+ * @returns {{ status: 'applied', content: string } | { status: 'already_applied' } | { status: 'incompatible' }}
+ */
 function upgradeLegacyRegexUi(src) {
     let out = src;
     let didChange = false;

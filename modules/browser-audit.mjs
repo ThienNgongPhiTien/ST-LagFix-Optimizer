@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -543,7 +544,10 @@ export function classifyBrowserCompatibility(input = {}) {
 }
 
 /**
- * Classifies a live client WebGL/UA probe against hardware info and OS-level browser audit.
+ * @param {Record<string, any>} [probe]
+ * @param {Record<string, any>} [sysInfo]
+ * @param {Record<string, any> | null} [audit]
+ * @returns {Record<string, any>}
  */
 export function classifyLiveBrowserProbe(probe = {}, sysInfo = {}, audit = null) {
     const browsers = Array.isArray(audit?.browsers) ? audit.browsers : [];
@@ -769,7 +773,9 @@ function hasCritOrSoft(findings) {
 }
 
 /**
- * Safely sets GpuPreference=<preference> on Windows HKCU DirectX UserGpuPreferences with JSON backup.
+ * @param {{ exePath?: string, browserName?: string, preference?: number, appRootDir?: string }} [target]
+ * @param {Record<string, any>} [deps]
+ * @returns {Promise<Record<string, any>>}
  */
 export async function applyBrowserGpuPreference({
     exePath,
@@ -843,7 +849,9 @@ export async function applyBrowserGpuPreference({
 }
 
 /**
- * Restores the exact previous Registry UserGpuPreferences state (original REG_SZ or deleted key).
+ * @param {{ backupId?: string, appRootDir?: string }} [target]
+ * @param {Record<string, any>} [deps]
+ * @returns {Promise<Record<string, any>>}
  */
 export async function rollbackBrowserGpuPreference({ backupId, appRootDir } = {}, deps = {}) {
     const platform = deps.platform || process.platform;
@@ -884,7 +892,7 @@ export async function rollbackBrowserGpuPreference({ backupId, appRootDir } = {}
 }
 
 /**
- * Generates platform-specific smooth SillyTavern web launcher content with only allowlisted flags.
+ * @param {{ platform?: string, browserExe?: string, port?: number, flags?: string[], isolatedProfile?: boolean }} [options]
  */
 export function buildSmoothLauncherContent({
     platform = process.platform,
@@ -975,7 +983,8 @@ export function buildSmoothLauncherContent({
 }
 
 /**
- * Writes Mo-ST-Web-Muot.bat (Windows) or Mo-ST-Web-Muot.command (macOS) into ST folder with backup.
+ * @param {{ stPath?: string, browserExe?: string, port?: number, flags?: string[], isolatedProfile?: boolean, platform?: string }} [options]
+ * @returns {Record<string, any>}
  */
 export function createSmoothBrowserShortcut({
     stPath,

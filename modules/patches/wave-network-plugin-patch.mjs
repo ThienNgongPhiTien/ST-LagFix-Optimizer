@@ -652,7 +652,7 @@ installV9SelectionGuard();`);
                 if (!hasStopBtnSync && showStopAnchorRe.test(out)) {
                     out = out.replace(showStopAnchorRe, () => `function showStopButton() {\n    $('#mes_stop').css({ 'display': 'flex' });\n    /* _stStopBtnSyncV1201 */\n    if (typeof document !== 'undefined' && document.body?.dataset) {\n        document.body.dataset.generating = 'true';\n    }\n}`);
                 }
-                if (!hasMvuStopGuard && canPatchMvuStop) {
+                if (!hasMvuStopGuard && matchedUnblock) {
                     if (quietDeactAnchorRe.test(out) && !out.includes('_stActiveQuietGens++')) {
                         out = out.replace(quietDeactAnchorRe, () => `    if (!dryRun) {\n        if (type === 'quiet') _stActiveQuietGens++;\n        deactivateSendButtons();\n    }`);
                     }

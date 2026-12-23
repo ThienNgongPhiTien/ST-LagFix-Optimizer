@@ -322,7 +322,7 @@ if (process.env.ST_SQLITE_DISABLE !== '1') {
         } catch {}
     } else {
         try {
-            const mod = await import('node:sqlite');
+            const mod = /** @type {any} */ (await import('node:sqlite'));
             const Ctor = mod.DatabaseSync || mod.Database;
             if (typeof Ctor === 'function') {
                 DefaultDriverClass = Ctor;
@@ -1333,6 +1333,10 @@ class StSqliteStore {
         } catch {}
     }
 
+    /**
+     * @param {number} [limit]
+     * @param {string | null} [userHandle]
+     */
     listVaultSnapshots(limit = 30, userHandle = null) {
         if (!this.available || !this.db) return [];
         try {
@@ -1357,6 +1361,11 @@ class StSqliteStore {
         }
     }
 
+    /**
+     * @param {number | string} id
+     * @param {string} backupDir
+     * @param {string | null} [userHandle]
+     */
     restoreVaultSnapshotToBackupDir(id, backupDir, userHandle = null) {
         if (!this.available || !this.db || !backupDir) return { ok: false, error: 'SQLite Vault không khả dụng.' };
         try {
@@ -1500,11 +1509,11 @@ class StSqliteStore {
             }
             if (this._bgChatFtsQueue.length > 0 && this.available && this.fts5Enabled) {
                 this._bgChatFtsTimer = setTimeout(tick, 25);
-                this._bgChatFtsTimer.unref?.();
+                /** @type {any} */ (this._bgChatFtsTimer).unref?.();
             }
         };
         this._bgChatFtsTimer = setTimeout(tick, 25);
-        this._bgChatFtsTimer.unref?.();
+        /** @type {any} */ (this._bgChatFtsTimer).unref?.();
     }
 
     /**

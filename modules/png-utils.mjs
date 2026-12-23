@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';

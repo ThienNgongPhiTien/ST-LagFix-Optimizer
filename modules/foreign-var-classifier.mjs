@@ -1,3 +1,4 @@
+// @ts-check
 export const FOREIGN_CHAT_TS_BROAD_RE = /\d{4}-\d{1,2}-\d{1,2}\s*@\s*\d{1,2}h\s*\d{1,2}m\s*\d{1,2}s/i;
 
 export function hasForeignTmnSchema(val) {

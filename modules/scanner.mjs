@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
@@ -346,6 +347,12 @@ async function getDirSizeStats(dirPath, maxFiles = 50000) {
  * @param {object} sysInfo Output of getSystemInfo()
  * @param {string} [requestedUser] Optional user handle
  */
+/**
+ * @param {string} rawStPath
+ * @param {Record<string, any>} sysInfo
+ * @param {string} [requestedUser]
+ * @returns {Promise<({ ok: true } & Record<string, any>) | { ok: false, error: string }>}
+ */
 export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = '') {
     const startTime = Date.now();
     const stPath = path.resolve(String(rawStPath || '').trim());
@@ -392,6 +399,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     const stRunningPromise = checkPortOpen(config.port);
 
     // --- Scan settings.json (NEVER touch secrets.json) ---
+    /** @type {Record<string, any>} */
     const settingsStats = {
         exists: fs.existsSync(settingsPath),
         sizeBytes: 0,
@@ -643,6 +651,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     const globalExtDir = path.join(stPath, 'public', 'scripts', 'extensions', 'third-party');
 
     const scanPresetsAsync = async () => {
+        /** @type {{ totalFiles: number, totalMB: number, bloatedPresets: Array<Record<string, any>>, bloatedTotalMB: number, cotRedosPresets: string[], cotPatchedPresets: number }} */
         const stats = {
             totalFiles: 0,
             totalMB: 0,
@@ -717,6 +726,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     };
 
     const scanWorldsAsync = async () => {
+        /** @type {{ totalFiles: number, scriptBoundWorlds: number, cotRedosWorlds: string[], cotPatchedWorlds: number, bloatedWorlds: Array<Record<string, any>>, bloatedTotalMB: number }} */
         const stats = {
             totalFiles: 0,
             scriptBoundWorlds: 0,
@@ -800,6 +810,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     };
 
     const scanCardsAsync = async () => {
+        /** @type {{ cardCount: number, totalPngMB: number, totalJsonMB: number, totalCardUtf16MB: number, largeCards: Array<{ file: string, pngMB: number, jsonMB: number }>, duplicateCardScripts: Array<Record<string, any>>, cotRedosCards: string[], cotPatchedCards: number, disabledRegexBloatCards: Array<{ file: string, count: number, totalMB: number }> }} */
         const stats = {
             cardCount: 0,
             totalPngMB: 0,
@@ -963,6 +974,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     };
 
     const scanXrayAsync = async () => {
+        /** @type {Record<string, any>} */
         const xray = {
             settingsMB: settingsStats.sizeMB,
             orphanedSettingsKeys: (settingsStats.heavyKeys || []).filter(k => k.isDisabled),
@@ -1120,6 +1132,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     });
 
     // --- Inspect Core Code Patches & Git Conflicts ---
+    /** @type {Map<string, string | null>} */
     const coreFileCache = new Map();
     const core = inspectCorePatches(stPath, isAndroid, platform, { fileCache: coreFileCache });
     const gitConflicts = inspectGitConflicts(stPath, { fileCache: coreFileCache });
@@ -1160,16 +1173,16 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
  * @param {string} rawStPath Path to SillyTavern root folder
  * @param {object} sysInfo Output of getSystemInfo()
  * @param {string} [requestedUser] Optional user handle
- * @returns {Promise<{ ok: boolean, error?: string, scanMs?: number, stPath?: string, stVersion?: string, dataRoot?: string, userHandles?: string[], userHandle?: string, stRunning?: boolean, config?: object, recommendations?: object, currentServerRamMB?: number, healthScore?: number, lagProfiler?: object, ultraLite?: object, xray?: object, stats?: object, checks?: import('./scan-checklist.mjs').ScanCheckItem[] }>}
+ * @returns {Promise<{ ok: boolean, error?: string, scanMs?: number, stPath?: string, stVersion?: string, dataRoot?: string, userHandles?: string[], userHandle?: string, stRunning?: boolean, hasGit?: boolean, gitConflicts?: object, config?: object, recommendations?: object, currentServerRamMB?: number, healthScore?: number, lagProfiler?: object, ultraLite?: object, xray?: object, stats?: object, checks?: import('./scan-checklist.mjs').ScanCheckItem[] }>}
  */
 export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
     const facts = await collectWorkspaceFacts(rawStPath, sysInfo, requestedUser);
     if (!facts.ok) return facts;
 
-    const { checks, healthScore } = synthesizeScanChecklist({
+    const { checks, healthScore } = synthesizeScanChecklist(/** @type {any} */ ({
         ...facts,
         sysInfo,
-    });
+    }));
 
     return {
         ok: true,

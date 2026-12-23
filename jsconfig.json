@@ -16,6 +16,8 @@
   },
   "include": [
     "types/**/*.d.ts",
+    "app.mjs",
+    "modules/*.mjs",
     "scripts/typecheck.mjs",
     "scripts/lint.mjs",
     "public/js/dashboard-model.mjs"

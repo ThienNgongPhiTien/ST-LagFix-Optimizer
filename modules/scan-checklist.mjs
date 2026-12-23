@@ -1,3 +1,4 @@
+// @ts-check
 import { TOOL_VERSION } from './logger.mjs';
 
 const MB = 1024 * 1024;
@@ -10,6 +11,7 @@ const MB = 1024 * 1024;
  * @property {'needs_patch'|'already_applied'|'not_applicable'|'incompatible'|'info'} status
  * @property {boolean} [defaultSelected]
  * @property {string} title
+ * @property {string} [impact]
  * @property {string} [description]
  * @property {string[]} [details]
  */
@@ -30,6 +32,9 @@ const MB = 1024 * 1024;
  * @property {object} backupsStats
  * @property {object} recommendations
  * @property {object} core
+ * @property {{ count: number, files?: Array<{ relPath: string, markers?: boolean, unmerged?: boolean }> } | null} [gitConflicts]
+ * @property {string} [stVersion]
+ * @property {Record<string, any> | null} [xray]
  * @property {boolean} [hasStartBunPrimary]
  * @property {string} [toolVersion]
  */
@@ -216,8 +221,9 @@ export function synthesizeScanChecklist(facts) {
         ? cardStats.duplicateCardScripts.map(c => `${c.file}: ${c.duplicates.map(d => `"${d.name}" (${d.reason})`).join(', ')}`)
         : [`Đã quét ${cardStats.cardCount} thẻ — không có script nhúng chạy trùng`];
 
+    /** @type {ScanCheckItem[]} */
     const checks = [
-        ...(gitConflicts && gitConflicts.count > 0 ? [{
+        ...(/** @type {ScanCheckItem[]} */ (gitConflicts && gitConflicts.count > 0 ? [{
             id: 'git_merge_conflicts',
             category: 'core',
             title: `Phát hiện ${gitConflicts.count} file lõi dính xung đột Git (<<<<<<<) — ST sẽ không khởi động được`,
@@ -227,7 +233,7 @@ export function synthesizeScanChecklist(facts) {
             impact: 'Sửa lỗi SyntaxError ngay',
             description: 'Dấu xung đột (<<<<<<< Updated upstream) thường xuất hiện khi chạy UpdateAndStart.bat (git pull --rebase --autostash) trên SillyTavern đã vá LagFix. Hãy bấm nút "Cứu xung đột Git & Cài lại LagFix sạch" ở banner đỏ phía trên — dữ liệu data/, chat, card, config.yaml được giữ nguyên 100%.',
             details: (gitConflicts.files || []).map((f) => `${f.relPath}${f.markers ? ' (dính <<<)' : ''}${f.unmerged ? ' (chưa gộp)' : ''}`),
-        }] : []),
+        }] : [])),
         // --- CRITICAL DATA & REDOS FIXES ---
         {
             id: 'cot_redos_fix',
@@ -453,7 +459,7 @@ export function synthesizeScanChecklist(facts) {
             description: 'Bình thường mỗi lần F5, ST tải & JSON.parse() toàn bộ 50–100+ file OpenAI Settings dù bạn chỉ dùng 1 preset (gây tải 100–170 MB & ăn hàng trăm MB RAM tab). Bản vá này chỉ gửi đúng 1 preset đang dùng khi mở trang, còn các preset khác tự động nạp trong ~2ms qua Proxy trong suốt ngay khi bạn chọn đổi (không xóa file nào, tương thích 100% PresetManager & extension).',
             details: core.lazyOaiDetails.length ? core.lazyOaiDetails : ['src/endpoints/presets.js', 'src/endpoints/settings.js', 'public/script.js', 'public/scripts/openai.js'],
         },
-        ...(core.macros2Status !== 'not_applicable' ? [{
+        ...(/** @type {ScanCheckItem[]} */ (core.macros2Status !== 'not_applicable' ? [{
             id: 'patch_macros2_perf',
             category: 'core',
             title: 'Tăng tốc Macros 2.0 (ST v1.15+): Fast-Skip {{ + Chống tràn stack văn bản 2–8 MB (O(N)) + LRU Cache cây CST',
@@ -463,7 +469,7 @@ export function synthesizeScanChecklist(facts) {
             impact: 'Cắt CPU & chống RangeError',
             description: 'Bỏ qua Chevrotain Lexer/Parser khi chuỗi không có "{{", đổi regex Plaintext & {{trim}} sang quét tuyến tính O(N) (hết tràn ngăn xếp RangeError trên thẻ/chat 2–8 MB) và cache LRU 1.500 cây CST trong MacroParser (0 thay đổi kết quả macro).',
             details: core.macros2Details.length ? core.macros2Details : ['public/scripts/macros/engine/MacroEngine.js', 'public/scripts/macros/engine/MacroLexer.js', 'public/scripts/macros/engine/MacroParser.js'],
-        }] : []),
+        }] : [])),
         {
             id: 'patch_frontend_render_perf',
             category: 'core',
@@ -574,7 +580,7 @@ export function synthesizeScanChecklist(facts) {
             description: 'Hoàn thiện v9.0.0: so sánh chuỗi === C++ + serialize JSON từng mảnh (A1-v9), Virtual Window danh sách thẻ >48 thẻ (A4-v9), Prewarm bất đồng bộ + LAN Zstd 2 tầng (A5-v9), memo hóa lịch sử Prompt tĩnh (A6-v9), V8 Compile Cache (B3-v9) và IndexedDB Warm Mirror cho OpenAI Presets (B4-v9).',
             details: core.wave93Details,
         },
-        ...(core.v10PluginStatus !== 'incompatible' ? [{
+        ...(/** @type {ScanCheckItem[]} */ (core.v10PluginStatus !== 'incompatible' ? [{
             id: 'patch_v10_server_plugin',
             category: 'core',
             title: 'v10.0.0 Plugin Server 0-Xung-Đột + Preload & Cầu Nối Đo Thực Tế (HUD Telemetry)',
@@ -584,7 +590,7 @@ export function synthesizeScanChecklist(facts) {
             impact: 'Ít đụng Git khi update ST + Đo Trước/Sau thật',
             description: 'Cài plugin chính chủ plugins/st-lagfix-server/index.mjs và bật enableServerPlugins: true trong config.yaml (giữ nguyên toàn bộ backup). Hỗ trợ fallback route plugin ít xung đột khi nâng cấp SillyTavern và gửi số liệu FPS/Boot thực tế về bảng điều khiển Optimizer.',
             details: core.v10PluginDetails,
-        }] : []),
+        }] : [])),
         {
             id: 'patch_ext_fetch_hooks',
             category: 'core',
@@ -596,7 +602,7 @@ export function synthesizeScanChecklist(facts) {
             description: 'Khôi phục sạch các repo extension bên thứ ba (PrefillCompatFix, RecentRequestLog, st-chatu8, st-chatu8-dna) nếu từng bị vá trực tiếp, đồng thời dùng runtime guard an toàn trong ST-SpeedBoost.',
             details: core.extHookDetails.length ? core.extHookDetails : ['Các repo extension bên thứ ba đã sạch'],
         },
-        ...(core.hasPipelineProfiler ? [{
+        ...(/** @type {ScanCheckItem[]} */ (core.hasPipelineProfiler ? [{
             id: 'info_pipeline_profiler',
             category: 'optional',
             title: settingsStats.pipelineProfilerDisabled
@@ -622,10 +628,10 @@ export function synthesizeScanChecklist(facts) {
                     ? 'settings.json -> extension_settings.disabledExtensions đã có third-party/ST-Pipeline-Profiler'
                     : 'settings.json -> extension_settings.disabledExtensions',
             ],
-        }] : []),
+        }] : [])),
 
         // --- OPTIONAL TWEAKS (UNCHECKED BY DEFAULT) ---
-        ...(!isAndroid ? [{
+        ...(/** @type {ScanCheckItem[]} */ (!isAndroid ? [{
             id: 'opt_create_start_bun',
             category: 'optional',
             title: `Tạo / nâng cấp file chạy bằng Bun (${core.startBunFile}: đồng bộ 100% Trần RAM BUN_JSC + ST_SERVER_RAM_BUDGET_MB + đa luồng)`,
@@ -643,7 +649,7 @@ export function synthesizeScanChecklist(facts) {
                             ? `Máy đã cài sẵn Bun v${sysInfo?.bun?.version} — chỉ cần tạo file ${core.startBunFile} (đồng bộ 100% tính năng mới)`
                             : 'Chưa cài Bun trên máy (bạn có thể bấm nút "Cài đặt Bun tự động" ở khung Node.js vs Bun bên trên)')),
             ],
-        }] : []),
+        }] : [])),
         {
             id: 'opt_render_depth',
             category: 'optional',
@@ -682,6 +688,7 @@ export function synthesizeScanChecklist(facts) {
             details: [`${backupsStats.count} file backup, tổng dung lượng ${backupsStats.totalMB} MB (an toàn nguyên vẹn)`],
         },
         ...(() => {
+            /** @type {ScanCheckItem[]} */
             const extraHints = [];
             const vMatch = /^(\d+)\.(\d+)/.exec(String(stVersion || '').trim());
             const isSt120Plus = vMatch ? (Number(vMatch[1]) > 1 || (Number(vMatch[1]) === 1 && Number(vMatch[2]) >= 20)) : false;
@@ -729,7 +736,7 @@ export function synthesizeScanChecklist(facts) {
                     details: [`SillyTavern v${stVersion} • ${worldsStats.totalFiles} file World Info`],
                 });
             }
-            if (xray?.heavyEnabledThScripts?.totalMB >= 3) {
+            if (xray && xray.heavyEnabledThScripts?.totalMB >= 3) {
                 const h = xray.heavyEnabledThScripts;
                 const topList = Array.isArray(h.topNames) ? h.topNames.map((x) => `${x.name} (${x.mb} MB)`).join(', ') : '';
                 extraHints.push({
@@ -744,7 +751,7 @@ export function synthesizeScanChecklist(facts) {
                     details: topList ? [`Nặng nhất: ${topList}`] : [`Tổng ${h.totalMB} MB`],
                 });
             }
-            if ((xray?.heavyGlobalRegexes?.count || 0) > 0) {
+            if (xray && (xray.heavyGlobalRegexes?.count || 0) > 0) {
                 const g = xray.heavyGlobalRegexes;
                 const topList = Array.isArray(g.topNames)
                     ? g.topNames.map((x) => `${x.name} (${x.kb} KB${x.userInput ? ' • tin nhắn người dùng' : ''})`).join(', ')

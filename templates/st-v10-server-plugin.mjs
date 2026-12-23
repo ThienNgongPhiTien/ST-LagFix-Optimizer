@@ -80,7 +80,12 @@ function toNonNegFinite(rawVal) {
     return Number.isFinite(val) && val >= 0 ? val : null;
 }
 
+/**
+ * @param {Record<string, any>} [raw]
+ * @returns {Record<string, any>}
+ */
 export function sanitizeTelemetrySnapshot(raw = {}) {
+    /** @type {Record<string, any>} */
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const tsVal = toNonNegFinite(src.timestamp);
     const rawSurface = typeof src.surface === 'string' ? src.surface.trim().toLowerCase() : '';
@@ -359,7 +364,7 @@ export async function init(router, deps = {}) {
             }
             cacheControl = 'public, max-age=86400';
         } else {
-            absPath = path.resolve(serverDirectory, ...spec.rel);
+            absPath = path.resolve(serverDirectory, ...(spec.rel || []));
             cacheControl = 'public, max-age=31536000, immutable';
         }
         if (!fs.existsSync(absPath)) {

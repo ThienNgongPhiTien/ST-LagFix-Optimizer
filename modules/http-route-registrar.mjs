@@ -1,5 +1,9 @@
+// @ts-check
 /**
  * Writes a JSON response with Cache-Control: no-store.
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} statusCode
+ * @param {unknown} payload
  */
 export function sendJson(res, statusCode, payload) {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');

@@ -1,9 +1,12 @@
+// @ts-check
+import { PATCH_ANCHOR_MARKERS, ST_GLOBAL_KEYS } from './shared-constants.mjs';
 import { ST_SPEEDBOOST_FILES } from './st-workspace.mjs';
 
 /**
- * Single Source of Truth for sidecar deployments and core-hook predicates shared
- * between patch modules (`modules/patches/*.mjs`) and `modules/core-patch-inspector.mjs`.
+ * @typedef {readonly [string, string, string?]} SidecarSpec
  */
+
+/** @type {SidecarSpec[]} */
 export const WASM_CORE_SIDECARS = [
     ['templates/st-v12-wasm-bridge.js', 'public/scripts/st-v12-wasm-bridge.js', 'V12.2 Rust-WASM Math Bridge (Safe JS Fallback)'],
     ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'V12.2 Rust-WASM Pure Math Kernel (0 WASI)'],
@@ -36,6 +39,7 @@ export const SHARED_SIDECAR_DEPS = Object.freeze({
     patch_v8_wave3_boot_ui: WASM_CORE_SIDECARS,
 });
 
+/** @type {Record<string, SidecarSpec[]>} */
 export const CORE_PATCH_SIDECARS = {
     patch_png_simd: [
         ['templates/st-png-encode.js', 'src/png/encode.js', 'src/png/encode.js (SIMD CRC32)'],
@@ -111,23 +115,25 @@ export const CORE_PATCH_SIDECARS = {
 };
 
 /**
- * Checks whether `src/endpoints/extensions.js` still has the unguarded recursive delete
- * that fails on Windows `.git` read-only pack files / transient locks (`HTTP 500`).
+ * @param {string | null | undefined} src
+ * @returns {boolean}
  */
 export function needsSafeExtDeletePatch(src) {
     if (!src) return false;
-    return src.includes('await fs.promises.rm(extensionPath, { recursive: true });') && !src.includes('_stSafeExtDeleteV111');
+    return src.includes('await fs.promises.rm(extensionPath, { recursive: true });') && !src.includes(PATCH_ANCHOR_MARKERS.SAFE_EXT_DELETE_V111);
 }
 
 /**
- * Returns the sidecar deployment tuples `[templateRel, targetRel, label]` for `patchId`.
+ * @param {string} patchId
+ * @returns {SidecarSpec[]}
  */
 export function getPatchSidecarSpecs(patchId) {
     return CORE_PATCH_SIDECARS[patchId] || [];
 }
 
 /**
- * Returns owned sidecars plus shared runtime sidecar dependencies deployed with `patchId`.
+ * @param {string} patchId
+ * @returns {SidecarSpec[]}
  */
 export function getRuntimeSidecarSpecs(patchId) {
     return [
@@ -136,9 +142,7 @@ export function getRuntimeSidecarSpecs(patchId) {
     ];
 }
 
-/**
- * Returns all unique shipped sidecar target paths across CORE_PATCH_SIDECARS and ST-SpeedBoost.
- */
+/** @returns {string[]} */
 export function collectAllShippedSidecarTargets() {
     const targets = new Set();
     for (const specs of Object.values(CORE_PATCH_SIDECARS)) {
@@ -153,7 +157,10 @@ export function collectAllShippedSidecarTargets() {
 }
 
 /**
- * Checks whether all shipped sidecar files for `patchId` are installed and byte-equal.
+ * @param {string} patchId
+ * @param {(rel: string) => any} readFn
+ * @param {(installed: any, templateRel: string) => boolean} sidecarUpToDateFn
+ * @returns {boolean}
  */
 export function arePatchSidecarsUpToDate(patchId, readFn, sidecarUpToDateFn) {
     const specs = [...getPatchSidecarSpecs(patchId), ...(SHARED_SIDECAR_DEPS[patchId] || [])];
@@ -170,9 +177,9 @@ export function arePatchSidecarsUpToDate(patchId, readFn, sidecarUpToDateFn) {
 const OLD_SELECT_CHAR_ORDER_CLI = "        if (!is_send_press) {\n            setCharacterId(undefined);\n            setCharacterName('');\n            resetSelectedGroup();\n            await clearChat({ clearData: true });";
 const PRE_RESULT_ANCHOR_CLI = "        if (!chat_metadata.integrity) {\n            chat_metadata.integrity = uuidv4();\n        }\n        await getChatResult();";
 
-/**
- * Shared per-file hook predicates used identically by patchers and `inspectCorePatches`.
- */
+const GUARD_DESTRUCTIVE_CHAT_SAVE_RE = new RegExp(`^\\s{4,8}${PATCH_ANCHOR_MARKERS.GUARD_DESTRUCTIVE_CHAT_SAVE}\\(\\{`, 'm');
+
+/** @type {Record<string, (src: string) => boolean>} */
 export const CORE_HOOK_PREDICATES = {
     // PNG + Characters
     'patch_png_simd::src/png/encode.js': (src) =>
@@ -186,17 +193,17 @@ export const CORE_HOOK_PREDICATES = {
     'patch_characters_cache::src/endpoints/characters.js': (src) =>
         src.includes('const shallowCache = new Map()')
         && src.includes('if (shallow && shallowCache.has(cacheKey))')
-        && src.includes('_stCharChatCacheV52')
-        && src.includes('_stCharAllBufCacheV6')
-        && src.includes('_stWriteCharAllInvV1122')
-        && src.includes('_stWriteCharAllInvV113')
-        && src.includes('_stInvalidateCharCachesV114')
+        && src.includes(PATCH_ANCHOR_MARKERS.CHAR_CHAT_CACHE_V52)
+        && src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BUF_CACHE_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V1122)
+        && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V113)
+        && src.includes(PATCH_ANCHOR_MARKERS.INVALIDATE_CHAR_CACHES_V114)
         && /if \(cachedData\)\s*\{\s*(?:!isAndroid && )?memoryCache\.set\(cacheKey, cachedData\)/.test(src),
     'patch_png_workers::src/endpoints/characters.js': (src) =>
         src.includes('prewarmCharactersMultiCore'),
 
     'patch_server_misc::src/endpoints/extensions.js': (src) =>
-        src.includes('_stSafeExtDeleteV111') && !needsSafeExtDeletePatch(src),
+        src.includes(PATCH_ANCHOR_MARKERS.SAFE_EXT_DELETE_V111) && !needsSafeExtDeletePatch(src),
 
     // SQLite L2 hooks
     'patch_sqlite_index::src/endpoints/chats.js': (src) =>
@@ -232,11 +239,11 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('registerV8TokenBatchRoute('),
     'patch_v8_wave1_pipeline::public/scripts/tokenizers.js': (src) =>
         src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
-        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes('_stDebounceTokCacheV119')),
+        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119)),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
     'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
-        src.includes('_stFadeInSafeHtmlV121'),
+        src.includes(PATCH_ANCHOR_MARKERS.FADE_IN_SAFE_HTML_V121),
 
     // Wave 2
     'patch_v8_wave2_storage::src/endpoints/chats.js': (src) =>
@@ -254,18 +261,18 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('../st-server-ram-core.js')
         && src.includes("router.post('/edit-entry'")
         && src.includes('characterFilter_schema_migration')
-        && src.includes('_stWiParsedCache')
+        && src.includes(PATCH_ANCHOR_MARKERS.WI_PARSED_CACHE)
         && !src.includes('raw: jsonText, buf: null')
-        && src.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__')
-        && (!src.includes('applyServerRamUpdate(') || src.includes('_stRequireMultiUserAdmin'))
-        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes('_stEnqueueWiOp')),
+        && src.includes(ST_GLOBAL_KEYS.INVALIDATE_SETTINGS_RESP_CACHE)
+        && (!src.includes('applyServerRamUpdate(') || src.includes(PATCH_ANCHOR_MARKERS.REQUIRE_MULTI_USER_ADMIN))
+        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes(PATCH_ANCHOR_MARKERS.ENQUEUE_WI_OP)),
     'patch_worldinfo_perf::public/scripts/world-info.js': (src) =>
         src.includes('worldEntryKeyOptionsMap')
         && src.includes('worldEntryKeyCollator')
         && src.includes('/api/worldinfo/names')
         && src.includes('window.__ST_WI_REGEX_CACHE__')
         && src.includes('async scanActiveKeywords()')
-        && (src.includes('_stCreateWiVirtualCtrlV12')
+        && (src.includes(PATCH_ANCHOR_MARKERS.CREATE_WI_VIRTUAL_CTRL_V12)
             || (src.includes('_stWiPosIdxMap')
                 && src.includes('__stWiVirtV47')
                 && src.includes('h <= 360')
@@ -275,37 +282,37 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('window.__ST_WI_LRU_STATS__')
         && src.includes('(now - ts) < 300000)')
         && src.includes('_stParseDecoratorsRaw')
-        && src.includes('_stWiHyperEngineV6')
-        && src.includes('_stWiInFlightV61')
-        && src.includes('_stWiFastSortedV62')
-        && src.includes('_stWiQuietLogV63')
+        && src.includes(PATCH_ANCHOR_MARKERS.WI_HYPER_ENGINE_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.WI_IN_FLIGHT_V61)
+        && src.includes(PATCH_ANCHOR_MARKERS.WI_FAST_SORTED_V62)
+        && src.includes(PATCH_ANCHOR_MARKERS.WI_QUIET_LOG_V63)
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
-        && (!src.includes('detectScroller()') || src.includes('_stWiScrollerCacheV114'))
-        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes('_stWiBatchTokV1191'))
+        && (!src.includes('detectScroller()') || src.includes(PATCH_ANCHOR_MARKERS.WI_SCROLLER_CACHE_V114))
+        && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes(PATCH_ANCHOR_MARKERS.WI_BATCH_TOK_V1191))
         && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js')),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
-        const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes('_stStreamCompleteFixV112'))
+        const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes(PATCH_ANCHOR_MARKERS.STREAM_COMPLETE_FIX_V112))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
             && !src.includes('clientAborted || request.aborted || request.destroyed)');
-        const hasWinSafeRenameV112 = (!src.includes('function _stWriteChatAtomic(filePath, jsonlData) {') || (src.includes('_stWinSafeRenameV112') && src.includes('async function _stRenameFileWindowsSafe(')))
+        const hasWinSafeRenameV112 = (!src.includes('function _stWriteChatAtomic(filePath, jsonlData) {') || (src.includes(PATCH_ANCHOR_MARKERS.WIN_SAFE_RENAME_V112) && src.includes('async function _stRenameFileWindowsSafe(')))
             && !src.includes('await fs.promises.rename(pathToOriginalFile, pathToRenamedFile);');
         const hasIntegrityRaceFixV1131 = (
             (!src.includes('function _stWriteChatAtomic(filePath, jsonlData) {') || src.includes('async function _stWriteChatAtomicDirect('))
             && (!src.includes('function _stInspectDiskChatHead(') || src.includes('function _stTryHealMissingIntegritySlug('))
-            && (!src.includes('async function _stStreamChatGetResponse(') || src.includes('_stIntegrityRaceFixV1131'))
-            && (!src.includes("router.post('/st-save-stream',") || (!src.includes('let abortedIntegrity = false;') && src.includes('_stIntegrityRaceFixV1131')))
+            && (!src.includes('async function _stStreamChatGetResponse(') || src.includes(PATCH_ANCHOR_MARKERS.INTEGRITY_RACE_FIX_V1131))
+            && (!src.includes("router.post('/st-save-stream',") || (!src.includes('let abortedIntegrity = false;') && src.includes(PATCH_ANCHOR_MARKERS.INTEGRITY_RACE_FIX_V1131)))
             && (!src.includes('const chatIntegritySlug = doIntegrityCheck') || !src.includes('await _stWriteChatAtomic(filePath, jsonlData);') || src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);'))
             && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
             && !src.includes('        await _stRenameFileWindowsSafe(pathToOriginalFile, pathToRenamedFile);')
         );
         const hasSafeIntegrityWrapperV1151 = !src.includes('function _stTryHealMissingIntegritySlug(')
             || (
-                src.includes('_stCheckChatIntegritySafeV1151')
+                src.includes(PATCH_ANCHOR_MARKERS.CHECK_CHAT_INTEGRITY_SAFE_V1151)
                 && !src.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')
                 && !src.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')
             );
-        const hasFastSearch = src.includes('_stFastSearchV52') || src.includes('const createTextMatcher =');
-        const hasRecentParallel = src.includes('_stRecentParallelV52') || src.includes('const allChatFiles = await listAllChatFiles(');
+        const hasFastSearch = src.includes(PATCH_ANCHOR_MARKERS.FAST_SEARCH_V52) || src.includes('const createTextMatcher =');
+        const hasRecentParallel = src.includes(PATCH_ANCHOR_MARKERS.RECENT_PARALLEL_V52) || src.includes('const allChatFiles = await listAllChatFiles(');
         return src.includes('buf.indexOf(0x0A, pos)')
             && src.includes('const chatInfoRamCache = new Map()')
             && src.includes('const hotChatJsonCache = new Map()')
@@ -323,13 +330,13 @@ export const CORE_HOOK_PREDICATES = {
             && src.includes('_stWriteChatAtomic')
             && hasFastSearch
             && hasRecentParallel
-            && src.includes('_stFastRenameV52')
-            && src.includes('_stChatBufSendV6')
+            && src.includes(PATCH_ANCHOR_MARKERS.FAST_RENAME_V52)
+            && src.includes(PATCH_ANCHOR_MARKERS.CHAT_BUF_SEND_V6)
             && src.includes('getChatJsonBufCached')
-            && src.includes('_stSaveSafetyShieldV908')
-            && src.includes('_stSaveSafetyShieldV909')
-            && src.includes('_stReadIoStrictV909')
-            && /^\s{4,8}_stGuardDestructiveChatSave\(\{/m.test(src)
+            && src.includes(PATCH_ANCHOR_MARKERS.SAVE_SAFETY_SHIELD_V908)
+            && src.includes(PATCH_ANCHOR_MARKERS.SAVE_SAFETY_SHIELD_V909)
+            && src.includes(PATCH_ANCHOR_MARKERS.READ_IO_STRICT_V909)
+            && GUARD_DESTRUCTIVE_CHAT_SAVE_RE.test(src)
             && !src.includes('const outLine = line;')
             && !src.includes("fs.promises.writeFile(backupFile, data, 'utf8')")
             && !src.includes('await fs.promises.copyFile(sourceFilePath, backupFile);')
@@ -338,7 +345,7 @@ export const CORE_HOOK_PREDICATES = {
             && hasWinSafeRenameV112
             && hasIntegrityRaceFixV1131
             && hasSafeIntegrityWrapperV1151
-            && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes('_stImportLargeHardenedV123'))
+            && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
             && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
@@ -347,17 +354,17 @@ export const CORE_HOOK_PREDICATES = {
         const normCli = src.includes('\r') ? src.replace(/\r\n/g, '\n') : src;
         return src.includes('application/x-ndjson')
             && src.includes('/api/chats/st-save-stream')
-            && src.includes('_stSafeGetChatGuard')
+            && src.includes(PATCH_ANCHOR_MARKERS.SAFE_GET_CHAT_GUARD)
             && src.includes('_stO1NdjsonRead')
-            && src.includes('_stSaveChatCoalesceV61')
+            && src.includes(PATCH_ANCHOR_MARKERS.SAVE_CHAT_COALESCE_V61)
             && src.includes('setTimeout(_stSnapChatSynced, 0)')
-            && src.includes('_stStreamSaveScrollAwareV7')
-            && src.includes('_stChatLoadSaveGuardV7')
-            && src.includes('_stSaveSafetyShieldV908')
-            && src.includes('_stSaveSafetyShieldV909')
-            && (!src.includes('let _stApproxBytes =') || src.includes('_stMvuSaveEstV1132'))
-            && (!src.includes("const blob = new Blob(") || src.includes('_stChunkedBlobSaveV1132'))
-            && (!src.includes('const _stSendStreamSave = async () => {') || (src.includes('_stSaveIntegrityGuardV1131') && src.includes('_stSaveIntegrityGuardV1132')))
+            && src.includes(PATCH_ANCHOR_MARKERS.STREAM_SAVE_SCROLL_AWARE_V7)
+            && src.includes(PATCH_ANCHOR_MARKERS.CHAT_LOAD_SAVE_GUARD_V7)
+            && src.includes(PATCH_ANCHOR_MARKERS.SAVE_SAFETY_SHIELD_V908)
+            && src.includes(PATCH_ANCHOR_MARKERS.SAVE_SAFETY_SHIELD_V909)
+            && (!src.includes('let _stApproxBytes =') || src.includes(PATCH_ANCHOR_MARKERS.MVU_SAVE_EST_V1132))
+            && (!src.includes("const blob = new Blob(") || src.includes(PATCH_ANCHOR_MARKERS.CHUNKED_BLOB_SAVE_V1132))
+            && (!src.includes('const _stSendStreamSave = async () => {') || (src.includes(PATCH_ANCHOR_MARKERS.SAVE_INTEGRITY_GUARD_V1131) && src.includes(PATCH_ANCHOR_MARKERS.SAVE_INTEGRITY_GUARD_V1132)))
             && (!src.includes("decoder.decode(value, { stream: true })") || src.includes('let _stReadBytes = 0;'))
             && !src.includes('avatar_url: String(characters[this_chid].avatar')
             && !src.includes('                    ch_name: characters[this_chid].name,')
@@ -371,7 +378,7 @@ export const CORE_HOOK_PREDICATES = {
             && !src.includes('let _stEstHeavy =')
             && !src.includes('(trimmedChat.length === 0 && !metadata?.integrity)')
             && !hasLegacySaveDispatchCli
-            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes('_stPreSendSaveOptV119'));
+            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119));
     },
     'patch_tokenizer_cache::src/endpoints/tokenizers.js': (src) =>
         src.includes('const tokenCountInFlight = new Map()')
@@ -379,14 +386,14 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('caches.tokenizers')
         && src.includes('Math.round(mb * 4)')
         && src.includes('_stHasFastHash')
-        && src.includes('_stWebTokChunkV52')
-        && src.includes('_stTikFieldCacheV52')
-        && src.includes('_stTokLoadDedupV52'),
+        && src.includes(PATCH_ANCHOR_MARKERS.WEB_TOK_CHUNK_V52)
+        && src.includes(PATCH_ANCHOR_MARKERS.TIK_FIELD_CACHE_V52)
+        && src.includes(PATCH_ANCHOR_MARKERS.TOK_LOAD_DEDUP_V52),
     'patch_ram_caches::src/endpoints/worldinfo.js': (src) => {
         const hasWiListRoute = src.includes("router.post('/list', async (request, response) => {");
         const hasRawCache = src.includes('const worldInfoRawCache = new Map()');
-        const hasMetaCache = !hasWiListRoute || (src.includes('const worldInfoMetaCache = new Map()') && src.includes('_stWiListPoolV52'));
-        const hasAutoScale = src.includes('caches.worldinfo') && src.includes('Math.round(mb * 0.06)') && src.includes('_stHasWiZstd') && src.includes('_stWiBufSendV6') && src.includes('getWorldInfoBufCached');
+        const hasMetaCache = !hasWiListRoute || (src.includes('const worldInfoMetaCache = new Map()') && src.includes(PATCH_ANCHOR_MARKERS.WI_LIST_POOL_V52));
+        const hasAutoScale = src.includes('caches.worldinfo') && src.includes('Math.round(mb * 0.06)') && src.includes('_stHasWiZstd') && src.includes(PATCH_ANCHOR_MARKERS.WI_BUF_SEND_V6) && src.includes('getWorldInfoBufCached');
         return hasRawCache && hasMetaCache && hasAutoScale;
     },
     'patch_ram_caches::src/endpoints/settings.js': (src) =>
@@ -394,38 +401,38 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stSettingsRamCache')
         && src.includes('_stWriteSettingsCoalesced')
         && src.includes('parsedDirFileCache.get(')
-        && src.includes('_stSettingsHyperV6')
+        && src.includes(PATCH_ANCHOR_MARKERS.SETTINGS_HYPER_V6)
         && src.includes('_stSettingsRespBufCache.get(')
         && !src.includes('sanitize(activeOpenAIName)')
         && !src.includes('buf.indexOf(\'"preset_settings_openai"\')')
         && src.includes('let _stSettingsEntry = null;'),
     'patch_ram_caches::public/script.js': (src) =>
-        src.includes('_stSettingsNoopGuardV53')
-        && src.includes('_stSlicedSettingsSaveV7')
-        && src.includes('_stSlicedSettingsSaveV113')
+        src.includes(PATCH_ANCHOR_MARKERS.SETTINGS_NOOP_GUARD_V53)
+        && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SETTINGS_SAVE_V7)
+        && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SETTINGS_SAVE_V113)
         && src.includes('export async function saveSettings(loopCounter = 0) {')
         && !src.includes('export let _stLastSavedSettingsBody'),
     'patch_ram_caches::src/endpoints/thumbnails.js': (src) =>
         src.includes('const thumbRamCache = new Map()')
         && src.includes('caches.thumbnails')
         && src.includes('Math.round(mb * 0.03)')
-        && src.includes('_stThumbEtagV52')
-        && src.includes('_stThumbMissingCacheV114'),
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_ETAG_V52)
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_MISSING_CACHE_V114),
     'patch_openai_presets_lazy::src/endpoints/presets.js': (src) =>
         src.includes("router.post('/st-get-openai'")
         && src.includes('caches.presets')
         && src.includes('Math.round(mb * 0.04)')
-        && src.includes('_stAsyncPresetSaveV52')
-        && src.includes('_stPresetBufSendV6'),
+        && src.includes(PATCH_ANCHOR_MARKERS.ASYNC_PRESET_SAVE_V52)
+        && src.includes(PATCH_ANCHOR_MARKERS.PRESET_BUF_SEND_V6),
     'patch_openai_presets_lazy::src/endpoints/settings.js': (src) =>
         src.includes('const wantsLazyOpenAI = request.body?.st_lazy_openai === true;'),
     'patch_openai_presets_lazy::public/script.js': (src) =>
         src.includes('st_lazy_openai: true'),
     'patch_openai_presets_lazy::public/scripts/openai.js': (src) =>
         src.includes('data.openai_settings_lazy === true')
-        && (!src.includes('async squashSystemMessages() {') || src.includes('_stFastSquashV119'))
-        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes('_stPreWarmAllPromptsV121'))
-        && (!src.includes('for (let index = 0; index < chatPool.length; index++) {') || src.includes('_stPreBatchTokV121')),
+        && (!src.includes('async squashSystemMessages() {') || src.includes(PATCH_ANCHOR_MARKERS.FAST_SQUASH_V119))
+        && (!src.includes("await addToChatCompletion('worldInfoBefore');") || src.includes(PATCH_ANCHOR_MARKERS.PRE_WARM_ALL_PROMPTS_V121))
+        && (!src.includes('for (let index = 0; index < chatPool.length; index++) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_BATCH_TOK_V121)),
     'patch_macros2_perf::public/scripts/macros/engine/MacroEngine.js': (src) =>
         src.includes("if (!preProcessed.includes('{{'))")
         && (src.includes('_stTrimFastRe') || !src.includes("source: 'core:legacy-trim'")),
@@ -445,45 +452,45 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stInstantExtraBtns')
         && src.includes('_stChatFrag')
         && src.includes('_stPopperNoScroll')
-        && src.includes('_stRawSettingsObjV6')
-        && src.includes('_stFastMsgFmtV6')
-        && src.includes('_stCharFragV6')
-        && src.includes('_stProgressivePrintV7')
-        && src.includes('_stHyperV7')
-        && src.includes('_stSlicedShowMoreV114')
-        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes('_stHeavyCodeShieldV123')),
+        && src.includes(PATCH_ANCHOR_MARKERS.RAW_SETTINGS_OBJ_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.FAST_MSG_FMT_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.CHAR_FRAG_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.PROGRESSIVE_PRINT_V7)
+        && src.includes(PATCH_ANCHOR_MARKERS.HYPER_V7)
+        && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SHOW_MORE_V114)
+        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
-        src.includes('_stFastPromptToggleV51')
-        && src.includes('_stLazyDragV7')
-        && src.includes('_stLazyDragV114'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
+        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)
+        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V114),
     'patch_frontend_render_perf::public/scripts/a11y.js': (src) =>
-        src.includes('_stA11yFastV113'),
+        src.includes(PATCH_ANCHOR_MARKERS.A11Y_FAST_V113),
     'patch_frontend_render_perf::public/scripts/extensions/stable-diffusion/index.js': (src) =>
-        src.includes('_stPopperNoScrollV7'),
+        src.includes(PATCH_ANCHOR_MARKERS.POPPER_NO_SCROLL_V7),
     'patch_frontend_render_perf::public/scripts/chats.js': (src) =>
-        src.includes('_stPopperNoScrollV7'),
+        src.includes(PATCH_ANCHOR_MARKERS.POPPER_NO_SCROLL_V7),
     'patch_frontend_render_perf::public/scripts/extensions/regex/index.js': (src) => {
         const hasRenderFn = src.includes('function _stRenderRegexWindows');
-        return src.includes('_stRegexVirtV7')
-            && src.includes('_stRegexShadowFixV107')
-            && (src.includes('_stRegexSectionVisFixV1121') || !hasRenderFn)
-            && (src.includes('_stRegexDrawerVisFixV113') || !hasRenderFn)
-            && (src.includes('_stRegexSmoothVirtV1146') || !hasRenderFn)
-            && (src.includes('_stRegexLayoutLockV1148') || !hasRenderFn);
+        return src.includes(PATCH_ANCHOR_MARKERS.REGEX_VIRT_V7)
+            && src.includes(PATCH_ANCHOR_MARKERS.REGEX_SHADOW_FIX_V107)
+            && (src.includes(PATCH_ANCHOR_MARKERS.REGEX_SECTION_VIS_FIX_V1121) || !hasRenderFn)
+            && (src.includes(PATCH_ANCHOR_MARKERS.REGEX_DRAWER_VIS_FIX_V113) || !hasRenderFn)
+            && (src.includes(PATCH_ANCHOR_MARKERS.REGEX_SMOOTH_VIRT_V1146) || !hasRenderFn)
+            && (src.includes(PATCH_ANCHOR_MARKERS.REGEX_LAYOUT_LOCK_V1148) || !hasRenderFn);
     },
     'patch_frontend_render_perf::public/scripts/extensions.js': (src) =>
         src.includes('_stExtPopperNoScroll')
-        && (!src.includes('export function saveMetadataDebounced()') || src.includes('_stMetaDebCoalesceV121')),
+        && (!src.includes('export function saveMetadataDebounced()') || src.includes(PATCH_ANCHOR_MARKERS.META_DEB_COALESCE_V121)),
     'patch_frontend_render_perf::public/scripts/keyboard.js': (src) =>
-        src.includes('_stFastKeyboardObserverV113'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_KEYBOARD_OBSERVER_V113),
     'patch_frontend_render_perf::public/scripts/extensions/regex/engine.js': (src) =>
-        src.includes('_stFastRegexV6')
-        && src.includes('_stFastRegexV114')
-        && (!src.includes('function _stExtractRequiredLiteral(') || src.includes('_stRegexEscFixV1221'))
-        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes('_stRegexQuietSkipV119'))
-        && (!src.includes("import { lodash } from '../../../lib.js';") || (src.includes('../../st-v12-regex-virtualizer.js') && src.includes('_stRegexBatchPrefilterV122'))),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_REGEX_V6)
+        && src.includes(PATCH_ANCHOR_MARKERS.FAST_REGEX_V114)
+        && (!src.includes('function _stExtractRequiredLiteral(') || src.includes(PATCH_ANCHOR_MARKERS.REGEX_ESC_FIX_V1221))
+        && (!src.includes('because depth ${depth} is less than minDepth') || src.includes(PATCH_ANCHOR_MARKERS.REGEX_QUIET_SKIP_V119))
+        && (!src.includes("import { lodash } from '../../../lib.js';") || (src.includes('../../st-v12-regex-virtualizer.js') && src.includes(PATCH_ANCHOR_MARKERS.REGEX_BATCH_PREFILTER_V122))),
     'patch_frontend_render_perf::public/scripts/extensions/expressions/index.js': (src) =>
-        src.includes('_stExprNoThrashV114'),
+        src.includes(PATCH_ANCHOR_MARKERS.EXPR_NO_THRASH_V114),
     'patch_frontend_render_perf::public/scripts/util/showdown-patch.js': (src) =>
         src.includes('const _stSpanBatch = new Map()'),
     'patch_frontend_render_perf::public/scripts/backgrounds.js': (src) =>
@@ -493,47 +500,47 @@ export const CORE_HOOK_PREDICATES = {
     'patch_frontend_render_perf::public/scripts/request-compression.js': (src) =>
         src.includes('_stSkipLocalhostGzip'),
     'patch_frontend_render_perf::public/scripts/util/StructuredCloneMap.js': (src) =>
-        src.includes('_stFastCloneV62'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_CLONE_V62),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>
-        src.includes('_stFastContextV62'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_CONTEXT_V62),
     'patch_frontend_render_perf::public/scripts/dom-handlers.js': (src) =>
-        src.includes('_stLazyInputWheelV1172'),
+        src.includes(PATCH_ANCHOR_MARKERS.LAZY_INPUT_WHEEL_V1172),
     'patch_frontend_render_perf::public/scripts/utils.js': (src) =>
-        src.includes('_stPassiveLongPressV1172'),
+        src.includes(PATCH_ANCHOR_MARKERS.PASSIVE_LONG_PRESS_V1172),
     'patch_server_misc::src/server-main.js': (src) =>
         src.includes('isLoopback')
         && src.includes('compression({')
         && src.includes('_stZstdRemoteMiddleware')
-        && src.includes('_stRawSettingsSaveV53')
-        && src.includes('_stStaticCacheV53')
-        && src.includes('_stParallelBootV6')
+        && src.includes(PATCH_ANCHOR_MARKERS.RAW_SETTINGS_SAVE_V53)
+        && src.includes(PATCH_ANCHOR_MARKERS.STATIC_CACHE_V53)
+        && src.includes(PATCH_ANCHOR_MARKERS.PARALLEL_BOOT_V6)
         && (!src.includes('req._stRawSettingsJson = rawStr;') || src.includes('const parsedCheck = JSON.parse(rawStr);')),
     'patch_server_misc::src/middleware/webpack-serve.js': (src) =>
         src.includes('using cached bundle')
         && (!src.includes('pruneCache = false') || src.includes('if (!forceDist && !pruneCache && outputPath && outputFile)'))
-        && src.includes('_stCachedWpConfigV52'),
+        && src.includes(PATCH_ANCHOR_MARKERS.CACHED_WP_CONFIG_V52),
     'patch_server_misc::src/users.js': (src) =>
-        src.includes("maxAge: '7d'") && src.includes('_stFastStaticSendV52'),
+        src.includes("maxAge: '7d'") && src.includes(PATCH_ANCHOR_MARKERS.FAST_STATIC_SEND_V52),
     'patch_server_misc::src/util.js': (src) => {
-        const hasFastBackupPrune = src.includes('_stFastBackupPruneV52')
+        const hasFastBackupPrune = src.includes(PATCH_ANCHOR_MARKERS.FAST_BACKUP_PRUNE_V52)
             || (src.includes('function getBackupTimestamp(') && src.includes('backupPattern'));
         const hasUpstreamReadFirstLine = src.includes('export async function readFirstLine(filePath)')
             && src.includes('stream.destroy();')
             && src.includes('await closed;');
         const hasSyncFirstLineV112 = (!src.includes('export function readFirstLine(filePath)') && !src.includes('export async function readFirstLine(filePath)'))
             || hasUpstreamReadFirstLine
-            || (src.includes('_stSyncFirstLineV112') && src.includes('_stSyncFirstLineV1131'));
-        return src.includes('_stO1LruMapV52')
+            || (src.includes(PATCH_ANCHOR_MARKERS.SYNC_FIRST_LINE_V112) && src.includes(PATCH_ANCHOR_MARKERS.SYNC_FIRST_LINE_V1131));
+        return src.includes(PATCH_ANCHOR_MARKERS.O1_LRU_MAP_V52)
             && hasFastBackupPrune
-            && src.includes('_stFastGitVersionV7')
+            && src.includes(PATCH_ANCHOR_MARKERS.FAST_GIT_VERSION_V7)
             && hasSyncFirstLineV112;
     },
     'patch_server_misc::src/endpoints/stats.js': (src) =>
-        src.includes('_stStreamStatsV52'),
+        src.includes(PATCH_ANCHOR_MARKERS.STREAM_STATS_V52),
     'patch_server_misc::src/endpoints/assets.js': (src) =>
-        src.includes('_stFastAssetsV53'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_ASSETS_V53),
     'patch_server_misc::src/endpoints/sprites.js': (src) =>
-        src.includes('_stFastSpritesV53'),
+        src.includes(PATCH_ANCHOR_MARKERS.FAST_SPRITES_V53),
 
     // Wave 3
     'patch_v8_wave3_boot_ui::src/endpoints/extensions.js': (src) =>
@@ -603,21 +610,26 @@ export const CORE_HOOK_PREDICATES = {
             && src.includes('memoizePromptRegexTurn(')
             && src.includes('_v9CharVirt.scrollToAvatar(')
             && src.includes('_v9CharVirt.scrollToGroupId(')
-            && (!scriptNeedsMvuStop || src.includes('_stKeepStopBtnForActiveExtGen'))
-            && (!scriptNeedsStopSync || src.includes('_stStopBtnSyncV1201'))
-            && (!scriptNeedsFastSearch || src.includes('_stFastCharSearchV1149'));
+            && (!scriptNeedsMvuStop || src.includes(PATCH_ANCHOR_MARKERS.KEEP_STOP_BTN_FOR_ACTIVE_EXT_GEN))
+            && (!scriptNeedsStopSync || src.includes(PATCH_ANCHOR_MARKERS.STOP_BTN_SYNC_V1201))
+            && (!scriptNeedsFastSearch || src.includes(PATCH_ANCHOR_MARKERS.FAST_CHAR_SEARCH_V1149));
     },
 };
 
 /**
- * Checks whether `CORE_HOOK_PREDICATES` has a registered hook predicate for `patchId` on `relPath`.
+ * @param {string} patchId
+ * @param {string} relPath
+ * @returns {boolean}
  */
 export function hasCoreHookPredicate(patchId, relPath) {
     return typeof CORE_HOOK_PREDICATES[`${patchId}::${relPath}`] === 'function';
 }
 
 /**
- * Evaluates whether a core file hook for `patchId` on `relPath` is fully applied.
+ * @param {string} patchId
+ * @param {string} relPath
+ * @param {string | null | undefined} src
+ * @returns {boolean}
  */
 export function isCoreHookApplied(patchId, relPath, src) {
     if (!src) return false;
@@ -626,7 +638,10 @@ export function isCoreHookApplied(patchId, relPath, src) {
 }
 
 /**
- * Evaluates whether every path in `targetPaths` satisfies `isCoreHookApplied(patchId, relPath, readFn(relPath))`.
+ * @param {string} patchId
+ * @param {string[]} targetPaths
+ * @param {(rel: string) => string | null | undefined} readFn
+ * @returns {boolean}
  */
 export function areCoreHooksApplied(patchId, targetPaths, readFn) {
     if (!Array.isArray(targetPaths) || targetPaths.length === 0) return true;

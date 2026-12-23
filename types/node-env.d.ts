@@ -48,6 +48,7 @@ declare namespace NodeJS {
         versions: Record<string, string | undefined>;
         pid: number;
         ppid: number;
+        execPath: string;
         exitCode?: number | string | null;
         stdout: any;
         stderr: any;
@@ -203,11 +204,21 @@ declare module 'node:fs' {
     export function writeFileSync(path: any, data: any, options?: any): void;
     export function appendFileSync(path: any, data: any, options?: any): void;
     export function mkdirSync(path: any, options?: any): string | undefined;
+    export function mkdtempSync(prefix: string, options?: any): string;
     export function readdirSync(path: any, options: { withFileTypes: true; encoding?: BufferEncoding; recursive?: boolean }): Dirent[];
     export function readdirSync(path: any, options?: any): any[];
     export function statSync(path: any, options?: any): Stats;
     export function lstatSync(path: any, options?: any): Stats;
     export function fstatSync(fd: number, options?: any): Stats;
+    export function statfsSync(path: any, options?: any): {
+        type: number;
+        bsize: number;
+        blocks: number;
+        bfree: number;
+        bavail: number;
+        files: number;
+        ffree: number;
+    };
     export function rmSync(path: any, options?: any): void;
     export function unlinkSync(path: any): void;
     export function renameSync(oldPath: any, newPath: any): void;
@@ -335,6 +346,8 @@ declare module 'node:crypto' {
     }
 
     export function createHash(algorithm: string, options?: any): Hash;
+    export function hash(algorithm: string, data: string | Uint8Array, outputEncoding: BufferEncoding): string;
+    export function hash(algorithm: string, data: string | Uint8Array): Buffer;
     export function randomBytes(size: number): Buffer;
     export function randomUUID(): string;
     export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
@@ -447,6 +460,21 @@ declare module 'node:sqlite' {
     export default sqliteDefault;
 }
 
+declare module 'bun:sqlite' {
+    export class Database {
+        constructor(filename?: string, options?: any);
+        exec(sql: string): void;
+        prepare(sql: string): {
+            run(...params: any[]): any;
+            get(...params: any[]): any;
+            all(...params: any[]): any[];
+        };
+        close(): void;
+    }
+    const bunSqliteDefault: { Database: typeof Database };
+    export default bunSqliteDefault;
+}
+
 declare module 'node:zlib' {
     export const constants: Record<string, number>;
     export function crc32(data: string | Uint8Array, value?: number): number;
@@ -462,6 +490,10 @@ declare module 'node:zlib' {
     export function createGunzip(options?: any): any;
     export function createBrotliCompress(options?: any): any;
     export function createZstdCompress(options?: any): any;
+    export function gzip(buf: string | Uint8Array, options: any, callback: (error: Error | null, result: Buffer) => void): void;
+    export function gzip(buf: string | Uint8Array, callback: (error: Error | null, result: Buffer) => void): void;
+    export function zstdCompress(buf: string | Uint8Array, options: any, callback: (error: Error | null, result: Buffer) => void): void;
+    export function zstdCompress(buf: string | Uint8Array, callback: (error: Error | null, result: Buffer) => void): void;
     const zlibDefault: typeof import('node:zlib');
     export default zlibDefault;
 }
@@ -529,6 +561,20 @@ declare module 'node:module' {
 }
 
 declare module 'node:net' {
+    export class Socket implements NodeJS.EventEmitterLike {
+        constructor(options?: any);
+        on(event: string | symbol, listener: (...args: any[]) => void): this;
+        once(event: string | symbol, listener: (...args: any[]) => void): this;
+        off(event: string | symbol, listener: (...args: any[]) => void): this;
+        removeListener(event: string | symbol, listener: (...args: any[]) => void): this;
+        removeAllListeners(event?: string | symbol): this;
+        emit(event: string | symbol, ...args: any[]): boolean;
+        connect(...args: any[]): this;
+        setTimeout(timeout: number, callback?: () => void): this;
+        destroy(error?: Error): this;
+        end(...args: any[]): this;
+        write(data: any, encoding?: any, cb?: any): boolean;
+    }
     export function createServer(options?: any, connectionListener?: any): any;
     export function createConnection(options: any, connectionListener?: any): any;
     const netDefault: typeof import('node:net');

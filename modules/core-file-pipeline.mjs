@@ -1,14 +1,32 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 
+/**
+ * @template T
+ * @param {T} value
+ * @returns {{ ok: true, value: T }}
+ */
 export function ok(value) {
     return { ok: true, value };
 }
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {any} [meta]
+ * @returns {{ ok: false, code: string, message: string, meta: any }}
+ */
 export function err(code, message, meta = null) {
     return { ok: false, code, message, meta };
 }
 
+/**
+ * @param {string[]} orderedPatchIds
+ * @param {Map<string, { targets?: string[] }>} patchRegistryMap
+ * @param {(rel: string) => boolean} [isSafeCoreCodeRelPathFn]
+ * @returns {CoreFileOwnershipPlan}
+ */
 export function buildFileOwnershipPlan(orderedPatchIds, patchRegistryMap, isSafeCoreCodeRelPathFn) {
     const ownersByFile = new Map();
     const isSafe = typeof isSafeCoreCodeRelPathFn === 'function'
@@ -28,6 +46,21 @@ export function buildFileOwnershipPlan(orderedPatchIds, patchRegistryMap, isSafe
     return ownersByFile;
 }
 
+/**
+ * @param {{
+ *   stPath: string,
+ *   orderedPatchIds: string[],
+ *   results: PatchResult[],
+ *   incompatibleFiles: Array<{ checkId: string, rel: string, needle: string }>,
+ *   patchRegistryMap: Map<string, { targets?: string[] }>,
+ *   hasCoreHookPredicateFn?: (patchId: string, relPath: string) => boolean,
+ *   isCoreHookAppliedFn?: (patchId: string, relPath: string, src: string) => boolean,
+ *   isSafeCoreCodeRelPathFn?: (relPath: string) => boolean,
+ *   readFileFn?: (absPath: string) => string | null,
+ *   downgradeResults?: boolean,
+ * }} options
+ * @returns {{ ok: true, value: { verifiedCount: number, checkedFiles: number, mismatches: Array<{ patchId: string, rel: string }> } } | { ok: false, code: string, message: string, meta: { verifiedCount: number, checkedFiles: number, mismatches: Array<{ patchId: string, rel: string }> } }}
+ */
 export function verifyCommittedPatchPostConditions({
     stPath,
     orderedPatchIds,

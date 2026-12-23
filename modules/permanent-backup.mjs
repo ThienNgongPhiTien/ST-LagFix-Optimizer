@@ -1,6 +1,8 @@
+// @ts-check
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { BACKUP_MANIFEST_KEYS } from './shared-constants.mjs';
 import {
     BACKUP_ROOT_NAME,
     assertInsideRoot,
@@ -16,7 +18,8 @@ export const DEFAULT_PERMANENT_MAX_COUNT = 0;
 export const MAX_SINGLE_EXTRA_FILE_BYTES = 80 * 1024 * 1024;
 
 /**
- * Resolves the max snapshot count policy (`0` / `'unlimited'` / empty = unlimited; otherwise positive integer).
+ * @param {number | string | null | undefined} maxCount
+ * @returns {{ unlimited: boolean, maxCount: number }}
  */
 export function resolvePermanentBackupMaxCount(maxCount) {
     const rawStr = maxCount === undefined || maxCount === null ? '' : String(maxCount).trim().toLowerCase();
@@ -38,8 +41,10 @@ export function resolvePermanentBackupMaxCount(maxCount) {
 }
 
 /**
- * Keeps at most `maxCount` newest permanent backups under `_st_permanent_backups` when `maxCount > 0`.
- * Default/0/unlimited never deletes any backup.
+ * @param {string} rawStPath
+ * @param {number | string | null | undefined} maxCount
+ * @param {{ protectId?: string }} [options]
+ * @returns {{ unlimited: boolean, maxCount: number, prunedIds: string[], keptCount: number }}
  */
 export function prunePermanentBackupsByCount(rawStPath, maxCount, { protectId = '' } = {}) {
     const policy = resolvePermanentBackupMaxCount(maxCount);
@@ -85,7 +90,10 @@ export function prunePermanentBackupsByCount(rawStPath, maxCount, { protectId = 
 }
 
 /**
- * Resolves the permanent backup size cap (`0` or `'unlimited'` = no limit; otherwise MB/bytes with 1 MB floor).
+ * @param {number | string | null | undefined} [maxMB]
+ * @param {number | null | undefined} [maxBytes]
+ * @param {number | null | undefined} [maxSingleExtraBytes]
+ * @returns {{ unlimited: boolean, capBytes: number, capMB: number, singleCapBytes: number }}
  */
 export function resolvePermanentBackupCap(maxMB, maxBytes, maxSingleExtraBytes) {
     const rawMbStr = maxMB === undefined || maxMB === null ? '' : String(maxMB).trim().toLowerCase();
@@ -134,12 +142,22 @@ export function resolvePermanentBackupCap(maxMB, maxBytes, maxSingleExtraBytes) 
     };
 }
 
+/**
+ * @param {number} ms
+ * @returns {void}
+ */
 function sleepSyncBrief(ms) {
     try {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms | 0));
     } catch {}
 }
 
+/**
+ * @param {string} srcPath
+ * @param {string} destPath
+ * @param {number} [maxAttempts]
+ * @returns {void}
+ */
 function renameSyncWithRetry(srcPath, destPath, maxAttempts = 6) {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
@@ -159,6 +177,12 @@ function renameSyncWithRetry(srcPath, destPath, maxAttempts = 6) {
     }
 }
 
+/**
+ * @param {string} stPath
+ * @param {BackupManifest} manifest
+ * @param {Array<{ entry: BackupEntry, srcAbs: string, dstAbs: string }>} targetPairs
+ * @returns {{ id: string, dir: string, fileCount: number } | null}
+ */
 function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
     const existingPairs = targetPairs.filter((p) => fs.existsSync(p.dstAbs));
     if (existingPairs.length === 0) return null;
@@ -173,6 +197,7 @@ function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
 
     const snapDir = path.join(backupsRoot, snapId);
     const filesDir = path.join(snapDir, 'files');
+    /** @type {Array<BackupEntry & { source: string }>} */
     const entries = [];
     try {
         fs.mkdirSync(filesDir, { recursive: true });
@@ -182,25 +207,26 @@ function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
             assertInsideRoot(filesDir, bakAbs);
             fs.mkdirSync(path.dirname(bakAbs), { recursive: true });
             fs.copyFileSync(pair.dstAbs, bakAbs);
+            /** @type {BackupEntry & { source: string }} */
             const entry = {
-                action: 'modified',
-                relPath: pair.entry.relPath,
-                backupRelPath,
-                source: pair.dstAbs,
+                [BACKUP_MANIFEST_KEYS.ACTION]: 'modified',
+                [BACKUP_MANIFEST_KEYS.REL_PATH]: pair.entry.relPath,
+                [BACKUP_MANIFEST_KEYS.BACKUP_REL_PATH]: backupRelPath,
+                [BACKUP_MANIFEST_KEYS.SOURCE]: pair.dstAbs,
             };
             const relToSt = path.relative(stPath, pair.dstAbs);
             if (!relToSt || relToSt.startsWith('..') || path.isAbsolute(relToSt)) {
-                entry.targetAbs = pair.dstAbs;
+                entry[BACKUP_MANIFEST_KEYS.TARGET_ABS] = pair.dstAbs;
             }
             entries.push(entry);
         }
         const snapManifest = {
-            id: snapId,
-            createdAt: new Date().toISOString(),
-            kind: 'pre_permanent_restore_snapshot',
-            restoringFromBackupId: manifest.id || null,
-            userHandle: manifest.userHandle || 'default-user',
-            entries,
+            [BACKUP_MANIFEST_KEYS.ID]: snapId,
+            [BACKUP_MANIFEST_KEYS.CREATED_AT]: new Date().toISOString(),
+            [BACKUP_MANIFEST_KEYS.KIND]: 'pre_permanent_restore_snapshot',
+            [BACKUP_MANIFEST_KEYS.RESTORING_FROM_BACKUP_ID]: manifest.id || null,
+            [BACKUP_MANIFEST_KEYS.USER_HANDLE]: manifest.userHandle || 'default-user',
+            [BACKUP_MANIFEST_KEYS.ENTRIES]: entries,
         };
         writeFileAtomic(path.join(snapDir, 'manifest.json'), JSON.stringify(snapManifest, null, 2));
         return { id: snapId, dir: snapDir, fileCount: entries.length };
@@ -210,6 +236,12 @@ function createPreRestoreSafetySnapshot(stPath, manifest, targetPairs) {
     }
 }
 
+/**
+ * @param {string} rawStPath
+ * @param {string} [userHandle]
+ * @param {string} [dataRootOverride]
+ * @returns {{ stPath: string, userHandle: string, dataRootAbs: string, userDir: string, vaultRoot: string }}
+ */
 function resolveVaultContext(rawStPath, userHandle = 'default-user', dataRootOverride = '') {
     const stPath = path.resolve(String(rawStPath || '').trim());
     if (!stPath || !fs.existsSync(stPath)) {
@@ -236,9 +268,20 @@ function resolveVaultContext(rawStPath, userHandle = 'default-user', dataRootOve
     };
 }
 
+/**
+ * @param {string} dirAbs
+ * @param {RegExp | null} extRe
+ * @param {number} [maxDepth]
+ * @returns {Array<{ abs: string, size: number, mtimeMs: number }>}
+ */
 function collectFilesRecursive(dirAbs, extRe, maxDepth = 3) {
+    /** @type {Array<{ abs: string, size: number, mtimeMs: number }>} */
     const out = [];
     if (!dirAbs || !fs.existsSync(dirAbs)) return out;
+    /**
+     * @param {string} cur
+     * @param {number} depth
+     */
     const walk = (cur, depth) => {
         let entries = [];
         try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
@@ -264,8 +307,21 @@ function collectFilesRecursive(dirAbs, extRe, maxDepth = 3) {
 }
 
 /**
- * Creates a permanent, never auto-deleted snapshot of important SillyTavern config & recent user data
- * capped at <= maxMB/maxBytes (default 500 MB, or 0/'unlimited' for unlimited) and deduplicated by fingerprint.
+ * @typedef {object} CreatePermanentBackupOptions
+ * @property {string} [userHandle]
+ * @property {string} [source]
+ * @property {number | string | null} [maxMB]
+ * @property {number | null} [maxBytes]
+ * @property {number | string | null} [maxCount]
+ * @property {number | null} [maxSingleExtraBytes]
+ * @property {boolean} [force]
+ * @property {string} [dataRootAbs]
+ */
+
+/**
+ * @param {string} rawStPath
+ * @param {CreatePermanentBackupOptions} [options]
+ * @returns {Record<string, any>}
  */
 export function createPermanentBackup(
     rawStPath,
@@ -421,6 +477,7 @@ export function createPermanentBackup(
 
     const snapDir = path.join(ctx.vaultRoot, candidateId);
     const filesDir = path.join(snapDir, 'files');
+    /** @type {Array<{ relPath: string, size: number, mtimeMs: number }>} */
     const manifestEntries = [];
     const totalMB = +(totalBytes / 1048576).toFixed(2);
     const capMB = cap.capMB;
@@ -433,26 +490,26 @@ export function createPermanentBackup(
             fs.mkdirSync(path.dirname(destAbs), { recursive: true });
             fs.copyFileSync(item.abs, destAbs);
             manifestEntries.push({
-                relPath: item.relPath,
-                size: item.size,
-                mtimeMs: item.mtimeMs,
+                [BACKUP_MANIFEST_KEYS.REL_PATH]: item.relPath,
+                [BACKUP_MANIFEST_KEYS.SIZE]: item.size,
+                [BACKUP_MANIFEST_KEYS.MTIME_MS]: item.mtimeMs,
             });
         }
         manifest = {
-            id: candidateId,
-            permanent: true,
-            unlimited: cap.unlimited,
-            createdAt: new Date().toISOString(),
-            source: String(source || 'manual'),
-            userHandle: ctx.userHandle,
-            dataRootAbs: ctx.dataRootAbs,
-            fingerprint,
-            totalBytes,
-            totalMB,
-            capMB,
-            fileCount: manifestEntries.length,
-            skippedOversizedCount,
-            entries: manifestEntries,
+            [BACKUP_MANIFEST_KEYS.ID]: candidateId,
+            [BACKUP_MANIFEST_KEYS.PERMANENT]: true,
+            [BACKUP_MANIFEST_KEYS.UNLIMITED]: cap.unlimited,
+            [BACKUP_MANIFEST_KEYS.CREATED_AT]: new Date().toISOString(),
+            [BACKUP_MANIFEST_KEYS.SOURCE]: String(source || 'manual'),
+            [BACKUP_MANIFEST_KEYS.USER_HANDLE]: ctx.userHandle,
+            [BACKUP_MANIFEST_KEYS.DATA_ROOT_ABS]: ctx.dataRootAbs,
+            [BACKUP_MANIFEST_KEYS.FINGERPRINT]: fingerprint,
+            [BACKUP_MANIFEST_KEYS.TOTAL_BYTES]: totalBytes,
+            [BACKUP_MANIFEST_KEYS.TOTAL_MB]: totalMB,
+            [BACKUP_MANIFEST_KEYS.CAP_MB]: capMB,
+            [BACKUP_MANIFEST_KEYS.FILE_COUNT]: manifestEntries.length,
+            [BACKUP_MANIFEST_KEYS.SKIPPED_OVERSIZED_COUNT]: skippedOversizedCount,
+            [BACKUP_MANIFEST_KEYS.ENTRIES]: manifestEntries,
         };
         writeFileAtomic(path.join(snapDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
     } catch (err) {
@@ -482,7 +539,8 @@ export function createPermanentBackup(
 }
 
 /**
- * Lists all permanent backups under <stPath>/_st_permanent_backups newest-first.
+ * @param {string} rawStPath
+ * @returns {Array<Record<string, any>>}
  */
 export function listPermanentBackups(rawStPath) {
     const stPath = path.resolve(String(rawStPath || '').trim());
@@ -521,7 +579,10 @@ export function listPermanentBackups(rawStPath) {
 }
 
 /**
- * Restores a permanent backup snapshot atomically back into SillyTavern.
+ * @param {string} rawStPath
+ * @param {string} backupId
+ * @param {{ isStRunning?: boolean, forceWhenRunning?: boolean, skipPreRestoreSnapshot?: boolean }} [options]
+ * @returns {Record<string, any>}
  */
 export function restorePermanentBackup(rawStPath, backupId, options = {}) {
     if (options?.isStRunning === true && !options?.forceWhenRunning) {
@@ -639,7 +700,10 @@ export function restorePermanentBackup(rawStPath, backupId, options = {}) {
 }
 
 /**
- * Deletes a permanent backup ONLY when explicitly confirmed by the user (`userConfirmed: true`).
+ * @param {string} rawStPath
+ * @param {string} backupId
+ * @param {{ userConfirmed?: boolean }} [options]
+ * @returns {{ ok: boolean, error?: string, deletedId?: string }}
  */
 export function deletePermanentBackup(rawStPath, backupId, { userConfirmed = false } = {}) {
     if (userConfirmed !== true) {

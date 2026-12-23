@@ -1,3 +1,4 @@
+// @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveStWorkspace } from './st-workspace.mjs';
@@ -106,6 +107,9 @@ function collectCoreTargetsForPatch(id) {
  * @property {number} [permanentBackupMaxMB]
  * @property {number} [permanentBackupMaxCount]
  * @property {number} [ramMB]
+ * @property {boolean} [includeDependencies]
+ * @property {boolean} [strictPostConditions]
+ * @property {boolean} [forceUpdateLauncher]
  */
 
 /**
@@ -114,11 +118,15 @@ function collectCoreTargetsForPatch(id) {
  * @property {string} [error]
  * @property {string|null} [backupId]
  * @property {string|null} [backupDir]
- * @property {Array<{action: string, relPath: string}>} [backedUpFiles]
+ * @property {Array<{action?: string, relPath: string}>} [backedUpFiles]
  * @property {IncompatibleHookInfo[]} [incompatibleFiles]
  * @property {object} [cleanBaseReport]
  * @property {{applied: number, skipped: number, incompatible: number, failed: number}} [summary]
  * @property {PatchOutcome[]} [results]
+ * @property {object | null} [postConditionReport]
+ * @property {string[]} [warnings]
+ * @property {Array<{id: string, missingHooks: string[]}>} [postConditionFailures]
+ * @property {{missing: string[], autoIncluded: string[]}} [dependencyReport]
  * @property {object} [permanentBackup]
  */
 
@@ -158,7 +166,9 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
     const isAndroid = Boolean(options.isAndroid);
     const platform = options.platform || process.platform;
 
+    /** @type {Map<string, string | null>} */
     const preFileCache = new Map();
+    /** @param {string} rel */
     const readPreCached = (rel) => {
         const key = String(rel).replace(/\\/g, '/');
         if (preFileCache.has(key)) return preFileCache.get(key);
@@ -168,6 +178,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         return txt;
     };
     const preInspect = inspectCorePatches(stPath, isAndroid, platform, { fileCache: preFileCache });
+    /** @type {Map<string, string>} */
     const preStatusById = new Map();
     for (const [id, statusKey] of Object.entries(PATCH_INSPECTOR_STATUS_KEY)) {
         if (preInspect[statusKey]) preStatusById.set(id, preInspect[statusKey]);
@@ -238,13 +249,13 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         await applyPngAndCharsPatches(runCtx);
         if (runCtx.selected.has('patch_worldinfo_perf')) {
             const rSrv = await patchWorldInfoServer(runCtx);
-            const wiServerReady = rSrv.changed || rSrv.status === 'already_applied';
+            const wiServerReady = ('changed' in rSrv && rSrv.changed) || rSrv.status === 'already_applied';
             if (rSrv.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_worldinfo_perf', rel: 'src/endpoints/worldinfo.js', needle: 'Router' });
             const rCli = await patchWorldInfoClient(runCtx, wiServerReady);
             const failed = [rSrv, rCli].find((r) => r.status === 'failed');
             if (rCli.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_worldinfo_perf', rel: 'public/scripts/world-info.js', needle: 'worldInfoCache / displayWorldEntries' });
             if (failed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'failed', message: failed.reason });
-            else if (rSrv.changed || rCli.changed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'applied', message: 'Đã vá World Info v6.3.0: Aho-Corasick O(Haystack) + Chống tải trùng song song loadWorldInfo() + Fast Clone & Cache Hash getSortedEntries() + Tách warmup + Quiet Hot-Loop Log + Virtualizer v4.7.' });
+            else if (('changed' in rSrv && rSrv.changed) || rCli.changed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'applied', message: 'Đã vá World Info v6.3.0: Aho-Corasick O(Haystack) + Chống tải trùng song song loadWorldInfo() + Fast Clone & Cache Hash getSortedEntries() + Tách warmup + Quiet Hot-Loop Log + Virtualizer v4.7.' });
             else if (rSrv.status === 'incompatible' || rCli.status === 'incompatible') runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'incompatible', message: 'Phiên bản World Info khác chuẩn — cần đưa về bản gốc ST hoặc dùng nút Cài lại sạch.' });
             else runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'skipped', message: 'World Info đã được cập nhật lên bản tối ưu mới nhất sẵn rồi.' });
         }
@@ -295,13 +306,16 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
             ...(options.permanentBackupMaxCount !== undefined ? { maxCount: options.permanentBackupMaxCount } : {}),
         });
 
+    /** @type {{ resetFiles: Array<{ relPath: string, source: string, vanillaHash: any, reset: boolean }>, fallbackFiles: Array<{ relPath: string, reason: string }>, alreadyCleanFiles: Array<{ relPath: string, hash: any }>, counts: { reset: number, fallback: number, alreadyClean: number } }} */
     let cleanBaseReport = { resetFiles: [], fallbackFiles: [], alreadyCleanFiles: [], counts: { reset: 0, fallback: 0, alreadyClean: 0 } };
     const restoredOnFailure = [];
     const effectiveSet = new Set(orderedRequested);
     let orderedEffective = [...orderedRequested];
     let backup = new BackupSession(stPath, targetUser, orderedRequested);
+    /** @type {PatchOutcome[]} */
     let results = [];
     let postConditionReport = null;
+    /** @type {IncompatibleHookInfo[]} */
     let incompatibleFiles = [];
     let postConditionFailures = [];
 
@@ -442,7 +456,9 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                     forceReset: true,
                 });
 
+                /** @type {PatchOutcome[]} */
                 const recResults = [];
+                /** @type {IncompatibleHookInfo[]} */
                 const recIncomp = [];
                 const recHookOutcome = (checkId, relPath, resObj, label, appliedParts, failedParts) => {
                     if (resObj.changed) appliedParts.push(label);

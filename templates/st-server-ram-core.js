@@ -148,6 +148,12 @@ export function loadSavedServerRamConfig(stRoot = process.cwd()) {
     return globalThis.__ST_SERVER_RAM_CFG__;
 }
 
+/**
+ * @param {any} cfgObj
+ * @param {string} [stRoot]
+ * @param {{ writeAtomicFn?: ((p: string, data: string, encoding?: string) => void) | null }} [options]
+ * @returns {boolean}
+ */
 export function saveServerRamConfig(cfgObj, stRoot = process.cwd(), { writeAtomicFn = null } = {}) {
     const root = path.resolve(String(stRoot || process.cwd()));
     if (!fs.existsSync(path.join(root, 'server.js'))) return false;
@@ -191,6 +197,9 @@ export function snapshotServerCaches() {
     return out;
 }
 
+/**
+ * @param {{ stRoot?: string, sqliteStore?: { getStats?: () => any } | null }} [options]
+ */
 export function buildServerRamPayload({ stRoot = process.cwd(), sqliteStore = null } = {}) {
     const mem = process.memoryUsage();
     const isBun = typeof process.versions?.bun === 'string';
@@ -228,6 +237,12 @@ export function buildServerRamPayload({ stRoot = process.cwd(), sqliteStore = nu
     };
 }
 
+/**
+ * @param {number} budgetMB
+ * @param {string} [stRoot]
+ * @param {{ writeAtomicFn?: ((p: string, data: string, encoding?: string) => void) | null }} [options]
+ * @returns {string[]}
+ */
 export function syncLauncherRamFiles(budgetMB, stRoot = process.cwd(), { writeAtomicFn = null } = {}) {
     const updated = [];
     const root = path.resolve(String(stRoot || process.cwd()));
@@ -298,6 +313,11 @@ export function applyServerRamUpdate(body, { stRoot = process.cwd(), sqliteStore
     };
 }
 
+/**
+ * @param {string} dirPath
+ * @param {number} [maxDepth]
+ * @param {Set<string> | null} [extFilter]
+ */
 export async function statDirRecursive(dirPath, maxDepth = 2, extFilter = null) {
     let count = 0;
     let bytes = 0;
