@@ -27,6 +27,8 @@ const HEAVY_HOLD_TAGS = new Set([
 ]);
 
 const HTML_FADE_BYPASS_RE = /<(?:style|script|iframe|svg|div|section|article|details|table|link|form|canvas)\b/i;
+const STYLE_TAG_RE = /<style\b|<custom-style\b/i;
+const LIKELY_NON_SETHTML_RE = /<[a-zA-Z!/]|\]\(|!\[|\||```|~~~/;
 const PLAIN_TEXT_UNSAFE_RE = /[*_`~[\]()<>&\\#\-+=|!"':\r\n{}\u201C\u201D\u00AB\u00BB\u300C\u300D\u300E\u300F\uFF02]/;
 const SET_HTML_ALLOWED_TAGS = new Set([
     'p', 'strong', 'em', 'q', 'code', 'br', 'ul', 'ol', 'li',
@@ -666,8 +668,14 @@ function renderTailWithTiers(tailEl, tail, opts) {
         && typeof tailEl.setHTML === 'function'
         && !hasNonEmptySanitizerOverrides(setHtmlOpts.sanitizerOverrides)
         && !hasThirdPartyDomPurifyHooks(setHtmlOpts);
+    const hasStyleTag = STYLE_TAG_RE.test(tail);
+    const preferFragment = !streamFadeIn
+        && !hasStyleTag
+        && typeof formatFragmentFn === 'function'
+        && typeof tailEl.replaceChildren === 'function'
+        && (!canTrySetHtml || LIKELY_NON_SETHTML_RE.test(tail));
 
-    if (!streamFadeIn && !canTrySetHtml && typeof formatFragmentFn === 'function' && typeof tailEl.replaceChildren === 'function') {
+    if (preferFragment) {
         try {
             const frag = formatFragmentFn(tail);
             if (frag && typeof frag === 'object' && frag.nodeType === 11) {
@@ -720,6 +728,7 @@ export function flushStreamStateNow(messageId) {
         canPlainTextAppend,
         hasThirdPartyHooks,
         sanitizerOverrides,
+        domPurify,
     } = st.latest;
     st.latest = null;
     if (!dom) return null;
@@ -727,7 +736,7 @@ export function flushStreamStateNow(messageId) {
         return { mode: 'noop_unchanged', formattedChars: 0 };
     }
 
-    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides };
+    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides, domPurify };
     const frameStartMs = getNowMs();
     let renderedHtmlBytes = 0;
 
@@ -793,7 +802,13 @@ export function flushStreamStateNow(messageId) {
             const canBlockSetHtml = typeof blockEl.setHTML === 'function'
                 && !hasNonEmptySanitizerOverrides(setHtmlOpts.sanitizerOverrides)
                 && !hasThirdPartyDomPurifyHooks(setHtmlOpts);
-            if (!canBlockSetHtml && blockText.length < 65536 && typeof formatFragmentFn === 'function' && typeof blockEl.replaceChildren === 'function') {
+            const hasStyleTag = STYLE_TAG_RE.test(blockText);
+            const preferBlockFragment = !hasStyleTag
+                && blockText.length < 65536
+                && typeof formatFragmentFn === 'function'
+                && typeof blockEl.replaceChildren === 'function'
+                && (!canBlockSetHtml || LIKELY_NON_SETHTML_RE.test(blockText));
+            if (preferBlockFragment) {
                 try {
                     const frag = formatFragmentFn(blockText);
                     if (frag && typeof frag === 'object' && frag.nodeType === 11) {
@@ -990,6 +1005,7 @@ export function clearStreamState(messageId) {
  *   canPlainTextAppend?: boolean,
  *   hasThirdPartyHooks?: boolean,
  *   sanitizerOverrides?: Record<string, any> | null,
+ *   domPurify?: any,
  *   applyFadeInFn?: ((dom: any, html: string) => void) | null,
  *   syncFlush?: boolean,
  * }} options
@@ -1006,6 +1022,7 @@ export function renderStreamIncremental({
     canPlainTextAppend = true,
     hasThirdPartyHooks = false,
     sanitizerOverrides = null,
+    domPurify = null,
     applyFadeInFn = null,
     syncFlush = false,
 }) {
@@ -1014,7 +1031,7 @@ export function renderStreamIncremental({
     const safeText = typeof processedText === 'string' ? processedText : String(processedText ?? '');
     const key = String(messageId);
     const hasState = streamStates.has(key);
-    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides };
+    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides, domPurify };
 
     if (isFinal || globalThis.__ST_V8_DISABLE_STREAM__ === true || (!hasState && safeText.length < 600)) {
         clearStreamState(key);
@@ -1057,6 +1074,7 @@ export function renderStreamIncremental({
         canPlainTextAppend,
         hasThirdPartyHooks,
         sanitizerOverrides,
+        domPurify,
     };
 
     if (syncFlush) {

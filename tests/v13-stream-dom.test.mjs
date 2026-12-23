@@ -850,6 +850,188 @@ test('frontend-render-patch adds _stMessageFormattingToFragment, preserves strin
     }
 });
 
+test('Task 6 Fix Round 1: RPG HTML routes to Tier 3 fragment on setHTML browsers, <style> runs once, re-entrancy stays string, Tier 1 bails out on holdingHeavyTag/newlyCommitted, and module-scoped domPurify hook disables Tier 2', () => {
+    // 1. withSetHtml: true + formatFragmentFn + RPG HTML takes Tier 3 fragment (NOT formatFn -> innerHTML), while clean Markdown takes Tier 2 setHTML
+    const doc = createMockDoc({ withSetHtml: true });
+    const purify = createStDomPurify(doc);
+    const dom = doc.createElement('div');
+    let strCalls = 0;
+    let fragCalls = 0;
+    const baseFmt = makeSimpleMarkdownFormatter(doc, purify);
+    const trackedFmt = (t) => { strCalls++; return baseFmt.formatFn(t); };
+    const trackedFrag = (t) => { fragCalls++; return baseFmt.formatFragmentFn(t); };
+
+    try {
+        const rpgText = '<div class="rpg-box"><p>HP: 120/120 MP: 80/80</p></div>'.repeat(16);
+        const rRpg = renderStreamIncremental({
+            dom,
+            messageId: 'fix1-rpg',
+            processedText: rpgText,
+            formatFn: trackedFmt,
+            formatFragmentFn: trackedFrag,
+            syncFlush: true,
+        });
+        assert.equal(rRpg.tier, 3);
+        assert.equal(fragCalls, 1, 'RPG HTML must route directly to Tier 3 formatFragmentFn on Chrome/Edge 159');
+        assert.equal(strCalls, 0, 'RPG HTML must not run string formatFn first when fragment path applies');
+        const rpgTail = dom.childNodes[dom.childNodes.length - 1];
+        assert.equal(rpgTail.setHtmlCallCount, 0);
+        assert.ok(rpgTail.replaceChildrenCallCount >= 1);
+
+        const cleanMd = 'Hello **world** '.repeat(45);
+        const rMd = renderStreamIncremental({
+            dom,
+            messageId: 'fix1-md',
+            processedText: cleanMd,
+            formatFn: (t) => { strCalls++; return `<p>${escapeHtml(t).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')}</p>`; },
+            formatFragmentFn: trackedFrag,
+            syncFlush: true,
+        });
+        assert.equal(rMd.tier, 2);
+        assert.equal(strCalls, 1);
+        assert.equal(fragCalls, 1, 'Clean Markdown without non-setHTML triggers must stay on Tier 2 setHTML');
+
+        // 2. <style> and <custom-style> invoke formatFn ONLY once (skip formatFragmentFn)
+        let styleStrCalls = 0;
+        let styleFragCalls = 0;
+        const styleMsg = '<style>.box{color:red}</style><p>' + 'A'.repeat(650) + '</p>';
+        renderStreamIncremental({
+            dom,
+            messageId: 'fix1-style',
+            processedText: styleMsg,
+            formatFn: (t) => { styleStrCalls++; return t; },
+            formatFragmentFn: (t) => { styleFragCalls++; return baseFmt.formatFragmentFn(t); },
+            syncFlush: true,
+        });
+        assert.equal(styleStrCalls, 1, '<style> message must format once');
+        assert.equal(styleFragCalls, 0, '<style> message must skip formatFragmentFn');
+
+        styleStrCalls = 0;
+        styleFragCalls = 0;
+        const cStyleMsg = '<custom-style>.box{color:red}</custom-style><p>' + 'B'.repeat(650) + '</p>';
+        renderStreamIncremental({
+            dom,
+            messageId: 'fix1-cstyle',
+            processedText: cStyleMsg,
+            formatFn: (t) => { styleStrCalls++; return t; },
+            formatFragmentFn: (t) => { styleFragCalls++; return baseFmt.formatFragmentFn(t); },
+            syncFlush: true,
+        });
+        assert.equal(styleStrCalls, 1, '<custom-style> message must format once');
+        assert.equal(styleFragCalls, 0, '<custom-style> message must skip formatFragmentFn');
+
+        // 3. Module-scoped DOMPurify passed via domPurify option with extra hook disables Tier 2 setHTML
+        const domHook = doc.createElement('div');
+        const customPurify = {
+            hooks: {
+                afterSanitizeAttributes: [() => {}, () => {}],
+                uponSanitizeAttribute: [() => {}],
+                uponSanitizeElement: [() => {}],
+            },
+        };
+        let hookStrCalls = 0;
+        let hookFragCalls = 0;
+        const rHook = renderStreamIncremental({
+            dom: domHook,
+            messageId: 'fix1-3p-local',
+            processedText: cleanMd,
+            domPurify: customPurify,
+            formatFn: (t) => { hookStrCalls++; return `<p>${escapeHtml(t)}</p>`; },
+            formatFragmentFn: (t) => { hookFragCalls++; return baseFmt.formatFragmentFn(t); },
+            syncFlush: true,
+        });
+        assert.equal(rHook.tier, 3);
+        assert.equal(hookFragCalls, 1);
+        assert.equal(hookStrCalls, 0);
+
+        // 4. Tier 1 bails out on newlyCommitted > 0 and holdingHeavyTag
+        const domT1 = doc.createElement('div');
+        let t1FmtCalls = 0;
+        const t1Fmt = (t) => { t1FmtCalls++; return `<p>${escapeHtml(t)}</p>`; };
+        const plainBase = 'Safe plain prose words '.repeat(35);
+        renderStreamIncremental({ dom: domT1, messageId: 'fix1-t1', processedText: plainBase, formatFn: t1Fmt, syncFlush: true });
+        assert.equal(t1FmtCalls, 1);
+        const rNewBlock = renderStreamIncremental({ dom: domT1, messageId: 'fix1-t1', processedText: plainBase + '\n\nNext paragraph', formatFn: t1Fmt, syncFlush: true });
+        assert.equal(rNewBlock.newlyCommitted, 1);
+        assert.equal(rNewBlock.tier, 2);
+        assert.ok(t1FmtCalls >= 3);
+        const rHold = renderStreamIncremental({ dom: domT1, messageId: 'fix1-t1', processedText: plainBase + '\n\nNext paragraph <style>.a{color:blue}', formatFn: t1Fmt, syncFlush: true });
+        assert.equal(rHold.holdingTag, 'style');
+        const beforeHoldAppend = t1FmtCalls;
+        const rHoldMore = renderStreamIncremental({ dom: domT1, messageId: 'fix1-t1', processedText: plainBase + '\n\nNext paragraph <style>.a{color:blue} more', formatFn: t1Fmt, syncFlush: true });
+        assert.notEqual(rHoldMore.tier, 1);
+        assert.equal(t1FmtCalls, beforeHoldAppend);
+    } finally {
+        clearStreamState('fix1-rpg');
+        clearStreamState('fix1-md');
+        clearStreamState('fix1-style');
+        clearStreamState('fix1-cstyle');
+        clearStreamState('fix1-3p-local');
+        clearStreamState('fix1-t1');
+    }
+});
+
+test('Task 6 Fix Round 1: re-entrant messageFormatting inside _stMessageFormattingToFragment returns string and <style> skips inner call', async () => {
+    const src = [
+        'export async function redisplayMessages(targetChat, startIndex) {',
+        '    const messages = targetChat.slice(startIndex);',
+        '    if (messages.length > 0) {',
+        '        const newMessageElements = messages.map((message, offset) => {',
+        '            const i = startIndex + offset;',
+        '            const messageElement = updateMessageElement(message, { messageId: i });',
+        '',
+        '            return messageElement[0];',
+        '        });',
+        '    }',
+        '}',
+        'export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {',
+        "    if (!mes) return '';",
+        '    globalThis.__fmtCalls = (globalThis.__fmtCalls || 0) + 1;',
+        "    if (mes === 'OUTER') { globalThis.__innerType = typeof messageFormatting('INNER', ch_name, isSystem, isUser, messageId); }",
+        '    const config = { RETURN_DOM: false, RETURN_DOM_FRAGMENT: false, RETURN_TRUSTED_TYPE: false, MESSAGE_SANITIZE: true, ...sanitizerOverrides };',
+        '    mes = encodeStyleTags(mes);',
+        '    mes = DOMPurify.sanitize(mes, config);',
+        "    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });",
+        '    return mes;',
+        '}',
+        '',
+    ].join('\n');
+    const dir = makeTmpDir('st-v13-reentrant-');
+    try {
+        const scriptAbs = path.join(dir, 'public/script.js');
+        fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
+        fs.writeFileSync(scriptAbs, src, 'utf8');
+        const ctx = {
+            stPath: dir,
+            backup: new BackupSession(dir, 'test', ['patch_frontend_render_perf']),
+            selected: new Set(['patch_frontend_render_perf']),
+            results: [],
+            incompatibleFiles: [],
+        };
+        await applyFrontendRenderPatch(ctx);
+        await ctx.backup.commitJsBatch();
+        const patched = fs.readFileSync(scriptAbs, 'utf8');
+        const doc = createMockDoc();
+        const purify = createStDomPurify(doc);
+        const mod = new Function('DOMPurify', 'encodeStyleTags', 'decodeStyleTags', `${patched.replace(/export /g, '')}\nreturn { messageFormatting, _stMessageFormattingToFragment };`);
+        const { _stMessageFormattingToFragment } = mod(purify, (s) => s, (s) => s);
+
+        globalThis.__fmtCalls = 0;
+        globalThis.__innerType = '';
+        const frag = _stMessageFormattingToFragment('OUTER', 'Alice', false, false, 1);
+        assert.equal(frag?.nodeType, 11);
+        assert.equal(globalThis.__innerType, 'string', 're-entrant messageFormatting must always return string');
+
+        globalThis.__fmtCalls = 0;
+        assert.equal(_stMessageFormattingToFragment('<style>.x{}</style><p>hi</p>', 'Alice', false, false, 1), null);
+        assert.equal(globalThis.__fmtCalls, 0, '_stMessageFormattingToFragment must short-circuit <style> before calling messageFormatting');
+    } finally {
+        delete globalThis.__fmtCalls;
+        delete globalThis.__innerType;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('wave-http-boot-patch wires formatFragmentFn on vanilla & v12.5.0 upgrades (LF & CRLF) idempotently', async () => {
     const vanillaScript = [
         "import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';",
@@ -910,13 +1092,20 @@ test('wave-http-boot-patch wires formatFragmentFn on vanilla & v12.5.0 upgrades 
         '',
     ].join('\n');
 
+    const prevV13Script = v125Script.replace(
+        '                    applyFadeInFn: applyStreamFadeIn,',
+        "                    formatFragmentFn: typeof _stMessageFormattingToFragment === 'function' ? () => null : null,\n                    applyFadeInFn: applyStreamFadeIn,",
+    );
+
     assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/script.js', v125Script), false);
+    assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/script.js', prevV13Script), false);
 
     for (const [label, baseSrc, eol] of [
         ['vanilla-LF', vanillaScript, '\n'],
         ['vanilla-CRLF', vanillaScript.replace(/\n/g, '\r\n'), '\r\n'],
         ['v12.5-LF', v125Script, '\n'],
         ['v12.5-CRLF', v125Script.replace(/\n/g, '\r\n'), '\r\n'],
+        ['prev-v13-LF', prevV13Script, '\n'],
     ]) {
         const dir = makeTmpDir(`st-v13-w1-${label}-`);
         try {
@@ -945,6 +1134,8 @@ test('wave-http-boot-patch wires formatFragmentFn on vanilla & v12.5.0 upgrades 
             assert.equal(r1[0].status, 'applied', `${label}: ${r1[0].message}`);
             const patched = fs.readFileSync(scriptAbs, 'utf8');
             assert.ok(patched.includes('formatFragmentFn:'), `${label}: missing formatFragmentFn`);
+            assert.ok(patched.includes('domPurify:'), `${label}: missing domPurify guard`);
+            assert.ok(patched.includes('canPlainTextAppend:'), `${label}: missing canPlainTextAppend guard`);
             assert.ok(patched.includes('typeof _stMessageFormattingToFragment'), `${label}: missing safe typeof guard`);
             assert.ok(patched.includes('syncFlush: false'), `${label}: missing syncFlush: false`);
             assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', 'public/script.js', patched), true, `${label}: core hook predicate must be true`);

@@ -247,7 +247,7 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(')
         && src.includes('syncFlush: false')
-        && (!src.includes('applyFadeInFn: applyStreamFadeIn,') || src.includes('formatFragmentFn:')),
+        && (!src.includes('applyFadeInFn: applyStreamFadeIn,') || (src.includes('formatFragmentFn:') && src.includes('domPurify:'))),
     'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FADE_IN_SAFE_HTML_V121),
 

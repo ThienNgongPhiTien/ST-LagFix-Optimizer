@@ -261,6 +261,10 @@ export async function applyWave8Patches(ctx) {
                     `${indent}    )`,
                     `${indent}    : null,`,
                 ].join('\n');
+                const guardPropLines = (indent) => [
+                    `${indent}domPurify: typeof DOMPurify !== 'undefined' ? DOMPurify : null,`,
+                    `${indent}canPlainTextAppend: (() => { try { const _rs = typeof getRegexScripts === 'function' ? getRegexScripts() : (typeof extension_settings !== 'undefined' && Array.isArray(extension_settings?.regex) ? extension_settings.regex : null); return !Array.isArray(_rs) || !_rs.some((s) => s && !s.disabled && s.markdownOnly); } catch { return false; } })(),`,
+                ].join('\n');
                 if (src.includes('renderStreamIncremental(')) {
                     let out = src;
                     let changed = false;
@@ -288,17 +292,24 @@ export async function applyWave8Patches(ctx) {
                             changed = true;
                         }
                     }
+                    if (!out.includes('domPurify:')) {
+                        const applyLineRe = /^([ \t]*)applyFadeInFn:\s*applyStreamFadeIn,/m;
+                        if (applyLineRe.test(out)) {
+                            out = out.replace(applyLineRe, (line, indent) => `${guardPropLines(indent)}\n${line}`);
+                            changed = true;
+                        }
+                    }
                     if (changed) {
                         return { status: 'applied', content: out };
                     }
-                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false / formatFragmentFn' };
+                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false / formatFragmentFn / domPurify' };
                 }
                 const impAnchor = "import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';";
                 const streamAnchor = `            const formattedText = messageFormatting(\n                processedText,\n                chat[messageId].name,\n                chat[messageId].is_system,\n                chat[messageId].is_user,\n                messageId,\n                {},\n                false,\n            );\n            if (this.messageTextDom instanceof HTMLElement) {\n                if (power_user.stream_fade_in) {\n                    applyStreamFadeIn(this.messageTextDom, formattedText);\n                } else {\n                    this.messageTextDom.innerHTML = formattedText;\n                }\n            }`;
                 if (!src.includes(impAnchor) || !src.includes(streamAnchor)) return { status: 'incompatible' };
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { renderStreamIncremental } from './scripts/st-v8-stream-renderer.js';`);
-                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n${fragPropLines('                    ')}\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
+                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n${fragPropLines('                    ')}\n${guardPropLines('                    ')}\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/script.js', rStreamHook, 'hook public/script.js (A2)', appliedParts, failedParts);

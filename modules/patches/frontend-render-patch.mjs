@@ -671,6 +671,7 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
                         'let _stFmtWantFragment = false;',
                         'export function _stMessageFormattingToFragment(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {',
                         "    if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function') return null;",
+                        "    if (typeof mes === 'string' && /<style\\b|<custom-style\\b/i.test(mes)) return null;",
                         '    const prev = _stFmtWantFragment;',
                         '    _stFmtWantFragment = true;',
                         '    try {',
