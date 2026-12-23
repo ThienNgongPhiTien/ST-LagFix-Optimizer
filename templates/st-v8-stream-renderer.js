@@ -27,6 +27,109 @@ const HEAVY_HOLD_TAGS = new Set([
 ]);
 
 const HTML_FADE_BYPASS_RE = /<(?:style|script|iframe|svg|div|section|article|details|table|link|form|canvas)\b/i;
+const STYLE_TAG_RE = /<style\b|<custom-style\b/i;
+const LIKELY_NON_SETHTML_RE = /<[a-zA-Z!/]|\]\(|!\[|\||```|~~~/;
+const PLAIN_TEXT_UNSAFE_RE = /[*_`~[\]()<>&\\#\-+=|!"':\r\n{}\u201C\u201D\u00AB\u00BB\u300C\u300D\u300E\u300F\uFF02]/;
+const SET_HTML_ALLOWED_TAGS = new Set([
+    'p', 'strong', 'em', 'q', 'code', 'br', 'ul', 'ol', 'li',
+    'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr',
+]);
+const SET_HTML_VOID_SLASH_TAGS = new Set(['br', 'hr']);
+const ST_BASELINE_DOMPURIFY_HOOKS = {
+    afterSanitizeAttributes: 1,
+    uponSanitizeAttribute: 1,
+    uponSanitizeElement: 1,
+};
+
+/**
+ * Returns true when text contains no Markdown, HTML, escape, macro, regex, quote, or newline triggers.
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+export function isPlainTextAppendSafe(text) {
+    return typeof text === 'string' && text.length > 0 && !PLAIN_TEXT_UNSAFE_RE.test(text);
+}
+
+/**
+ * @param {unknown} overrides
+ * @returns {boolean}
+ */
+function hasNonEmptySanitizerOverrides(overrides) {
+    return Boolean(overrides && typeof overrides === 'object' && Object.keys(overrides).length > 0);
+}
+
+/**
+ * Detects whether third-party DOMPurify hooks or opt-out flags disable native `Element.setHTML()`.
+ * @param {{ hasThirdPartyHooks?: boolean, domPurify?: any }} [options]
+ * @returns {boolean}
+ */
+export function hasThirdPartyDomPurifyHooks(options = {}) {
+    if (options && options.hasThirdPartyHooks === true) return true;
+    const g = typeof globalThis !== 'undefined' ? /** @type {any} */ (globalThis) : null;
+    if (g && (g.__ST_V13_DISABLE_SETHTML__ === true || g.__ST_HAS_3P_PURIFY_HOOKS__ === true)) return true;
+    const purify = options?.domPurify ?? (g ? g.DOMPurify : null);
+    const hooks = purify && typeof purify.hooks === 'object' && purify.hooks !== null ? purify.hooks : null;
+    if (hooks) {
+        for (const key of Object.keys(hooks)) {
+            const list = hooks[key];
+            if (!Array.isArray(list)) continue;
+            const baseline = Object.prototype.hasOwnProperty.call(ST_BASELINE_DOMPURIFY_HOOKS, key)
+                ? ST_BASELINE_DOMPURIFY_HOOKS[key]
+                : 0;
+            if (list.length > baseline) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Pure guard allowing native `Element.setHTML()` only for attribute-free clean Markdown HTML.
+ * @param {unknown} html
+ * @param {{ hasThirdPartyHooks?: boolean, sanitizerOverrides?: Record<string, any> | null, domPurify?: any }} [options]
+ * @returns {boolean}
+ */
+export function isCleanMarkdownForSetHtml(html, options = {}) {
+    if (typeof html !== 'string' || html.length === 0) return false;
+    if (hasNonEmptySanitizerOverrides(options?.sanitizerOverrides)) return false;
+    if (hasThirdPartyDomPurifyHooks(options)) return false;
+    if (html.includes('<!--') || html.includes('<?') || html.includes('<!')) return false;
+
+    let idx = html.indexOf('<');
+    while (idx !== -1) {
+        const gt = html.indexOf('>', idx + 1);
+        if (gt === -1) return false;
+        const inner = html.slice(idx + 1, gt);
+        const match = inner.match(/^(\/?)([a-zA-Z][a-zA-Z0-9]*)(\s*\/)?\s*$/);
+        if (!match) return false;
+        const isClosing = match[1] === '/';
+        const tag = match[2].toLowerCase();
+        const isSelfClosing = Boolean(match[3]);
+        if (!SET_HTML_ALLOWED_TAGS.has(tag)) return false;
+        if (isClosing && isSelfClosing) return false;
+        if (isSelfClosing && !SET_HTML_VOID_SLASH_TAGS.has(tag)) return false;
+        idx = html.indexOf('<', gt + 1);
+    }
+    return true;
+}
+
+function getPlainTailTextNode(tailEl) {
+    if (!tailEl || !tailEl.childNodes || tailEl.childNodes.length !== 1) return null;
+    const p = tailEl.childNodes[0];
+    if (!p || p.nodeType !== 1 || String(p.tagName || p.nodeName || '').toUpperCase() !== 'P') return null;
+    if (!p.childNodes || p.childNodes.length !== 1) return null;
+    const textNode = p.childNodes[0];
+    if (!textNode || textNode.nodeType !== 3 || typeof textNode.appendData !== 'function') return null;
+    return textNode;
+}
+
+function shieldHeavyPreIfNeeded(dom, hasPreHint) {
+    if (typeof globalThis === 'undefined' || typeof globalThis.__ST_SHIELD_HEAVY_PRE__ !== 'function') return;
+    const hasPre = hasPreHint === true
+        ? true
+        : (hasPreHint === false ? false : Boolean(typeof dom.querySelector === 'function' && dom.querySelector('pre')));
+    if (!hasPre) return;
+    try { globalThis.__ST_SHIELD_HEAVY_PRE__(dom); } catch {}
+}
 
 /** @type {Map<string, any>} */
 const streamStates = new Map();
@@ -478,20 +581,32 @@ function computeHeavyHtmlSig(html) {
     return `${html.length}:${html.slice(0, 128)}:${html.slice(-128)}`;
 }
 
-function applyHtml(dom, html, streamFadeIn, applyFadeInFn) {
+/**
+ * @param {any} dom
+ * @param {string} html
+ * @param {boolean} streamFadeIn
+ * @param {((dom: any, html: string) => void) | null | undefined} applyFadeInFn
+ * @param {{ hasThirdPartyHooks?: boolean, sanitizerOverrides?: Record<string, any> | null, domPurify?: any }} [setHtmlOpts]
+ * @returns {2 | 3}
+ */
+function applyHtml(dom, html, streamFadeIn, applyFadeInFn, setHtmlOpts = {}) {
+    /** @type {2 | 3} */
+    let tier = 3;
     if (streamFadeIn && typeof applyFadeInFn === 'function' && !containsHtmlForFadeBypass(html)) {
         applyFadeInFn(dom, html);
+    } else if (!streamFadeIn && typeof dom.setHTML === 'function' && isCleanMarkdownForSetHtml(html, setHtmlOpts)) {
+        try {
+            dom.setHTML(html);
+            tier = 2;
+        } catch {
+            dom.innerHTML = html;
+            tier = 3;
+        }
     } else {
         dom.innerHTML = html;
     }
-    if (
-        typeof html === 'string' &&
-        html.includes('<pre') &&
-        typeof globalThis !== 'undefined' &&
-        typeof globalThis.__ST_SHIELD_HEAVY_PRE__ === 'function'
-    ) {
-        try { globalThis.__ST_SHIELD_HEAVY_PRE__(dom); } catch {}
-    }
+    shieldHeavyPreIfNeeded(dom, typeof html === 'string' && html.includes('<pre'));
+    return tier;
 }
 
 function buildStreamHoldPlaceholder(tag) {
@@ -516,8 +631,78 @@ function formatTailWithHeavyGuard(tail, formatFn) {
 }
 
 /**
+ * Renders a tail into `tailEl` using Tier 2 (`setHTML`), Tier 3 fragment (`replaceChildren`), or `innerHTML`.
+ * @param {any} tailEl
+ * @param {string} tail
+ * @param {{
+ *   formatFn: (text: string) => string,
+ *   formatFragmentFn?: ((text: string) => DocumentFragment | null) | null,
+ *   streamFadeIn: boolean,
+ *   applyFadeInFn?: ((dom: any, html: string) => void) | null,
+ *   setHtmlOpts: { hasThirdPartyHooks?: boolean, sanitizerOverrides?: Record<string, any> | null, domPurify?: any },
+ * }} opts
+ * @returns {{ htmlLen: number, tier: 2 | 3, heldKey: string | null, heldTag: string | null }}
+ */
+function renderTailWithTiers(tailEl, tail, opts) {
+    const { formatFn, formatFragmentFn, streamFadeIn, applyFadeInFn, setHtmlOpts } = opts;
+    if (!tail) {
+        if (typeof tailEl.replaceChildren === 'function') tailEl.replaceChildren();
+        else tailEl.innerHTML = '';
+        return { htmlLen: 0, tier: 3, heldKey: null, heldTag: null };
+    }
+    const hold = detectUnclosedHeavyHtmlStart(tail);
+    if (hold) {
+        const visibleTail = hold.index > 0 ? tail.slice(0, hold.index) : '';
+        const visibleHtml = visibleTail ? formatFn(visibleTail) : '';
+        const html = visibleHtml + buildStreamHoldPlaceholder(hold.tag);
+        const tier = applyHtml(tailEl, html, streamFadeIn, applyFadeInFn, setHtmlOpts);
+        return {
+            htmlLen: html.length,
+            tier,
+            heldKey: `${hold.tag}:${visibleTail.length}:${visibleTail.slice(-32)}`,
+            heldTag: hold.tag,
+        };
+    }
+
+    const canTrySetHtml = !streamFadeIn
+        && typeof tailEl.setHTML === 'function'
+        && !hasNonEmptySanitizerOverrides(setHtmlOpts.sanitizerOverrides)
+        && !hasThirdPartyDomPurifyHooks(setHtmlOpts);
+    const hasStyleTag = STYLE_TAG_RE.test(tail);
+    const preferFragment = !streamFadeIn
+        && !hasStyleTag
+        && typeof formatFragmentFn === 'function'
+        && typeof tailEl.replaceChildren === 'function'
+        && (!canTrySetHtml || LIKELY_NON_SETHTML_RE.test(tail));
+
+    if (preferFragment) {
+        try {
+            const frag = formatFragmentFn(tail);
+            if (frag && typeof frag === 'object' && frag.nodeType === 11) {
+                tailEl.replaceChildren(frag);
+                shieldHeavyPreIfNeeded(tailEl, null);
+                return { htmlLen: tail.length, tier: 3, heldKey: null, heldTag: null };
+            }
+        } catch {}
+    }
+
+    const html = formatFn(tail);
+    const tier = applyHtml(tailEl, html, streamFadeIn, applyFadeInFn, setHtmlOpts);
+    return { htmlLen: html.length, tier, heldKey: null, heldTag: null };
+}
+
+function recordPlainTailIfSafe(st, tailEl, tail, streamFadeIn, heldTag, canPlainTextAppend) {
+    if (!canPlainTextAppend || streamFadeIn || heldTag || !isPlainTextAppendSafe(tail)) {
+        st.lastPlainTail = null;
+        return;
+    }
+    const textNode = getPlainTailTextNode(tailEl);
+    st.lastPlainTail = textNode && textNode.data === tail ? tail : null;
+}
+
+/**
  * @param {string | number} messageId
- * @returns {{ mode: string, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null } | null}
+ * @returns {{ mode: string, tier?: 1 | 2 | 3, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null } | null}
  */
 export function flushStreamStateNow(messageId) {
     const key = String(messageId);
@@ -533,13 +718,25 @@ export function flushStreamStateNow(messageId) {
         st.frame = null;
     }
 
-    const { dom, processedText, streamFadeIn, formatFn, applyFadeInFn } = st.latest;
+    const {
+        dom,
+        processedText,
+        streamFadeIn,
+        formatFn,
+        formatFragmentFn,
+        applyFadeInFn,
+        canPlainTextAppend,
+        hasThirdPartyHooks,
+        sanitizerOverrides,
+        domPurify,
+    } = st.latest;
     st.latest = null;
     if (!dom) return null;
     if (st.dom === dom && st.lastRenderedText === processedText) {
         return { mode: 'noop_unchanged', formattedChars: 0 };
     }
 
+    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides, domPurify };
     const frameStartMs = getNowMs();
     let renderedHtmlBytes = 0;
 
@@ -552,17 +749,19 @@ export function flushStreamStateNow(messageId) {
             st.committedNodes = [];
             st.tailEl = null;
             st.lastHeavyBlockSig = '';
+            st.lastPlainTail = null;
             const heldFull = formatTailWithHeavyGuard(processedText, formatFn);
             renderedHtmlBytes += heldFull.html.length;
+            let fullTier = /** @type {2 | 3} */ (3);
             if (!(heldFull.heldKey && heldFull.heldKey === st.lastHeldKey)) {
-                applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn);
+                fullTier = applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn, setHtmlOpts);
             }
             st.holdingHeavyTag = heldFull.heldTag;
             st.lastHeldKey = heldFull.heldKey;
             st.lastRenderedText = processedText;
             const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
             st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
-            return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
+            return { mode: 'full_stabilized', tier: fullTier, formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
         }
 
         const { committed, tail } = splitSafeStreamBlocks(processedText);
@@ -583,28 +782,52 @@ export function flushStreamStateNow(messageId) {
                 st.committedNodes = [];
                 st.tailEl = null;
                 st.lastHeavyBlockSig = '';
+                st.lastPlainTail = null;
                 const heldFull = formatTailWithHeavyGuard(processedText, formatFn);
                 renderedHtmlBytes += heldFull.html.length;
+                let fullTier = /** @type {2 | 3} */ (3);
                 if (!(heldFull.heldKey && heldFull.heldKey === st.lastHeldKey)) {
-                    applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn);
+                    fullTier = applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn, setHtmlOpts);
                 }
                 st.holdingHeavyTag = heldFull.heldTag;
                 st.lastHeldKey = heldFull.heldKey;
                 st.lastRenderedText = processedText;
                 const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
                 st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
-                return { mode: 'full_stabilized', formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
+                return { mode: 'full_stabilized', tier: fullTier, formattedChars: processedText.length, cooldownMs, holdingTag: heldFull.heldTag };
             }
         }
 
-        const buildCommittedHtml = (blockText) => {
+        const renderCommittedBlock = (blockEl, blockText) => {
+            const canBlockSetHtml = typeof blockEl.setHTML === 'function'
+                && !hasNonEmptySanitizerOverrides(setHtmlOpts.sanitizerOverrides)
+                && !hasThirdPartyDomPurifyHooks(setHtmlOpts);
+            const hasStyleTag = STYLE_TAG_RE.test(blockText);
+            const preferBlockFragment = !hasStyleTag
+                && blockText.length < 65536
+                && typeof formatFragmentFn === 'function'
+                && typeof blockEl.replaceChildren === 'function'
+                && (!canBlockSetHtml || LIKELY_NON_SETHTML_RE.test(blockText));
+            if (preferBlockFragment) {
+                try {
+                    const frag = formatFragmentFn(blockText);
+                    if (frag && typeof frag === 'object' && frag.nodeType === 11) {
+                        blockEl.replaceChildren(frag);
+                        renderedHtmlBytes += blockText.length;
+                        shieldHeavyPreIfNeeded(blockEl, null);
+                        return;
+                    }
+                } catch {}
+            }
             const blockHtml = formatFn(blockText);
             renderedHtmlBytes += blockHtml.length;
             const sig = computeHeavyHtmlSig(blockHtml);
-            if (!sig) return blockHtml;
-            if (sig === st.lastHeavyBlockSig) return '';
-            st.lastHeavyBlockSig = sig;
-            return blockHtml;
+            if (sig && sig === st.lastHeavyBlockSig) {
+                blockEl.innerHTML = '';
+                return;
+            }
+            if (sig) st.lastHeavyBlockSig = sig;
+            applyHtml(blockEl, blockHtml, false, null, setHtmlOpts);
         };
 
         const doc = dom.ownerDocument;
@@ -614,20 +837,20 @@ export function flushStreamStateNow(messageId) {
             const nextNodes = [];
             const builtChildren = [];
             st.lastHeavyBlockSig = '';
+            st.lastPlainTail = null;
             for (let idx = 0; idx < committed.length; idx++) {
                 const blockText = committed[idx].text;
                 const blockEl = doc.createElement('div');
                 blockEl.className = 'st-v8-stream-block';
-                blockEl.innerHTML = buildCommittedHtml(blockText);
+                renderCommittedBlock(blockEl, blockText);
                 builtChildren.push(blockEl);
                 nextTexts.push(blockText);
                 nextNodes.push(blockEl);
             }
             const tailEl = doc.createElement('div');
             tailEl.className = 'st-v8-stream-tail';
-            const heldTail = formatTailWithHeavyGuard(tail, formatFn);
-            renderedHtmlBytes += heldTail.html.length;
-            applyHtml(tailEl, heldTail.html, streamFadeIn, applyFadeInFn);
+            const tailRes = renderTailWithTiers(tailEl, tail, { formatFn, formatFragmentFn, streamFadeIn, applyFadeInFn, setHtmlOpts });
+            renderedHtmlBytes += tailRes.htmlLen;
             builtChildren.push(tailEl);
 
             if (typeof dom.replaceChildren === 'function') {
@@ -643,69 +866,112 @@ export function flushStreamStateNow(messageId) {
             st.committedTexts = nextTexts;
             st.committedNodes = nextNodes;
             st.tailEl = tailEl;
-            st.holdingHeavyTag = heldTail.heldTag;
-            st.lastHeldKey = heldTail.heldKey;
+            st.holdingHeavyTag = tailRes.heldTag;
+            st.lastHeldKey = tailRes.heldKey;
             st.lastRenderedText = processedText;
+            recordPlainTailIfSafe(st, tailEl, tail, streamFadeIn, tailRes.heldTag, canPlainTextAppend !== false);
 
             const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
             st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
 
             return {
                 mode: 'incremental',
+                tier: tailRes.tier,
                 committedCount: committed.length,
                 newlyCommitted: committed.length,
                 tailChars: tail.length,
                 cooldownMs,
-                holdingTag: heldTail.heldTag,
+                holdingTag: tailRes.heldTag,
             };
         }
 
         const newlyCommitted = committed.length - matchCount;
+
+        // Tier 1: O(delta) direct Text.appendData on plain-text active tail
+        if (
+            newlyCommitted === 0
+            && canPlainTextAppend !== false
+            && !streamFadeIn
+            && !st.holdingHeavyTag
+            && typeof st.lastPlainTail === 'string'
+            && st.lastPlainTail.length > 0
+            && tail.startsWith(st.lastPlainTail)
+        ) {
+            const delta = tail.slice(st.lastPlainTail.length);
+            if (delta.length > 0 && isPlainTextAppendSafe(tail) && isPlainTextAppendSafe(delta)) {
+                const textNode = getPlainTailTextNode(st.tailEl);
+                if (textNode && textNode.data === st.lastPlainTail) {
+                    textNode.appendData(delta);
+                    st.lastPlainTail = tail;
+                    st.lastHeldKey = null;
+                    st.holdingHeavyTag = null;
+                    st.lastRenderedText = processedText;
+                    return {
+                        mode: 'incremental',
+                        tier: 1,
+                        committedCount: committed.length,
+                        newlyCommitted: 0,
+                        tailChars: tail.length,
+                        cooldownMs: 0,
+                        holdingTag: null,
+                    };
+                }
+            }
+        }
+
+        if (newlyCommitted > 0) st.lastPlainTail = null;
         for (let idx = matchCount; idx < committed.length; idx++) {
             const blockText = committed[idx].text;
-            const blockHtml = buildCommittedHtml(blockText);
             const blockEl = doc.createElement('div');
             blockEl.className = 'st-v8-stream-block';
-            blockEl.innerHTML = blockHtml;
+            renderCommittedBlock(blockEl, blockText);
             dom.insertBefore(blockEl, st.tailEl);
             st.committedTexts.push(blockText);
             st.committedNodes.push(blockEl);
         }
 
-        const heldTail = formatTailWithHeavyGuard(tail, formatFn);
-        if (newlyCommitted === 0 && heldTail.heldKey && heldTail.heldKey === st.lastHeldKey) {
-            st.lastRenderedText = processedText;
-            return {
-                mode: 'incremental_held_noop',
-                committedCount: committed.length,
-                newlyCommitted: 0,
-                tailChars: tail.length,
-                cooldownMs: 0,
-                holdingTag: heldTail.heldTag,
-            };
+        const holdCheck = tail ? detectUnclosedHeavyHtmlStart(tail) : null;
+        if (newlyCommitted === 0 && holdCheck) {
+            const visibleTailLen = holdCheck.index > 0 ? holdCheck.index : 0;
+            const visibleTailSlice = visibleTailLen > 0 ? tail.slice(Math.max(0, visibleTailLen - 32), visibleTailLen) : '';
+            const heldKey = `${holdCheck.tag}:${visibleTailLen}:${visibleTailSlice}`;
+            if (heldKey === st.lastHeldKey) {
+                st.lastRenderedText = processedText;
+                return {
+                    mode: 'incremental_held_noop',
+                    committedCount: committed.length,
+                    newlyCommitted: 0,
+                    tailChars: tail.length,
+                    cooldownMs: 0,
+                    holdingTag: holdCheck.tag,
+                };
+            }
         }
-        renderedHtmlBytes += heldTail.html.length;
-        applyHtml(st.tailEl, heldTail.html, streamFadeIn, applyFadeInFn);
-        st.holdingHeavyTag = heldTail.heldTag;
-        st.lastHeldKey = heldTail.heldKey;
+
+        const tailRes = renderTailWithTiers(st.tailEl, tail, { formatFn, formatFragmentFn, streamFadeIn, applyFadeInFn, setHtmlOpts });
+        renderedHtmlBytes += tailRes.htmlLen;
+        st.holdingHeavyTag = tailRes.heldTag;
+        st.lastHeldKey = tailRes.heldKey;
         st.lastRenderedText = processedText;
+        recordPlainTailIfSafe(st, st.tailEl, tail, streamFadeIn, tailRes.heldTag, canPlainTextAppend !== false);
 
         const cooldownMs = computeHeavyFrameCooldownMs(getNowMs() - frameStartMs, renderedHtmlBytes);
         st.nextAllowedAt = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
 
         return {
             mode: 'incremental',
+            tier: tailRes.tier,
             committedCount: committed.length,
             newlyCommitted,
             tailChars: tail.length,
             cooldownMs,
-            holdingTag: heldTail.heldTag,
+            holdingTag: tailRes.heldTag,
         };
     } catch {
         clearStreamState(key);
         const fullHtml = formatFn(processedText);
-        applyHtml(dom, fullHtml, streamFadeIn, applyFadeInFn);
-        return { mode: 'fallback_full', formattedChars: processedText.length };
+        applyHtml(dom, fullHtml, streamFadeIn, applyFadeInFn, setHtmlOpts);
+        return { mode: 'fallback_full', tier: 3, formattedChars: processedText.length };
     }
 }
 
@@ -735,10 +1001,15 @@ export function clearStreamState(messageId) {
  *   isFinal?: boolean,
  *   streamFadeIn?: boolean,
  *   formatFn: (text: string) => string,
+ *   formatFragmentFn?: ((text: string) => DocumentFragment | null) | null,
+ *   canPlainTextAppend?: boolean,
+ *   hasThirdPartyHooks?: boolean,
+ *   sanitizerOverrides?: Record<string, any> | null,
+ *   domPurify?: any,
  *   applyFadeInFn?: ((dom: any, html: string) => void) | null,
  *   syncFlush?: boolean,
  * }} options
- * @returns {{ mode: string, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null, waitMs?: number } | null}
+ * @returns {{ mode: string, tier?: 1 | 2 | 3, formattedChars?: number, committedCount?: number, newlyCommitted?: number, tailChars?: number, cooldownMs?: number, holdingTag?: string | null, waitMs?: number } | null}
  */
 export function renderStreamIncremental({
     dom,
@@ -747,6 +1018,11 @@ export function renderStreamIncremental({
     isFinal = false,
     streamFadeIn = false,
     formatFn,
+    formatFragmentFn = null,
+    canPlainTextAppend = true,
+    hasThirdPartyHooks = false,
+    sanitizerOverrides = null,
+    domPurify = null,
     applyFadeInFn = null,
     syncFlush = false,
 }) {
@@ -755,13 +1031,14 @@ export function renderStreamIncremental({
     const safeText = typeof processedText === 'string' ? processedText : String(processedText ?? '');
     const key = String(messageId);
     const hasState = streamStates.has(key);
+    const setHtmlOpts = { hasThirdPartyHooks, sanitizerOverrides, domPurify };
 
     if (isFinal || globalThis.__ST_V8_DISABLE_STREAM__ === true || (!hasState && safeText.length < 600)) {
         clearStreamState(key);
         if (dom.dataset) delete dom.dataset.stStreamActive;
         const html = formatFn(safeText);
-        applyHtml(dom, html, streamFadeIn, applyFadeInFn);
-        return { mode: 'full', formattedChars: safeText.length };
+        const tier = applyHtml(dom, html, streamFadeIn, applyFadeInFn, setHtmlOpts);
+        return { mode: 'full', tier, formattedChars: safeText.length };
     }
 
     let st = streamStates.get(key);
@@ -777,6 +1054,7 @@ export function renderStreamIncremental({
             committedNodes: [],
             tailEl: null,
             lastRenderedText: null,
+            lastPlainTail: null,
             holdingHeavyTag: null,
             lastHeldKey: null,
             prefixResets: 0,
@@ -786,7 +1064,18 @@ export function renderStreamIncremental({
         syncGlobalStreamActiveFlag();
     }
 
-    st.latest = { dom, processedText: safeText, streamFadeIn, formatFn, applyFadeInFn };
+    st.latest = {
+        dom,
+        processedText: safeText,
+        streamFadeIn,
+        formatFn,
+        formatFragmentFn,
+        applyFadeInFn,
+        canPlainTextAppend,
+        hasThirdPartyHooks,
+        sanitizerOverrides,
+        domPurify,
+    };
 
     if (syncFlush) {
         return flushStreamStateNow(key);

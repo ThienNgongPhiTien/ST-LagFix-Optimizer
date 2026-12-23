@@ -5,7 +5,48 @@
 // ABI-mismatched, or disabled.
 
 export const EXPECTED_ABI_VERSION = 1;
-const WASM_ASSET_VERSION = '12.5.0';
+
+/**
+ * @returns {Promise<void>}
+ */
+function yieldFallback() {
+    if (typeof MessageChannel === 'function') {
+        try {
+            const ch = new MessageChannel();
+            return new Promise((resolve) => {
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    resolve(undefined);
+                };
+                try {
+                    ch.port2.postMessage(null);
+                } catch {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    setTimeout(resolve, 0);
+                }
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try {
+            return Promise.resolve(sch.yield()).catch(() => yieldFallback());
+        } catch {}
+    }
+    return yieldFallback();
+}
+const WASM_ASSET_VERSION = '13.0.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072
@@ -136,28 +177,86 @@ function formatHex16(u8, offset) {
     return out;
 }
 
+// Minimal valid WASM module containing a single v128.const instruction.
+const SIMD128_PROBE_BYTES = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d,
+    0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01,
+    0x60, 0x00, 0x01, 0x7b,
+    0x03, 0x02, 0x01, 0x00,
+    0x0a, 0x16, 0x01,
+    0x14, 0x00,
+    0xfd, 0x0c,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0b,
+]);
+
+/**
+ * @returns {boolean}
+ */
+export function isWasmSimdSupported() {
+    try {
+        return typeof WebAssembly !== 'undefined'
+            && typeof WebAssembly.validate === 'function'
+            && WebAssembly.validate(SIMD128_PROBE_BYTES);
+    } catch {
+        return false;
+    }
+}
+
 /**
  * @param {string} [wasmUrl]
- * @returns {Promise<Uint8Array | ArrayBuffer>}
+ * @param {Uint8Array | ArrayBuffer} [wasmBytes]
+ * @returns {Promise<WebAssembly.Module>}
  */
-async function defaultLoadWasmBytes(wasmUrl) {
-    if (wasmState.overrideSource) {
-        if (typeof wasmState.overrideSource === 'function') {
-            return await wasmState.overrideSource();
+async function loadAndCompileWasmModule(wasmUrl, wasmBytes) {
+    if (wasmBytes !== undefined) {
+        if (!(wasmBytes instanceof Uint8Array || wasmBytes instanceof ArrayBuffer)) {
+            throw new Error('Invalid WASM byte source');
         }
-        return wasmState.overrideSource;
+        return await WebAssembly.compile(wasmBytes);
+    }
+    if (wasmState.overrideSource) {
+        const bytes = typeof wasmState.overrideSource === 'function'
+            ? await wasmState.overrideSource()
+            : wasmState.overrideSource;
+        if (!(bytes instanceof Uint8Array || bytes instanceof ArrayBuffer)) {
+            throw new Error('Invalid WASM byte source');
+        }
+        return await WebAssembly.compile(bytes);
     }
     const url = wasmUrl || `/scripts/st-lagfix-core.wasm?v=${WASM_ASSET_VERSION}`;
     if (typeof fetch === 'function' && (typeof window !== 'undefined' || typeof self !== 'undefined')) {
         const res = await fetch(url, { cache: 'default' });
         if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
-        return new Uint8Array(await res.arrayBuffer());
+        const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+        const mediaType = contentType.split(';')[0].trim();
+        if (typeof WebAssembly.compileStreaming === 'function' && mediaType === 'application/wasm') {
+            let fallbackRes = null;
+            if (typeof res.clone === 'function') {
+                try { fallbackRes = res.clone(); } catch {}
+            }
+            try {
+                const mod = await WebAssembly.compileStreaming(res);
+                fallbackRes?.body?.cancel?.().catch(() => {});
+                return mod;
+            } catch {
+                if (fallbackRes) {
+                    return await WebAssembly.compile(await fallbackRes.arrayBuffer());
+                }
+                const retryRes = await fetch(url, { cache: 'default' });
+                if (!retryRes.ok) throw new Error(`HTTP ${retryRes.status} loading ${url}`);
+                return await WebAssembly.compile(await retryRes.arrayBuffer());
+            }
+        }
+        return await WebAssembly.compile(await res.arrayBuffer());
     }
     const fs = await import(/* @vite-ignore */ 'node:fs');
     const nodeUrl = await import(/* @vite-ignore */ 'node:url');
     const wasmPath = nodeUrl.fileURLToPath(new URL('./st-lagfix-core.wasm', import.meta.url));
     const buf = fs.readFileSync(wasmPath);
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    return await WebAssembly.compile(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
 }
 
 /**
@@ -167,6 +266,9 @@ async function defaultLoadWasmBytes(wasmUrl) {
 export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
     if (isWasmDisabled()) {
         return { ready: false, backend: 'js-fallback', reason: 'disabled' };
+    }
+    if (!isWasmSimdSupported()) {
+        return { ready: false, backend: 'js', reason: 'simd128_unsupported' };
     }
     if (wasmState.ready && wasmState.exports) {
         return { ready: true, backend: 'wasm', abiVersion: wasmState.abiVersion };
@@ -180,11 +282,7 @@ export async function initWasmCore({ wasmUrl, wasmBytes } = {}) {
 
     wasmState.initPromise = (async () => {
         try {
-            const bytes = wasmBytes ?? await defaultLoadWasmBytes(wasmUrl);
-            if (!(bytes instanceof Uint8Array || bytes instanceof ArrayBuffer)) {
-                throw new Error('Invalid WASM byte source');
-            }
-            const mod = await WebAssembly.compile(bytes);
+            const mod = await loadAndCompileWasmModule(wasmUrl, wasmBytes);
             const imports = WebAssembly.Module.imports(mod);
             if (imports.length > 0) {
                 throw new Error(`Rejected WASM with ${imports.length} unexpected import(s)`);
@@ -644,7 +742,7 @@ async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn)
             if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
                 await waitScrollIdleFn(120);
             } else {
-                await new Promise((r) => setTimeout(r, 0));
+                await yieldToMain();
             }
             t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
         }
@@ -690,7 +788,7 @@ export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, wai
                 if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
                     await waitScrollIdleFn(120);
                 } else {
-                    await new Promise((r) => setTimeout(r, 0));
+                    await yieldToMain();
                 }
                 t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
             }
@@ -889,6 +987,7 @@ if (typeof globalThis !== 'undefined') {
         init: initWasmCore,
         setEnabled: setWasmCoreEnabled,
         isReady: isWasmCoreReady,
+        isSimdSupported: isWasmSimdSupported,
         getBackend: getHashBackend,
         getStats: getWasmCoreStats,
     };

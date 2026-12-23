@@ -1987,7 +1987,7 @@ test('P58 [v9.0.10 Scroll-Jump Fix & MVU Hardening]: recent 4 turns unvirtualize
     const { TOOL_VERSION } = await import('../modules/logger.mjs');
     const { getSystemInfo } = await import('../modules/system-info.mjs');
     const { scanSillyTavern } = await import('../modules/scanner.mjs');
-    assert.match(TOOL_VERSION, /^(?:9|10|11|12)\.\d+\.\d+$/);
+    assert.match(TOOL_VERSION, /^(?:9|10|11|12|13)\.\d+\.\d+$/);
 
     await withMockStSandbox({ prefix: 'st-p58-upgrade-' }, async (sb) => {
         const tmpDir = sb.root;

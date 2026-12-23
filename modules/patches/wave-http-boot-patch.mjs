@@ -1,11 +1,139 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
+import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { applyAnchorReplacements, findFunctionBlock } from '../structural-patcher.mjs';
 
 export { applyAnchorReplacements };
+
+export const CRITICAL_ESM_MODULEPRELOAD_PATHS = Object.freeze([
+    'script.js',
+    'lib.js',
+    'lib/structured-clone/monkey-patch.js',
+    'lib/swiped-events.js',
+    'lib/eventemitter.js',
+    'scripts/i18n.js',
+    'scripts/RossAscends-mods.js',
+    'scripts/constants.js',
+    'scripts/utils.js',
+    'scripts/events.js',
+    'scripts/st-context.js',
+    'scripts/power-user.js',
+    'scripts/extensions.js',
+    'scripts/world-info.js',
+    'scripts/openai.js',
+    'scripts/tokenizers.js',
+]);
+
+const MODULEPRELOAD_START_MARKER = '<!-- [ST-LagFix v13] modulepreload -->';
+const MODULEPRELOAD_END_MARKER = '<!-- [/ST-LagFix v13] modulepreload -->';
+
+/**
+ * Injects critical-path ESM `<link rel="modulepreload">` tags into `public/index.html` `<head>` idempotently.
+ * @param {string} htmlSrc
+ * @param {{ publicRoot?: string }} [options]
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyIndexHtmlModulePreloadPatch(htmlSrc, options = {}) {
+    if (typeof htmlSrc !== 'string' || !htmlSrc) {
+        return { status: 'incompatible', content: String(htmlSrc || '') };
+    }
+    if (htmlSrc.includes(MODULEPRELOAD_START_MARKER)) {
+        return { status: 'already_applied', content: htmlSrc };
+    }
+    const headCloseMatch = htmlSrc.match(/([ \t]*)<\/head>/i);
+    if (!headCloseMatch || headCloseMatch.index === undefined) {
+        return { status: 'incompatible', content: htmlSrc };
+    }
+
+    const eol = htmlSrc.includes('\r\n') ? '\r\n' : '\n';
+    const existingPreloads = new Set(
+        [...htmlSrc.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)]
+            .map((m) => String(m[1] || '').replace(/^\.?\//, '')),
+    );
+    const publicRoot = options.publicRoot ? path.resolve(options.publicRoot) : '';
+    const checkDiskExists = Boolean(publicRoot && fs.existsSync(path.join(publicRoot, 'scripts/utils.js')));
+    const candidates = CRITICAL_ESM_MODULEPRELOAD_PATHS.filter((rel) => {
+        if (existingPreloads.has(rel)) return false;
+        if (checkDiskExists && !fs.existsSync(path.join(publicRoot, rel))) return false;
+        return true;
+    });
+
+    const headIndent = headCloseMatch[1] || '';
+    const tagIndent = `${headIndent}    `;
+    const blockLines = [
+        `${tagIndent}${MODULEPRELOAD_START_MARKER}`,
+        ...candidates.map((rel) => `${tagIndent}<link rel="modulepreload" href="${rel}">`),
+        `${tagIndent}${MODULEPRELOAD_END_MARKER}`,
+    ];
+    const insertIdx = headCloseMatch.index;
+    const prefix = htmlSrc.slice(0, insertIdx);
+    const suffix = htmlSrc.slice(insertIdx);
+    const needsLeadingEol = prefix.length > 0 && !prefix.endsWith('\n');
+    const out = `${prefix}${needsLeadingEol ? eol : ''}${blockLines.join(eol)}${eol}${suffix}`;
+    return { status: 'applied', content: out };
+}
+
+/**
+ * Patches `src/server-main.js` global HTTP/HTTPS agents to enable Keep-Alive with safe idle limits
+ * and `ST_LAGFIX_DISABLE_KEEPALIVE=1` opt-out while keeping PrivateRequestAgent/ProxyAgent intact.
+ * @param {string} src
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyKeepAliveAgentPatch(src) {
+    if (src.includes('_stKeepAliveAgentV13')) {
+        return { status: 'already_applied', content: src };
+    }
+    const keepAliveRe = /([ \t]*)http\.globalAgent\s*=\s*new\s+http\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);(\r?\n)\1https\.globalAgent\s*=\s*new\s+https\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);/;
+    const match = src.match(keepAliveRe);
+    if (!match) {
+        return { status: 'incompatible', content: src };
+    }
+    const indent = match[1];
+    const eol = match[2];
+    const replacement = [
+        `${indent}const _stKeepAliveAgentV13 = process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false;`,
+        `${indent}const _stKeepAliveOptsV13 = _stKeepAliveAgentV13`,
+        `${indent}    ? { keepAlive: true, keepAliveMsecs: 30000, maxFreeSockets: 16, timeout: 45000 }`,
+        `${indent}    : { keepAlive: false };`,
+        `${indent}http.globalAgent = new http.Agent(_stKeepAliveOptsV13);`,
+        `${indent}https.globalAgent = new https.Agent(_stKeepAliveOptsV13);`,
+    ].join(eol);
+    let out = src.replace(keepAliveRe, () => replacement);
+    out = out.replace(
+        /^([ \t]*enableKeepAlive:\s*)cliArgs\.enableKeepAlive,/m,
+        "$1(process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false),",
+    );
+    out = out.replace(
+        /(initRequestProxy\(\{[^}]*\benableKeepAlive:\s*)cliArgs\.enableKeepAlive\b/,
+        "$1(process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1' && cliArgs.enableKeepAlive !== false)",
+    );
+    return { status: 'applied', content: out };
+}
+
+/**
+ * Retries an HTTP/HTTPS request factory once when an idle keep-alive socket resets before the body is sent.
+ * @template T
+ * @param {(attempt: number) => Promise<T>} requestFn
+ * @param {{ isBodySent?: () => boolean }} [options]
+ * @returns {Promise<T>}
+ */
+export async function retryOnceOnPreBodyReset(requestFn, options = {}) {
+    try {
+        return await requestFn(0);
+    } catch (err) {
+        const anyErr = /** @type {any} */ (err);
+        const code = anyErr?.code || anyErr?.cause?.code;
+        const bodySent = typeof options.isBodySent === 'function'
+            ? Boolean(options.isBodySent())
+            : Boolean(anyErr?.bodySent);
+        if (code === 'ECONNRESET' && !bodySent) {
+            return await requestFn(1);
+        }
+        throw err;
+    }
+}
 
 /**
  * Finds the `saveSettings` try-block fetching `/api/settings/save` for delta-save wrapping.
@@ -120,43 +248,68 @@ export async function applyWave8Patches(ctx) {
             const scriptCliAbs = path.join(stPath, 'public/script.js');
             const rStreamHook = await patchJsFile(backup, scriptCliAbs, (src) => {
                 if (isCoreHookApplied('patch_v8_wave1_pipeline', 'public/script.js', src)) return { status: 'already_applied' };
+                const fragPropLines = (indent) => [
+                    `${indent}formatFragmentFn: typeof _stMessageFormattingToFragment === 'function'`,
+                    `${indent}    ? (chunkText) => _stMessageFormattingToFragment(`,
+                    `${indent}        chunkText,`,
+                    `${indent}        chat[messageId].name,`,
+                    `${indent}        chat[messageId].is_system,`,
+                    `${indent}        chat[messageId].is_user,`,
+                    `${indent}        messageId,`,
+                    `${indent}        {},`,
+                    `${indent}        false,`,
+                    `${indent}    )`,
+                    `${indent}    : null,`,
+                ].join('\n');
+                const guardPropLines = (indent) => [
+                    `${indent}domPurify: typeof DOMPurify !== 'undefined' ? DOMPurify : null,`,
+                    `${indent}canPlainTextAppend: (() => { try { const _rs = typeof getRegexScripts === 'function' ? getRegexScripts() : (typeof extension_settings !== 'undefined' && Array.isArray(extension_settings?.regex) ? extension_settings.regex : null); return !Array.isArray(_rs) || !_rs.some((s) => s && !s.disabled && s.markdownOnly); } catch { return false; } })(),`,
+                ].join('\n');
                 if (src.includes('renderStreamIncremental(')) {
+                    let out = src;
+                    let changed = false;
                     const oldSyncTrue = '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: true,\n                });';
-                    if (src.includes(oldSyncTrue)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(oldSyncTrue, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });'),
-                        };
-                    }
                     const flexSyncTrue = /applyFadeInFn:\s*applyStreamFadeIn,?\s*\n(\s*)syncFlush:\s*true,?\s*\n(\s*)\}\);/;
-                    if (flexSyncTrue.test(src)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(flexSyncTrue, (_m, indent1, indent2) => `applyFadeInFn: applyStreamFadeIn,\n${indent1}syncFlush: false,\n${indent2}});`),
-                        };
-                    }
                     const upgradeAnchor = '                    applyFadeInFn: applyStreamFadeIn,\n                });';
-                    if (src.includes(upgradeAnchor)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(upgradeAnchor, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });'),
-                        };
-                    }
                     const flexSyncAnchor = /applyFadeInFn:\s*applyStreamFadeIn,?\s*\n(\s*)\}\);/;
-                    if (flexSyncAnchor.test(src)) {
-                        return {
-                            status: 'applied',
-                            content: src.replace(flexSyncAnchor, (_m, indent) => `applyFadeInFn: applyStreamFadeIn,\n${indent}    syncFlush: false,\n${indent}});`),
-                        };
+                    if (out.includes(oldSyncTrue)) {
+                        out = out.replace(oldSyncTrue, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });');
+                        changed = true;
+                    } else if (flexSyncTrue.test(out)) {
+                        out = out.replace(flexSyncTrue, (_m, indent1, indent2) => `applyFadeInFn: applyStreamFadeIn,\n${indent1}syncFlush: false,\n${indent2}});`);
+                        changed = true;
+                    } else if (out.includes(upgradeAnchor)) {
+                        out = out.replace(upgradeAnchor, () => '                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });');
+                        changed = true;
+                    } else if (flexSyncAnchor.test(out)) {
+                        out = out.replace(flexSyncAnchor, (_m, indent) => `applyFadeInFn: applyStreamFadeIn,\n${indent}    syncFlush: false,\n${indent}});`);
+                        changed = true;
                     }
-                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false' };
+                    if (!out.includes('formatFragmentFn:')) {
+                        const applyLineRe = /^([ \t]*)applyFadeInFn:\s*applyStreamFadeIn,/m;
+                        if (applyLineRe.test(out)) {
+                            out = out.replace(applyLineRe, (line, indent) => `${fragPropLines(indent)}\n${line}`);
+                            changed = true;
+                        }
+                    }
+                    if (!out.includes('domPurify:')) {
+                        const applyLineRe = /^([ \t]*)applyFadeInFn:\s*applyStreamFadeIn,/m;
+                        if (applyLineRe.test(out)) {
+                            out = out.replace(applyLineRe, (line, indent) => `${guardPropLines(indent)}\n${line}`);
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        return { status: 'applied', content: out };
+                    }
+                    return { status: 'incompatible', reason: 'renderStreamIncremental thiếu anchor syncFlush: false / formatFragmentFn / domPurify' };
                 }
                 const impAnchor = "import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initRossMods } from './scripts/RossAscends-mods.js';";
                 const streamAnchor = `            const formattedText = messageFormatting(\n                processedText,\n                chat[messageId].name,\n                chat[messageId].is_system,\n                chat[messageId].is_user,\n                messageId,\n                {},\n                false,\n            );\n            if (this.messageTextDom instanceof HTMLElement) {\n                if (power_user.stream_fade_in) {\n                    applyStreamFadeIn(this.messageTextDom, formattedText);\n                } else {\n                    this.messageTextDom.innerHTML = formattedText;\n                }\n            }`;
                 if (!src.includes(impAnchor) || !src.includes(streamAnchor)) return { status: 'incompatible' };
                 let out = src;
                 out = out.replace(impAnchor, () => `${impAnchor}\nimport { renderStreamIncremental } from './scripts/st-v8-stream-renderer.js';`);
-                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
+                out = out.replace(streamAnchor, () => `            if (this.messageTextDom instanceof HTMLElement) {\n                renderStreamIncremental({\n                    dom: this.messageTextDom,\n                    messageId,\n                    processedText,\n                    isFinal: Boolean(isFinal),\n                    streamFadeIn: Boolean(power_user.stream_fade_in),\n                    formatFn: (chunkText) => messageFormatting(\n                        chunkText,\n                        chat[messageId].name,\n                        chat[messageId].is_system,\n                        chat[messageId].is_user,\n                        messageId,\n                        {},\n                        false,\n                    ),\n${fragPropLines('                    ')}\n${guardPropLines('                    ')}\n                    applyFadeInFn: applyStreamFadeIn,\n                    syncFlush: false,\n                });\n            }`);
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'public/script.js', rStreamHook, 'hook public/script.js (A2)', appliedParts, failedParts);
@@ -393,19 +546,28 @@ export async function applyWave8Patches(ctx) {
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'src/endpoints/extensions.js', rExtEpHook, 'hook src/endpoints/extensions.js (S5)', appliedParts, failedParts);
 
-            // B. Hook src/server-main.js (B6 Backend)
+            // B. Hook src/server-main.js (B6 Backend + v13 Keep-Alive Agent)
             const srvMainAbs = path.join(stPath, 'src/server-main.js');
             const rSrvMainHook = await patchJsFile(backup, srvMainAbs, (src) => {
                 if (isCoreHookApplied('patch_v8_wave3_boot_ui', 'src/server-main.js', src)) return { status: 'already_applied' };
-                const impAnchor = "import { serverDirectory } from './server-directory.js';";
-                const staticAnchor = "app.use(express.static(path.join(serverDirectory, 'public'), {";
-                if (!src.includes(impAnchor) || !src.includes(staticAnchor)) return { status: 'incompatible' };
                 let out = src;
-                out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV8HttpOptimizer } from './st-v8-http-engine.js';`);
-                out = out.replace(staticAnchor, () => `registerV8HttpOptimizer(app, { serverDirectory });\n${staticAnchor}`);
-                return { status: 'applied', content: out };
+                let changed = false;
+                if (!out.includes('registerV8HttpOptimizer(')) {
+                    const impAnchor = "import { serverDirectory } from './server-directory.js';";
+                    const staticAnchor = "app.use(express.static(path.join(serverDirectory, 'public'), {";
+                    if (!out.includes(impAnchor) || !out.includes(staticAnchor)) return { status: 'incompatible' };
+                    out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV8HttpOptimizer } from './st-v8-http-engine.js';`);
+                    out = out.replace(staticAnchor, () => `registerV8HttpOptimizer(app, { serverDirectory });\n${staticAnchor}`);
+                    changed = true;
+                }
+                const kaRes = applyKeepAliveAgentPatch(out);
+                if (kaRes.status === 'applied') {
+                    out = kaRes.content;
+                    changed = true;
+                }
+                return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
             });
-            recordHookOutcome('patch_v8_wave3_boot_ui', 'src/server-main.js', rSrvMainHook, 'hook src/server-main.js (B6)', appliedParts, failedParts);
+            recordHookOutcome('patch_v8_wave3_boot_ui', 'src/server-main.js', rSrvMainHook, 'hook src/server-main.js (B6+KeepAlive)', appliedParts, failedParts);
 
             // C. Hook public/scripts/extensions.js (S5 Frontend single manifest bundle)
             const extCliAbs = path.join(stPath, 'public/scripts/extensions.js');
@@ -558,6 +720,22 @@ export async function applyWave8Patches(ctx) {
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'public/script.js', rScriptWave3Hook, 'hook public/script.js (S5+A6)', appliedParts, failedParts);
+
+            // G. Hook public/index.html (<link rel="modulepreload"> critical ESM graph)
+            const indexHtmlAbs = path.join(stPath, 'public/index.html');
+            if (fs.existsSync(indexHtmlAbs)) {
+                const rawHtml = fs.readFileSync(indexHtmlAbs, 'utf8');
+                if (rawHtml.includes('</head>') || /<head\b/i.test(rawHtml)) {
+                    const rHtml = applyIndexHtmlModulePreloadPatch(rawHtml, { publicRoot: path.join(stPath, 'public') });
+                    if (rHtml.status === 'applied') {
+                        backup.backupFile(indexHtmlAbs);
+                        writeFileAtomic(indexHtmlAbs, rHtml.content);
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: true, status: 'applied' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                    } else if (rHtml.status === 'incompatible') {
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: false, status: 'incompatible', reason: 'Thiếu thẻ </head>' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                    }
+                }
+            }
         }
 
         if (failedParts.length > 0) {

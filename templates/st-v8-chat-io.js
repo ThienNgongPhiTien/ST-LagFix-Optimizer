@@ -26,6 +26,47 @@ const state = {
 };
 
 /**
+ * @returns {Promise<void>}
+ */
+function yieldFallback() {
+    if (typeof MessageChannel === 'function') {
+        try {
+            const ch = new MessageChannel();
+            return new Promise((resolve) => {
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    resolve(undefined);
+                };
+                try {
+                    ch.port2.postMessage(null);
+                } catch {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    setTimeout(resolve, 0);
+                }
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try {
+            return Promise.resolve(sch.yield()).catch(() => yieldFallback());
+        } catch {}
+    }
+    return yieldFallback();
+}
+
+/**
  * @param {any} metadata
  * @param {{ forceJs?: boolean } | null} [hashOpts]
  * @returns {string}
@@ -615,14 +656,14 @@ export async function readNdjsonChatResponse(response, fileKey = '') {
             searchFrom = nlIdx + 1;
             if (line) pushLine(line);
             if (performance.now() - t0 > 12) {
-                await new Promise((r) => setTimeout(r, 0));
+                await yieldToMain();
                 t0 = performance.now();
             }
             nlIdx = chunkText.indexOf('\n', searchFrom);
         }
         if (searchFrom < chunkText.length) pendingParts.push(chunkText.slice(searchFrom));
         if (performance.now() - t0 > 12) {
-            await new Promise((r) => setTimeout(r, 0));
+            await yieldToMain();
             t0 = performance.now();
         }
     }
@@ -696,7 +737,7 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
         } else if (win?.__ST_STREAM_ACTIVE__ === true) {
             await new Promise((r) => setTimeout(r, 12));
         } else {
-            await new Promise((r) => setTimeout(r, 0));
+            await yieldToMain();
         }
         t0 = performance.now();
     };

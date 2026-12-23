@@ -366,9 +366,41 @@ export async function applySqliteIndexPatch(ctx) {
                     changed = true;
                 }
 
+                // v13.0.0: Skip redundant node-persist disk reads/writes when SQLite L2 is ready (preserving fallback)
+                if (!out.includes('_stSkipDiskCacheWhenSqlV13')) {
+                    const oldReadFn = `async function readCharacterData(inputFile, inputFormat = 'png') {\n    const cacheKey = getCacheKey(inputFile);\n    if (memoryCache.has(cacheKey)) {\n        return memoryCache.get(cacheKey);\n    }\n    if (useDiskCache) {\n        try {\n            const cache = await diskCache.instance();\n            const cachedData = await cache.getItem(cacheKey);\n            if (cachedData) {\n                memoryCache.set(cacheKey, cachedData);\n                return cachedData;\n            }\n        } catch (error) {\n            console.warn('Error while reading from disk cache:', error);\n        }\n    }\n\n    const result = await parse(inputFile, inputFormat);\n    !isAndroid && memoryCache.set(cacheKey, result);\n    if (useDiskCache) {`;
+                    const oldReadFnNoGuard = oldReadFn.replace('!isAndroid && memoryCache.set', 'memoryCache.set');
+                    const newReadFn = `// [ST-LagFix v13.0.0] _stSkipDiskCacheWhenSqlV13\nasync function readCharacterData(inputFile, inputFormat = 'png', skipDiskCache = false) {\n    const cacheKey = getCacheKey(inputFile);\n    if (memoryCache.has(cacheKey)) {\n        return memoryCache.get(cacheKey);\n    }\n    if (useDiskCache && !skipDiskCache) {\n        try {\n            const cache = await diskCache.instance();\n            const cachedData = await cache.getItem(cacheKey);\n            if (cachedData) {\n                memoryCache.set(cacheKey, cachedData);\n                return cachedData;\n            }\n        } catch (error) {\n            console.warn('Error while reading from disk cache:', error);\n        }\n    }\n\n    const result = await parse(inputFile, inputFormat);\n    !isAndroid && memoryCache.set(cacheKey, result);\n    if (useDiskCache && !skipDiskCache) {`;
+                    const newReadFnNoGuard = newReadFn.replace(
+                        '!isAndroid && memoryCache.set(cacheKey, result);',
+                        "(typeof isAndroid === 'undefined' ? process.platform !== 'android' : !isAndroid) && memoryCache.set(cacheKey, result);",
+                    );
+                    if (out.includes(oldReadFn)) {
+                        out = out.replace(oldReadFn, () => newReadFn);
+                        changed = true;
+                    } else if (out.includes(oldReadFnNoGuard)) {
+                        out = out.replace(oldReadFnNoGuard, () => newReadFnNoGuard);
+                        changed = true;
+                    }
+                    const oldProcRead = `        const imgData = await readCharacterData(imgFile);\n        if (imgData === undefined) throw new Error('Failed to read character file');`;
+                    const newProcRead = `        const imgData = await readCharacterData(imgFile, 'png', Boolean(shallow && stSqliteStore?.available));\n        if (imgData === undefined) throw new Error('Failed to read character file');`;
+                    if (out.includes(oldProcRead)) {
+                        out = out.replace(oldProcRead, () => newProcRead);
+                        changed = true;
+                    }
+                }
+
                 const delCharBlock = `            for (const key of shallowCache.keys()) {\n                if (key.startsWith(inputFile)) {\n                    shallowCache.delete(key);\n                }\n            }`;
                 if (out.includes(delCharBlock) && !out.includes('stSqliteStore.deleteCharShallow(inputFile)')) {
                     out = out.replace(delCharBlock, `${delCharBlock}\n            stSqliteStore.deleteCharShallow(inputFile);`);
+                    changed = true;
+                }
+
+                // Skip redundant node-persist init/checks/writes in prewarmCharactersMultiCore when SQLite L2 is ready
+                const oldPrewarmCache = `        const cache = useDiskCache ? await diskCache.instance() : null;`;
+                const newPrewarmCache = `        const _stSqlCharReady = typeof stSqliteStore !== 'undefined' && stSqliteStore?.available;\n        const cache = (useDiskCache && !_stSqlCharReady) ? await diskCache.instance() : null;`;
+                if (out.includes(oldPrewarmCache) && !out.includes('const _stSqlCharReady =')) {
+                    out = out.replace(oldPrewarmCache, () => newPrewarmCache);
                     changed = true;
                 }
 

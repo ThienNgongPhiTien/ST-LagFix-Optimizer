@@ -19,6 +19,7 @@ export function createDrawerUi(handle = {}) {
         syncV9CompatMode,
         syncRegexEditorObserver,
         syncLazyIframeObservers,
+        syncOffscreenDehydration,
         syncStreamSteadyRead,
         installFreeCropHook,
         syncMobileWorldSelect2,
@@ -133,6 +134,14 @@ export function createDrawerUi(handle = {}) {
                   <span>
                     <b>Dựng lười <code>&lt;iframe&gt;</code> ngoài màn hình (Bật khi gặp thẻ nặng)</b>
                     <span class="st-speedboost-hint">Luôn giữ 2 tin nhắn mới nhất chạy bình thường; chỉ dựng iframe tin cũ khi bạn cuộn tới. Bỏ tick sẽ khôi phục ngay toàn bộ iframe.</span>
+                  </span>
+                </label>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_offscreen_dehyd" ${prefs.offscreenDehydration !== false ? 'checked' : ''} />
+                  <span>
+                    <b>Rút ruột DOM/ảnh tin cũ ngoài màn hình (Giảm RAM, 0 nhảy cuộn)</b>
+                    <span class="st-speedboost-hint">Chỉ chạy khi chat &gt; 12.000 nút DOM (hoặc Heap cao); giữ nguyên 25 tin mới nhất, khung đang sửa và vùng ±2.500 px quanh màn hình. Không đụng <code>chat[]</code>, tự khôi phục khi cuộn lại / sửa / tìm kiếm.</span>
                   </span>
                 </label>
 
@@ -433,6 +442,7 @@ export function createDrawerUi(handle = {}) {
         bind('st_sb_free_crop', 'freeCropAvatar', installFreeCropHook);
         bind('st_sb_mobile_wb_s2', 'mobileWorldSelect2', syncMobileWorldSelect2);
         bind('st_sb_lazy_iframe', 'lazyIframes', syncLazyIframeObservers);
+        bind('st_sb_offscreen_dehyd', 'offscreenDehydration', () => syncOffscreenDehydration?.());
         document.getElementById('st_sb_restore_scroll_btn')?.addEventListener('click', () => {
             prefs.contentVisibility = true;
             prefs.lazyIframes = true;
@@ -940,6 +950,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_regex_boost', prefs.regexEditorBoost);
             syncCb('st_sb_wb_ui', prefs.worldbookUiBoost);
             syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
+            syncCb('st_sb_offscreen_dehyd', prefs.offscreenDehydration !== false);
             syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
             syncCb('st_sb_compute_worker', prefs.computeWorker !== false);
             syncCb('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);

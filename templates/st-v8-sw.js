@@ -157,11 +157,37 @@ self.addEventListener('message', (event) => {
     }
 });
 
+const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust', '_dc']);
+
+/**
+ * Strips volatile cache-busting query params so V8 keeps its bytecode cache across reloads.
+ * @param {Request} req
+ * @param {URL} url
+ * @returns {Request}
+ */
+function toStableAssetCacheKey(req, url) {
+    if (!url.search) return req;
+    const stableUrl = new URL(url.href);
+    let stripped = false;
+    for (const k of Array.from(stableUrl.searchParams.keys())) {
+        if (CACHE_BUSTER_PARAMS.has(k.toLowerCase())) {
+            stableUrl.searchParams.delete(k);
+            stripped = true;
+        }
+    }
+    if (!stripped) return req;
+    const nextHref = stableUrl.toString();
+    if (nextHref === req.url) return req;
+    return typeof Request === 'function'
+        ? new Request(nextHref, { method: 'GET' })
+        : /** @type {any} */ ({ url: nextHref, method: 'GET' });
+}
+
 self.addEventListener('fetch', (event) => {
     const ev = /** @type {FetchEvent} */ (event);
-    const req = ev.request;
-    if (!req || req.method !== 'GET') return;
-    if (req.mode === 'navigate' || req.destination === 'document') {
+    const rawReq = ev.request;
+    if (!rawReq || rawReq.method !== 'GET') return;
+    if (rawReq.mode === 'navigate' || rawReq.destination === 'document') {
         if (Date.now() - lastManifestSyncAt > MANIFEST_FRESH_MS) {
             const syncJob = syncManifestFromServer();
             if (typeof ev.waitUntil === 'function') {
@@ -173,7 +199,7 @@ self.addEventListener('fetch', (event) => {
 
     let url;
     try {
-        url = new URL(req.url);
+        url = new URL(rawReq.url);
     } catch {
         return;
     }
@@ -194,6 +220,8 @@ self.addEventListener('fetch', (event) => {
     ) return;
     if (manifestSet.size > 0 && !manifestSet.has(p)) return;
 
+    const req = toStableAssetCacheKey(rawReq, url);
+
     ev.respondWith((async () => {
         try {
             if (manifestVerified && manifestSet.has(p) && lastManifestSyncAt > 0 && (Date.now() - lastManifestSyncAt) < MANIFEST_FRESH_MS) {
@@ -207,7 +235,7 @@ self.addEventListener('fetch', (event) => {
                 await syncManifestFromServer();
             }
             if (!manifestVerified || !manifestSet.has(p)) {
-                return fetch(req);
+                return fetch(rawReq);
             }
             const cache = await caches.open(activeBucket);
             const cached = await cache.match(req);
@@ -218,7 +246,7 @@ self.addEventListener('fetch', (event) => {
             }
             return netRes;
         } catch {
-            return fetch(req);
+            return fetch(rawReq);
         }
     })());
 });

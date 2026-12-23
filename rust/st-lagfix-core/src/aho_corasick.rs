@@ -50,6 +50,12 @@ struct PendingWordCheck {
 pub struct AcSlot {
     root_ascii: [u32; ASCII_LUT],
     nodes: Vec<Node>,
+    edge_offsets: Vec<u32>,
+    edge_keys: Vec<u16>,
+    edge_targets: Vec<u32>,
+    fails: Vec<u32>,
+    out_pats: Vec<i32>,
+    dict_fails: Vec<i32>,
     pat_lens: Vec<u32>,
     sub_targets: Vec<Vec<u32>>,
     word_targets: Vec<Vec<u32>>,
@@ -72,6 +78,12 @@ impl AcSlot {
         Self {
             root_ascii: [0u32; ASCII_LUT],
             nodes: Vec::new(),
+            edge_offsets: Vec::new(),
+            edge_keys: Vec::new(),
+            edge_targets: Vec::new(),
+            fails: Vec::new(),
+            out_pats: Vec::new(),
+            dict_fails: Vec::new(),
             pat_lens: Vec::new(),
             sub_targets: Vec::new(),
             word_targets: Vec::new(),
@@ -96,6 +108,25 @@ impl AcSlot {
             self.nodes.shrink_to(SHRINK_NODE_CAP);
         }
         self.nodes.push(Node::new());
+        self.clear_csr();
+        if self.edge_offsets.capacity() > SHRINK_NODE_CAP {
+            self.edge_offsets.shrink_to(SHRINK_NODE_CAP);
+        }
+        if self.edge_keys.capacity() > SHRINK_NODE_CAP {
+            self.edge_keys.shrink_to(SHRINK_NODE_CAP);
+        }
+        if self.edge_targets.capacity() > SHRINK_NODE_CAP {
+            self.edge_targets.shrink_to(SHRINK_NODE_CAP);
+        }
+        if self.fails.capacity() > SHRINK_NODE_CAP {
+            self.fails.shrink_to(SHRINK_NODE_CAP);
+        }
+        if self.out_pats.capacity() > SHRINK_NODE_CAP {
+            self.out_pats.shrink_to(SHRINK_NODE_CAP);
+        }
+        if self.dict_fails.capacity() > SHRINK_NODE_CAP {
+            self.dict_fails.shrink_to(SHRINK_NODE_CAP);
+        }
         self.pat_lens.clear();
         if self.pat_lens.capacity() > SHRINK_VEC_CAP {
             self.pat_lens.shrink_to(SHRINK_VEC_TARGET);
@@ -133,6 +164,30 @@ impl AcSlot {
         self.chunk_global_pos = 0;
     }
 
+    fn clear_csr(&mut self) {
+        self.edge_offsets.clear();
+        self.edge_keys.clear();
+        self.edge_targets.clear();
+        self.fails.clear();
+        self.out_pats.clear();
+        self.dict_fails.clear();
+    }
+
+    fn restore_builder_edges(&mut self) {
+        if self.edge_offsets.len() == self.nodes.len() + 1 {
+            for u in 0..self.nodes.len() {
+                let start = self.edge_offsets[u] as usize;
+                let end = self.edge_offsets[u + 1] as usize;
+                let mut edges = Vec::with_capacity(end - start);
+                for i in start..end {
+                    edges.push((self.edge_keys[i], self.edge_targets[i]));
+                }
+                self.nodes[u].edges = edges;
+            }
+        }
+        self.clear_csr();
+    }
+
     pub fn add_pattern(&mut self, pat: &[u16], slot_code: u32, is_whole_word: bool) -> bool {
         if pat.is_empty() {
             return false;
@@ -140,10 +195,13 @@ impl AcSlot {
         if self.nodes.is_empty() {
             self.nodes.push(Node::new());
         }
+        if self.built {
+            self.restore_builder_edges();
+            self.built = false;
+        }
         if self.nodes.len().saturating_add(pat.len()) > MAX_AC_NODES {
             return false;
         }
-        self.built = false;
         let mut node: u32 = 0;
         for &ch in pat {
             let next = if node == 0 && (ch as usize) < ASCII_LUT {
@@ -209,7 +267,57 @@ impl AcSlot {
         self.root_step(ch)
     }
 
+    #[inline]
+    fn find_child_csr(&self, state: u32, ch: u16) -> Option<u32> {
+        let s = state as usize;
+        let start = self.edge_offsets[s] as usize;
+        let end = self.edge_offsets[s + 1] as usize;
+        let len = end - start;
+        if len == 0 {
+            return None;
+        }
+        if len <= 8 {
+            for i in start..end {
+                let k = self.edge_keys[i];
+                if k == ch {
+                    return Some(self.edge_targets[i]);
+                }
+                if k > ch {
+                    return None;
+                }
+            }
+            return None;
+        }
+        self.edge_keys[start..end]
+            .binary_search(&ch)
+            .ok()
+            .map(|i| self.edge_targets[start + i])
+    }
+
+    #[inline]
+    fn root_step_csr(&self, ch: u16) -> u32 {
+        if (ch as usize) < ASCII_LUT {
+            self.root_ascii[ch as usize]
+        } else {
+            self.find_child_csr(0, ch).unwrap_or(0)
+        }
+    }
+
+    #[inline]
+    fn step_csr(&self, mut state: u32, ch: u16) -> u32 {
+        while state != 0 {
+            if let Some(nxt) = self.find_child_csr(state, ch) {
+                return nxt;
+            }
+            state = self.fails[state as usize];
+        }
+        self.root_step_csr(ch)
+    }
+
     pub fn build(&mut self) {
+        if self.built {
+            return;
+        }
         if self.nodes.is_empty() {
             self.nodes.push(Node::new());
         }
@@ -238,6 +346,38 @@ impl AcSlot {
                 queue.push(v);
             }
         }
+
+        let mut total_edges = 0usize;
+        for node in &self.nodes {
+            total_edges += node.edges.len();
+        }
+        self.edge_offsets.clear();
+        self.edge_offsets.reserve(n_nodes + 1);
+        self.edge_keys.clear();
+        self.edge_keys.reserve(total_edges);
+        self.edge_targets.clear();
+        self.edge_targets.reserve(total_edges);
+        self.fails.clear();
+        self.fails.reserve(n_nodes);
+        self.out_pats.clear();
+        self.out_pats.reserve(n_nodes);
+        self.dict_fails.clear();
+        self.dict_fails.reserve(n_nodes);
+
+        let mut off = 0u32;
+        for node in &mut self.nodes {
+            self.edge_offsets.push(off);
+            for &(k, t) in &node.edges {
+                self.edge_keys.push(k);
+                self.edge_targets.push(t);
+            }
+            off += node.edges.len() as u32;
+            self.fails.push(node.fail);
+            self.out_pats.push(node.out_pat);
+            self.dict_fails.push(node.dict_fail);
+            node.edges = Vec::new();
+        }
+        self.edge_offsets.push(off);
         self.built = true;
     }
 
@@ -307,6 +447,9 @@ impl AcSlot {
         if self.pat_lens.is_empty() {
             return;
         }
+        if !self.built {
+            self.build();
+        }
         if !chunk.is_empty() && !self.pending_words.is_empty() {
             let next_ch = chunk[0];
             let pending = std::mem::take(&mut self.pending_words);
@@ -325,24 +468,24 @@ impl AcSlot {
         for i in 0..len {
             let ch = chunk[i];
             if state == 0 {
-                state = self.root_step(ch);
+                state = self.root_step_csr(ch);
                 if state == 0 {
                     continue;
                 }
             } else {
-                state = self.step(state, ch);
+                state = self.step_csr(state, ch);
                 if state == 0 {
                     continue;
                 }
             }
 
-            let mut cur = if self.nodes[state as usize].out_pat != -1 {
+            let mut cur = if self.out_pats[state as usize] != -1 {
                 state as i32
             } else {
-                self.nodes[state as usize].dict_fail
+                self.dict_fails[state as usize]
             };
             while cur != -1 {
-                let pid = self.nodes[cur as usize].out_pat as usize;
+                let pid = self.out_pats[cur as usize] as usize;
                 let mut mask = self.seen[pid];
                 if mask != 3 {
                     if !self.sub_targets[pid].is_empty() && (mask & 1) == 0 {
@@ -376,7 +519,7 @@ impl AcSlot {
                         }
                     }
                 }
-                cur = self.nodes[cur as usize].dict_fail;
+                cur = self.dict_fails[cur as usize];
             }
         }
         self.state = state;
@@ -510,5 +653,29 @@ mod tests {
         assert!(!slot.add_pattern(&huge, 0, false));
         let ok = u16s("dragon");
         assert!(slot.add_pattern(&ok, 0, false));
+    }
+
+    #[test]
+    fn ac_csr_high_fanout_and_add_after_build() {
+        let mut slot = AcSlot::new();
+        slot.reset(16);
+        for i in 0..12u32 {
+            let ch = char::from_u32('a' as u32 + i).unwrap();
+            slot.add_pattern(&u16s(&format!("p{ch}")), i << 2, false);
+        }
+        slot.build();
+        assert!(slot.nodes.iter().all(|n| n.edges.is_empty()));
+        assert_eq!(slot.edge_offsets.len(), slot.nodes.len() + 1);
+        slot.add_pattern(&u16s("pm"), 12 << 2, false);
+        slot.build();
+        slot.scan_begin();
+        slot.scan_chunk(&u16s("pa pg pl pm"), true);
+        let mut out = [0u32; 32];
+        let n = slot.read_hits(0, &mut out);
+        assert_eq!(n, 4);
+        assert_eq!(out[0], 0);
+        assert_eq!(out[4], 6);
+        assert_eq!(out[8], 11);
+        assert_eq!(out[12], 12);
     }
 }

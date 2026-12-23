@@ -78,6 +78,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     SQLITE_VAULT_RESTORE: '/api/plugins/st-lagfix-server/sqlite-vault-restore',
     TOKENIZER_ASSET: '/api/plugins/st-lagfix-server/tokenizer-asset/:assetId',
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
+    PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
@@ -132,6 +133,9 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
 
     CHAR_CHAT_CACHE_V52: '_stCharChatCacheV52',
     CHAR_ALL_BUF_CACHE_V6: '_stCharAllBufCacheV6',
+    CHAR_DIR_STATS_V13: '_stChatDirStatsV13',
+    CHAR_ALL_BULK_V13: '_stCharAllBulkV13',
+    SKIP_DISK_CACHE_SQL_V13: '_stSkipDiskCacheWhenSqlV13',
     WRITE_CHAR_ALL_INV_V1122: '_stWriteCharAllInvV1122',
     WRITE_CHAR_ALL_INV_V113: '_stWriteCharAllInvV113',
     INVALIDATE_CHAR_CACHES_V114: '_stInvalidateCharCachesV114',
@@ -218,10 +222,15 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     KEEP_STOP_BTN_FOR_ACTIVE_EXT_GEN: '_stKeepStopBtnForActiveExtGen',
     STOP_BTN_SYNC_V1201: '_stStopBtnSyncV1201',
     FAST_CHAR_SEARCH_V1149: '_stFastCharSearchV1149',
+    MODULEPRELOAD_V13: '[ST-LagFix v13] modulepreload',
+    SMART_PING_V13: '_stSmartPingV13',
+    HOIST_REGEX_SCRIPTS_V13: '_stHoistRegexScriptsV13',
+    TYPING_PREWARM_V13: '_stTypingPrewarmV13',
 
     LAUNCHER_RAM_BUDGET_ENV: 'ST_SERVER_RAM_BUDGET_MB',
     LAUNCHER_COMPILE_CACHE_ENV: 'NODE_COMPILE_CACHE=',
     LAUNCHER_UV_THREADPOOL_ENV: 'UV_THREADPOOL_SIZE',
     LAUNCHER_MAX_OLD_SPACE_FLAG: '--max-old-space-size=',
+    LAUNCHER_MAX_SEMI_SPACE_FLAG: '--max-semi-space-size=',
     LAUNCHER_BUN_HEAP_ENV: 'BUN_JSC_gcMaxHeapSize=',
 });

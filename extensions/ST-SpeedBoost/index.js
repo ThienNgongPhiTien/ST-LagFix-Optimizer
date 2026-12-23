@@ -66,7 +66,7 @@ import { createDrawerUi } from './drawer-ui.js';
         worldbookUiBoost: true,
         freeCropAvatar: true,
         mobileWorldSelect2: true,
-        lazyIframes: true,
+        lazyIframes: true, offscreenDehydration: true,
         gpuLiteMode: isMobileUa, pauseAnimOnScroll: false,
         streamSteadyRead: false,
         lagProfilerEnabled: false, preSendTracer: false,
@@ -125,7 +125,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '12.5.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '13.0.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -513,7 +513,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
         applyCssModes();
         editorBooster.syncRegexEditorObserver();
-        viewport.syncLazyIframeObservers();
+        viewport.syncLazyIframeObservers(); viewport.syncOffscreenDehydration?.();
         try { window.__ST_LAG_PROFILER__?.setEnabled?.(!!prefs.lagProfilerEnabled); } catch {}
         try { window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended)); } catch {}
         drawerUi?.refreshDrawerAllUi(
@@ -548,7 +548,7 @@ import { createDrawerUi } from './drawer-ui.js';
         actions: {
             savePrefs, applyCssModes, syncPerfHud, syncV9CompatMode,
             syncRegexEditorObserver: editorBooster.syncRegexEditorObserver,
-            syncLazyIframeObservers: viewport.syncLazyIframeObservers,
+            syncLazyIframeObservers: viewport.syncLazyIframeObservers, syncOffscreenDehydration: viewport.syncOffscreenDehydration,
             syncStreamSteadyRead: streamSteadyRead.sync,
             installFreeCropHook: () => installFreeCropHook(prefs),
             syncMobileWorldSelect2, setUltraLiteMode, updateStatsUi,
@@ -606,7 +606,7 @@ import { createDrawerUi } from './drawer-ui.js';
         viewport.installChatScrollHoverLock();
         viewport.installPanelScrollHoverLocks();
         viewport.applySmoothTextareaSpellcheck();
-        viewport.syncLazyIframeObservers();
+        viewport.syncLazyIframeObservers(); viewport.syncOffscreenDehydration?.();
         viewport.syncChatMesViewportObserver();
         viewport.syncMessageLevelVirtualization();
         streamSteadyRead.sync();
@@ -637,7 +637,7 @@ import { createDrawerUi } from './drawer-ui.js';
         } else {
             applyCharListLazyImages();
             viewport.installChatMediaLazyObserver();
-            viewport.syncLazyIframeObservers();
+            viewport.syncLazyIframeObservers(); viewport.syncOffscreenDehydration?.();
             setTimeout(syncMobileWorldSelect2, 500);
             if (!bootLateTimer) { let tries = 0; bootLateTimer = setInterval(() => { if (bootDone || ++tries > 40) { clearInterval(bootLateTimer); bootLateTimer = null; return; } if (drawerUi?.mountNativeDrawer() && document.getElementById('chat')) finishBootReady(); }, 3000); }
         }

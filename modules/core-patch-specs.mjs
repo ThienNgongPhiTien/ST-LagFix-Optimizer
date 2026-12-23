@@ -195,6 +195,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('if (shallow && shallowCache.has(cacheKey))')
         && src.includes(PATCH_ANCHOR_MARKERS.CHAR_CHAT_CACHE_V52)
         && src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BUF_CACHE_V6)
+        && (!src.includes('const _stChatDirStatsCache = new Map();') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_DIR_STATS_V13))
+        && (!src.includes('const files = fs.readdirSync(_stCharDir);') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BULK_V13))
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V1122)
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V113)
         && src.includes(PATCH_ANCHOR_MARKERS.INVALIDATE_CHAR_CACHES_V114)
@@ -228,7 +230,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes("!String(key).startsWith('mem:')"),
     'patch_sqlite_index::src/endpoints/characters.js': (src) =>
         src.includes('stSqliteStore.getCharShallow(')
-        && src.includes('stSqliteStore.putCharShallow('),
+        && src.includes('stSqliteStore.putCharShallow(')
+        && (!src.includes('const cache = useDiskCache ? await diskCache.instance() : null;') || src.includes('const _stSqlCharReady ='))
+        && (!src.includes("async function readCharacterData(inputFile, inputFormat = 'png') {") || src.includes(PATCH_ANCHOR_MARKERS.SKIP_DISK_CACHE_SQL_V13)),
     'patch_sqlite_index::src/endpoints/settings.js': (src) =>
         !src.includes('setCappedMap(presetFileCache') || src.includes('stSqliteStore.putPresetMeta('),
 
@@ -241,7 +245,9 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
         && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119)),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
-        src.includes('renderStreamIncremental(') && src.includes('syncFlush: false'),
+        src.includes('renderStreamIncremental(')
+        && src.includes('syncFlush: false')
+        && (!src.includes('applyFadeInFn: applyStreamFadeIn,') || (src.includes('formatFragmentFn:') && src.includes('domPurify:'))),
     'patch_v8_wave1_pipeline::public/scripts/util/stream-fadein.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FADE_IN_SAFE_HTML_V121),
 
@@ -458,6 +464,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes(PATCH_ANCHOR_MARKERS.PROGRESSIVE_PRINT_V7)
         && src.includes(PATCH_ANCHOR_MARKERS.HYPER_V7)
         && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SHOW_MORE_V114)
+        && (!src.includes('export function messageFormatting(') || src.includes('_stFormatFragmentV13'))
+        && !src.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
         && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
@@ -546,7 +554,9 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave3_boot_ui::src/endpoints/extensions.js': (src) =>
         src.includes('registerV8BootRoutes('),
     'patch_v8_wave3_boot_ui::src/server-main.js': (src) =>
-        src.includes('registerV8HttpOptimizer('),
+        src.includes('registerV8HttpOptimizer(')
+        && (!/http\.globalAgent\s*=\s*new\s+http\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);/.test(src)
+            || src.includes('_stKeepAliveAgentV13')),
     'patch_v8_wave3_boot_ui::public/scripts/extensions.js': (src) =>
         src.includes('/api/extensions/st-v8-manifests'),
     'patch_v8_wave3_boot_ui::public/scripts/filters.js': (src) =>
@@ -557,6 +567,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('batchPopulateWorldInfoSelects(') && src.includes('fastBackfillWorldInfoFields(') && !src.includes('./st-v8-wi-ui-engine.js'),
     'patch_v8_wave3_boot_ui::public/script.js': (src) =>
         src.includes('installChatMediaBlobLru('),
+    'patch_v8_wave3_boot_ui::public/index.html': (src) =>
+        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13),
 
     // Wave 4
     'patch_v8_wave4_final::src/endpoints/chats.js': (src) =>
@@ -606,13 +618,19 @@ export const CORE_HOOK_PREDICATES = {
             );
         const scriptNeedsStopSync = src.includes('function showStopButton()');
         const scriptNeedsFastSearch = src.includes('function initCharacterSearch()');
+        const scriptNeedsSmartPing = src.includes('export async function pingServer()');
+        const scriptNeedsHoistRegex = src.includes('coreChat.map(');
+        const scriptNeedsTypingPrewarm = src.includes('await eventSource.emit(event_types.APP_READY);');
         return src.includes('createCharListVirtualController(')
             && src.includes('memoizePromptRegexTurn(')
             && src.includes('_v9CharVirt.scrollToAvatar(')
             && src.includes('_v9CharVirt.scrollToGroupId(')
             && (!scriptNeedsMvuStop || src.includes(PATCH_ANCHOR_MARKERS.KEEP_STOP_BTN_FOR_ACTIVE_EXT_GEN))
             && (!scriptNeedsStopSync || src.includes(PATCH_ANCHOR_MARKERS.STOP_BTN_SYNC_V1201))
-            && (!scriptNeedsFastSearch || src.includes(PATCH_ANCHOR_MARKERS.FAST_CHAR_SEARCH_V1149));
+            && (!scriptNeedsFastSearch || src.includes(PATCH_ANCHOR_MARKERS.FAST_CHAR_SEARCH_V1149))
+            && (!scriptNeedsSmartPing || src.includes(PATCH_ANCHOR_MARKERS.SMART_PING_V13))
+            && (!scriptNeedsHoistRegex || src.includes(PATCH_ANCHOR_MARKERS.HOIST_REGEX_SCRIPTS_V13))
+            && (!scriptNeedsTypingPrewarm || src.includes(PATCH_ANCHOR_MARKERS.TYPING_PREWARM_V13));
     },
 };
 

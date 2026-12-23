@@ -19,7 +19,7 @@ const BUILT_WASM_PATH = path.join(
 );
 const OUT_WASM_PATH = path.join(ROOT_DIR, 'templates', 'st-lagfix-core.wasm');
 
-const MAX_WASM_BYTES = 160 * 1024;
+const MAX_WASM_BYTES = 45 * 1024;
 const EXPECTED_ABI_VERSION = 1;
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
@@ -88,15 +88,62 @@ function writeAtomic(targetPath, data) {
     fs.renameSync(tmpPath, targetPath);
 }
 
+/**
+ * Resolves optional wasm-opt binary on PATH, returning null when unavailable.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string | null}
+ */
+function findWasmOpt(env) {
+    try {
+        execFileSync('wasm-opt', ['--version'], { stdio: 'ignore', env });
+        return 'wasm-opt';
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Optionally optimizes a compiled WASM binary with wasm-opt when available on PATH.
+ * @param {string} inputPath
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ bytes: Uint8Array, optimized: boolean }}
+ */
+function optimizeWasmIfAvailable(inputPath, env) {
+    const wasmOpt = findWasmOpt(env);
+    if (!wasmOpt) {
+        console.log('NOTE: wasm-opt not found; using rustc release+lto+strip size.');
+        return { bytes: fs.readFileSync(inputPath), optimized: false };
+    }
+    const tmpOptPath = `${inputPath}.opt.${process.pid}.${Date.now()}.tmp`;
+    try {
+        execFileSync(
+            wasmOpt,
+            ['-Oz', '--enable-simd', '-o', tmpOptPath, inputPath],
+            { stdio: 'inherit', env },
+        );
+        return { bytes: fs.readFileSync(tmpOptPath), optimized: true };
+    } finally {
+        try {
+            if (fs.existsSync(tmpOptPath)) fs.unlinkSync(tmpOptPath);
+        } catch {}
+    }
+}
+
 const { cargoCmd, env } = resolveCargoBin();
+const prevRustFlags = env.RUSTFLAGS || '';
+const rustFlags = prevRustFlags.includes('target-feature=+simd128')
+    ? prevRustFlags
+    : `${prevRustFlags} -C target-feature=+simd128`.trim();
+const buildEnv = { ...env, RUSTFLAGS: rustFlags };
 execFileSync(
     cargoCmd,
     ['build', '--manifest-path', MANIFEST_PATH, '--target', 'wasm32-unknown-unknown', '--release'],
-    { stdio: 'inherit', env },
+    { stdio: 'inherit', env: buildEnv },
 );
 
-const wasmBytes = fs.readFileSync(BUILT_WASM_PATH);
+const { bytes: wasmBytes, optimized } = optimizeWasmIfAvailable(BUILT_WASM_PATH, buildEnv);
 const sha256 = await verifyWasmBinary(wasmBytes);
+const optTag = optimized ? 'wasm-opt -Oz --enable-simd' : 'rustc release+lto+strip';
 
 if (verifyOnly) {
     if (!fs.existsSync(OUT_WASM_PATH)) {
@@ -107,11 +154,11 @@ if (verifyOnly) {
         console.warn(`NOTE: freshly built WASM sha256=${sha256} differs from committed templates/st-lagfix-core.wasm sha256=${committedSha} (toolchain/OS path variance allowed if both verify cleanly).`);
     }
     console.log(
-        `WASM_VERIFY_OK: ${(wasmBytes.byteLength / 1024).toFixed(2)} KB (${wasmBytes.byteLength} B), 0 imports, ABI=${EXPECTED_ABI_VERSION}, sha256=${sha256}`,
+        `WASM_VERIFY_OK: ${(wasmBytes.byteLength / 1024).toFixed(2)} KB (${wasmBytes.byteLength} B), 0 imports, ABI=${EXPECTED_ABI_VERSION}, simd128, ${optTag}, sha256=${sha256}`,
     );
 } else {
     writeAtomic(OUT_WASM_PATH, wasmBytes);
     console.log(
-        `WASM_BUILD_OK: ${path.relative(ROOT_DIR, OUT_WASM_PATH)} — ${(wasmBytes.byteLength / 1024).toFixed(2)} KB (${wasmBytes.byteLength} B), 0 imports, ABI=${EXPECTED_ABI_VERSION}, sha256=${sha256}`,
+        `WASM_BUILD_OK: ${path.relative(ROOT_DIR, OUT_WASM_PATH)} — ${(wasmBytes.byteLength / 1024).toFixed(2)} KB (${wasmBytes.byteLength} B), 0 imports, ABI=${EXPECTED_ABI_VERSION}, simd128, ${optTag}, sha256=${sha256}`,
     );
 }

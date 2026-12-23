@@ -364,6 +364,7 @@ export function createOptimizerController(deps = {}) {
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
                     platform: sys.platform,
+                    totalRamGB: sys.ram?.totalGB,
                     ...(body.options || {}),
                 };
                 const applyRes = await svc.applyOptimizations(
@@ -566,6 +567,7 @@ export function createOptimizerController(deps = {}) {
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
                     platform: sys.platform,
+                    totalRamGB: sys.ram?.totalGB,
                     memoryCacheCapacity: body.memoryCacheCapacity || rec?.memoryCacheCapacity || '1gb',
                     v8MaxOldSpaceMB: clampedRamMB,
                     forceUpdateLauncher: true,

@@ -34,6 +34,47 @@ function defaultClientStats() {
     return { exactHits: 0, exactMisses: 0, hashCalls: 0, patchCalls: 0, noopCalls: 0 };
 }
 
+/**
+ * @returns {Promise<void>}
+ */
+function yieldFallback() {
+    if (typeof MessageChannel === 'function') {
+        try {
+            const ch = new MessageChannel();
+            return new Promise((resolve) => {
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    resolve(undefined);
+                };
+                try {
+                    ch.port2.postMessage(null);
+                } catch {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    setTimeout(resolve, 0);
+                }
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try {
+            return Promise.resolve(sch.yield()).catch(() => yieldFallback());
+        } catch {}
+    }
+    return yieldFallback();
+}
+
 async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
     if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
         let waited = 0;
@@ -45,7 +86,7 @@ async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
     } else if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true) {
         await new Promise((r) => setTimeout(r, 16));
     } else {
-        await new Promise((r) => setTimeout(r, 0));
+        await yieldToMain();
     }
 }
 

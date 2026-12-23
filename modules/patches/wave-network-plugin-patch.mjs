@@ -8,6 +8,315 @@ import { applyAnchorReplacements } from './wave-http-boot-patch.mjs';
 import { findFunctionBlock } from '../structural-patcher.mjs';
 
 /**
+ * Extracts a balanced `fnName(...)` call expression following `await` inside a function body.
+ * @param {string} bodyText
+ * @param {string} fnName
+ * @returns {string | null}
+ */
+function extractBalancedAwaitCall(bodyText, fnName) {
+    const match = bodyText.match(new RegExp(`\\bawait\\s+(${fnName}\\s*\\()`));
+    if (!match || match.index === undefined) return null;
+    const callStart = bodyText.indexOf(match[1], match.index);
+    const openParen = bodyText.indexOf('(', callStart);
+    if (openParen === -1) return null;
+    let depth = 0;
+    let quote = '';
+    for (let i = openParen; i < bodyText.length; i++) {
+        const ch = bodyText[i];
+        if (quote) {
+            if (ch === '\\') { i++; continue; }
+            if (ch === quote) quote = '';
+            continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            quote = ch;
+            continue;
+        }
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+            depth--;
+            if (depth === 0) {
+                return bodyText.slice(callStart, i + 1);
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Patches `pingServer()` in `public/script.js` with a 6000 ms same-origin HTTP 200 short-circuit
+ * that resets immediately on network error, non-200 status, or `visibilitychange`.
+ * @param {string} src
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applySmartPingPatch(src) {
+    if (typeof src !== 'string' || !src) {
+        return { status: 'incompatible', content: String(src || '') };
+    }
+    if (src.includes('_stSmartPingV13')) {
+        return { status: 'already_applied', content: src };
+    }
+    const fn = findFunctionBlock(src, 'pingServer');
+    if (!fn || !fn.bodyText.includes('fetch(')) {
+        return { status: 'incompatible', content: src };
+    }
+    const extractedFetch = extractBalancedAwaitCall(fn.bodyText, 'fetch');
+    const fetchExpr = extractedFetch
+        || "fetch('api/ping', { method: 'POST', headers: getRequestHeaders({ omitContentType: true }) })";
+    const exportPrefix = fn.isExported ? 'export ' : '';
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
+
+    const replacement = [
+        'const _ST_PING_TTL_MS = 6000;',
+        'let _stLastServerOkAt = 0;',
+        'const _stPingVisDocs = new WeakSet();',
+        'const _stResetPingState = () => { _stLastServerOkAt = 0; };',
+        'const _stClassifySameOriginStUrl = (rawInput) => {',
+        '    try {',
+        "        const u = typeof rawInput === 'string'",
+        '            ? rawInput',
+        "            : ((typeof URL !== 'undefined' && rawInput instanceof URL) || Object.prototype.toString.call(rawInput) === '[object URL]')",
+        '                ? rawInput.href',
+        "                : (rawInput && typeof rawInput === 'object' && 'url' in rawInput ? String(rawInput.url || '') : '');",
+        '        if (!u) return { sameOrigin: false, isApi: false };',
+        "        if (typeof location !== 'undefined' && location?.origin) {",
+        '            const parsed = new URL(u, location.origin);',
+        "            const sameOrigin = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === location.origin;",
+        "            return { sameOrigin, isApi: sameOrigin && parsed.pathname.startsWith('/api/') };",
+        '        }',
+        '        const trimmed = u.trim();',
+        "        const sameOrigin = !trimmed.startsWith('//') && (trimmed.startsWith('/') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed));",
+        '        if (!sameOrigin) return { sameOrigin: false, isApi: false };',
+        "        const isApi = typeof URL === 'function'",
+        "            ? new URL(trimmed, 'http://st.local').pathname.startsWith('/api/')",
+        '            : /^(?:\\.?\\/)?api\\//.test(trimmed);',
+        '        return { sameOrigin: true, isApi };',
+        '    } catch {',
+        '        return { sameOrigin: false, isApi: false };',
+        '    }',
+        '};',
+        'const _stEnsurePingHooks = () => {',
+        "    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function' && !_stPingVisDocs.has(document)) {",
+        '        _stPingVisDocs.add(document);',
+        "        document.addEventListener('visibilitychange', _stResetPingState);",
+        '    }',
+        '    const curFetch = globalThis.fetch;',
+        "    if (typeof curFetch === 'function' && !/** @type {any} */ (curFetch)._stPingFetchV13) {",
+        '        const _wrappedFetch = async function _stPingTrackedFetch(input, init) {',
+        '            const urlInfo = _stClassifySameOriginStUrl(input);',
+        '            try {',
+        '                const res = await curFetch.call(globalThis, input, init);',
+        '                if (urlInfo.isApi) {',
+        '                    if (res && res.status === 200) _stLastServerOkAt = Date.now();',
+        '                    else _stResetPingState();',
+        '                }',
+        '                return res;',
+        '            } catch (err) {',
+        '                if (urlInfo.sameOrigin) _stResetPingState();',
+        '                throw err;',
+        '            }',
+        '        };',
+        '        _wrappedFetch._stPingFetchV13 = true;',
+        '        try { globalThis.fetch = _wrappedFetch; } catch {}',
+        "        if (typeof window !== 'undefined' && window && window !== globalThis) {",
+        '            try { window.fetch = _wrappedFetch; } catch {}',
+        '        }',
+        '    }',
+        '};',
+        '_stEnsurePingHooks();',
+        `${exportPrefix}async function pingServer() {`,
+        '    /* _stSmartPingV13 */',
+        '    _stEnsurePingHooks();',
+        '    if (_stLastServerOkAt > 0 && (Date.now() - _stLastServerOkAt) < _ST_PING_TTL_MS) {',
+        '        return true;',
+        '    }',
+        '    try {',
+        `        const result = await ${fetchExpr};`,
+        '        if (!result || !result.ok) {',
+        '            _stResetPingState();',
+        '            return false;',
+        '        }',
+        '        if (result.status === 200) {',
+        '            _stLastServerOkAt = Date.now();',
+        '        } else {',
+        '            _stResetPingState();',
+        '        }',
+        '        return true;',
+        '    } catch (error) {',
+        '        _stResetPingState();',
+        "        console.error('Error pinging server', error);",
+        '        return false;',
+        '    }',
+        '}',
+    ].join(eol);
+
+    return {
+        status: 'applied',
+        content: `${src.slice(0, fn.start)}${replacement}${src.slice(fn.end)}`,
+    };
+}
+
+/**
+ * Hoists `getRegexScripts()` out of `coreChat.map()` in `public/script.js` so it runs once per `Generate()`.
+ * @param {string} src
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyHoistRegexScriptsPatch(src) {
+    if (typeof src !== 'string' || !src) {
+        return { status: 'incompatible', content: String(src || '') };
+    }
+    if (src.includes('_stHoistRegexScriptsV13')) {
+        return { status: 'already_applied', content: src };
+    }
+    const coreChatMapRe = /^([ \t]*)(coreChat\s*=\s*await\s+Promise\.all\(coreChat\.map\()/m;
+    const mapMatch = src.match(coreChatMapRe);
+    if (!mapMatch) {
+        return { status: 'incompatible', content: src };
+    }
+
+    const v9LoopRe = /[ \t]*let _v9Scripts = null;\r?\n[ \t]*try \{ _v9Scripts = getRegexScripts\(\); \} catch \{\}\r?\n[ \t]*let regexedMessage = memoizePromptRegexTurn\(\{[\s\S]*?computeFn:\s*\(\)\s*=>\s*getRegexedString\(message, regexType, options\),\r?\n[ \t]*\}\);/;
+    const vanillaLoopAnchor = '        let regexedMessage = getRegexedString(message, regexType, options);';
+    const hasV9Loop = v9LoopRe.test(src);
+    const hasVanillaLoop = src.includes(vanillaLoopAnchor);
+    if (!hasV9Loop && !hasVanillaLoop) {
+        return { status: 'incompatible', content: src };
+    }
+
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
+    let out = src;
+    const vanillaRegexImp = "import { getRegexedString, regex_placement } from './scripts/extensions/regex/engine.js';";
+    if (out.includes(vanillaRegexImp)) {
+        out = out.replace(
+            vanillaRegexImp,
+            () => "import { getRegexedString, getRegexScripts, regex_placement } from './scripts/extensions/regex/engine.js';",
+        );
+    }
+
+    const indent = mapMatch[1];
+    const hoistHeader = [
+        `${indent}/* _stHoistRegexScriptsV13 */`,
+        `${indent}let _v13RegexScripts = null;`,
+        `${indent}try {`,
+        `${indent}    const _v13RawScripts = getRegexScripts();`,
+        `${indent}    _v13RegexScripts = Array.isArray(_v13RawScripts) ? _v13RawScripts.filter((s) => s && !s.disabled && !s.markdownOnly) : null;`,
+        `${indent}} catch {}`,
+        `${indent}const _v13CharKey = String(characters[this_chid]?.avatar || this_chid || '');`,
+        `${indent}const _v13PersonaKey = String(name1 || '');`,
+    ].join(eol);
+    out = out.replace(coreChatMapRe, (_m, ind, tail) => `${hoistHeader}${eol}${ind}${tail}`);
+
+    const hoistedMemoCall = [
+        '        let regexedMessage = memoizePromptRegexTurn({',
+        '            message,',
+        '            regexType,',
+        '            depth: options.depth,',
+        '            index,',
+        '            totalLen: coreChat.length,',
+        '            scripts: _v13RegexScripts,',
+        '            charKey: _v13CharKey,',
+        '            personaKey: _v13PersonaKey,',
+        '            computeFn: () => getRegexedString(message, regexType, options),',
+        '        });',
+    ].join(eol);
+    if (hasV9Loop) {
+        out = out.replace(v9LoopRe, () => hoistedMemoCall);
+    } else {
+        out = out.replace(vanillaLoopAnchor, () => hoistedMemoCall);
+    }
+    return { status: 'applied', content: out };
+}
+
+/**
+ * Installs a read-only 450 ms debounced typing pre-warmer on `#send_textarea` in `public/script.js`.
+ * @param {string} src
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyTypingPrewarmPatch(src) {
+    if (typeof src !== 'string' || !src) {
+        return { status: 'incompatible', content: String(src || '') };
+    }
+    if (src.includes('_stTypingPrewarmV13')) {
+        return { status: 'already_applied', content: src };
+    }
+    const readyRe = /^([ \t]*)(await\s+eventSource\.emit\(event_types\.APP_READY\);)/m;
+    const readyMatch = src.match(readyRe);
+    if (!readyMatch) {
+        return { status: 'incompatible', content: src };
+    }
+    const indent = readyMatch[1];
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
+    const block = [
+        `${indent}const _stInstallTypingPrewarmV13 = () => {`,
+        `${indent}    /* _stTypingPrewarmV13 */`,
+        `${indent}    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;`,
+        `${indent}    if (globalThis.__ST_V13_TYPING_PREWARM_BOUND__) return;`,
+        `${indent}    globalThis.__ST_V13_TYPING_PREWARM_BOUND__ = true;`,
+        `${indent}    let _stTypingTimer = null;`,
+        `${indent}    let _stLastWarmedDraftSig = '';`,
+        `${indent}    let _stLastWarmedMsgSig = '';`,
+        `${indent}    let _stLastWarmedPresetSig = '';`,
+        `${indent}    const _stRunTypingPrewarm = () => {`,
+        `${indent}        _stTypingTimer = null;`,
+        `${indent}        if (globalThis.__ST_V13_DISABLE_TYPING_PREWARM__ === true) return;`,
+        `${indent}        if ((typeof is_send_press !== 'undefined' && is_send_press) || globalThis.__ST_STREAM_ACTIVE__ === true) return;`,
+        `${indent}        const ta = document.getElementById('send_textarea');`,
+        `${indent}        const draft = typeof /** @type {any} */ (ta)?.value === 'string' ? /** @type {any} */ (ta).value : '';`,
+        `${indent}        if (!draft.trim()) return;`,
+        `${indent}        try {`,
+        `${indent}            if (typeof getTokenCountAsync === 'function') {`,
+        `${indent}                const draftSig = \`\${typeof main_api !== 'undefined' ? main_api : ''}|\${draft.length}|\${draft.slice(0, 64)}\`;`,
+        `${indent}                if (draftSig !== _stLastWarmedDraftSig) {`,
+        `${indent}                    _stLastWarmedDraftSig = draftSig;`,
+        `${indent}                    void Promise.resolve(getTokenCountAsync(draft)).catch(() => {});`,
+        `${indent}                }`,
+        `${indent}                const chatArr = (typeof chat !== 'undefined' && Array.isArray(chat)) ? chat : null;`,
+        `${indent}                const lastMes = chatArr && chatArr.length > 0 ? chatArr[chatArr.length - 1]?.mes : '';`,
+        `${indent}                if (typeof lastMes === 'string' && lastMes.length > 0) {`,
+        `${indent}                    const msgSig = \`\${chatArr.length - 1}|\${lastMes.length}\`;`,
+        `${indent}                    if (msgSig !== _stLastWarmedMsgSig) {`,
+        `${indent}                        _stLastWarmedMsgSig = msgSig;`,
+        `${indent}                        void Promise.resolve(getTokenCountAsync(lastMes)).catch(() => {});`,
+        `${indent}                    }`,
+        `${indent}                }`,
+        `${indent}                const oaiPrompts = (typeof oai_settings !== 'undefined' && Array.isArray(oai_settings?.prompts)) ? oai_settings.prompts : null;`,
+        `${indent}                if (oaiPrompts && oaiPrompts.length > 0) {`,
+        `${indent}                    let presetSample = '';`,
+        `${indent}                    for (let pi = 0; pi < oaiPrompts.length; pi++) {`,
+        `${indent}                        const p = oaiPrompts[pi];`,
+        `${indent}                        if (p && p.enabled !== false && typeof p.content === 'string' && p.content.length > 0) {`,
+        `${indent}                            presetSample = p.content;`,
+        `${indent}                            break;`,
+        `${indent}                        }`,
+        `${indent}                    }`,
+        `${indent}                    if (presetSample) {`,
+        `${indent}                        const presetSig = \`\${oai_settings?.preset_settings_openai || ''}|\${presetSample.length}\`;`,
+        `${indent}                        if (presetSig !== _stLastWarmedPresetSig) {`,
+        `${indent}                            _stLastWarmedPresetSig = presetSig;`,
+        `${indent}                            void Promise.resolve(getTokenCountAsync(presetSample)).catch(() => {});`,
+        `${indent}                        }`,
+        `${indent}                    }`,
+        `${indent}                }`,
+        `${indent}            }`,
+        `${indent}        } catch {}`,
+        `${indent}    };`,
+        `${indent}    document.addEventListener('input', (ev) => {`,
+        `${indent}        const target = /** @type {any} */ (ev)?.target;`,
+        `${indent}        if (!target || target.id !== 'send_textarea') return;`,
+        `${indent}        if (globalThis.__ST_V13_DISABLE_TYPING_PREWARM__ === true) return;`,
+        `${indent}        if (_stTypingTimer) clearTimeout(_stTypingTimer);`,
+        `${indent}        _stTypingTimer = setTimeout(_stRunTypingPrewarm, 450);`,
+        `${indent}    }, { passive: true });`,
+        `${indent}};`,
+        `${indent}_stInstallTypingPrewarmV13();`,
+    ].join(eol);
+
+    return {
+        status: 'applied',
+        content: src.replace(readyRe, (_m, ind, tail) => `${block}${eol}${ind}${tail}`),
+    };
+}
+
+/**
  * Applies Wave 9 & Wave 10 patches (var firewall, CDN cache, fetch shield, virtualization, server plugin).
  * @param {{
  *   stPath: string,
@@ -473,6 +782,9 @@ installV9SelectionGuard();`);
                     : (unblockAnchorV120.test(src) ? unblockAnchorV120 : null);
                 const hasStopBtnSync = src.includes('_stStopBtnSyncV1201');
                 const hasFastCharSearch = !src.includes('function initCharacterSearch()') || src.includes('_stFastCharSearchV1149');
+                const hasSmartPing = !src.includes('export async function pingServer()') || src.includes('_stSmartPingV13');
+                const hasHoistRegex = !src.includes('coreChat.map(') || src.includes('_stHoistRegexScriptsV13');
+                const hasTypingPrewarm = !src.includes('await eventSource.emit(event_types.APP_READY);') || src.includes('_stTypingPrewarmV13');
 
                 const impAnchor = src.includes("import { installV9LazyDom } from './scripts/st-v9-closed-dom.js';")
                     ? "import { installV9LazyDom } from './scripts/st-v9-closed-dom.js';"
@@ -661,6 +973,27 @@ installV9SelectionGuard();`);
         Promise.resolve(printCharacters(false)).finally(() => { _stCharSearchOnly = false; });
     }, 140);`);
                     }
+                }
+                if (!hasSmartPing) {
+                    const pingRes = applySmartPingPatch(out);
+                    if (pingRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: pingServer() anchor mismatch (_stSmartPingV13)' };
+                    }
+                    if (pingRes.status === 'applied') out = pingRes.content;
+                }
+                if (!hasHoistRegex) {
+                    const hoistRes = applyHoistRegexScriptsPatch(out);
+                    if (hoistRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: coreChat.map() anchor mismatch (_stHoistRegexScriptsV13)' };
+                    }
+                    if (hoistRes.status === 'applied') out = hoistRes.content;
+                }
+                if (!hasTypingPrewarm) {
+                    const prewarmRes = applyTypingPrewarmPatch(out);
+                    if (prewarmRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: APP_READY anchor mismatch (_stTypingPrewarmV13)' };
+                    }
+                    if (prewarmRes.status === 'applied') out = prewarmRes.content;
                 }
                 if (!hasStopBtnSync && showStopAnchorRe.test(out)) {
                     out = out.replace(showStopAnchorRe, () => `function showStopButton() {\n    $('#mes_stop').css({ 'display': 'flex' });\n    /* _stStopBtnSyncV1201 */\n    if (typeof document !== 'undefined' && document.body?.dataset) {\n        document.body.dataset.generating = 'true';\n    }\n}`);

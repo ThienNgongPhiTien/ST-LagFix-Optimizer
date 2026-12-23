@@ -119,8 +119,10 @@ const FE_RENDER_SPECS = [
             || !(s.includes('_stInstantDrawerSwitch') && s.includes('_stInstantExtraBtns') && s.includes('_stChatFrag'))
             || !(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
             || !s.includes('_stSlicedShowMoreV114')
+            || (s.includes('export function messageFormatting(') && !s.includes('_stFormatFragmentV13'))
+            || s.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
             || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123')),
-        appliedDetail: 'public/script.js: Đã bật lát render showMoreMessages 4ms, chống kẹt đổi thẻ, Fragment & lá chắn <pre><code> nặng (v12.3.0)',
+        appliedDetail: 'public/script.js: Đã bật xuất DocumentFragment cho stream HTML, nhường khung hình scheduler.yield/MessageChannel & lá chắn <pre><code> nặng (v13.0.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
             : (!(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
@@ -133,7 +135,10 @@ const FE_RENDER_SPECS = [
                             ? 'public/script.js: Nâng cấp showMoreMessages chia lát 4ms tránh đơ UI khi bấm Xem thêm tin nhắn (v11.4.0)'
                             : (!s.includes('_stHeavyCodeShieldV123')
                                 ? 'public/script.js: Bổ sung lá chắn pre-layout & hljs cho khối <pre><code> siêu nặng chống nổ RAM (v12.3.0)'
-                                : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))),
+                                : ((s.includes('export function messageFormatting(') && !s.includes('_stFormatFragmentV13'))
+                                    || s.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
+                                    ? 'public/script.js: Nâng cấp v13.0.0 (xuất DocumentFragment cho stream HTML + nhường khung hình scheduler.yield/MessageChannel)'
+                                    : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))))),
     },
     {
         file: 'public/scripts/PromptManager.js',
@@ -668,6 +673,7 @@ export const CORE_PATCH_UNITS = [
             ['public/scripts/filters.js'],
             ['public/scripts/world-info.js'],
             ['public/script.js'],
+            ['public/index.html', (s) => !s || !s.includes('</head>') || isCoreHookApplied('patch_v8_wave3_boot_ui', 'public/index.html', s), () => true],
         ],
         appliedDetails: [
             'S5: st-v8-boot-engine.js + boot song song & gom manifest (/api/extensions/st-v8-manifests)',

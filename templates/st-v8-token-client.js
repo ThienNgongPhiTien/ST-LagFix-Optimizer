@@ -5,6 +5,47 @@ const GLOBAL_LRU_MAX = 20000;
 const COALESCE_WINDOW_MS = 4;
 const MAX_CLIENT_BATCH = 250;
 
+/**
+ * @returns {Promise<void>}
+ */
+function yieldFallback() {
+    if (typeof MessageChannel === 'function') {
+        try {
+            const ch = new MessageChannel();
+            return new Promise((resolve) => {
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    resolve(undefined);
+                };
+                try {
+                    ch.port2.postMessage(null);
+                } catch {
+                    ch.port1.onmessage = null;
+                    try { ch.port1.close(); } catch {}
+                    try { ch.port2.close(); } catch {}
+                    setTimeout(resolve, 0);
+                }
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try {
+            return Promise.resolve(sch.yield()).catch(() => yieldFallback());
+        } catch {}
+    }
+    return yieldFallback();
+}
+
 /** @type {Map<string, number>} */
 const globalTokenLru = new Map();
 /** @type {Map<string, Promise<number>>} */
@@ -267,7 +308,7 @@ async function flushQueue(queueKey) {
                 if (typeof globalThis.__ST_WAIT_SCROLL_IDLE__ === 'function') {
                     await globalThis.__ST_WAIT_SCROLL_IDLE__(200);
                 } else {
-                    await new Promise((r) => setTimeout(r, 0));
+                    await yieldToMain();
                 }
             }
             let sliceT0 = performance.now();
@@ -294,7 +335,7 @@ async function flushQueue(queueKey) {
                         });
                 }
                 if (idx + 1 < chunk.length && (globalThis.__ST_IS_SCROLLING__ || (performance.now() - sliceT0) > 4)) {
-                    await new Promise((r) => setTimeout(r, 0));
+                    await yieldToMain();
                     sliceT0 = performance.now();
                 }
             }
@@ -555,7 +596,7 @@ export function installTokenPrewarmer({
                         if (globalThis.__ST_IS_SCROLLING__ && typeof globalThis.__ST_WAIT_SCROLL_IDLE__ === 'function') {
                             await globalThis.__ST_WAIT_SCROLL_IDLE__(400);
                         } else {
-                            await new Promise((r) => setTimeout(r, 0));
+                            await yieldToMain();
                         }
                         t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
                     }

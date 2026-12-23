@@ -114,10 +114,12 @@ export function synthesizeScanChecklist(facts) {
     const cacheMismatch = (isAndroid || settingsStats.ultraLiteEnabled)
         ? (currentCacheMB !== recCacheMB)
         : (currentCacheMB < recCacheMB);
+    const keepAliveNeedsFix = config.enableKeepAlive === false && process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1';
     const configNeedsFix =
         cacheMismatch ||
         !config.lazyLoadCharacters ||
-        !config.useDiskCache;
+        !config.useDiskCache ||
+        keepAliveNeedsFix;
 
     const configDetails = [];
     if (cacheMismatch) {
@@ -131,6 +133,7 @@ export function synthesizeScanChecklist(facts) {
     }
     if (!config.lazyLoadCharacters) configDetails.push('lazyLoadCharacters: false → true');
     if (!config.useDiskCache) configDetails.push('useDiskCache: false → true');
+    if (keepAliveNeedsFix) configDetails.push('enableKeepAlive: false → true (tái sử dụng kết nối TLS khi gọi API AI)');
 
     const mobileUiAlreadyLite =
         settingsStats.fastUiMode &&

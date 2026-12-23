@@ -107,6 +107,7 @@ function collectCoreTargetsForPatch(id) {
  * @property {number} [permanentBackupMaxMB]
  * @property {number} [permanentBackupMaxCount]
  * @property {number} [ramMB]
+ * @property {number} [totalRamGB]
  * @property {boolean} [includeDependencies]
  * @property {boolean} [strictPostConditions]
  * @property {boolean} [forceUpdateLauncher]

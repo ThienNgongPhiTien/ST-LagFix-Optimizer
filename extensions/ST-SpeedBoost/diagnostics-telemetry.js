@@ -126,6 +126,81 @@ export function installTabRamWarning({
 }
 
 /**
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+function safeScriptBasename(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+        const clean = rawUrl.split(/[?#]/)[0];
+        const parts = clean.split(/[/\\]/);
+        return parts[parts.length - 1] || '';
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * Observes Long Animation Frames (LoAF) when supported, falling back to longtask.
+ * @param {(sample: { kind: 'loaf' | 'longtask', duration: number, blockingDuration: number, topScriptUrl: string, topInvoker: string }) => void} onSample
+ * @param {{ targetPerformanceObserver?: any }} [options]
+ * @returns {{ mode: 'loaf' | 'longtask' | 'none', disconnect: () => void }}
+ */
+export function observeLongFrames(onSample, { targetPerformanceObserver = globalThis.PerformanceObserver } = {}) {
+    const PO = targetPerformanceObserver;
+    if (typeof PO !== 'function' || typeof onSample !== 'function') {
+        return { mode: 'none', disconnect() {} };
+    }
+    const supportsLoaf = Array.isArray(PO.supportedEntryTypes) && PO.supportedEntryTypes.includes('long-animation-frame');
+    if (supportsLoaf) {
+        try {
+            const obs = new PO((list) => {
+                const entries = list?.getEntries?.() || [];
+                for (const e of entries) {
+                    let topScript = null;
+                    if (Array.isArray(e.scripts) && e.scripts.length > 0) {
+                        for (const s of e.scripts) {
+                            if (!s) continue;
+                            if (!topScript || (Number(s.duration) || 0) > (Number(topScript.duration) || 0)) {
+                                topScript = s;
+                            }
+                        }
+                    }
+                    onSample({
+                        kind: 'loaf',
+                        duration: Number(e.duration) || 0,
+                        blockingDuration: Number(e.blockingDuration) || 0,
+                        topScriptUrl: safeScriptBasename(topScript?.sourceURL || ''),
+                        topInvoker: String(topScript?.invoker || ''),
+                    });
+                }
+            });
+            obs.observe({ type: 'long-animation-frame', buffered: true });
+            return { mode: 'loaf', disconnect: () => { try { obs.disconnect(); } catch {} } };
+        } catch {}
+    }
+    try {
+        const obs = new PO((list) => {
+            const entries = list?.getEntries?.() || [];
+            for (const e of entries) {
+                const dur = Number(e.duration) || 0;
+                onSample({
+                    kind: 'longtask',
+                    duration: dur,
+                    blockingDuration: dur,
+                    topScriptUrl: '',
+                    topInvoker: '',
+                });
+            }
+        });
+        obs.observe({ entryTypes: ['longtask'] });
+        return { mode: 'longtask', disconnect: () => { try { obs.disconnect(); } catch {} } };
+    } catch {
+        return { mode: 'none', disconnect() {} };
+    }
+}
+
+/**
  * Creates the native FPS/LongTask/DOM/Heap performance HUD overlay controller.
  * @param {Record<string, any>} prefs
  * @returns {{ syncPerfHud: () => void }}
@@ -136,7 +211,7 @@ export function createPerfHudController(prefs) {
     let _perfHudRaf = 0;
     /** @type {any} */
     let _perfHudTimer = null;
-    /** @type {PerformanceObserver | null} */
+    /** @type {{ mode: 'loaf' | 'longtask' | 'none', disconnect: () => void } | null} */
     let _perfHudLtObs = null;
 
     function syncPerfHud() {
@@ -157,16 +232,23 @@ export function createPerfHudController(prefs) {
 
         let frames = 0;
         let maxLt = 0;
-        if (typeof PerformanceObserver !== 'undefined') {
-            try {
-                _perfHudLtObs = new PerformanceObserver((list) => {
-                    for (const e of list.getEntries()) {
-                        if (e.duration > maxLt) maxLt = Math.round(e.duration);
-                    }
-                });
-                _perfHudLtObs.observe({ entryTypes: ['longtask'] });
-            } catch {}
-        }
+        /** @type {{ duration: number, blockingDuration: number, topScriptUrl: string, topInvoker: string } | null} */
+        let lastLoaf = null;
+        _perfHudLtObs = observeLongFrames((sample) => {
+            const dur = Math.round(sample.duration);
+            if (dur > maxLt) maxLt = dur;
+            if (sample.kind === 'loaf') {
+                lastLoaf = {
+                    duration: dur,
+                    blockingDuration: Math.round(sample.blockingDuration),
+                    topScriptUrl: sample.topScriptUrl,
+                    topInvoker: sample.topInvoker,
+                };
+                const tel = (window.__ST_V9_TELEMETRY__ ||= {});
+                tel.lastLoaf = lastLoaf;
+            }
+        });
+        const metricLabel = _perfHudLtObs.mode === 'loaf' ? 'LoAF' : 'LT';
         const tick = () => {
             frames++;
             _perfHudRaf = requestAnimationFrame(tick);
@@ -181,7 +263,10 @@ export function createPerfHudController(prefs) {
             const domCount = document.getElementsByTagName('*').length;
             const heap = performance?.memory?.usedJSHeapSize ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) + 'MB' : 'n/a';
             const tel = window.__ST_V9_TELEMETRY__ || {};
-            _perfHudEl.textContent = `FPS:${fps} | LT:${ltShow}ms | DOM:${domCount} | Heap:${heap} | CDN:${tel.cdnHits || 0}/${tel.cdnDedups || 0} | Ab:${tel.abortedSwitches || 0}`;
+            _perfHudEl.textContent = `FPS:${fps} | ${metricLabel}:${ltShow}ms | DOM:${domCount} | Heap:${heap} | CDN:${tel.cdnHits || 0}/${tel.cdnDedups || 0} | Ab:${tel.abortedSwitches || 0}`;
+            if (lastLoaf && lastLoaf.topScriptUrl) {
+                _perfHudEl.title = `LoAF ${lastLoaf.duration}ms (${lastLoaf.topScriptUrl}${lastLoaf.topInvoker ? ` / ${lastLoaf.topInvoker}` : ''})`;
+            }
         }, 1000);
     }
 
@@ -203,7 +288,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '12.5.0',
+    toolVersion = '13.0.0',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
@@ -221,7 +306,7 @@ export function createTelemetryReporter({
     let retryTimerId = null;
     let initialRetries = 0;
     let maxLtSinceLast = 0;
-    /** @type {PerformanceObserver | null} */
+    /** @type {{ mode: 'loaf' | 'longtask' | 'none', disconnect: () => void } | null} */
     let ltObs = null;
     let samplesSent = 0;
 
@@ -233,17 +318,12 @@ export function createTelemetryReporter({
     const isCompatDisabled = () => Boolean(v9CompatMode || globalThis.__ST_V9_COMPAT_MODE__ === true);
 
     const ensureLongTaskObserver = () => {
-        if (ltObs || disabled || isCompatDisabled() || typeof PerformanceObserver === 'undefined') return;
-        try {
-            ltObs = new PerformanceObserver((list) => {
-                for (const e of list.getEntries()) {
-                    if (e.duration > maxLtSinceLast) maxLtSinceLast = Math.round(e.duration);
-                }
-            });
-            ltObs.observe({ entryTypes: ['longtask'] });
-        } catch {
-            ltObs = null;
-        }
+        if (ltObs || disabled || isCompatDisabled()) return;
+        const handle = observeLongFrames((sample) => {
+            const dur = Math.round(sample.duration);
+            if (dur > maxLtSinceLast) maxLtSinceLast = dur;
+        });
+        ltObs = handle.mode === 'none' ? null : handle;
     };
 
     const stopReporting = () => {
