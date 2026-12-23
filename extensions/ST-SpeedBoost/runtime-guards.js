@@ -542,8 +542,8 @@ export function installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWi
      */
     targetWindow.fetch = function stSpeedBoostFetch(input, init) {
         if (prefs.saveSettingsGuard) {
-            const url = typeof input === 'string' ? input : (input instanceof Request ? input.url : (input instanceof URL ? input.href : ''));
-            const method = (init?.method || (input instanceof Request ? input.method : '') || 'GET').toUpperCase();
+            const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && typeof input === 'object' && 'url' in input ? String(input.url || '') : ''));
+            const method = (init?.method || (input && typeof input === 'object' && 'method' in input ? String(input.method || '') : '') || 'GET').toUpperCase();
             if (method === 'POST' && /(?:^|\/)api\/settings\/st-v8-patch(?:\?|$)/i.test(url)) {
                 saveReqSeq++;
                 clearLastSaved();

@@ -443,8 +443,8 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
                  */
                 wrappedFetch = function stLagProfilerFetch(input, init) {
                     if (!profilerEnabled && !preSendTracerEnabled) return baseFetch.apply(this, arguments);
-                    const url = sanitizeUrl(typeof input === 'string' ? input : (input instanceof Request ? input.url : (input instanceof URL ? input.href : '')));
-                    const method = (init?.method || (input instanceof Request ? input.method : '') || 'GET').toUpperCase();
+                    const url = sanitizeUrl(typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && typeof input === 'object' && 'url' in input ? String(input.url || '') : '')));
+                    const method = (init?.method || (input && typeof input === 'object' && 'method' in input ? String(input.method || '') : '') || 'GET').toUpperCase();
                     const traceApiBucket = (preSendTracerEnabled && activePreSend) ? classifyPreSendApi(url) : null;
                     const traceCaller = (traceApiBucket === 'tokenizers' || traceApiBucket === 'saveChat')
                         ? extractFetchCaller()
