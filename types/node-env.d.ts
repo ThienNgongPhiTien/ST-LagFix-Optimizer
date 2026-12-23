@@ -350,6 +350,11 @@ declare module 'node:http' {
         address(): string | { port: number; family: string; address: string } | null;
     }
 
+    export class Agent {
+        constructor(options?: any);
+        destroy(): void;
+    }
+    export let globalAgent: Agent;
     export function createServer(requestListener?: (req: IncomingMessage, res: ServerResponse) => void): Server;
     export function request(url: any, options?: any, callback?: any): any;
     export function get(url: any, options?: any, callback?: any): any;
@@ -601,10 +606,32 @@ declare module 'node:net' {
         end(...args: any[]): this;
         write(data: any, encoding?: any, cb?: any): boolean;
     }
+    export function isIP(input: string): number;
     export function createServer(options?: any, connectionListener?: any): any;
     export function createConnection(options: any, connectionListener?: any): any;
     const netDefault: typeof import('node:net');
     export default netDefault;
+}
+
+declare module 'node:dns' {
+    export const promises: {
+        lookup(hostname: string, options: { all: true; verbatim?: boolean }): Promise<Array<{ address: string; family: number }>>;
+        lookup(hostname: string, options?: any): Promise<{ address: string; family: number }>;
+    };
+    const dnsDefault: typeof import('node:dns');
+    export default dnsDefault;
+}
+
+declare module 'node:https' {
+    export class Agent {
+        constructor(options?: any);
+        destroy(): void;
+    }
+    export let globalAgent: Agent;
+    export function request(url: any, options?: any, callback?: any): any;
+    export function get(url: any, options?: any, callback?: any): any;
+    const httpsDefault: typeof import('node:https');
+    export default httpsDefault;
 }
 
 declare module 'node:buffer' {

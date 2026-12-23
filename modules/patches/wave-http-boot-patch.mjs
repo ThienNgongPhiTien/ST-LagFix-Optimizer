@@ -8,6 +8,66 @@ import { applyAnchorReplacements, findFunctionBlock } from '../structural-patche
 export { applyAnchorReplacements };
 
 /**
+ * Patches `src/server-main.js` global HTTP/HTTPS agents to enable Keep-Alive with safe idle limits
+ * and `ST_LAGFIX_DISABLE_KEEPALIVE=1` opt-out while keeping PrivateRequestAgent/ProxyAgent intact.
+ * @param {string} src
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyKeepAliveAgentPatch(src) {
+    if (src.includes('_stKeepAliveAgentV13')) {
+        return { status: 'already_applied', content: src };
+    }
+    const keepAliveRe = /([ \t]*)http\.globalAgent\s*=\s*new\s+http\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);(\r?\n)\1https\.globalAgent\s*=\s*new\s+https\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);/;
+    const match = src.match(keepAliveRe);
+    if (!match) {
+        return { status: 'incompatible', content: src };
+    }
+    const indent = match[1];
+    const eol = match[2];
+    const replacement = [
+        `${indent}const _stKeepAliveAgentV13 = process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1';`,
+        `${indent}const _stKeepAliveOptsV13 = _stKeepAliveAgentV13`,
+        `${indent}    ? { keepAlive: true, keepAliveMsecs: 30000, maxFreeSockets: 16, timeout: 45000 }`,
+        `${indent}    : { keepAlive: cliArgs.enableKeepAlive };`,
+        `${indent}http.globalAgent = new http.Agent(_stKeepAliveOptsV13);`,
+        `${indent}https.globalAgent = new https.Agent(_stKeepAliveOptsV13);`,
+    ].join(eol);
+    let out = src.replace(keepAliveRe, () => replacement);
+    out = out.replace(
+        /^([ \t]*enableKeepAlive:\s*)cliArgs\.enableKeepAlive,/m,
+        '$1_stKeepAliveAgentV13 || cliArgs.enableKeepAlive,',
+    );
+    out = out.replace(
+        /(initRequestProxy\(\{[^}]*\benableKeepAlive:\s*)cliArgs\.enableKeepAlive\b/,
+        '$1_stKeepAliveAgentV13 || cliArgs.enableKeepAlive',
+    );
+    return { status: 'applied', content: out };
+}
+
+/**
+ * Retries an HTTP/HTTPS request factory once when an idle keep-alive socket resets before the body is sent.
+ * @template T
+ * @param {(attempt: number) => Promise<T>} requestFn
+ * @param {{ isBodySent?: () => boolean }} [options]
+ * @returns {Promise<T>}
+ */
+export async function retryOnceOnPreBodyReset(requestFn, options = {}) {
+    try {
+        return await requestFn(0);
+    } catch (err) {
+        const anyErr = /** @type {any} */ (err);
+        const code = anyErr?.code || anyErr?.cause?.code;
+        const bodySent = typeof options.isBodySent === 'function'
+            ? Boolean(options.isBodySent())
+            : Boolean(anyErr?.bodySent);
+        if (code === 'ECONNRESET' && !bodySent) {
+            return await requestFn(1);
+        }
+        throw err;
+    }
+}
+
+/**
  * Finds the `saveSettings` try-block fetching `/api/settings/save` for delta-save wrapping.
  * @param {string} src
  * @returns {string | null}
@@ -393,19 +453,28 @@ export async function applyWave8Patches(ctx) {
             });
             recordHookOutcome('patch_v8_wave3_boot_ui', 'src/endpoints/extensions.js', rExtEpHook, 'hook src/endpoints/extensions.js (S5)', appliedParts, failedParts);
 
-            // B. Hook src/server-main.js (B6 Backend)
+            // B. Hook src/server-main.js (B6 Backend + v13 Keep-Alive Agent)
             const srvMainAbs = path.join(stPath, 'src/server-main.js');
             const rSrvMainHook = await patchJsFile(backup, srvMainAbs, (src) => {
                 if (isCoreHookApplied('patch_v8_wave3_boot_ui', 'src/server-main.js', src)) return { status: 'already_applied' };
-                const impAnchor = "import { serverDirectory } from './server-directory.js';";
-                const staticAnchor = "app.use(express.static(path.join(serverDirectory, 'public'), {";
-                if (!src.includes(impAnchor) || !src.includes(staticAnchor)) return { status: 'incompatible' };
                 let out = src;
-                out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV8HttpOptimizer } from './st-v8-http-engine.js';`);
-                out = out.replace(staticAnchor, () => `registerV8HttpOptimizer(app, { serverDirectory });\n${staticAnchor}`);
-                return { status: 'applied', content: out };
+                let changed = false;
+                if (!out.includes('registerV8HttpOptimizer(')) {
+                    const impAnchor = "import { serverDirectory } from './server-directory.js';";
+                    const staticAnchor = "app.use(express.static(path.join(serverDirectory, 'public'), {";
+                    if (!out.includes(impAnchor) || !out.includes(staticAnchor)) return { status: 'incompatible' };
+                    out = out.replace(impAnchor, () => `${impAnchor}\nimport { registerV8HttpOptimizer } from './st-v8-http-engine.js';`);
+                    out = out.replace(staticAnchor, () => `registerV8HttpOptimizer(app, { serverDirectory });\n${staticAnchor}`);
+                    changed = true;
+                }
+                const kaRes = applyKeepAliveAgentPatch(out);
+                if (kaRes.status === 'applied') {
+                    out = kaRes.content;
+                    changed = true;
+                }
+                return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
             });
-            recordHookOutcome('patch_v8_wave3_boot_ui', 'src/server-main.js', rSrvMainHook, 'hook src/server-main.js (B6)', appliedParts, failedParts);
+            recordHookOutcome('patch_v8_wave3_boot_ui', 'src/server-main.js', rSrvMainHook, 'hook src/server-main.js (B6+KeepAlive)', appliedParts, failedParts);
 
             // C. Hook public/scripts/extensions.js (S5 Frontend single manifest bundle)
             const extCliAbs = path.join(stPath, 'public/scripts/extensions.js');

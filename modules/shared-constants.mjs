@@ -78,6 +78,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     SQLITE_VAULT_RESTORE: '/api/plugins/st-lagfix-server/sqlite-vault-restore',
     TOKENIZER_ASSET: '/api/plugins/st-lagfix-server/tokenizer-asset/:assetId',
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
+    PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

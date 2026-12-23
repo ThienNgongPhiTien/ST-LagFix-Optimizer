@@ -546,7 +546,9 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave3_boot_ui::src/endpoints/extensions.js': (src) =>
         src.includes('registerV8BootRoutes('),
     'patch_v8_wave3_boot_ui::src/server-main.js': (src) =>
-        src.includes('registerV8HttpOptimizer('),
+        src.includes('registerV8HttpOptimizer(')
+        && (!/http\.globalAgent\s*=\s*new\s+http\.Agent\(\{\s*keepAlive:\s*cliArgs\.enableKeepAlive\s*\}\);/.test(src)
+            || src.includes('_stKeepAliveAgentV13')),
     'patch_v8_wave3_boot_ui::public/scripts/extensions.js': (src) =>
         src.includes('/api/extensions/st-v8-manifests'),
     'patch_v8_wave3_boot_ui::public/scripts/filters.js': (src) =>

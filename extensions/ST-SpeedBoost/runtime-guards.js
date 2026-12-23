@@ -197,6 +197,138 @@ export function installConsoleLogShield({
     return api;
 }
 
+const KNOWN_LLM_ORIGINS = Object.freeze({
+    openai: 'https://api.openai.com',
+    claude: 'https://api.anthropic.com',
+    openrouter: 'https://openrouter.ai',
+    makersuite: 'https://generativelanguage.googleapis.com',
+    deepseek: 'https://api.deepseek.com',
+    mistralai: 'https://api.mistral.ai',
+    xai: 'https://api.x.ai',
+    groq: 'https://api.groq.com',
+    cohere: 'https://api.cohere.com',
+    nanogpt: 'https://nano-gpt.com',
+    perplexity: 'https://api.perplexity.ai',
+});
+
+/**
+ * Extracts only the bare HTTPS origin of the active LLM provider without credentials, keys, or paths.
+ * @param {Record<string, any> | null | undefined} ctx
+ * @returns {string | null}
+ */
+function resolveActiveLlmOrigin(ctx) {
+    if (!ctx || typeof ctx !== 'object') return null;
+    const oai = ctx.oai_settings;
+    const tg = ctx.textgenerationwebui_settings;
+    const candidates = [
+        oai?.chat_completion_source === 'custom' ? oai?.custom_url : '',
+        oai?.reverse_proxy,
+        oai?.custom_url,
+        tg?.type ? tg?.server_urls?.[tg.type] : '',
+        oai?.chat_completion_source ? KNOWN_LLM_ORIGINS[oai.chat_completion_source] : '',
+    ];
+    for (const raw of candidates) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        try {
+            const parsed = new URL(raw.trim());
+            if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
+                return parsed.origin;
+            }
+        } catch {}
+    }
+    return null;
+}
+
+/**
+ * Debounces `#send_textarea` input to warm the server TLS socket via `/preconnect-llm` with zero secrets or prompt data.
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ *   fetchFn?: typeof fetch | null,
+ *   getContextFn?: (() => Record<string, any> | null | undefined) | null,
+ *   debounceMs?: number,
+ *   cooldownMs?: number,
+ *   nowFn?: () => number,
+ * }} [options]
+ */
+export function installLlmPreconnectTrigger({
+    targetWindow = typeof window !== 'undefined' ? window : null,
+    targetDocument = typeof document !== 'undefined' ? document : null,
+    fetchFn = typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null,
+    getContextFn = () => globalThis.window?.SillyTavern?.getContext?.() || null,
+    debounceMs = 450,
+    cooldownMs = 45000,
+    nowFn = () => Date.now(),
+} = {}) {
+    if (!targetWindow || !targetDocument || typeof targetDocument.addEventListener !== 'function' || typeof fetchFn !== 'function') {
+        return { installed: false, destroy() {} };
+    }
+    /** @type {any} */
+    let timer = null;
+    let lastSentAt = -Infinity;
+    let pluginDisabled = false;
+    let destroyed = false;
+
+    const triggerPreconnect = async () => {
+        if (destroyed || pluginDisabled || globalThis.__ST_V10_PLUGIN_AVAIL__ === false) return;
+        const now = nowFn();
+        if (Number.isFinite(lastSentAt) && (now - lastSentAt) <= cooldownMs) return;
+        let ctx = null;
+        try { ctx = getContextFn?.() || null; } catch {}
+        const origin = resolveActiveLlmOrigin(ctx);
+        if (!origin) return;
+        lastSentAt = now;
+        /** @type {Record<string, string>} */
+        let headers = { 'Content-Type': 'application/json' };
+        try {
+            const base = ctx?.getRequestHeaders?.();
+            if (base && typeof base === 'object') {
+                headers = { ...base, 'Content-Type': 'application/json' };
+            }
+        } catch {}
+        try {
+            const resp = await fetchFn('/api/plugins/st-lagfix-server/preconnect-llm', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ origin }),
+                cache: 'no-store',
+            });
+            if (resp && resp.status === 404) {
+                const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+                if (!ct.includes('application/json')) {
+                    pluginDisabled = true;
+                    globalThis.__ST_V10_PLUGIN_AVAIL__ = false;
+                }
+            }
+        } catch {}
+    };
+
+    /** @param {Event} ev */
+    const onInput = (ev) => {
+        const target = /** @type {HTMLElement | null} */ (ev?.target || null);
+        if (!target || target.id !== 'send_textarea') return;
+        if (destroyed || pluginDisabled || globalThis.__ST_V10_PLUGIN_AVAIL__ === false) return;
+        if (timer !== null) targetWindow.clearTimeout(timer);
+        timer = targetWindow.setTimeout(() => {
+            timer = null;
+            void triggerPreconnect();
+        }, debounceMs);
+    };
+
+    targetDocument.addEventListener('input', onInput, { passive: true });
+    return {
+        installed: true,
+        destroy() {
+            destroyed = true;
+            if (timer !== null) {
+                targetWindow.clearTimeout(timer);
+                timer = null;
+            }
+            targetDocument.removeEventListener('input', onInput);
+        },
+    };
+}
+
 /**
  * Installs runtime guards for third-party scripts (console shield, DNA observer debounce, MVU stop guard).
  * @param {Record<string, any> | null} [prefs]
@@ -210,6 +342,9 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
         win.__ST_SB_3P_GUARDS_V905__ = true;
 
         installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
+        if (prefs?.v9CompatMode !== true && typeof globalThis.document?.addEventListener === 'function') {
+            installLlmPreconnectTrigger();
+        }
 
         // _stDnaObsFixV905: filter & debounce st-chatu8-dna's global DOM observer in runtime
         if (typeof window.MutationObserver === 'function') {

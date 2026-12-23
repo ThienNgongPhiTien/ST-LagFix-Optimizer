@@ -59,6 +59,8 @@ function patchCotRedosContent(content) {
  *   numberOfBackups?: number,
  *   maxTotalBackups?: number,
  *   enableServerPlugins?: boolean,
+ *   enableKeepAlive?: boolean,
+ *   disableKeepAlive?: boolean,
  * }} opts
  * @returns {{ changes: string[], content: string }}
  */
@@ -149,6 +151,24 @@ export function updateConfigYamlText(text, opts) {
         }
     }
 
+    if (
+        opts.enableKeepAlive === true
+        && opts.disableKeepAlive !== true
+        && process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1'
+    ) {
+        for (let i = 0; i < lines.length; i++) {
+            const m = lines[i].replace(/#.*$/, '').match(/^enableKeepAlive:\s*(.*)$/);
+            if (m) {
+                if (m[1].trim() === 'false') {
+                    const commentMatch = lines[i].match(/(\s+#.*)$/);
+                    lines[i] = 'enableKeepAlive: true' + (commentMatch ? commentMatch[1] : '');
+                    changes.push('enableKeepAlive: false → true');
+                }
+                break;
+            }
+        }
+    }
+
     return {
         changes,
         content: lines.join(usesCrlf ? '\r\n' : '\n'),
@@ -175,6 +195,7 @@ export function updateConfigYamlText(text, opts) {
  *     memoryCacheCapacity?: string,
  *     uvThreadpoolSize?: number,
  *     v8MaxOldSpaceMB?: number,
+ *     enableKeepAlive?: boolean,
  *   },
  * }} ctx
  * @returns {Promise<{ aborted: { ok: false, backupId?: string | null, error: string } } | null>}
@@ -745,6 +766,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const raw = fs.readFileSync(configPath, 'utf8');
                 const updated = updateConfigYamlText(raw, {
                     memoryCacheCapacity: options.memoryCacheCapacity || '1gb',
+                    enableKeepAlive: options.enableKeepAlive !== false && process.env.ST_LAGFIX_DISABLE_KEEPALIVE !== '1',
                 });
                 if (updated.changes.length > 0) {
                     backup.backupFile(configPath);

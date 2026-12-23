@@ -1,5 +1,8 @@
 // @ts-check
 import fs from 'node:fs';
+import dns from 'node:dns';
+import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,7 +15,223 @@ export const info = {
 const TELEMETRY_MAX = 60;
 const AUTO_BASELINE_MAX_BOOT_MS = 30000;
 const WI_INDEX_CACHE_MAX = 8;
+const PRECONNECT_COOLDOWN_MS = 45000;
+const PRECONNECT_CACHE_MAX = 64;
+const PRECONNECT_TIMEOUT_MS = 3000;
 let _atomicSeq = 0;
+
+/**
+ * Checks whether an IPv4 octet tuple falls into private, loopback, link-local, carrier-grade NAT, or multicast ranges.
+ * @param {number} a
+ * @param {number} b
+ * @returns {boolean}
+ */
+function isBlockedIpv4Octets(a, b) {
+    return (
+        a === 0
+        || a === 10
+        || a === 127
+        || (a === 100 && b >= 64 && b <= 127)
+        || (a === 169 && b === 254)
+        || (a === 172 && b >= 16 && b <= 31)
+        || (a === 192 && b === 168)
+        || a >= 224
+    );
+}
+
+/**
+ * Parses an IPv6 literal (including dotted-quad tails) into eight 16-bit integer groups.
+ * @param {string} raw
+ * @returns {number[] | null}
+ */
+function parseIpv6Groups(raw) {
+    const clean = raw.toLowerCase().split('%')[0];
+    const [headRaw, tailRaw, extra] = clean.split('::');
+    if (extra !== undefined) return null;
+    const parsePart = (/** @type {string} */ part) => {
+        if (!part) return /** @type {number[]} */ ([]);
+        const tokens = part.split(':');
+        /** @type {number[]} */
+        const out = [];
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (tok.includes('.')) {
+                if (i !== tokens.length - 1) return null;
+                const octs = tok.split('.').map(Number);
+                if (octs.length !== 4 || octs.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return null;
+                out.push((octs[0] << 8) | octs[1], (octs[2] << 8) | octs[3]);
+            } else {
+                const n = Number.parseInt(tok, 16);
+                if (!Number.isInteger(n) || n < 0 || n > 0xffff) return null;
+                out.push(n);
+            }
+        }
+        return out;
+    };
+    const head = parsePart(headRaw || '');
+    const tail = tailRaw !== undefined ? parsePart(tailRaw) : [];
+    if (!head || !tail) return null;
+    if (tailRaw === undefined) {
+        return head.length === 8 ? head : null;
+    }
+    const missing = 8 - head.length - tail.length;
+    if (missing < 0) return null;
+    return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+/**
+ * Rejects loopback, private, link-local, metadata, unspecified, ULA, multicast, and embedded IPv4-mapped private addresses.
+ * @param {string} address
+ * @returns {boolean}
+ */
+export function isPrivateOrBlockedIp(address) {
+    const clean = String(address || '').trim().replace(/^\[(.*)\]$/, '$1');
+    const family = net.isIP(clean);
+    if (family === 4) {
+        const octs = clean.split('.').map(Number);
+        return isBlockedIpv4Octets(octs[0], octs[1]);
+    }
+    if (family === 6) {
+        const g = parseIpv6Groups(clean);
+        if (!g) return true;
+        const isAllZero = g.every((v) => v === 0);
+        if (isAllZero) return true;
+        const isLoopback = g.slice(0, 7).every((v) => v === 0) && g[7] === 1;
+        if (isLoopback) return true;
+        if ((g[0] & 0xfe00) === 0xfc00) return true;
+        if ((g[0] & 0xffc0) === 0xfe80) return true;
+        if ((g[0] & 0xff00) === 0xff00) return true;
+        const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
+        if (isV4Mapped) {
+            return isBlockedIpv4Octets(g[6] >> 8, g[6] & 0xff);
+        }
+        const isNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+        if (isNat64) {
+            return isBlockedIpv4Octets(g[6] >> 8, g[6] & 0xff);
+        }
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @param {string} hostname
+ * @returns {Promise<Array<{ address: string, family: number }>>}
+ */
+async function defaultLookupAll(hostname) {
+    return await dns.promises.lookup(hostname, { all: true, verbatim: true });
+}
+
+/**
+ * Validates an HTTPS LLM origin/URL against private-network SSRF and DNS rebinding.
+ * @param {string} rawTarget
+ * @param {(hostname: string) => Promise<Array<{ address: string, family: number }>>} [lookupFn]
+ * @returns {Promise<{ ok: true, origin: string, hostname: string, port: number, address: string, family: number } | { ok: false, status: number, error: string }>}
+ */
+export async function validatePreconnectTarget(rawTarget, lookupFn = defaultLookupAll) {
+    if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+        return { ok: false, status: 400, error: 'Missing HTTPS URL or origin' };
+    }
+    /** @type {URL} */
+    let parsed;
+    try {
+        parsed = new URL(rawTarget.trim());
+    } catch {
+        return { ok: false, status: 400, error: 'Invalid URL' };
+    }
+    if (parsed.protocol !== 'https:') {
+        return { ok: false, status: 400, error: 'Only HTTPS targets are allowed' };
+    }
+    if (parsed.username || parsed.password) {
+        return { ok: false, status: 400, error: 'Credentials in URL are not allowed' };
+    }
+    const hostname = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase().replace(/\.+$/, '');
+    if (!hostname) {
+        return { ok: false, status: 400, error: 'Missing hostname' };
+    }
+    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+        return { ok: false, status: 403, error: 'Blocked private host' };
+    }
+    const port = parsed.port ? Number(parsed.port) : 443;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, status: 400, error: 'Invalid port' };
+    }
+    const literalFamily = net.isIP(hostname);
+    if (literalFamily !== 0) {
+        if (isPrivateOrBlockedIp(hostname)) {
+            return { ok: false, status: 403, error: 'Blocked private IP address' };
+        }
+        return { ok: true, origin: parsed.origin, hostname, port, address: hostname, family: literalFamily };
+    }
+    /** @type {Array<{ address: string, family: number }>} */
+    let records;
+    try {
+        records = await lookupFn(hostname);
+    } catch {
+        return { ok: false, status: 403, error: 'Unable to resolve host' };
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+        return { ok: false, status: 403, error: 'Unable to resolve host' };
+    }
+    for (const rec of records) {
+        if (!rec?.address || isPrivateOrBlockedIp(rec.address)) {
+            return { ok: false, status: 403, error: 'Blocked private IP address' };
+        }
+    }
+    const first = records[0];
+    return {
+        ok: true,
+        origin: parsed.origin,
+        hostname,
+        port,
+        address: first.address,
+        family: net.isIP(first.address) || first.family || 4,
+    };
+}
+
+/**
+ * Opens a credential-free TLS keep-alive socket pinned to the already-validated IP address.
+ * @param {{ origin: string, hostname: string, port: number, address: string, family: number }} target
+ * @returns {Promise<boolean>}
+ */
+function defaultTlsWarmup(target) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const done = (/** @type {boolean} */ ok) => {
+            if (!settled) {
+                settled = true;
+                resolve(ok);
+            }
+        };
+        const req = https.request({
+            method: 'HEAD',
+            hostname: target.hostname,
+            servername: target.hostname,
+            port: target.port,
+            path: '/',
+            agent: https.globalAgent,
+            timeout: PRECONNECT_TIMEOUT_MS,
+            headers: {},
+            // Pin socket connect to the validated IP to prevent DNS rebinding TOCTOU.
+            lookup: (_host, opts, cb) => {
+                if (opts && typeof opts === 'object' && opts.all) {
+                    cb(null, [{ address: target.address, family: target.family }]);
+                } else {
+                    cb(null, target.address, target.family);
+                }
+            },
+        }, (res) => {
+            res.resume();
+            done(true);
+        });
+        req.on('timeout', () => {
+            req.destroy();
+            done(false);
+        });
+        req.on('error', () => done(false));
+        req.end();
+    });
+}
 
 const TOKENIZER_ASSET_MAP = new Map([
     ['tiktoken_bg.wasm', { rel: ['node_modules', 'tiktoken', 'lite', 'tiktoken_bg.wasm'], contentType: 'application/wasm' }],
@@ -392,6 +611,7 @@ export async function init(router, deps = {}) {
                 '/sqlite-vault-restore',
                 '/tokenizer-asset/:assetId',
                 '/telemetry',
+                '/preconnect-llm',
             ],
         });
     });
@@ -744,6 +964,44 @@ export async function init(router, deps = {}) {
         const history = Array.isArray(doc?.history) ? doc.history.map(sanitizeTelemetrySnapshot) : [];
         const baseline = doc?.baseline && typeof doc.baseline === 'object' ? sanitizeTelemetrySnapshot(doc.baseline) : null;
         return res.json({ ok: true, count: history.length, version: 1, baseline, history });
+    });
+
+    const preconnectCooldownMs = Number.isFinite(Number(deps.preconnectCooldownMs)) && Number(deps.preconnectCooldownMs) >= 0
+        ? Number(deps.preconnectCooldownMs)
+        : PRECONNECT_COOLDOWN_MS;
+    const preconnectNow = typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now();
+    const preconnectLookup = typeof deps.lookupFn === 'function' ? deps.lookupFn : defaultLookupAll;
+    const preconnectRun = typeof deps.preconnectFn === 'function' ? deps.preconnectFn : defaultTlsWarmup;
+    /** @type {Map<string, number>} */
+    const lastPreconnectByOrigin = new Map();
+
+    router.post('/preconnect-llm', async (req, res) => {
+        if (!requireMultiUserSession(req, res)) return;
+        try {
+            const body = await ensureBodyParsed(req);
+            const rawTarget = typeof body?.url === 'string' && body.url.trim()
+                ? body.url.trim()
+                : (typeof body?.origin === 'string' ? body.origin.trim() : '');
+            const check = await validatePreconnectTarget(rawTarget, preconnectLookup);
+            if (!check.ok) {
+                return res.status(check.status).json({ ok: false, error: check.error });
+            }
+            const now = preconnectNow();
+            const prevAt = lastPreconnectByOrigin.get(check.origin) ?? -Infinity;
+            if ((now - prevAt) < preconnectCooldownMs) {
+                return res.json({ ok: true, preconnected: false, cooldown: true });
+            }
+            if (lastPreconnectByOrigin.size >= PRECONNECT_CACHE_MAX) {
+                const oldestKey = lastPreconnectByOrigin.keys().next().value;
+                if (oldestKey !== undefined) lastPreconnectByOrigin.delete(oldestKey);
+            }
+            lastPreconnectByOrigin.delete(check.origin);
+            lastPreconnectByOrigin.set(check.origin, now);
+            const preconnected = Boolean(await preconnectRun(check));
+            return res.json({ ok: true, preconnected });
+        } catch {
+            return res.json({ ok: true, preconnected: false });
+        }
     });
 
     return true;
