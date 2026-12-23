@@ -22,6 +22,23 @@ import {
     validatePreconnectTarget,
 } from '../templates/st-v10-server-plugin.mjs';
 import { installLlmPreconnectTrigger } from '../extensions/ST-SpeedBoost/runtime-guards.js';
+import { applyFrontendRenderPatch } from '../modules/patches/frontend-render-patch.mjs';
+import {
+    buildCooperativeNdjsonBlob,
+    readNdjsonChatResponse,
+    yieldToMain as chatIoYieldToMain,
+} from '../templates/st-v8-chat-io.js';
+import {
+    installEventLaneScheduler,
+    yieldToMain as eventLanesYieldToMain,
+} from '../templates/st-v8-event-lanes.js';
+import { yieldToMain as settingsYieldToMain } from '../templates/st-v8-settings-client.js';
+import { yieldToMain as tokenYieldToMain } from '../templates/st-v8-token-client.js';
+import {
+    hashStr128,
+    hashStr128Async,
+    yieldToMain as wasmBridgeYieldToMain,
+} from '../templates/st-v12-wasm-bridge.js';
 
 function makeMockRouter() {
     /** @type {Map<string, Function>} */
@@ -750,5 +767,367 @@ test('FM1: client preconnect origin precedence respects main_api and avoids stal
         }), ['https://api.anthropic.com']);
     } finally {
         globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
+    }
+});
+
+test('1.3: yieldToMain() prefers scheduler.yield(), falls back to MessageChannel (closing ports), then setTimeout(0)', async () => {
+    const yieldFns = [
+        ['st-v8-chat-io', chatIoYieldToMain],
+        ['st-v8-event-lanes', eventLanesYieldToMain],
+        ['st-v8-settings-client', settingsYieldToMain],
+        ['st-v8-token-client', tokenYieldToMain],
+        ['st-v12-wasm-bridge', wasmBridgeYieldToMain],
+    ];
+
+    const origSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+    const origMcDesc = Object.getOwnPropertyDescriptor(globalThis, 'MessageChannel');
+    const origSetTimeout = globalThis.setTimeout;
+
+    const restoreGlobals = () => {
+        if (origSchedulerDesc) Object.defineProperty(globalThis, 'scheduler', origSchedulerDesc);
+        else delete /** @type {any} */ (globalThis).scheduler;
+        if (origMcDesc) Object.defineProperty(globalThis, 'MessageChannel', origMcDesc);
+        else delete /** @type {any} */ (globalThis).MessageChannel;
+        globalThis.setTimeout = origSetTimeout;
+    };
+
+    try {
+        for (const [label, fn] of yieldFns) {
+            // 1. Prefers scheduler.yield()
+            let yieldCalls = 0;
+            let mcCalls = 0;
+            let stCalls = 0;
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: {
+                    yield() {
+                        yieldCalls++;
+                        return Promise.resolve('from-scheduler-yield');
+                    },
+                },
+            });
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: function SpyMC() {
+                    mcCalls++;
+                    return new origMcDesc.value();
+                },
+            });
+            globalThis.setTimeout = /** @type {any} */ ((cb, ms) => {
+                stCalls++;
+                return origSetTimeout(cb, ms);
+            });
+
+            const res1 = await fn();
+            assert.equal(res1, 'from-scheduler-yield', `${label}: must return scheduler.yield() result`);
+            assert.equal(yieldCalls, 1, `${label}: must invoke scheduler.yield() once`);
+            assert.equal(mcCalls, 0, `${label}: must not create MessageChannel when scheduler.yield() succeeds`);
+            assert.equal(stCalls, 0, `${label}: must not call setTimeout when scheduler.yield() succeeds`);
+
+            // 2. Falls back to MessageChannel when scheduler.yield is absent, closing both ports cleanly
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: {},
+            });
+            /** @type {Array<{ p1Closed: boolean, p2Closed: boolean, handlerCleared: boolean, posted: any }>} */
+            const mcLogs = [];
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: function TrackedMessageChannel() {
+                    const log = { p1Closed: false, p2Closed: false, handlerCleared: false, posted: /** @type {any} */ (undefined) };
+                    mcLogs.push(log);
+                    /** @type {((ev: any) => void) | null} */
+                    let onmsg = null;
+                    const port1 = {
+                        set onmessage(h) {
+                            if (h === null && onmsg !== null) log.handlerCleared = true;
+                            onmsg = h;
+                        },
+                        get onmessage() { return onmsg; },
+                        close() { log.p1Closed = true; },
+                    };
+                    const port2 = {
+                        postMessage(val) {
+                            log.posted = val;
+                            queueMicrotask(() => { if (onmsg) onmsg({ data: val }); });
+                        },
+                        close() { log.p2Closed = true; },
+                    };
+                    return { port1, port2 };
+                },
+            });
+
+            await fn();
+            assert.equal(mcLogs.length, 1, `${label}: must use MessageChannel when scheduler.yield is absent`);
+            assert.equal(mcLogs[0].p1Closed, true, `${label}: must close port1`);
+            assert.equal(mcLogs[0].p2Closed, true, `${label}: must close port2`);
+            assert.equal(mcLogs[0].handlerCleared, true, `${label}: must clear port1.onmessage`);
+            assert.equal(stCalls, 0, `${label}: must not call setTimeout when MessageChannel succeeds`);
+
+            // 3. Falls back to setTimeout(..., 0) when neither scheduler.yield nor MessageChannel is present
+            Object.defineProperty(globalThis, 'scheduler', {
+                configurable: true,
+                writable: true,
+                value: undefined,
+            });
+            Object.defineProperty(globalThis, 'MessageChannel', {
+                configurable: true,
+                writable: true,
+                value: undefined,
+            });
+            /** @type {number[]} */
+            const stDelays = [];
+            globalThis.setTimeout = /** @type {any} */ ((cb, ms) => {
+                stDelays.push(ms);
+                return origSetTimeout(cb, ms);
+            });
+
+            await fn();
+            assert.deepEqual(stDelays, [0], `${label}: must fall back to setTimeout(..., 0)`);
+        }
+    } finally {
+        restoreGlobals();
+    }
+});
+
+test('1.3: st-v8-event-lanes.js uses scheduler.postTask(..., { priority: "background" }) and falls back cleanly', async () => {
+    const origSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+    const origRafDesc = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+
+    try {
+        // With scheduler.postTask present
+        /** @type {Array<{ fn: Function, opts: any }>} */
+        const posted = [];
+        Object.defineProperty(globalThis, 'scheduler', {
+            configurable: true,
+            writable: true,
+            value: {
+                postTask(fn, opts) {
+                    posted.push({ fn, opts });
+                    return new Promise((resolve) => {
+                        setTimeout(() => { fn(); resolve(undefined); }, 0);
+                    });
+                },
+                yield() {
+                    return Promise.resolve();
+                },
+            },
+        });
+
+        const emitterWithPostTask = {
+            events: {},
+            on(ev, fn) { (this.events[ev] ||= []).push(fn); },
+            async emit() {},
+        };
+        assert.equal(installEventLaneScheduler(emitterWithPostTask, { CHAT_CHANGED: 'chat_id_changed' }), true);
+
+        /** @type {string[]} */
+        const trace1 = [];
+        emitterWithPostTask.on('chat_id_changed', function coreSync(id) { trace1.push(`L0:${id}`); });
+        emitterWithPostTask.on('chat_id_changed', function onWordCountUpdate(id) { trace1.push(`L1:${id}`); });
+
+        await emitterWithPostTask.emit('chat_id_changed', 'c1');
+        assert.deepEqual(trace1, ['L0:c1']);
+        assert.equal(posted.length, 1);
+        assert.deepEqual(posted[0].opts, { priority: 'background' });
+
+        await new Promise((r) => setTimeout(r, 25));
+        assert.deepEqual(trace1, ['L0:c1', 'L1:c1']);
+
+        // Fallback when scheduler.postTask & requestAnimationFrame are absent
+        Object.defineProperty(globalThis, 'scheduler', {
+            configurable: true,
+            writable: true,
+            value: undefined,
+        });
+        Object.defineProperty(globalThis, 'requestAnimationFrame', {
+            configurable: true,
+            writable: true,
+            value: undefined,
+        });
+
+        const emitterFallback = {
+            events: {},
+            on(ev, fn) { (this.events[ev] ||= []).push(fn); },
+            async emit() {},
+        };
+        assert.equal(installEventLaneScheduler(emitterFallback, { CHAT_CHANGED: 'chat_id_changed' }), true);
+
+        /** @type {string[]} */
+        const trace2 = [];
+        emitterFallback.on('chat_id_changed', function coreSync(id) { trace2.push(`L0:${id}`); });
+        emitterFallback.on('chat_id_changed', function vibrantColorize(id) { trace2.push(`L1:${id}`); });
+
+        await emitterFallback.emit('chat_id_changed', 'c2');
+        assert.deepEqual(trace2, ['L0:c2']);
+        await new Promise((r) => setTimeout(r, 25));
+        assert.deepEqual(trace2, ['L0:c2', 'L1:c2']);
+    } finally {
+        if (origSchedulerDesc) Object.defineProperty(globalThis, 'scheduler', origSchedulerDesc);
+        else delete /** @type {any} */ (globalThis).scheduler;
+        if (origRafDesc) Object.defineProperty(globalThis, 'requestAnimationFrame', origRafDesc);
+        else delete /** @type {any} */ (globalThis).requestAnimationFrame;
+    }
+});
+
+test('1.3: chunked outputs of st-v8-chat-io.js and st-v12-wasm-bridge.js stay 100% identical across yield backends', async () => {
+    const origSchedulerDesc = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
+    const origNow = performance.now.bind(performance);
+    let fakeClock = 0;
+
+    try {
+        // Force cooperative slice yields via monotonic advancing performance.now()
+        performance.now = () => {
+            fakeClock += 20;
+            return fakeClock;
+        };
+
+        const items = [
+            { user: 'Alice', mes: 'Hello 🌍', extra: { nested: [1, 2, 3], flag: true } },
+            { user: 'Bob', mes: 'A'.repeat(200), swipe_id: 0, swipes: ['A'.repeat(200), 'B'] },
+            { user: 'System', is_system: true, mes: 'Line1\nLine2\tTabbed' },
+        ];
+        const expectedNdjson = items.map((x) => JSON.stringify(x)).join('\n');
+
+        const longStr = 'Unicode-🌟-chunk-'.repeat(40000); // > 524,288 chars -> forces chunked jsHashStr128Async
+        const expectedHash = hashStr128(longStr);
+
+        for (const mode of ['scheduler', 'messagechannel']) {
+            if (mode === 'scheduler') {
+                let schedulerYields = 0;
+                Object.defineProperty(globalThis, 'scheduler', {
+                    configurable: true,
+                    writable: true,
+                    value: {
+                        yield() {
+                            schedulerYields++;
+                            return new Promise((r) => setTimeout(r, 0));
+                        },
+                    },
+                });
+                const blob = await buildCooperativeNdjsonBlob(items);
+                assert.equal(await blob.text(), expectedNdjson, `${mode}: NDJSON blob parity`);
+                assert.ok(schedulerYields >= 1, 'Expected cooperative yield during buildCooperativeNdjsonBlob');
+
+                const enc = new TextEncoder().encode(`${expectedNdjson}\n`);
+                const fakeResponse = {
+                    headers: new Headers({ 'content-type': 'application/x-ndjson; charset=utf-8' }),
+                    body: new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(enc.subarray(0, 64));
+                            controller.enqueue(enc.subarray(64));
+                            controller.close();
+                        },
+                    }),
+                };
+                const parsed = await readNdjsonChatResponse(/** @type {any} */ (fakeResponse), 'test.jsonl');
+                assert.deepEqual(parsed, items, `${mode}: readNdjsonChatResponse parity`);
+
+                const actualHash = await hashStr128Async(longStr, 0, null, null, { forceJs: true });
+                assert.equal(actualHash, expectedHash, `${mode}: hashStr128Async parity`);
+            } else {
+                Object.defineProperty(globalThis, 'scheduler', {
+                    configurable: true,
+                    writable: true,
+                    value: undefined,
+                });
+                const blob = await buildCooperativeNdjsonBlob(items);
+                assert.equal(await blob.text(), expectedNdjson, `${mode}: NDJSON blob parity`);
+
+                const actualHash = await hashStr128Async(longStr, 0, null, null, { forceJs: true });
+                assert.equal(actualHash, expectedHash, `${mode}: hashStr128Async parity`);
+            }
+        }
+    } finally {
+        performance.now = origNow;
+        if (origSchedulerDesc) Object.defineProperty(globalThis, 'scheduler', origSchedulerDesc);
+        else delete /** @type {any} */ (globalThis).scheduler;
+    }
+});
+
+test('1.3: frontend-render-patch.mjs upgrades _stYield to scheduler.yield() -> MessageChannel -> setTimeout(0)', async () => {
+    const dir = makeTempDir('st-v13-fe-');
+    try {
+        const scriptRel = 'public/script.js';
+        const scriptAbs = path.join(dir, scriptRel);
+        fs.mkdirSync(path.dirname(scriptAbs), { recursive: true });
+        fs.writeFileSync(scriptAbs, [
+            '    if (messages.length > 0) {',
+            '        const newMessageElements = messages.map((message, offset) => {',
+            '            const i = startIndex + offset;',
+            '            const messageElement = updateMessageElement(message, { messageId: i });',
+            '',
+            '            return messageElement[0];',
+            '        });',
+            '    }',
+            '',
+            'export async function showMoreMessages(messagesToLoad = null) {',
+            "    const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');",
+            '    let messageId = Number(firstDisplayedMesId);',
+            '    let count = messagesToLoad || power_user.chat_truncation || Number.MAX_SAFE_INTEGER;',
+            '',
+            '    // If there are no messages displayed, or the message somehow has no mesid, we default to one higher than last message id,',
+            '    // so the first "new" message being shown will be the last available message',
+            '    if (isNaN(messageId)) {',
+            '        messageId = getLastMessageId() + 1;',
+            '    }',
+            '',
+            "    console.debug('Inserting messages before', messageId, 'count', count, 'chat length', chat.length);",
+            "    const prevHeight = chatElement.prop('scrollHeight');",
+            "    const showMoreButton = $('#show_more_messages');",
+            '    const isButtonInView = isElementInViewport(showMoreButton[0]);',
+            '',
+            '    const firstId = clamp(messageId - count, 0, Infinity);',
+            '    const messageElements = [];',
+            '    chat.slice(firstId, messageId).forEach((message, id) => {',
+            '        messageElements.push(updateMessageElement(message, { messageId: firstId + id }));',
+            '    });',
+            '    // This could be faster: https://developer.mozilla.org/en-US/docs/Web/API/Element/insertAdjacentElement',
+            "    // Fallback to chatElement if the button isn't where it's expected to be.",
+            '    if (showMoreButton[0]) {',
+            '        showMoreButton.after(messageElements);',
+            '    } else {',
+            '        chatElement.prepend(messageElements);',
+            '    }',
+            '',
+            '    refreshSwipeButtons();',
+            '',
+            '    if (firstId === 0) {',
+            '        showMoreButton.remove();',
+            '    }',
+            '',
+            '    if (isButtonInView) {',
+            "        const newHeight = chatElement.prop('scrollHeight');",
+            '        chatElement.scrollTop(newHeight - prevHeight);',
+            '    }',
+            '',
+            '    applyStylePins();',
+            '    await eventSource.emit(event_types.MORE_MESSAGES_LOADED);',
+            '}',
+            '',
+        ].join('\n'), 'utf8');
+
+        const backup = new BackupSession(dir, 'default-user', ['patch_frontend_render_perf']);
+        await applyFrontendRenderPatch({
+            stPath: dir,
+            selected: new Set(['patch_frontend_render_perf']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+            recordHookOutcome: () => {},
+        });
+
+        const patched = fs.readFileSync(scriptAbs, 'utf8');
+        assert.ok(patched.includes('_stProgressivePrintV7'));
+        assert.ok(patched.includes('_stSlicedShowMoreV114'));
+        assert.equal((patched.match(/new MessageChannel\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must include MessageChannel fallback');
+        assert.equal((patched.match(/scheduler\.yield\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must prefer scheduler.yield');
+        assert.equal((patched.match(/ch\.port2\.close\(\)/g) || []).length, 2, 'Both _stProgressivePrintV7 and _stSlicedShowMoreV114 must close MessageChannel ports');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

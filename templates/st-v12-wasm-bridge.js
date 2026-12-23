@@ -5,6 +5,31 @@
 // ABI-mismatched, or disabled.
 
 export const EXPECTED_ABI_VERSION = 1;
+
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try { return sch.yield(); } catch {}
+    }
+    if (typeof MessageChannel === 'function') {
+        try {
+            return new Promise((resolve) => {
+                const ch = new MessageChannel();
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    ch.port1.close();
+                    ch.port2.close();
+                    resolve(undefined);
+                };
+                ch.port2.postMessage(null);
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
 const WASM_ASSET_VERSION = '12.5.0';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
@@ -644,7 +669,7 @@ async function jsHashStr128Async(str, budgetMs, isScrollingFn, waitScrollIdleFn)
             if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
                 await waitScrollIdleFn(120);
             } else {
-                await new Promise((r) => setTimeout(r, 0));
+                await yieldToMain();
             }
             t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
         }
@@ -690,7 +715,7 @@ export async function hashStr128Async(s, budgetMs = 6, isScrollingFn = null, wai
                 if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
                     await waitScrollIdleFn(120);
                 } else {
-                    await new Promise((r) => setTimeout(r, 0));
+                    await yieldToMain();
                 }
                 t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
             }

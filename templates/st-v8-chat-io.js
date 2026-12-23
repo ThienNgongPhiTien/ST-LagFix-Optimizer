@@ -26,6 +26,31 @@ const state = {
 };
 
 /**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try { return sch.yield(); } catch {}
+    }
+    if (typeof MessageChannel === 'function') {
+        try {
+            return new Promise((resolve) => {
+                const ch = new MessageChannel();
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    ch.port1.close();
+                    ch.port2.close();
+                    resolve(undefined);
+                };
+                ch.port2.postMessage(null);
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
  * @param {any} metadata
  * @param {{ forceJs?: boolean } | null} [hashOpts]
  * @returns {string}
@@ -615,14 +640,14 @@ export async function readNdjsonChatResponse(response, fileKey = '') {
             searchFrom = nlIdx + 1;
             if (line) pushLine(line);
             if (performance.now() - t0 > 12) {
-                await new Promise((r) => setTimeout(r, 0));
+                await yieldToMain();
                 t0 = performance.now();
             }
             nlIdx = chunkText.indexOf('\n', searchFrom);
         }
         if (searchFrom < chunkText.length) pendingParts.push(chunkText.slice(searchFrom));
         if (performance.now() - t0 > 12) {
-            await new Promise((r) => setTimeout(r, 0));
+            await yieldToMain();
             t0 = performance.now();
         }
     }
@@ -696,7 +721,7 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
         } else if (win?.__ST_STREAM_ACTIVE__ === true) {
             await new Promise((r) => setTimeout(r, 12));
         } else {
-            await new Promise((r) => setTimeout(r, 0));
+            await yieldToMain();
         }
         t0 = performance.now();
     };

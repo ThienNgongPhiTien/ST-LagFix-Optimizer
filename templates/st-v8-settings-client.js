@@ -34,6 +34,31 @@ function defaultClientStats() {
     return { exactHits: 0, exactMisses: 0, hashCalls: 0, patchCalls: 0, noopCalls: 0 };
 }
 
+/**
+ * @returns {Promise<void>}
+ */
+export function yieldToMain() {
+    const sch = /** @type {any} */ (globalThis).scheduler;
+    if (sch && typeof sch.yield === 'function') {
+        try { return sch.yield(); } catch {}
+    }
+    if (typeof MessageChannel === 'function') {
+        try {
+            return new Promise((resolve) => {
+                const ch = new MessageChannel();
+                ch.port1.onmessage = () => {
+                    ch.port1.onmessage = null;
+                    ch.port1.close();
+                    ch.port2.close();
+                    resolve(undefined);
+                };
+                ch.port2.postMessage(null);
+            });
+        } catch {}
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
     if (typeof isScrollingFn === 'function' && isScrollingFn() && typeof waitScrollIdleFn === 'function') {
         let waited = 0;
@@ -45,7 +70,7 @@ async function yieldSlice(isScrollingFn, waitScrollIdleFn) {
     } else if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true) {
         await new Promise((r) => setTimeout(r, 16));
     } else {
-        await new Promise((r) => setTimeout(r, 0));
+        await yieldToMain();
     }
 }
 
