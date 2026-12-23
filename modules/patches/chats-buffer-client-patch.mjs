@@ -192,6 +192,52 @@ const SAVE_CHAT_COND_CORE_V1201 = [
     '}',
 ].join('\n');
 
+const SAVE_CHAT_COND_CORE_V120 = [
+    `${COALESCE_HDR_V909}`,
+    'const SAVE_CHAT_HARD_TIMEOUT = 60000;',
+    '',
+    'export async function saveMetadata() {',
+    '    return await saveChatConditional();',
+    '}',
+    '',
+    'export async function saveChatConditional() {',
+    '    return await _stSaveChatConditionalCore();',
+    '}',
+    '',
+    'async function _stSaveChatConditionalCore() {',
+    '    try {',
+    '        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+    '    } catch {',
+    "        console.warn('Timeout waiting for chat to save');",
+    '        return;',
+    '    }',
+    '',
+    '    try {',
+    '        cancelDebouncedChatSave();',
+    '',
+    '        isChatSaving = true;',
+    '',
+    '        const savePromise = selected_group ? saveGroupChat(selected_group, true) : saveChat();',
+    '        let saveTimer;',
+    '        const saveTimeout = new Promise((_, reject) => {',
+    "            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);",
+    '        });',
+    '        try {',
+    '            await Promise.race([savePromise, saveTimeout]);',
+    '        } finally {',
+    '            clearTimeout(saveTimer);',
+    '        }',
+    '',
+    '        saveTokenCache();',
+    '        saveItemizedPrompts(getCurrentChatId());',
+    '    } catch (error) {',
+    "        console.error('Error saving chat', error);",
+    '    } finally {',
+    '        isChatSaving = false;',
+    '    }',
+    '}',
+].join('\n');
+
 const OLD_SAVE_META_V1201 = `export async function saveMetadata() {\n    return await saveChatConditional();\n}\n\n/**\n * Hard ceiling on how long saveChatConditional() will hold the save lock, in ms.\n * Guards against an await inside saveChat() that never settles.\n * @type {number}\n */\nconst SAVE_CHAT_HARD_TIMEOUT = 60000;\n\n/**\n * Saves the current chat after any save in progress has finished.\n * After a chat failed to load, it saves nothing and never settles, so that the caller doesn't go on with that chat.\n * @param {object} [options] Additional options\n * @param {boolean} [options.newChat] The chat was just started, so it must not replace a chat file that has messages\n */\nexport async function saveChatConditional({ newChat = false } = {}) {\n    const chatId = getCurrentChatId();\n    const characterId = this_chid;\n    const groupId = selected_group;\n    const isSameChat = () => getCurrentChatId() === chatId && this_chid === characterId && selected_group === groupId;\n    try {\n        // A chat that fails to load ends the wait, since nothing is saved after that.\n        await waitUntilCondition(() => !isChatSaving || chatLoadFailed, DEFAULT_SAVE_EDIT_TIMEOUT, 100);\n    } catch {\n        if (!chatLoadFailed) {\n            console.warn('Timeout waiting for chat to save');\n            return;\n        }\n    }\n\n    if (chatLoadFailed) {\n        return new Promise(() => { });\n    }\n\n    // A save is only for the chat it was asked for. Another chat may have been opened while it waited.\n    if (!isSameChat()) {\n        return;\n    }\n\n    try {\n        cancelDebouncedChatSave();\n\n        isChatSaving = true;\n\n        // saveChat() can await a promise that never settles - notably the chat\n        // integrity Popup.show.input(), which waits on user input with no timeout.\n        // If that never resolves, the finally block below never runs, isChatSaving\n        // stays true for the life of the page, and every subsequent call bails out\n        // at the guard above and silently returns without saving. Race it so the\n        // lock is always released.\n        const savePromise = selected_group ? saveGroupChat(selected_group, true, false, newChat) : saveChat({ newChat });\n        let saveTimer;\n        const saveTimeout = new Promise((_, reject) => {\n            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);\n        });\n        try {\n            await Promise.race([savePromise, saveTimeout]);\n        } finally {\n            clearTimeout(saveTimer);\n        }\n\n        // Save token and prompts cache to IndexedDB storage, but not under another chat or while a chat loads\n        if (isSameChat() && !isChatLoading) {\n            saveTokenCache();\n            saveItemizedPrompts(chatId);\n        }\n    } catch (error) {\n        console.error('Error saving chat', error);\n    } finally {\n        isChatSaving = false;\n    }\n\n    // The save can end in a load error, whose popup can outlast the timeout above.\n    if (chatLoadFailed) {\n        return new Promise(() => { });\n    }\n}`;
 
 const OLD_SAVE_META_V120 = `export async function saveMetadata() {\n    return await saveChatConditional();\n}\n\n/**\n * Hard ceiling on how long saveChatConditional() will hold the save lock, in ms.\n * Guards against an await inside saveChat() that never settles.\n * @type {number}\n */\nconst SAVE_CHAT_HARD_TIMEOUT = 60000;\n\nexport async function saveChatConditional() {\n    try {\n        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);\n    } catch {\n        console.warn('Timeout waiting for chat to save');\n        return;\n    }\n\n    try {\n        cancelDebouncedChatSave();\n\n        isChatSaving = true;\n\n        // saveChat() can await a promise that never settles - notably the chat\n        // integrity Popup.show.input(), which waits on user input with no timeout.\n        // If that never resolves, the finally block below never runs, isChatSaving\n        // stays true for the life of the page, and every subsequent call bails out\n        // at the guard above and silently returns without saving. Race it so the\n        // lock is always released.\n        const savePromise = selected_group ? saveGroupChat(selected_group, true) : saveChat();\n        let saveTimer;\n        const saveTimeout = new Promise((_, reject) => {\n            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);\n        });\n        try {\n            await Promise.race([savePromise, saveTimeout]);\n        } finally {\n            clearTimeout(saveTimer);\n        }\n\n        // Save token and prompts cache to IndexedDB storage\n        saveTokenCache();\n        saveItemizedPrompts(getCurrentChatId());\n    } catch (error) {\n        console.error('Error saving chat', error);\n    } finally {\n        isChatSaving = false;\n    }\n}`;
@@ -289,9 +335,9 @@ function buildSaveChatConditionalWrapper(isV120) {
         fnSig,
         '    return await _stRunCoalescedChatSaveV12({',
         `        newChat: ${isV120 ? 'Boolean(newChat)' : 'false'},`,
-        '        isChatLoading,',
+        "        isChatLoading: (typeof isChatLoading !== 'undefined' && Boolean(isChatLoading)) || (typeof _stIsChatLoading !== 'undefined' && Boolean(_stIsChatLoading)),",
         '        isChatSaving,',
-        '        getChatLoadFailed: () => chatLoadFailed,',
+        "        getChatLoadFailed: () => typeof chatLoadFailed !== 'undefined' && Boolean(chatLoadFailed),",
         '        getState: () => ({',
         "            hasChatId: typeof getCurrentChatId === 'function',",
         '            messages: chat,',
@@ -533,7 +579,7 @@ function patchGetChatAndSaveChat(src) {
             out = out.replace(OLD_SAVE_META_V1201, () => SAVE_CHAT_COND_CORE_V1201);
             changed = true;
         } else if (out.includes(OLD_SAVE_META_V120)) {
-            out = out.replace(OLD_SAVE_META_V120, () => SAVE_CHAT_COND_CORE_V1201.replaceAll('({ newChat = false } = {})', '()').replace('saveGroupChat(selected_group, true, false, newChat) : saveChat({ newChat })', 'saveGroupChat(selected_group, true) : saveChat()'));
+            out = out.replace(OLD_SAVE_META_V120, () => SAVE_CHAT_COND_CORE_V120);
             changed = true;
         } else if (out.includes(OLD_SAVE_META_STOCK)) {
             out = out.replace(OLD_SAVE_META_STOCK, () => `${COALESCE_HDR_V909}\n\nexport async function saveMetadata() {\n    return await saveChatConditional();\n}\n\nexport async function saveChatConditional() {\n    return await _stSaveChatConditionalCore();\n}\n\nasync function _stSaveChatConditionalCore() {\n    try {\n        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);\n    } catch {\n        console.warn('Timeout waiting for chat to save');\n        return;\n    }\n\n    try {\n        cancelDebouncedChatSave();\n        isChatSaving = true;\n        if (selected_group) {\n            await saveGroupChat(selected_group, true);\n        } else {\n            await saveChat();\n        }\n        saveTokenCache();\n        saveItemizedPrompts(getCurrentChatId());\n    } catch (error) {\n        console.error('Error saving chat', error);\n    } finally {\n        isChatSaving = false;\n    }\n}`);
@@ -743,6 +789,50 @@ function patchPreSendSpeedups(src) {
         }
         if (out.includes(oldTok2)) {
             out = out.replace(oldTok2, () => "    tokenCount = main_api === 'openai' ? 0 : await getMessagesTokenCount();\n    let count_exm_add = 0;\n    if (main_api !== 'openai' && !power_user.pin_examples) {");
+            changed = true;
+        }
+    }
+
+    const hasNativeLoadState = /\b(?:let|var|const)\s+isChatLoading\b/.test(out)
+        && /\b(?:let|var|const)\s+chatLoadFailed\b/.test(out);
+
+    const brokenV120Re = /export async function saveChatConditional\(\) \{\r?\n    return await _stSaveChatConditionalCore\(\{ newChat \}\);\r?\n\}\r?\n\r?\n(?:\/\/ \[ST-LagFix[^\n]*_stPreSendSaveOptV119\r?\n)?async function _stSaveChatConditionalCore\(\) \{[\s\S]*?if \(chatLoadFailed\) \{\r?\n        return new Promise\(\(\) => \{ \}\);\r?\n    \}\r?\n\}/;
+    if (brokenV120Re.test(out)) {
+        const cleanSlice = SAVE_CHAT_COND_CORE_V120.slice(
+            SAVE_CHAT_COND_CORE_V120.indexOf('export async function saveChatConditional() {'),
+        );
+        out = out.replace(brokenV120Re, () => cleanSlice);
+        changed = true;
+    }
+
+    if (!hasNativeLoadState && out.includes('_stRunCoalescedChatSaveV12({')) {
+        const nextOut = out
+            .replace(
+                /(export async function saveChatConditional\([\s\S]{0,600}?)(\bisChatLoading,)/,
+                "$1isChatLoading: (typeof isChatLoading !== 'undefined' && Boolean(isChatLoading)) || (typeof _stIsChatLoading !== 'undefined' && Boolean(_stIsChatLoading)),",
+            )
+            .replace(
+                /(export async function saveChatConditional\([\s\S]{0,600}?)(getChatLoadFailed:\s*\(\)\s*=>\s*chatLoadFailed,)/,
+                "$1getChatLoadFailed: () => typeof chatLoadFailed !== 'undefined' && Boolean(chatLoadFailed),",
+            );
+        if (nextOut !== out) {
+            out = nextOut;
+            changed = true;
+        }
+    }
+
+    if (!hasNativeLoadState && out.includes('_stPreSendSaveOptV119')) {
+        const nextOut = out
+            .replace(
+                /const _stFp = !isChatLoading &&/,
+                "const _stFp = !(typeof isChatLoading !== 'undefined' && isChatLoading) && !(typeof _stIsChatLoading !== 'undefined' && _stIsChatLoading) &&",
+            )
+            .replace(
+                /if \(_stFp && !chatLoadFailed\) \{/,
+                "if (_stFp && !(typeof chatLoadFailed !== 'undefined' && chatLoadFailed)) {",
+            );
+        if (nextOut !== out) {
+            out = nextOut;
             changed = true;
         }
     }

@@ -8,7 +8,7 @@ import { assertInsideRoot, BACKUP_ROOT_NAME, writeFileAtomic } from './patch-pri
 export const VANILLA_BASELINE_DIR = '_st_vanilla_baseline';
 export const LAGFIX_STATE_FILE = '_st_lagfix_state.json';
 
-const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle/;
+const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10|12)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle|fallbackCrc32|hasNativeCrc32|_macroCstCache|router\.post\(['"]\/st-list['"]/;
 const GIT_CONFLICT_MARKER_RE = /^<{7}(?: [^\r\n]*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}(?: [^\r\n]*)?/m;
 
 export function hasGitConflictMarkers(text) {
@@ -34,7 +34,7 @@ export function isSafeCoreCodeRelPath(relPath) {
     if (/^(?:data|_st_|backups|logs|plugins|cache|node_modules)\//i.test(norm)) return false;
     if (/^public\/scripts\/extensions\/third-party\//i.test(norm)) return false;
     const base = path.posix.basename(norm);
-    if (/^st-(?:sqlite-store|v8-|v9-|v10-)/i.test(base)) return false;
+    if (/^st-(?:sqlite-store|v8-|v9-|v10-|v12-)/i.test(base)) return false;
     if (norm === 'src/png/card-worker.js') return false;
     if (norm === 'server.js') return true;
     return /^(?:src|public)\/.*\.(?:js|mjs)$/i.test(norm);

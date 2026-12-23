@@ -358,6 +358,15 @@ export const CORE_HOOK_PREDICATES = {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
             && (!src.includes('result.status === 499') || !src.includes('result.status === 413 || result.status >= 500') || src.includes('_stApproxBytes > 64 * 1024 * 1024'));
         const normCli = src.includes('\r') ? src.replace(/\r\n/g, '\n') : src;
+        const hasNativeChatLoadState = /\b(?:let|var|const)\s+isChatLoading\b/.test(src)
+            && /\b(?:let|var|const)\s+chatLoadFailed\b/.test(src);
+        const hasBrokenSaveCondV1310 = (
+            /export async function saveChatConditional\(\)\s*\{\s*return await _stSaveChatConditionalCore\(\{\s*newChat\s*\}\);/.test(normCli)
+            || (!hasNativeChatLoadState && /export async function saveChatConditional\([\s\S]{0,600}\bisChatLoading\s*,/.test(normCli))
+            || (!hasNativeChatLoadState && /export async function saveChatConditional\([\s\S]{0,600}getChatLoadFailed:\s*\(\)\s*=>\s*chatLoadFailed\b/.test(normCli))
+            || (!hasNativeChatLoadState && /const _stFp = !isChatLoading &&/.test(normCli))
+            || (!hasNativeChatLoadState && /if \(_stFp && !chatLoadFailed\) \{/.test(normCli))
+        );
         return src.includes('application/x-ndjson')
             && src.includes('/api/chats/st-save-stream')
             && src.includes(PATCH_ANCHOR_MARKERS.SAFE_GET_CHAT_GUARD)
@@ -384,6 +393,7 @@ export const CORE_HOOK_PREDICATES = {
             && !src.includes('let _stEstHeavy =')
             && !src.includes('(trimmedChat.length === 0 && !metadata?.integrity)')
             && !hasLegacySaveDispatchCli
+            && !hasBrokenSaveCondV1310
             && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119));
     },
     'patch_tokenizer_cache::src/endpoints/tokenizers.js': (src) =>
