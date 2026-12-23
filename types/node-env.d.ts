@@ -477,6 +477,8 @@ declare module 'node:sqlite' {
         run(...params: any[]): { changes: number | bigint; lastInsertRowid: number | bigint };
         get(...params: any[]): any;
         all(...params: any[]): any[];
+        setReturnArrays?(enabled: boolean): void;
+        setReadBigInts?(enabled: boolean): void;
     }
 
     export class DatabaseSync {

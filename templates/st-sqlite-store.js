@@ -266,6 +266,21 @@ function buildFts5MatchExpr(fragments) {
     return parts.length > 0 ? parts.join(' ') : null;
 }
 
+/**
+ * @param {string[]} fragments
+ * @returns {string | null}
+ */
+function buildTrigramMatchExpr(fragments) {
+    if (!Array.isArray(fragments) || fragments.length === 0) return null;
+    const parts = [];
+    for (const raw of fragments) {
+        const frag = String(raw || '').trim();
+        if (frag.length < 3) return null;
+        parts.push(`"${frag.replace(/"/g, '""')}"`);
+    }
+    return parts.length > 0 ? parts.join(' ') : null;
+}
+
 // [ST-LagFix v5.2.0] _stChunkedFtsExtractV52
 /**
  * @param {string} filePath
@@ -413,6 +428,9 @@ class StSqliteStore {
         });
         this.fts5Mode = 'auto';
         this.fts5Enabled = false;
+        this.enableFtsTrigramOpt = deps.enableFtsTrigram === true;
+        this.ftsTrigramAvailable = false;
+        this.ftsTrigramEnabled = false;
         this.healedCount = 0;
         this.writesSincePrune = 0;
         this.writesSinceCheckpoint = 0;
@@ -477,6 +495,7 @@ class StSqliteStore {
         this.db = null;
         this.available = false;
         this.fts5Enabled = false;
+        this.ftsTrigramEnabled = false;
     }
 
     getWalBytes() {
@@ -524,14 +543,23 @@ class StSqliteStore {
         }
     }
 
+    _canEnableFtsTrigram() {
+        if (!this.available || !this.fts5Available || !this.ftsTrigramAvailable) return false;
+        if (this.isAndroid || !this.enableFtsTrigramOpt) return false;
+        const free = this.fts5HwInfo?.freeDiskGB;
+        return free === null || free === undefined || free >= 1;
+    }
+
     _recomputeFts5Enabled() {
         if (!this.available || !this.fts5Available) {
             this.fts5Enabled = false;
+            this.ftsTrigramEnabled = false;
             return;
         }
         if (this.fts5Mode === 'on') this.fts5Enabled = true;
         else if (this.fts5Mode === 'off') this.fts5Enabled = false;
         else this.fts5Enabled = Boolean(this.fts5HwInfo.autoEnabled);
+        this.ftsTrigramEnabled = this.fts5Enabled && this._canEnableFtsTrigram();
     }
 
     _init(isRetry) {
@@ -655,6 +683,13 @@ class StSqliteStore {
                     shallow_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS chat_dir_stats (
+                    char_name TEXT PRIMARY KEY,
+                    dir_mtime_ms REAL NOT NULL,
+                    total_bytes INTEGER NOT NULL,
+                    file_count INTEGER NOT NULL,
+                    date_last_chat REAL NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS preset_meta (
                     file_path TEXT PRIMARY KEY,
                     mtime_ms REAL NOT NULL,
@@ -739,6 +774,44 @@ class StSqliteStore {
                 this.fts5Available = false;
             }
 
+            this.ftsTrigramAvailable = false;
+            const allowTrigramInit = this.fts5Available
+                && !this.isAndroid
+                && this.enableFtsTrigramOpt
+                && (this.fts5HwInfo.freeDiskGB === null || this.fts5HwInfo.freeDiskGB >= 1);
+            if (allowTrigramInit) {
+                try {
+                    const hadChatTri = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_fts_trigram'").get());
+                    const hadWiTri = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worldinfo_fts_trigram'").get());
+                    db.exec(`
+                        CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts_trigram USING fts5(
+                            content,
+                            tokenize='trigram',
+                            content='',
+                            contentless_delete=1
+                        );
+                        CREATE VIRTUAL TABLE IF NOT EXISTS worldinfo_fts_trigram USING fts5(
+                            comment,
+                            keys,
+                            body,
+                            tokenize='trigram',
+                            content='',
+                            contentless_delete=1
+                        );
+                    `);
+                    // Force lazy re-sync if trigram tables were just created on an already-populated DB
+                    if (!hadChatTri) {
+                        try { db.exec('UPDATE chat_fts_state SET mtime_ms = 0;'); } catch {}
+                    }
+                    if (!hadWiTri) {
+                        try { db.exec('UPDATE worldinfo_fts_books SET mtime_ms = 0;'); } catch {}
+                    }
+                    this.ftsTrigramAvailable = true;
+                } catch {
+                    this.ftsTrigramAvailable = false;
+                }
+            }
+
             db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
             this.db = db;
             this._prepareStatements();
@@ -759,6 +832,7 @@ class StSqliteStore {
             this.db = null;
             this.available = false;
             this.fts5Enabled = false;
+            this.ftsTrigramEnabled = false;
             if (!isRetry) {
                 console.warn('[ST-LagFix SQLite] Lỗi mở DB index, đang tự phục hồi tạo mới sạch:', err?.message || err);
                 this.healedCount++;
@@ -790,8 +864,14 @@ class StSqliteStore {
             pruneTok: d.prepare('DELETE FROM token_cache WHERE cache_key IN (SELECT cache_key FROM token_cache ORDER BY last_used_at ASC LIMIT ?)'),
 
             getChar: d.prepare('SELECT mtime_ms, size, shallow_json FROM char_shallow WHERE file_path = ?'),
+            getAllCharShallow: d.prepare('SELECT file_path, mtime_ms, size, shallow_json FROM char_shallow'),
             putChar: d.prepare('INSERT OR REPLACE INTO char_shallow (file_path, mtime_ms, size, shallow_json, updated_at) VALUES (?, ?, ?, ?, ?)'),
             delChar: d.prepare('DELETE FROM char_shallow WHERE file_path = ?'),
+
+            getChatDirStats: d.prepare('SELECT dir_mtime_ms, total_bytes, file_count, date_last_chat FROM chat_dir_stats WHERE char_name = ?'),
+            getAllChatDirStats: d.prepare('SELECT char_name, dir_mtime_ms, total_bytes, file_count, date_last_chat FROM chat_dir_stats'),
+            putChatDirStats: d.prepare('INSERT OR REPLACE INTO chat_dir_stats (char_name, dir_mtime_ms, total_bytes, file_count, date_last_chat) VALUES (?, ?, ?, ?, ?)'),
+            delChatDirStats: d.prepare('DELETE FROM chat_dir_stats WHERE char_name = ?'),
 
             getPreset: d.prepare('SELECT mtime_ms, size, name, valid_json FROM preset_meta WHERE file_path = ?'),
             putPreset: d.prepare('INSERT OR REPLACE INTO preset_meta (file_path, mtime_ms, size, name, valid_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -809,6 +889,7 @@ class StSqliteStore {
             countWi: d.prepare('SELECT COUNT(*) AS c FROM worldinfo_meta'),
             countWiScripts: d.prepare('SELECT COUNT(*) AS c FROM worldinfo_meta WHERE has_th_script = 1'),
             countChar: d.prepare('SELECT COUNT(*) AS c FROM char_shallow'),
+            countChatDirStats: d.prepare('SELECT COUNT(*) AS c FROM chat_dir_stats'),
             countPreset: d.prepare('SELECT COUNT(*) AS c FROM preset_meta'),
         };
 
@@ -859,6 +940,27 @@ class StSqliteStore {
                 countWiFtsBooks: d.prepare('SELECT COUNT(*) AS c FROM worldinfo_fts_books'),
                 countWiFtsEntries: d.prepare('SELECT COUNT(*) AS c FROM worldinfo_fts_entries'),
             });
+            if (this.ftsTrigramAvailable) {
+                Object.assign(this.stmts, {
+                    insChatFtsTrigram: d.prepare('INSERT INTO chat_fts_trigram (rowid, content) VALUES (?, ?)'),
+                    delChatFtsTrigram: d.prepare('DELETE FROM chat_fts_trigram WHERE rowid = ?'),
+                    searchChatFtsTrigram: d.prepare('SELECT s.file_path FROM chat_fts_trigram f JOIN chat_fts_state s ON s.id = f.rowid WHERE chat_fts_trigram MATCH ?'),
+                    insWiFtsTrigram: d.prepare('INSERT INTO worldinfo_fts_trigram (rowid, comment, keys, body) VALUES (?, ?, ?, ?)'),
+                    delWiFtsTrigram: d.prepare('DELETE FROM worldinfo_fts_trigram WHERE rowid = ?'),
+                    searchWiFtsTrigram: d.prepare(`
+                        SELECT e.book_name, e.uid, e.comment, e.keys, e.preview,
+                            (CASE WHEN lower(coalesce(e.keys, '')) LIKE ? ESCAPE '\\' THEN 100 ELSE 0 END
+                             + CASE WHEN lower(coalesce(e.comment, '')) LIKE ? ESCAPE '\\' THEN 60 ELSE 0 END
+                             + CASE WHEN lower(coalesce(e.preview, '')) LIKE ? ESCAPE '\\' THEN 25 ELSE 0 END
+                             + CASE WHEN lower(coalesce(e.book_name, '')) LIKE ? ESCAPE '\\' THEN 20 ELSE 0 END) AS rel
+                        FROM worldinfo_fts_trigram f
+                        JOIN worldinfo_fts_entries e ON e.id = f.rowid
+                        WHERE worldinfo_fts_trigram MATCH ?
+                        ORDER BY rel DESC, length(coalesce(e.keys, '')) ASC, e.id ASC
+                        LIMIT ?
+                    `),
+                });
+            }
             // SQLite FTS5 contentless_delete=1 sets connection-wide sqlite3_last_insert_rowid() to a 64-bit internal value
             // (> Number.MAX_SAFE_INTEGER) on DELETE; enable readBigInts on all FTS5 mutation statements for node:sqlite
             // so neither the FTS5 DELETE nor any subsequent stmt.run() before the next INSERT ever throws ERR_OUT_OF_RANGE!
@@ -867,6 +969,8 @@ class StSqliteStore {
                 this.stmts.insChatFtsState, this.stmts.insChatFts, this.stmts.staleChatFts,
                 this.stmts.delWiFts, this.stmts.delWiFtsEntriesByFp, this.stmts.delWiFtsBook,
                 this.stmts.putWiFtsBook, this.stmts.insWiFtsEntry, this.stmts.insWiFts, this.stmts.staleWiFtsBook,
+                this.stmts.insChatFtsTrigram, this.stmts.delChatFtsTrigram,
+                this.stmts.insWiFtsTrigram, this.stmts.delWiFtsTrigram,
             ]) {
                 try { if (typeof stmt?.setReadBigInts === 'function') stmt.setReadBigInts(true); } catch {}
             }
@@ -883,12 +987,14 @@ class StSqliteStore {
                 this.db = null;
                 this.available = false;
                 this.fts5Enabled = false;
+                this.ftsTrigramEnabled = false;
                 this._clearPending();
                 this._removeDbFiles();
                 this._init(true);
             } else {
                 this.available = false;
                 this.fts5Enabled = false;
+                this.ftsTrigramEnabled = false;
             }
         }
     }
@@ -1225,6 +1331,133 @@ class StSqliteStore {
         this._scheduleFlush();
     }
 
+    /**
+     * Loads all cached char_shallow rows in a single bulk query (uses setReturnArrays when supported).
+     * @returns {Map<string, { mtime_ms: number, size: number, shallow_json: string }>}
+     */
+    getAllCharShallowBulk() {
+        /** @type {Map<string, { mtime_ms: number, size: number, shallow_json: string }>} */
+        const out = new Map();
+        if (!this.available || !this.db || !this.stmts.getAllCharShallow) return out;
+        try {
+            const stmt = this.stmts.getAllCharShallow;
+            if (typeof stmt.setReturnArrays === 'function') {
+                try { stmt.setReturnArrays(true); } catch {}
+            }
+            const rows = stmt.all();
+            for (let i = 0; i < rows.length; i++) {
+                const r = rows[i];
+                if (Array.isArray(r)) {
+                    if (r[0]) out.set(String(r[0]), { mtime_ms: Number(r[1]), size: Number(r[2]), shallow_json: String(r[3]) });
+                } else if (r && r.file_path) {
+                    out.set(String(r.file_path), { mtime_ms: Number(r.mtime_ms), size: Number(r.size), shallow_json: String(r.shallow_json) });
+                }
+            }
+            for (const fp of this.pending.charDeletes) out.delete(fp);
+            for (const [fp, row] of this.pending.charUpserts) {
+                out.set(fp, { mtime_ms: row.mtimeMs, size: row.size, shallow_json: row.shallow_json });
+            }
+        } catch (err) {
+            this._handleRuntimeError(err);
+        }
+        return out;
+    }
+
+    /**
+     * @param {string} charName
+     * @returns {{ dir_mtime_ms: number, total_bytes: number, file_count: number, date_last_chat: number } | null}
+     */
+    getChatDirStats(charName) {
+        if (!this.available || !this.db || !charName || !this.stmts.getChatDirStats) return null;
+        try {
+            const row = this.stmts.getChatDirStats.get(charName);
+            if (!row) return null;
+            return {
+                dir_mtime_ms: Number(row.dir_mtime_ms),
+                total_bytes: Number(row.total_bytes),
+                file_count: Number(row.file_count),
+                date_last_chat: Number(row.date_last_chat) || 0,
+            };
+        } catch (err) {
+            this._handleRuntimeError(err);
+            return null;
+        }
+    }
+
+    /**
+     * Loads all cached chat_dir_stats rows in a single bulk query (uses setReturnArrays when supported).
+     * @returns {Map<string, { dir_mtime_ms: number, total_bytes: number, file_count: number, date_last_chat: number }>}
+     */
+    getAllChatDirStatsBulk() {
+        /** @type {Map<string, { dir_mtime_ms: number, total_bytes: number, file_count: number, date_last_chat: number }>} */
+        const out = new Map();
+        if (!this.available || !this.db || !this.stmts.getAllChatDirStats) return out;
+        try {
+            const stmt = this.stmts.getAllChatDirStats;
+            if (typeof stmt.setReturnArrays === 'function') {
+                try { stmt.setReturnArrays(true); } catch {}
+            }
+            const rows = stmt.all();
+            for (let i = 0; i < rows.length; i++) {
+                const r = rows[i];
+                if (Array.isArray(r)) {
+                    if (r[0]) {
+                        out.set(String(r[0]), {
+                            dir_mtime_ms: Number(r[1]),
+                            total_bytes: Number(r[2]),
+                            file_count: Number(r[3]),
+                            date_last_chat: Number(r[4]) || 0,
+                        });
+                    }
+                } else if (r && r.char_name) {
+                    out.set(String(r.char_name), {
+                        dir_mtime_ms: Number(r.dir_mtime_ms),
+                        total_bytes: Number(r.total_bytes),
+                        file_count: Number(r.file_count),
+                        date_last_chat: Number(r.date_last_chat) || 0,
+                    });
+                }
+            }
+        } catch (err) {
+            this._handleRuntimeError(err);
+        }
+        return out;
+    }
+
+    /**
+     * @param {string} charName
+     * @param {number} dirMtimeMs
+     * @param {number} totalBytes
+     * @param {number} fileCount
+     * @param {number} [dateLastChat]
+     */
+    setChatDirStats(charName, dirMtimeMs, totalBytes, fileCount, dateLastChat = 0) {
+        if (!this.available || !this.db || !charName || !this.stmts.putChatDirStats) return;
+        try {
+            this.stmts.putChatDirStats.run(
+                String(charName),
+                Number(dirMtimeMs) || 0,
+                Math.max(0, Math.round(Number(totalBytes) || 0)),
+                Math.max(0, Math.round(Number(fileCount) || 0)),
+                Number(dateLastChat) || 0,
+            );
+        } catch (err) {
+            this._handleRuntimeError(err);
+        }
+    }
+
+    /**
+     * @param {string} charName
+     */
+    invalidateChatDirStats(charName) {
+        if (!this.available || !this.db || !charName || !this.stmts.delChatDirStats) return;
+        try {
+            this.stmts.delChatDirStats.run(String(charName));
+        } catch (err) {
+            this._handleRuntimeError(err);
+        }
+    }
+
     // --- 5. Chat Size-Drop Safety Backup Guard (Phase 2, hardened v9.0.8) ---
     /**
      * @param {string} filePath
@@ -1545,6 +1778,14 @@ class StSqliteStore {
                 DELETE FROM worldinfo_fts_entries;
                 DELETE FROM worldinfo_fts_books;
             `);
+            if (this.ftsTrigramAvailable) {
+                try {
+                    this.db.exec(`
+                        INSERT INTO chat_fts_trigram(chat_fts_trigram) VALUES('delete-all');
+                        INSERT INTO worldinfo_fts_trigram(worldinfo_fts_trigram) VALUES('delete-all');
+                    `);
+                } catch {}
+            }
             try { this.db.exec('VACUUM;'); } catch {}
             if (this.journalMode === 'wal') {
                 try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
@@ -1603,17 +1844,25 @@ class StSqliteStore {
                             const { item, text, missing } = entry;
                             if (missing) {
                                 this.stmts.delChatFts.run(item.oldId);
+                                if (this.ftsTrigramEnabled) this.stmts.delChatFtsTrigram?.run(item.oldId);
                                 this.stmts.delChatFtsState?.run?.(item.oldId);
                                 continue;
                             }
                             if (item.oldId !== null) {
                                 this.stmts.delChatFts.run(item.oldId);
+                                if (this.ftsTrigramEnabled) this.stmts.delChatFtsTrigram?.run(item.oldId);
                                 this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
-                                if (text) this.stmts.insChatFts.run(item.oldId, text);
+                                if (text) {
+                                    this.stmts.insChatFts.run(item.oldId, text);
+                                    if (this.ftsTrigramEnabled) this.stmts.insChatFtsTrigram?.run(item.oldId, text);
+                                }
                             } else {
                                 const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
                                 const newId = Number(res.lastInsertRowid);
-                                if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                                if (text && newId > 0) {
+                                    this.stmts.insChatFts.run(newId, text);
+                                    if (this.ftsTrigramEnabled) this.stmts.insChatFtsTrigram?.run(newId, text);
+                                }
                             }
                         }
                         this.db.exec('COMMIT');
@@ -1654,7 +1903,8 @@ class StSqliteStore {
             return null;
         }
         const matchExpr = buildFts5MatchExpr(fragments);
-        if (!matchExpr) return null;
+        const trigramExpr = this.ftsTrigramEnabled ? buildTrigramMatchExpr(fragments) : null;
+        if (!matchExpr && !trigramExpr) return null;
 
         try {
             const toIndex = [];
@@ -1696,17 +1946,25 @@ class StSqliteStore {
                             const { item, text, missing } = entry;
                             if (missing) {
                                 this.stmts.delChatFts.run(item.oldId);
+                                if (this.ftsTrigramEnabled) this.stmts.delChatFtsTrigram?.run(item.oldId);
                                 this.stmts.delChatFtsState?.run?.(item.oldId);
                                 continue;
                             }
                             if (item.oldId !== null) {
                                 this.stmts.delChatFts.run(item.oldId);
+                                if (this.ftsTrigramEnabled) this.stmts.delChatFtsTrigram?.run(item.oldId);
                                 this.stmts.updChatFtsState.run(item.mtimeMs, item.size, now, item.oldId);
-                                if (text) this.stmts.insChatFts.run(item.oldId, text);
+                                if (text) {
+                                    this.stmts.insChatFts.run(item.oldId, text);
+                                    if (this.ftsTrigramEnabled) this.stmts.insChatFtsTrigram?.run(item.oldId, text);
+                                }
                             } else {
                                 const res = this.stmts.insChatFtsState.run(item.fp, item.mtimeMs, item.size, now);
                                 const newId = Number(res.lastInsertRowid);
-                                if (text && newId > 0) this.stmts.insChatFts.run(newId, text);
+                                if (text && newId > 0) {
+                                    this.stmts.insChatFts.run(newId, text);
+                                    if (this.ftsTrigramEnabled) this.stmts.insChatFtsTrigram?.run(newId, text);
+                                }
                             }
                         }
                         this.db.exec('COMMIT');
@@ -1729,7 +1987,13 @@ class StSqliteStore {
 
             const allowed = new Set(chatFiles);
             const matched = new Set();
-            const rows = this.stmts.searchChatFts.all(matchExpr);
+            let rows = [];
+            if (matchExpr) {
+                rows = this.stmts.searchChatFts.all(matchExpr);
+            }
+            if ((!rows || rows.length === 0) && trigramExpr && this.stmts.searchChatFtsTrigram) {
+                rows = this.stmts.searchChatFtsTrigram.all(trigramExpr);
+            }
             for (const r of rows) {
                 if (r?.file_path && allowed.has(r.file_path)) {
                     matched.add(r.file_path);
@@ -1792,7 +2056,10 @@ class StSqliteStore {
                 try {
                     for (const fp of staleDeleted) {
                         const oldIds = this.stmts.getWiFtsEntryIds.all(fp);
-                        for (const r of oldIds) this.stmts.delWiFts.run(r.id);
+                        for (const r of oldIds) {
+                            this.stmts.delWiFts.run(r.id);
+                            if (this.ftsTrigramEnabled) this.stmts.delWiFtsTrigram?.run(r.id);
+                        }
                         this.stmts.delWiFtsEntriesByFp.run(fp);
                         this.stmts.delWiFtsBook.run(fp);
                     }
@@ -1820,7 +2087,10 @@ class StSqliteStore {
                     for (const item of toIndex) {
                         if (item.hadOld) {
                             const oldIds = this.stmts.getWiFtsEntryIds.all(item.fp);
-                            for (const r of oldIds) this.stmts.delWiFts.run(r.id);
+                            for (const r of oldIds) {
+                                this.stmts.delWiFts.run(r.id);
+                                if (this.ftsTrigramEnabled) this.stmts.delWiFtsTrigram?.run(r.id);
+                            }
                             this.stmts.delWiFtsEntriesByFp.run(item.fp);
                         }
                         let parsed = null;
@@ -1847,6 +2117,7 @@ class StSqliteStore {
                             const rowId = Number(res.lastInsertRowid);
                             if (rowId > 0) {
                                 this.stmts.insWiFts.run(rowId, comment, keys, body);
+                                if (this.ftsTrigramEnabled) this.stmts.insWiFtsTrigram?.run(rowId, comment, keys, body);
                             }
                             count++;
                         }
@@ -1867,18 +2138,36 @@ class StSqliteStore {
 
             const fragments = q.toLowerCase().split(/\s+/).filter(Boolean);
             const matchExpr = buildFts5MatchExpr(fragments);
+            const trigramExpr = this.ftsTrigramEnabled ? buildTrigramMatchExpr(fragments) : null;
             const escLike = (s) => s.replace(/[\\%_]/g, '\\$&');
             const pat = `%${escLike(q.toLowerCase())}%`;
             let rows;
             let usedFts5 = false;
+            let usedTrigram = false;
             let usedFallbackLike = false;
             if (matchExpr) {
                 rows = this.stmts.searchWiFts.all(pat, pat, pat, pat, matchExpr, cap);
                 usedFts5 = true;
-                // If prefix FTS5 returned 0 hits (e.g. mid-word substring), fall back to LIKE substring scan
+                if ((!rows || rows.length === 0) && trigramExpr && this.stmts.searchWiFtsTrigram) {
+                    rows = this.stmts.searchWiFtsTrigram.all(pat, pat, pat, pat, trigramExpr, cap);
+                    if (rows && rows.length > 0) {
+                        usedTrigram = true;
+                    }
+                }
+                // If prefix FTS5 (and trigram if enabled) returned 0 hits, fall back to LIKE substring scan
                 if (!rows || rows.length === 0) {
                     rows = this.stmts.searchWiLike.all(pat, pat, pat, pat, pat, pat, cap);
                     usedFts5 = false;
+                    usedTrigram = false;
+                    usedFallbackLike = true;
+                }
+            } else if (trigramExpr && this.stmts.searchWiFtsTrigram) {
+                rows = this.stmts.searchWiFtsTrigram.all(pat, pat, pat, pat, trigramExpr, cap);
+                if (rows && rows.length > 0) {
+                    usedFts5 = true;
+                    usedTrigram = true;
+                } else {
+                    rows = this.stmts.searchWiLike.all(pat, pat, pat, pat, pat, pat, cap);
                     usedFallbackLike = true;
                 }
             } else {
@@ -1889,6 +2178,7 @@ class StSqliteStore {
                 ok: true,
                 fts5Enabled: true,
                 usedFts5,
+                usedTrigram,
                 usedFallbackLike,
                 indexedNow: toIndex.length,
                 totalBooks: files.length,
@@ -1918,6 +2208,7 @@ class StSqliteStore {
             worldinfo_th_scripts: 0,
             token_cache: 0,
             char_shallow: 0,
+            chat_dir_stats: 0,
             preset_meta: 0,
             backup_vault: 0,
             chat_fts: 0,
@@ -1955,6 +2246,7 @@ class StSqliteStore {
                     worldinfo_th_scripts: Number(this.stmts.countWiScripts.get()?.c ?? 0),
                     token_cache: Number(this.stmts.countTok.get()?.c ?? 0),
                     char_shallow: Number(this.stmts.countChar.get()?.c ?? 0),
+                    chat_dir_stats: Number(this.stmts.countChatDirStats.get()?.c ?? 0),
                     preset_meta: Number(this.stmts.countPreset.get()?.c ?? 0),
                     backup_vault: vCount,
                     chat_fts: this.fts5Available ? Number(this.stmts.countChatFts.get()?.c ?? 0) : 0,
@@ -1974,6 +2266,8 @@ class StSqliteStore {
             fts5Available: this.fts5Available,
             fts5Mode: this.fts5Mode,
             fts5Enabled: this.fts5Enabled,
+            ftsTrigramAvailable: this.ftsTrigramAvailable,
+            ftsTrigramEnabled: this.ftsTrigramEnabled,
             fts5HwInfo: this.fts5HwInfo,
             dbPath: this.dbPath,
             dbSizeBytes,
@@ -1999,6 +2293,7 @@ class StSqliteStore {
                 DELETE FROM worldinfo_meta;
                 DELETE FROM token_cache;
                 DELETE FROM char_shallow;
+                DELETE FROM chat_dir_stats;
                 DELETE FROM preset_meta;
             `);
             if (this.fts5Available) {
@@ -2009,6 +2304,14 @@ class StSqliteStore {
                     DELETE FROM worldinfo_fts_entries;
                     DELETE FROM worldinfo_fts_books;
                 `);
+                if (this.ftsTrigramAvailable) {
+                    try {
+                        this.db.exec(`
+                            INSERT INTO chat_fts_trigram(chat_fts_trigram) VALUES('delete-all');
+                            INSERT INTO worldinfo_fts_trigram(worldinfo_fts_trigram) VALUES('delete-all');
+                        `);
+                    } catch {}
+                }
             }
             try { this.db.exec('VACUUM;'); } catch {}
             if (this.journalMode === 'wal') {

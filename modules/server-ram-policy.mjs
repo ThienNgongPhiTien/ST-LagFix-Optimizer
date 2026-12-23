@@ -80,11 +80,33 @@ export function writeServerRamConfig(stPath, cfgObj) {
 }
 
 /**
- * Builds Start-Fast-Node.bat for Windows Node.js execution with V8 heap ceiling and compile cache.
+ * Computes V8 young-gen semi-space size (MB) for PC Node launchers only; returns null on Android.
+ * @param {{ totalRamGB?: number, maxRamMB?: number, isAndroid?: boolean }} [opts]
+ * @returns {32 | 64 | null}
  */
-export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096) {
+export function getSemiSpaceSizeMB({ totalRamGB, maxRamMB = 4096, isAndroid = false } = {}) {
+    if (isAndroid) return null;
+    const ramGB = Number(totalRamGB);
+    if (Number.isFinite(ramGB) && ramGB > 0) {
+        return ramGB >= 16 ? 64 : 32;
+    }
+    return Number(maxRamMB) >= 4096 ? 64 : 32;
+}
+
+/**
+ * Builds Start-Fast-Node.bat for Windows Node.js execution with V8 heap ceiling and compile cache.
+ * @param {number} [uvThreads]
+ * @param {number} [maxRamMB]
+ * @param {{ totalRamGB?: number }} [opts]
+ * @returns {string}
+ */
+export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096, opts = {}) {
     const n = Math.max(4, Math.min(16, Number(uvThreads) || 8));
     const ram = Math.max(1024, Math.min(24576, Math.round(Number(maxRamMB) || 4096)));
+    const semiSpaceMB = getSemiSpaceSizeMB({ totalRamGB: opts.totalRamGB, maxRamMB: ram, isAndroid: false });
+    const nodeOpts = semiSpaceMB
+        ? `--max-old-space-size=${ram} --max-semi-space-size=${semiSpaceMB}`
+        : `--max-old-space-size=${ram}`;
     return [
         '@echo off',
         'chcp 65001 >nul',
@@ -92,7 +114,7 @@ export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096) {
         'pushd "%~dp0"',
         'set NODE_ENV=production',
         `set UV_THREADPOOL_SIZE=${n}`,
-        `set NODE_OPTIONS=--max-old-space-size=${ram}`,
+        `set NODE_OPTIONS=${nodeOpts}`,
         `set ST_SERVER_RAM_BUDGET_MB=${ram}`,
         `set "NODE_COMPILE_CACHE=%~dp0data\\_cache\\${COMPILE_CACHE_DIR_NAME}"`,
         'echo ==============================================================',
@@ -109,7 +131,7 @@ export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096) {
 /**
  * @param {number | null} [v8MaxOldSpaceMB]
  * @param {number} [uvThreads]
- * @param {{ isMac?: boolean, isAndroid?: boolean, isCommand?: boolean }} [opts]
+ * @param {{ isMac?: boolean, isAndroid?: boolean, isCommand?: boolean, totalRamGB?: number }} [opts]
  * @returns {string}
  */
 export function buildStartFastSh(v8MaxOldSpaceMB = null, uvThreads = 4, opts = {}) {
@@ -118,6 +140,7 @@ export function buildStartFastSh(v8MaxOldSpaceMB = null, uvThreads = 4, opts = {
     const isCommand = Boolean(opts.isCommand);
     const n = Math.max(4, Math.min(16, Number(uvThreads) || (isAndroid ? 4 : 8)));
     const ram = (v8MaxOldSpaceMB && Number(v8MaxOldSpaceMB) >= 256) ? Math.round(Number(v8MaxOldSpaceMB)) : null;
+    const semiSpaceMB = getSemiSpaceSizeMB({ totalRamGB: opts.totalRamGB, maxRamMB: ram ?? 4096, isAndroid });
     const lines = [
         '#!/usr/bin/env bash',
         '# ST-LagFix Optimizer — Tác giả: Thiên Ngỗng Phi Tiên',
@@ -152,8 +175,13 @@ export function buildStartFastSh(v8MaxOldSpaceMB = null, uvThreads = 4, opts = {
         `export NODE_COMPILE_CACHE="$PWD/data/_cache/${COMPILE_CACHE_DIR_NAME}"`,
     ];
     if (ram) {
-        lines.push(`export NODE_OPTIONS="--max-old-space-size=${ram}"`);
+        const nodeOpts = semiSpaceMB
+            ? `--max-old-space-size=${ram} --max-semi-space-size=${semiSpaceMB}`
+            : `--max-old-space-size=${ram}`;
+        lines.push(`export NODE_OPTIONS="${nodeOpts}"`);
         lines.push(`export ST_SERVER_RAM_BUDGET_MB=${ram}`);
+    } else if (semiSpaceMB) {
+        lines.push(`export NODE_OPTIONS="--max-semi-space-size=${semiSpaceMB}"`);
     }
     if (!isMac) {
         lines.push(

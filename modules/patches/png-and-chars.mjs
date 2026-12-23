@@ -133,7 +133,7 @@ export async function applyPngAndCharsPatches(ctx) {
                 }
 
                 const oldCalcChatSize = `const calculateChatSize = (charDir) => {\n    let chatSize = 0;\n    let dateLastChat = 0;\n\n    if (fs.existsSync(charDir)) {\n        const chats = fs.readdirSync(charDir);\n        if (Array.isArray(chats) && chats.length) {\n            for (const chat of chats) {\n                const chatStat = fs.statSync(path.join(charDir, chat));\n                chatSize += chatStat.size;\n                dateLastChat = Math.max(dateLastChat, chatStat.mtimeMs);\n            }\n        }\n    }\n\n    return { chatSize, dateLastChat };\n};`;
-                const newCalcChatSize = `const _stChatDirStatsCache = new Map();\nconst _ST_CHAT_DIR_CACHE_TTL_MS = 30000;\nglobalThis.__ST_INVALIDATE_CHAR_CHAT_STATS__ = (d) => {\n    if (d) _stChatDirStatsCache.delete(path.resolve(String(d)));\n    if (typeof _stInvalidateCharAllCache === 'function') _stInvalidateCharAllCache();\n};\nconst calculateChatSize = (charDir) => {\n    const resolved = path.resolve(charDir);\n    const now = Date.now();\n    const hit = _stChatDirStatsCache.get(resolved);\n    if (hit && (now - hit.ts) < _ST_CHAT_DIR_CACHE_TTL_MS) {\n        return hit.val;\n    }\n    let chatSize = 0;\n    let dateLastChat = 0;\n    try {\n        const chats = fs.readdirSync(resolved);\n        for (let i = 0; i < chats.length; i++) {\n            try {\n                const chatStat = fs.statSync(path.join(resolved, chats[i]));\n                chatSize += chatStat.size;\n                dateLastChat = Math.max(dateLastChat, chatStat.mtimeMs);\n            } catch {}\n        }\n    } catch {}\n    const val = { chatSize, dateLastChat };\n    if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);\n    _stChatDirStatsCache.set(resolved, { ts: now, val });\n    return val;\n};`;
+                const newCalcChatSize = `// [ST-LagFix v13.0.0] _stChatDirStatsV13\nconst _stChatDirStatsCache = new Map();\nconst _ST_CHAT_DIR_CACHE_TTL_MS = 30000;\nglobalThis.__ST_INVALIDATE_CHAR_CHAT_STATS__ = (d) => {\n    if (d) {\n        const _resolved = path.resolve(String(d));\n        _stChatDirStatsCache.delete(_resolved);\n        if (typeof stSqliteStore !== 'undefined' && stSqliteStore?.invalidateChatDirStats) {\n            try { stSqliteStore.invalidateChatDirStats(_resolved); } catch {}\n        }\n    }\n    if (typeof _stInvalidateCharAllCache === 'function') _stInvalidateCharAllCache();\n};\nconst calculateChatSize = (charDir) => {\n    const resolved = path.resolve(charDir);\n    const now = Date.now();\n    const hit = _stChatDirStatsCache.get(resolved);\n    if (hit && (now - hit.ts) < _ST_CHAT_DIR_CACHE_TTL_MS) {\n        return hit.val;\n    }\n    let dirMtimeMs = 0;\n    let dirExists = false;\n    try {\n        const dirStat = fs.statSync(resolved);\n        dirMtimeMs = dirStat.mtimeMs;\n        dirExists = dirStat.isDirectory();\n    } catch {}\n    if (dirExists && typeof stSqliteStore !== 'undefined' && stSqliteStore?.available && typeof stSqliteStore.getChatDirStats === 'function') {\n        try {\n            const sqlHit = stSqliteStore.getChatDirStats(resolved);\n            if (sqlHit && sqlHit.dir_mtime_ms === dirMtimeMs) {\n                const val = { chatSize: sqlHit.total_bytes, dateLastChat: sqlHit.date_last_chat };\n                if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);\n                _stChatDirStatsCache.set(resolved, { ts: now, val });\n                return val;\n            }\n        } catch {}\n    }\n    let chatSize = 0;\n    let dateLastChat = 0;\n    let fileCount = 0;\n    if (dirExists) {\n        try {\n            const chats = fs.readdirSync(resolved);\n            fileCount = chats.length;\n            for (let i = 0; i < chats.length; i++) {\n                try {\n                    const chatStat = fs.statSync(path.join(resolved, chats[i]));\n                    chatSize += chatStat.size;\n                    dateLastChat = Math.max(dateLastChat, chatStat.mtimeMs);\n                } catch {}\n            }\n            if (typeof stSqliteStore !== 'undefined' && stSqliteStore?.available && typeof stSqliteStore.setChatDirStats === 'function') {\n                try { stSqliteStore.setChatDirStats(resolved, dirMtimeMs, chatSize, fileCount, dateLastChat); } catch {}\n            }\n        } catch {}\n    }\n    const val = { chatSize, dateLastChat };\n    if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);\n    _stChatDirStatsCache.set(resolved, { ts: now, val });\n    return val;\n};`;
                 if (out.includes(oldCalcChatSize)) {
                     out = out.replace(oldCalcChatSize, newCalcChatSize);
                     didChange = true;
@@ -266,6 +266,219 @@ export async function applyPngAndCharsPatches(ctx) {
                     didChange = true;
                 } else if (out.includes(postWriteAnchor)) {
                     out = out.replace(postWriteAnchor, () => postWriteRepl);
+                    didChange = true;
+                }
+            }
+
+            // 7. v13.0.0: Upgrade calculateChatSize / __ST_INVALIDATE_CHAR_CHAT_STATS__ to chat_dir_stats L2
+            if (!out.includes('_stChatDirStatsV13')) {
+                const legacyDirStatsRe = /const _stChatDirStatsCache = new Map\(\);[\s\S]*?const calculateChatSize = \(charDir\) => \{[\s\S]*?    return val;\n\};/;
+                const v13DirStatsBlock = `// [ST-LagFix v13.0.0] _stChatDirStatsV13\nconst _stChatDirStatsCache = new Map();\nconst _ST_CHAT_DIR_CACHE_TTL_MS = 30000;\nglobalThis.__ST_INVALIDATE_CHAR_CHAT_STATS__ = (d) => {\n    if (d) {\n        const _resolved = path.resolve(String(d));\n        _stChatDirStatsCache.delete(_resolved);\n        if (typeof stSqliteStore !== 'undefined' && stSqliteStore?.invalidateChatDirStats) {\n            try { stSqliteStore.invalidateChatDirStats(_resolved); } catch {}\n        }\n    }\n    if (typeof _stInvalidateCharAllCache === 'function') _stInvalidateCharAllCache();\n};\nconst calculateChatSize = (charDir) => {\n    const resolved = path.resolve(charDir);\n    const now = Date.now();\n    const hit = _stChatDirStatsCache.get(resolved);\n    if (hit && (now - hit.ts) < _ST_CHAT_DIR_CACHE_TTL_MS) {\n        return hit.val;\n    }\n    let dirMtimeMs = 0;\n    let dirExists = false;\n    try {\n        const dirStat = fs.statSync(resolved);\n        dirMtimeMs = dirStat.mtimeMs;\n        dirExists = dirStat.isDirectory();\n    } catch {}\n    if (dirExists && typeof stSqliteStore !== 'undefined' && stSqliteStore?.available && typeof stSqliteStore.getChatDirStats === 'function') {\n        try {\n            const sqlHit = stSqliteStore.getChatDirStats(resolved);\n            if (sqlHit && sqlHit.dir_mtime_ms === dirMtimeMs) {\n                const val = { chatSize: sqlHit.total_bytes, dateLastChat: sqlHit.date_last_chat };\n                if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);\n                _stChatDirStatsCache.set(resolved, { ts: now, val });\n                return val;\n            }\n        } catch {}\n    }\n    let chatSize = 0;\n    let dateLastChat = 0;\n    let fileCount = 0;\n    if (dirExists) {\n        try {\n            const chats = fs.readdirSync(resolved);\n            fileCount = chats.length;\n            for (let i = 0; i < chats.length; i++) {\n                try {\n                    const chatStat = fs.statSync(path.join(resolved, chats[i]));\n                    chatSize += chatStat.size;\n                    dateLastChat = Math.max(dateLastChat, chatStat.mtimeMs);\n                } catch {}\n            }\n            if (typeof stSqliteStore !== 'undefined' && stSqliteStore?.available && typeof stSqliteStore.setChatDirStats === 'function') {\n                try { stSqliteStore.setChatDirStats(resolved, dirMtimeMs, chatSize, fileCount, dateLastChat); } catch {}\n            }\n        } catch {}\n    }\n    const val = { chatSize, dateLastChat };\n    if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);\n    _stChatDirStatsCache.set(resolved, { ts: now, val });\n    return val;\n};`;
+                if (legacyDirStatsRe.test(out)) {
+                    out = out.replace(legacyDirStatsRe, () => v13DirStatsBlock);
+                    didChange = true;
+                }
+            }
+
+            // 8. v13.0.0: Bulk SQLite shallow lookup + bounded fsp.stat + zero-parse JSON array assembly for cold /api/characters/all
+            if (!out.includes('_stCharAllBulkV13')) {
+                const bulkHelpers = [
+                    '// [ST-LagFix v13.0.0] _stCharAllBulkV13',
+                    'function _stAssembleShallowCharJson(rawJson, chatSize, dateLastChat) {',
+                    '    if (typeof rawJson !== \'string\' || rawJson.length < 2 || rawJson.charCodeAt(0) !== 123) return null;',
+                    '    if (!Number.isFinite(chatSize) || !Number.isFinite(dateLastChat)) return null;',
+                    '    const len = rawJson.length;',
+                    '    let i = 1;',
+                    '    let nameSeen = false;',
+                    '    let nameTruthy = false;',
+                    '    let dlcStart = -1;',
+                    '    let dlcEnd = -1;',
+                    '    let csStart = -1;',
+                    '    let csEnd = -1;',
+                    '    const skipWs = () => {',
+                    '        while (i < len) {',
+                    '            const c = rawJson.charCodeAt(i);',
+                    '            if (c === 32 || c === 9 || c === 10 || c === 13) i++;',
+                    '            else break;',
+                    '        }',
+                    '    };',
+                    '    const scanStringEnd = () => {',
+                    '        i++;',
+                    '        while (i < len) {',
+                    '            const c = rawJson.charCodeAt(i);',
+                    '            if (c === 92) { i += 2; continue; }',
+                    '            if (c === 34) return i++;',
+                    '            i++;',
+                    '        }',
+                    '        return -1;',
+                    '    };',
+                    '    const scanValueSpan = () => {',
+                    '        skipWs();',
+                    '        const start = i;',
+                    '        if (i >= len) return null;',
+                    '        const c = rawJson.charCodeAt(i);',
+                    '        if (c === 34) {',
+                    '            if (scanStringEnd() < 0) return null;',
+                    '            return { kind: \'str\', start, end: i };',
+                    '        }',
+                    '        if (c === 123 || c === 91) {',
+                    '            const open = c;',
+                    '            let localDepth = 1;',
+                    '            i++;',
+                    '            while (i < len && localDepth > 0) {',
+                    '                const ch = rawJson.charCodeAt(i);',
+                    '                if (ch === 34) { if (scanStringEnd() < 0) return null; continue; }',
+                    '                if (ch === 123 || ch === 91) localDepth++;',
+                    '                else if (ch === 125 || ch === 93) localDepth--;',
+                    '                i++;',
+                    '            }',
+                    '            if (localDepth !== 0) return null;',
+                    '            return { kind: open === 123 ? \'obj\' : \'arr\', start, end: i };',
+                    '        }',
+                    '        while (i < len) {',
+                    '            const ch = rawJson.charCodeAt(i);',
+                    '            if (ch === 44 || ch === 125 || ch === 93 || ch === 32 || ch === 9 || ch === 10 || ch === 13) break;',
+                    '            i++;',
+                    '        }',
+                    '        if (i === start) return null;',
+                    '        return { kind: \'prim\', start, end: i };',
+                    '    };',
+                    '    while (i < len) {',
+                    '        skipWs();',
+                    '        if (i >= len) return null;',
+                    '        if (rawJson.charCodeAt(i) === 125) break;',
+                    '        if (rawJson.charCodeAt(i) !== 34) return null;',
+                    '        const keyStart = i + 1;',
+                    '        const keyEndQuote = scanStringEnd();',
+                    '        if (keyEndQuote < 0) return null;',
+                    '        const key = rawJson.slice(keyStart, keyEndQuote);',
+                    '        skipWs();',
+                    '        if (i >= len || rawJson.charCodeAt(i) !== 58) return null;',
+                    '        i++;',
+                    '        const span = scanValueSpan();',
+                    '        if (!span) return null;',
+                    '        if (key === \'name\') {',
+                    '            nameSeen = true;',
+                    '            if (span.kind === \'str\') nameTruthy = (span.end - span.start) > 2;',
+                    '            else if (span.kind === \'prim\') {',
+                    '                const tok = rawJson.slice(span.start, span.end);',
+                    '                nameTruthy = tok !== \'null\' && tok !== \'false\' && tok !== \'0\' && tok !== \'NaN\';',
+                    '            } else {',
+                    '                nameTruthy = true;',
+                    '            }',
+                    '            if (!nameTruthy) return \'__SKIP__\';',
+                    '        } else if (key === \'date_last_chat\') {',
+                    '            if (span.kind !== \'prim\') return null;',
+                    '            dlcStart = span.start;',
+                    '            dlcEnd = span.end;',
+                    '        } else if (key === \'chat_size\') {',
+                    '            if (span.kind !== \'prim\') return null;',
+                    '            csStart = span.start;',
+                    '            csEnd = span.end;',
+                    '        }',
+                    '        if (nameSeen && dlcStart !== -1 && csStart !== -1) break;',
+                    '        skipWs();',
+                    '        if (i < len && rawJson.charCodeAt(i) === 44) i++;',
+                    '        else if (i < len && rawJson.charCodeAt(i) === 125) break;',
+                    '        else return null;',
+                    '    }',
+                    '    if (!nameSeen) return null;',
+                    '    if (!nameTruthy) return \'__SKIP__\';',
+                    '    if (dlcStart === -1 || csStart === -1) return null;',
+                    '    const dlcStr = String(dateLastChat);',
+                    '    const csStr = String(chatSize);',
+                    '    const dlcSame = rawJson.slice(dlcStart, dlcEnd) === dlcStr;',
+                    '    const csSame = rawJson.slice(csStart, csEnd) === csStr;',
+                    '    if (dlcSame && csSame) return rawJson;',
+                    '    if (dlcStart < csStart) {',
+                    '        const afterCs = csSame ? rawJson : rawJson.slice(0, csStart) + csStr + rawJson.slice(csEnd);',
+                    '        return dlcSame ? afterCs : afterCs.slice(0, dlcStart) + dlcStr + afterCs.slice(dlcEnd);',
+                    '    }',
+                    '    const afterDlc = dlcSame ? rawJson : rawJson.slice(0, dlcStart) + dlcStr + rawJson.slice(dlcEnd);',
+                    '    return csSame ? afterDlc : afterDlc.slice(0, csStart) + csStr + afterDlc.slice(csEnd);',
+                    '}',
+                    'async function _stLoadCharsAllBulkV13(files, directories) {',
+                    '    if (!useShallowCharacters || typeof stSqliteStore === \'undefined\' || !stSqliteStore?.available || typeof stSqliteStore.getAllCharShallowBulk !== \'function\') {',
+                    '        return null;',
+                    '    }',
+                    '    try {',
+                    '        const bulkChars = stSqliteStore.getAllCharShallowBulk();',
+                    '        if (!bulkChars || bulkChars.size === 0) return null;',
+                    '        const bulkDirs = typeof stSqliteStore.getAllChatDirStatsBulk === \'function\' ? stSqliteStore.getAllChatDirStatsBulk() : new Map();',
+                    '        const pngFiles = files.filter(file => file.endsWith(\'.png\'));',
+                    '        if (pngFiles.length === 0) return Buffer.from(\'[]\', \'utf8\');',
+                    '        const jsonParts = new Array(pngFiles.length).fill(null);',
+                    '        const concurrency = Math.min(16, Math.max(2, pngFiles.length));',
+                    '        let nextIdx = 0;',
+                    '        const now = Date.now();',
+                    '        const worker = async () => {',
+                    '            while (nextIdx < pngFiles.length) {',
+                    '                const i = nextIdx++;',
+                    '                const file = pngFiles[i];',
+                    '                const imgFile = path.join(directories.characters, file);',
+                    '                const row = bulkChars.get(imgFile);',
+                    '                if (row && typeof row.shallow_json === \'string\') {',
+                    '                    let st = null;',
+                    '                    try { st = await fs.promises.stat(imgFile); } catch {}',
+                    '                    if (st && row.mtime_ms === st.mtimeMs && row.size === st.size) {',
+                    '                        const resolvedDir = path.resolve(path.join(directories.chats, file.replace(\'.png\', \'\')));',
+                    '                        let stats = null;',
+                    '                        const memHit = _stChatDirStatsCache.get(resolvedDir);',
+                    '                        if (memHit && (now - memHit.ts) < _ST_CHAT_DIR_CACHE_TTL_MS) {',
+                    '                            stats = memHit.val;',
+                    '                        } else {',
+                    '                            let dirSt = null;',
+                    '                            try { dirSt = await fs.promises.stat(resolvedDir); } catch (e) {',
+                    '                                if (e && e.code === \'ENOENT\') {',
+                    '                                    stats = { chatSize: 0, dateLastChat: 0 };',
+                    '                                    if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);',
+                    '                                    _stChatDirStatsCache.set(resolvedDir, { ts: now, val: stats });',
+                    '                                }',
+                    '                            }',
+                    '                            if (!stats && dirSt && dirSt.isDirectory()) {',
+                    '                                const dRow = bulkDirs.get(resolvedDir);',
+                    '                                if (dRow && dRow.dir_mtime_ms === dirSt.mtimeMs) {',
+                    '                                    stats = { chatSize: dRow.total_bytes, dateLastChat: dRow.date_last_chat };',
+                    '                                    if (_stChatDirStatsCache.size >= 4000) _stChatDirStatsCache.delete(_stChatDirStatsCache.keys().next().value);',
+                    '                                    _stChatDirStatsCache.set(resolvedDir, { ts: now, val: stats });',
+                    '                                } else {',
+                    '                                    stats = calculateChatSize(resolvedDir);',
+                    '                                }',
+                    '                            } else if (!stats) {',
+                    '                                stats = { chatSize: 0, dateLastChat: 0 };',
+                    '                            }',
+                    '                        }',
+                    '                        const assembled = _stAssembleShallowCharJson(row.shallow_json, stats.chatSize, stats.dateLastChat);',
+                    '                        if (assembled === \'__SKIP__\') { jsonParts[i] = null; continue; }',
+                    '                        if (typeof assembled === \'string\') { jsonParts[i] = assembled; continue; }',
+                    '                    }',
+                    '                }',
+                    '                const charObj = await processCharacter(file, directories, { shallow: true });',
+                    '                if (charObj && charObj.name) jsonParts[i] = JSON.stringify(charObj);',
+                    '            }',
+                    '        };',
+                    '        await Promise.all(Array.from({ length: concurrency }, worker));',
+                    '        const outParts = [];',
+                    '        for (let i = 0; i < jsonParts.length; i++) {',
+                    '            if (jsonParts[i] !== null) outParts.push(jsonParts[i]);',
+                    '        }',
+                    '        return Buffer.from(\'[\' + outParts.join(\',\') + \']\', \'utf8\');',
+                    '    } catch {',
+                    '        return null;',
+                    '    }',
+                    '}\n',
+                ].join('\n');
+                const routeAnchorBulk = `        const files = fs.readdirSync(_stCharDir);`;
+                const routeBulkCall = `${routeAnchorBulk}\n        const _stBulkBuf = await _stLoadCharsAllBulkV13(files, request.user.directories);\n        if (_stBulkBuf) {\n            if (_stCharAllRespCache.size >= 4) _stCharAllRespCache.delete(_stCharAllRespCache.keys().next().value);\n            _stCharAllRespCache.set(_stAllCacheKey, _stBulkBuf);\n            return _stSendCharAllBufFast(request, response, _stBulkBuf);\n        }`;
+                const allRouteHdr = `router.post('/all', async function (request, response) {`;
+                const workerMarker = `const CARD_WORKER_URL =`;
+                if (out.includes(routeAnchorBulk) && (out.includes(workerMarker) || out.includes(allRouteHdr))) {
+                    if (out.includes(workerMarker)) {
+                        out = out.replace(workerMarker, () => `${bulkHelpers}${workerMarker}`);
+                    } else {
+                        out = out.replace(allRouteHdr, () => `${bulkHelpers}${allRouteHdr}`);
+                    }
+                    out = out.replace(routeAnchorBulk, () => routeBulkCall);
                     didChange = true;
                 }
             }

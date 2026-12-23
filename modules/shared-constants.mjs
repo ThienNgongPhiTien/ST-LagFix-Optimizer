@@ -133,6 +133,9 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
 
     CHAR_CHAT_CACHE_V52: '_stCharChatCacheV52',
     CHAR_ALL_BUF_CACHE_V6: '_stCharAllBufCacheV6',
+    CHAR_DIR_STATS_V13: '_stChatDirStatsV13',
+    CHAR_ALL_BULK_V13: '_stCharAllBulkV13',
+    SKIP_DISK_CACHE_SQL_V13: '_stSkipDiskCacheWhenSqlV13',
     WRITE_CHAR_ALL_INV_V1122: '_stWriteCharAllInvV1122',
     WRITE_CHAR_ALL_INV_V113: '_stWriteCharAllInvV113',
     INVALIDATE_CHAR_CACHES_V114: '_stInvalidateCharCachesV114',

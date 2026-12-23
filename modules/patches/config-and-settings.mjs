@@ -14,6 +14,7 @@ import { readCardJsonFast, writeCardJsonToPng } from '../png-utils.mjs';
 import {
     readServerRamConfig,
     writeServerRamConfig,
+    getSemiSpaceSizeMB,
     buildStartFastNodeBat,
     buildStartFastSh,
     buildStartBunSh,
@@ -195,6 +196,7 @@ export function updateConfigYamlText(text, opts) {
  *     memoryCacheCapacity?: string,
  *     uvThreadpoolSize?: number,
  *     v8MaxOldSpaceMB?: number,
+ *     totalRamGB?: number,
  *     enableKeepAlive?: boolean,
  *   },
  * }} ctx
@@ -796,6 +798,10 @@ export async function applyConfigAndSettingsPatches(ctx) {
             const useUnix = isAndroid || platform !== 'win32';
             const uvThreads = Math.max(4, Math.min(16, Number(options.uvThreadpoolSize) || (isAndroid ? 4 : 8)));
             const ramMB = Math.max(512, Math.min(24576, Math.round(Number(options.v8MaxOldSpaceMB) || (isAndroid ? 1024 : 4096))));
+            const semiSpaceMB = getSemiSpaceSizeMB({ totalRamGB: options.totalRamGB, maxRamMB: ramMB, isAndroid });
+            const hasExpectedSemiSpace = (txt) => semiSpaceMB
+                ? txt.includes(`--max-semi-space-size=${semiSpaceMB}`)
+                : !txt.includes('--max-semi-space-size=');
             if (useUnix) {
                 const shPath = path.join(stPath, 'start-fast.sh');
                 const cmdPath = path.join(stPath, 'Start-Fast-Node.command');
@@ -803,8 +809,8 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const existsCmd = isMac && fs.existsSync(cmdPath);
                 const curSh = existsSh ? fs.readFileSync(shPath, 'utf8') : '';
                 const curCmd = existsCmd ? fs.readFileSync(cmdPath, 'utf8') : '';
-                const shFresh = existsSh && curSh.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curSh.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curSh.includes('NODE_COMPILE_CACHE=') && curSh.includes('/opt/homebrew/bin') && curSh.includes('BASH_SOURCE[0]');
-                const cmdFresh = !isMac || (existsCmd && curCmd.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curCmd.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curCmd.includes('NODE_COMPILE_CACHE=') && curCmd.includes('/opt/homebrew/bin') && curCmd.includes('BASH_SOURCE[0]'));
+                const shFresh = existsSh && curSh.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curSh.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curSh.includes('NODE_COMPILE_CACHE=') && curSh.includes('/opt/homebrew/bin') && curSh.includes('BASH_SOURCE[0]') && hasExpectedSemiSpace(curSh);
+                const cmdFresh = !isMac || (existsCmd && curCmd.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curCmd.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curCmd.includes('NODE_COMPILE_CACHE=') && curCmd.includes('/opt/homebrew/bin') && curCmd.includes('BASH_SOURCE[0]') && hasExpectedSemiSpace(curCmd));
                 const safeShPath = path.join(stPath, 'update-st-safe.sh');
                 const safeShExisted = fs.existsSync(safeShPath);
                 if (!safeShExisted) {
@@ -825,7 +831,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 } else {
                     if (existsSh) backup.backupFile(shPath);
                     else backup.recordCreated(shPath);
-                    writeFileAtomic(shPath, buildStartFastSh(ramMB, uvThreads, { isMac, isAndroid, isCommand: false }));
+                    writeFileAtomic(shPath, buildStartFastSh(ramMB, uvThreads, { isMac, isAndroid, isCommand: false, totalRamGB: options.totalRamGB }));
                     try { fs.chmodSync(shPath, 0o755); } catch {}
                     const safeShPath = path.join(stPath, 'update-st-safe.sh');
                     if (!fs.existsSync(safeShPath)) backup.recordCreated(safeShPath);
@@ -834,7 +840,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     if (isMac) {
                         if (existsCmd) backup.backupFile(cmdPath);
                         else backup.recordCreated(cmdPath);
-                        writeFileAtomic(cmdPath, buildStartFastSh(ramMB, uvThreads, { isMac: true, isAndroid: false, isCommand: true }));
+                        writeFileAtomic(cmdPath, buildStartFastSh(ramMB, uvThreads, { isMac: true, isAndroid: false, isCommand: true, totalRamGB: options.totalRamGB }));
                         try { fs.chmodSync(cmdPath, 0o755); } catch {}
                     }
                     results.push({
@@ -857,7 +863,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     backup.recordCreated(safeBatPath);
                     writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
                 }
-                if (exists && !options.forceUpdateLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=')) {
+                if (exists && !options.forceUpdateLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=') && hasExpectedSemiSpace(cur)) {
                     results.push({
                         id: 'create_start_fast',
                         status: safeBatExisted ? 'skipped' : 'applied',
@@ -868,7 +874,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 } else {
                     if (exists) backup.backupFile(batPath);
                     else backup.recordCreated(batPath);
-                    writeFileAtomic(batPath, buildStartFastNodeBat(uvThreads, ramMB));
+                    writeFileAtomic(batPath, buildStartFastNodeBat(uvThreads, ramMB, { totalRamGB: options.totalRamGB }));
                     const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
                     if (!fs.existsSync(safeBatPath)) backup.recordCreated(safeBatPath);
                     writeFileAtomic(safeBatPath, buildUpdateStSafeBat());

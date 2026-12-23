@@ -195,6 +195,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('if (shallow && shallowCache.has(cacheKey))')
         && src.includes(PATCH_ANCHOR_MARKERS.CHAR_CHAT_CACHE_V52)
         && src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BUF_CACHE_V6)
+        && (!src.includes('const _stChatDirStatsCache = new Map();') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_DIR_STATS_V13))
+        && (!src.includes('const files = fs.readdirSync(_stCharDir);') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BULK_V13))
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V1122)
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V113)
         && src.includes(PATCH_ANCHOR_MARKERS.INVALIDATE_CHAR_CACHES_V114)
@@ -228,7 +230,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes("!String(key).startsWith('mem:')"),
     'patch_sqlite_index::src/endpoints/characters.js': (src) =>
         src.includes('stSqliteStore.getCharShallow(')
-        && src.includes('stSqliteStore.putCharShallow('),
+        && src.includes('stSqliteStore.putCharShallow(')
+        && (!src.includes('const cache = useDiskCache ? await diskCache.instance() : null;') || src.includes('const _stSqlCharReady ='))
+        && (!src.includes("async function readCharacterData(inputFile, inputFormat = 'png') {") || src.includes(PATCH_ANCHOR_MARKERS.SKIP_DISK_CACHE_SQL_V13)),
     'patch_sqlite_index::src/endpoints/settings.js': (src) =>
         !src.includes('setCappedMap(presetFileCache') || src.includes('stSqliteStore.putPresetMeta('),
 
