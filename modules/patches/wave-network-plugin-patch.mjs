@@ -64,6 +64,7 @@ export function applySmartPingPatch(src) {
     const fetchExpr = extractedFetch
         || "fetch('api/ping', { method: 'POST', headers: getRequestHeaders({ omitContentType: true }) })";
     const exportPrefix = fn.isExported ? 'export ' : '';
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
     const replacement = [
         'const _ST_PING_TTL_MS = 6000;',
@@ -74,13 +75,16 @@ export function applySmartPingPatch(src) {
         '    try {',
         "        const u = typeof rawInput === 'string'",
         '            ? rawInput',
-        "            : (rawInput && typeof rawInput === 'object' && 'url' in rawInput ? String(rawInput.url || '') : '');",
+        "            : ((typeof URL !== 'undefined' && rawInput instanceof URL) || Object.prototype.toString.call(rawInput) === '[object URL]')",
+        '                ? rawInput.href',
+        "                : (rawInput && typeof rawInput === 'object' && 'url' in rawInput ? String(rawInput.url || '') : '');",
         '        if (!u) return false;',
-        "        if (u.startsWith('/') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) return true;",
         "        if (typeof location !== 'undefined' && location?.origin) {",
-        '            return new URL(u, location.origin).origin === location.origin;',
+        '            const parsed = new URL(u, location.origin);',
+        "            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === location.origin;",
         '        }',
-        '        return false;',
+        '        const trimmed = u.trim();',
+        "        return !trimmed.startsWith('//') && (trimmed.startsWith('/') || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed));",
         '    } catch {',
         '        return false;',
         '    }',
@@ -95,7 +99,7 @@ export function applySmartPingPatch(src) {
         '        const _wrappedFetch = async function _stPingTrackedFetch(input, init) {',
         '            const isSt = _stIsSameOriginStUrl(input);',
         '            try {',
-        '                const res = await curFetch.call(this, input, init);',
+        '                const res = await curFetch.call(globalThis, input, init);',
         '                if (isSt) {',
         '                    if (res && res.status === 200) _stLastServerOkAt = Date.now();',
         '                    else _stResetPingState();',
@@ -138,7 +142,7 @@ export function applySmartPingPatch(src) {
         '        return false;',
         '    }',
         '}',
-    ].join('\n');
+    ].join(eol);
 
     return {
         status: 'applied',
@@ -164,7 +168,7 @@ export function applyHoistRegexScriptsPatch(src) {
         return { status: 'incompatible', content: src };
     }
 
-    const v9LoopRe = /[ \t]*let _v9Scripts = null;\n[ \t]*try \{ _v9Scripts = getRegexScripts\(\); \} catch \{\}\n[ \t]*let regexedMessage = memoizePromptRegexTurn\(\{[\s\S]*?computeFn:\s*\(\)\s*=>\s*getRegexedString\(message, regexType, options\),\n[ \t]*\}\);/;
+    const v9LoopRe = /[ \t]*let _v9Scripts = null;\r?\n[ \t]*try \{ _v9Scripts = getRegexScripts\(\); \} catch \{\}\r?\n[ \t]*let regexedMessage = memoizePromptRegexTurn\(\{[\s\S]*?computeFn:\s*\(\)\s*=>\s*getRegexedString\(message, regexType, options\),\r?\n[ \t]*\}\);/;
     const vanillaLoopAnchor = '        let regexedMessage = getRegexedString(message, regexType, options);';
     const hasV9Loop = v9LoopRe.test(src);
     const hasVanillaLoop = src.includes(vanillaLoopAnchor);
@@ -172,6 +176,7 @@ export function applyHoistRegexScriptsPatch(src) {
         return { status: 'incompatible', content: src };
     }
 
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
     let out = src;
     const vanillaRegexImp = "import { getRegexedString, regex_placement } from './scripts/extensions/regex/engine.js';";
     if (out.includes(vanillaRegexImp)) {
@@ -191,8 +196,8 @@ export function applyHoistRegexScriptsPatch(src) {
         `${indent}} catch {}`,
         `${indent}const _v13CharKey = String(characters[this_chid]?.avatar || this_chid || '');`,
         `${indent}const _v13PersonaKey = String(name1 || '');`,
-    ].join('\n');
-    out = out.replace(coreChatMapRe, (_m, ind, tail) => `${hoistHeader}\n${ind}${tail}`);
+    ].join(eol);
+    out = out.replace(coreChatMapRe, (_m, ind, tail) => `${hoistHeader}${eol}${ind}${tail}`);
 
     const hoistedMemoCall = [
         '        let regexedMessage = memoizePromptRegexTurn({',
@@ -206,7 +211,7 @@ export function applyHoistRegexScriptsPatch(src) {
         '            personaKey: _v13PersonaKey,',
         '            computeFn: () => getRegexedString(message, regexType, options),',
         '        });',
-    ].join('\n');
+    ].join(eol);
     if (hasV9Loop) {
         out = out.replace(v9LoopRe, () => hoistedMemoCall);
     } else {
@@ -233,6 +238,7 @@ export function applyTypingPrewarmPatch(src) {
         return { status: 'incompatible', content: src };
     }
     const indent = readyMatch[1];
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
     const block = [
         `${indent}const _stInstallTypingPrewarmV13 = () => {`,
         `${indent}    /* _stTypingPrewarmV13 */`,
@@ -240,6 +246,7 @@ export function applyTypingPrewarmPatch(src) {
         `${indent}    if (globalThis.__ST_V13_TYPING_PREWARM_BOUND__) return;`,
         `${indent}    globalThis.__ST_V13_TYPING_PREWARM_BOUND__ = true;`,
         `${indent}    let _stTypingTimer = null;`,
+        `${indent}    let _stLastWarmedWiSig = '';`,
         `${indent}    let _stLastWarmedDraftSig = '';`,
         `${indent}    let _stLastWarmedMsgSig = '';`,
         `${indent}    let _stLastWarmedPresetSig = '';`,
@@ -254,7 +261,7 @@ export function applyTypingPrewarmPatch(src) {
         `${indent}            const cw = globalThis.__ST_V12_COMPUTE_WORKER__;`,
         `${indent}            if (cw && typeof cw.prewarmWorldInfoBundles === 'function') {`,
         `${indent}                const charObj = (typeof characters !== 'undefined' && typeof this_chid !== 'undefined') ? characters?.[this_chid] : null;`,
-        `${indent}                const selWi = (typeof selected_world_info !== 'undefined' && Array.isArray(selected_world_info)) ? selected_world_info : [];`,
+        `${indent}                const selWi = (typeof world_info !== 'undefined' && Array.isArray(world_info?.globalSelect)) ? world_info.globalSelect : [];`,
         `${indent}                const indexKey = \`typing:\${charObj?.avatar || ''}|\${selWi.join(',')}\`;`,
         `${indent}                const rawBookEntries = charObj?.data?.character_book?.entries;`,
         `${indent}                const entryList = Array.isArray(rawBookEntries)`,
@@ -273,7 +280,13 @@ export function applyTypingPrewarmPatch(src) {
         `${indent}                        }`,
         `${indent}                    }`,
         `${indent}                }`,
-        `${indent}                void Promise.resolve(cw.prewarmWorldInfoBundles(indexKey, maxEntries, keywords, [{ id: 'typing', text: draft }])).catch(() => {});`,
+        `${indent}                if (keywords.length > 0) {`,
+        `${indent}                    const wiSig = \`\${indexKey}|\${maxEntries}|\${keywords.length}|\${keywords[0].key}|\${keywords[keywords.length - 1].key}\`;`,
+        `${indent}                    if (wiSig !== _stLastWarmedWiSig) {`,
+        `${indent}                        _stLastWarmedWiSig = wiSig;`,
+        `${indent}                        void Promise.resolve(cw.prewarmWorldInfoBundles(indexKey, maxEntries, keywords, [{ id: 'typing', text: draft }])).catch(() => {});`,
+        `${indent}                    }`,
+        `${indent}                }`,
         `${indent}            }`,
         `${indent}        } catch {}`,
         `${indent}        try {`,
@@ -322,11 +335,11 @@ export function applyTypingPrewarmPatch(src) {
         `${indent}    }, { passive: true });`,
         `${indent}};`,
         `${indent}_stInstallTypingPrewarmV13();`,
-    ].join('\n');
+    ].join(eol);
 
     return {
         status: 'applied',
-        content: src.replace(readyRe, (_m, ind, tail) => `${block}\n${ind}${tail}`),
+        content: src.replace(readyRe, (_m, ind, tail) => `${block}${eol}${ind}${tail}`),
     };
 }
 
@@ -990,14 +1003,23 @@ installV9SelectionGuard();`);
                 }
                 if (!hasSmartPing) {
                     const pingRes = applySmartPingPatch(out);
+                    if (pingRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: pingServer() anchor mismatch (_stSmartPingV13)' };
+                    }
                     if (pingRes.status === 'applied') out = pingRes.content;
                 }
                 if (!hasHoistRegex) {
                     const hoistRes = applyHoistRegexScriptsPatch(out);
+                    if (hoistRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: coreChat.map() anchor mismatch (_stHoistRegexScriptsV13)' };
+                    }
                     if (hoistRes.status === 'applied') out = hoistRes.content;
                 }
                 if (!hasTypingPrewarm) {
                     const prewarmRes = applyTypingPrewarmPatch(out);
+                    if (prewarmRes.status === 'incompatible') {
+                        return { status: 'incompatible', reason: 'public/script.js: APP_READY anchor mismatch (_stTypingPrewarmV13)' };
+                    }
                     if (prewarmRes.status === 'applied') out = prewarmRes.content;
                 }
                 if (!hasStopBtnSync && showStopAnchorRe.test(out)) {
