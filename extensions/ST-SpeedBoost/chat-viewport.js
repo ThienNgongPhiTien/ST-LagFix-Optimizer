@@ -12,6 +12,49 @@ export const IMG_PROXY_ENDPOINT = '/api/plugins/st-lagfix-server/img-proxy';
 
 const IMG_PROXY_SKIP_EXT_RE = /\.(?:gif|apng|mp4|webm|svg)$/i;
 const _imgProxyFallbackBound = new WeakSet();
+const _imgProxyOrigSrcMap = new WeakMap();
+
+/**
+ * Resolves the active page origin for URL validation.
+ * @param {string | undefined} [originOverride]
+ * @returns {string}
+ */
+function resolveProxyBaseOrigin(originOverride) {
+    return originOverride
+        || (typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+            ? location.origin
+            : 'http://localhost.invalid');
+}
+
+/**
+ * Validates and sanitizes an original `/user/images/*` URL before assigning it back to `img.src`.
+ * @param {unknown} rawSrc
+ * @param {string} baseOrigin
+ * @returns {string}
+ */
+function sanitizeSafeProxyOrigSrc(rawSrc, baseOrigin) {
+    if (typeof rawSrc !== 'string') return '';
+    const trimmed = rawSrc.trim();
+    if (!trimmed || trimmed.includes('\\') || trimmed.includes(IMG_PROXY_ENDPOINT)) return '';
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1F || code === 0x7F) return '';
+    }
+    const safe = trimmed.replace(/[<>"'`]/g, '');
+    if (safe !== trimmed) return '';
+    if (/^(?:data|blob|javascript|vbscript):/i.test(safe)) return '';
+    try {
+        const parsed = new URL(safe, baseOrigin);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+        if (parsed.origin !== baseOrigin) return '';
+        const pathname = parsed.pathname || '';
+        if (!pathname.startsWith('/user/images/')) return '';
+        if (pathname.split('/').some((seg) => seg === '..')) return '';
+        return safe;
+    } catch {
+        return '';
+    }
+}
 
 /**
  * Checks whether a hostname refers to the local loopback interface.
@@ -62,10 +105,7 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
     if (/^(?:data|blob|javascript|vbscript):/i.test(trimmed)) return null;
     if (trimmed.includes('\\')) return null;
 
-    const baseOrigin = opts.origin
-        || (typeof location !== 'undefined' && location.origin && location.origin !== 'null'
-            ? location.origin
-            : 'http://localhost.invalid');
+    const baseOrigin = resolveProxyBaseOrigin(opts.origin);
     /** @type {URL} */
     let parsed;
     try {
@@ -99,8 +139,9 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
 /**
  * Attaches a one-shot error fallback restoring `data-st-orig-src` if the server plugin is disabled or returns an error.
  * @param {any} el
+ * @param {string} [originOverride]
  */
-function attachImgProxyErrorFallback(el) {
+function attachImgProxyErrorFallback(el, originOverride) {
     if (!el || _imgProxyFallbackBound.has(el)) return;
     _imgProxyFallbackBound.add(el);
     const restoreOrig = () => {
@@ -110,12 +151,14 @@ function attachImgProxyErrorFallback(el) {
         }
         const cur = (typeof el.getAttribute === 'function' ? el.getAttribute('src') : null) || el.src || '';
         if (!cur.includes(IMG_PROXY_ENDPOINT)) return;
-        const orig = (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-orig-src') : null)
+        const orig = _imgProxyOrigSrcMap.get(el)
+            || (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-orig-src') : null)
             || el.dataset?.stOrigSrc
             || '';
+        const safeOrig = sanitizeSafeProxyOrigSrc(orig, resolveProxyBaseOrigin(originOverride));
         if (typeof el.setAttribute === 'function') el.setAttribute('data-st-proxy-failed', '1');
         else if (el.dataset) el.dataset.stProxyFailed = '1';
-        if (orig && cur !== orig) el.src = orig;
+        if (safeOrig && cur !== safeOrig) el.src = safeOrig;
     };
     if (typeof el.addEventListener === 'function') {
         el.addEventListener('error', restoreOrig, { once: true });
@@ -147,6 +190,7 @@ export function applyDisplayImageProxy(scope, opts = {}) {
         ? Number(opts.columnWidthPx)
         : (Number(/** @type {any} */ (scope).clientWidth) > 0 ? Number(/** @type {any} */ (scope).clientWidth) : 720);
 
+    const baseOrigin = resolveProxyBaseOrigin(opts.origin);
     for (let i = 0; i < candidates.length; i++) {
         const el = /** @type {any} */ (candidates[i]);
         if (!el) continue;
@@ -157,7 +201,9 @@ export function applyDisplayImageProxy(scope, opts = {}) {
 
         if (!enabled) {
             if (origSrc && curSrc.includes(IMG_PROXY_ENDPOINT)) {
-                el.src = origSrc;
+                const safeOrig = sanitizeSafeProxyOrigSrc(_imgProxyOrigSrcMap.get(el) || origSrc, baseOrigin);
+                if (safeOrig) el.src = safeOrig;
+                _imgProxyOrigSrcMap.delete(el);
                 if (typeof el.removeAttribute === 'function') el.removeAttribute('data-st-orig-src');
                 else if (el.dataset) delete el.dataset.stOrigSrc;
             }
@@ -169,16 +215,19 @@ export function applyDisplayImageProxy(scope, opts = {}) {
         if (failed === '1') continue;
 
         if (curSrc.includes(IMG_PROXY_ENDPOINT)) {
-            if (origSrc) attachImgProxyErrorFallback(el);
+            if (origSrc) attachImgProxyErrorFallback(el, baseOrigin);
             continue;
         }
 
-        const proxyUrl = buildDisplayProxyUrl(curSrc, { ...opts, columnWidthPx });
+        const proxyUrl = buildDisplayProxyUrl(curSrc, { ...opts, columnWidthPx, origin: baseOrigin });
         if (!proxyUrl) continue;
 
-        if (typeof el.setAttribute === 'function') el.setAttribute('data-st-orig-src', curSrc);
-        else if (el.dataset) el.dataset.stOrigSrc = curSrc;
-        attachImgProxyErrorFallback(el);
+        const safeOrig = sanitizeSafeProxyOrigSrc(curSrc, baseOrigin);
+        if (!safeOrig) continue;
+        _imgProxyOrigSrcMap.set(el, safeOrig);
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-st-orig-src', safeOrig);
+        else if (el.dataset) el.dataset.stOrigSrc = safeOrig;
+        attachImgProxyErrorFallback(el, baseOrigin);
         el.src = proxyUrl;
     }
 }

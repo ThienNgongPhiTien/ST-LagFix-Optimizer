@@ -917,3 +917,65 @@ test('V14-5b fix-round-1: Jimp loader format resolution & src/jimp.js preference
     const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
     assert.match(drawerSrc, /__ST_V10_PLUGIN_AVAIL__\s*!==\s*false/);
 });
+
+test('V14-5b security: malicious data-st-orig-src values are never assigned to img.src on restore or error', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const origin = 'http://192.168.1.5:8000';
+    const proxyUrl = '/api/plugins/st-lagfix-server/img-proxy?src=%2Fuser%2Fimages%2Fa.png&w=640';
+
+    const makeMockImg = (initialOrig) => {
+        const attrs = new Map([
+            ['src', proxyUrl],
+            ['data-st-orig-src', initialOrig],
+        ]);
+        const dataset = { stOrigSrc: initialOrig };
+        const listeners = new Map();
+        const assignedSrcs = [];
+        const img = {
+            dataset,
+            get src() { return attrs.get('src') || ''; },
+            set src(v) {
+                const s = String(v);
+                assignedSrcs.push(s);
+                attrs.set('src', s);
+            },
+            getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+            setAttribute(k, v) { attrs.set(k, String(v)); },
+            removeAttribute(k) { attrs.delete(k); },
+            addEventListener(type, fn) {
+                if (!listeners.has(type)) listeners.set(type, new Set());
+                listeners.get(type).add(fn);
+            },
+            removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+            dispatch(type) { for (const fn of [...(listeners.get(type) || [])]) fn({ target: img }); },
+            assignedSrcs,
+        };
+        return img;
+    };
+
+    const badValues = [
+        'javascript:alert(1)',
+        'https://evil.example/x.png',
+        '/user/images/a.png"><script>alert(1)</script>',
+        '/user/images/../secrets.json',
+    ];
+
+    for (const bad of badValues) {
+        const imgDisable = makeMockImg(bad);
+        vp.applyDisplayImageProxy(
+            { clientWidth: 640, querySelectorAll: () => [imgDisable] },
+            { prefs: { displayImageProxy: 'off' }, origin },
+        );
+        assert.deepEqual(imgDisable.assignedSrcs, [], `disable restore must reject ${bad}`);
+        assert.equal(imgDisable.getAttribute('src'), proxyUrl);
+
+        const imgErr = makeMockImg(bad);
+        vp.applyDisplayImageProxy(
+            { clientWidth: 640, querySelectorAll: () => [imgErr] },
+            { prefs: { displayImageProxy: 'on' }, origin },
+        );
+        imgErr.dispatch('error');
+        assert.deepEqual(imgErr.assignedSrcs, [], `error fallback must reject ${bad}`);
+        assert.equal(imgErr.getAttribute('src'), proxyUrl);
+    }
+});
