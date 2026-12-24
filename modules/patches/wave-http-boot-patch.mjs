@@ -28,18 +28,27 @@ export const CRITICAL_ESM_MODULEPRELOAD_PATHS = Object.freeze([
 
 const MODULEPRELOAD_START_MARKER = '<!-- [ST-LagFix v13] modulepreload -->';
 const MODULEPRELOAD_END_MARKER = '<!-- [/ST-LagFix v13] modulepreload -->';
+const FONT_PRELOAD_START_MARKER = '<!-- [ST-LagFix v14] font-preload -->';
+const FONT_PRELOAD_END_MARKER = '<!-- [/ST-LagFix v14] font-preload -->';
+
+export const CRITICAL_FONT_PRELOAD_PATHS = Object.freeze([
+    'webfonts/NotoSans/NotoSans-Regular.woff2',
+    'webfonts/fa-solid-900.woff2',
+]);
+
+const FONT_FALLBACK_STACK = '"Noto Sans", "Segoe UI", "Roboto", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK JP", "PingFang SC", "PingFang TC", "Hiragino Sans", "Yu Gothic", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 
 /**
- * Injects critical-path ESM `<link rel="modulepreload">` tags into `public/index.html` `<head>` idempotently.
+ * Injects hot WOFF2 `<link rel="preload" as="font">` tags and clean Vi/CJK/Emoji font overrides into `public/index.html` `<head>` idempotently.
  * @param {string} htmlSrc
  * @param {{ publicRoot?: string }} [options]
  * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
  */
-export function applyIndexHtmlModulePreloadPatch(htmlSrc, options = {}) {
+export function applyIndexHtmlFontPreloadPatch(htmlSrc, options = {}) {
     if (typeof htmlSrc !== 'string' || !htmlSrc) {
         return { status: 'incompatible', content: String(htmlSrc || '') };
     }
-    if (htmlSrc.includes(MODULEPRELOAD_START_MARKER)) {
+    if (htmlSrc.includes(FONT_PRELOAD_START_MARKER)) {
         return { status: 'already_applied', content: htmlSrc };
     }
     const headCloseMatch = htmlSrc.match(/([ \t]*)<\/head>/i);
@@ -49,30 +58,98 @@ export function applyIndexHtmlModulePreloadPatch(htmlSrc, options = {}) {
 
     const eol = htmlSrc.includes('\r\n') ? '\r\n' : '\n';
     const existingPreloads = new Set(
-        [...htmlSrc.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)]
+        [...htmlSrc.matchAll(/<link\b[^>]*rel=["']preload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)]
             .map((m) => String(m[1] || '').replace(/^\.?\//, '')),
     );
     const publicRoot = options.publicRoot ? path.resolve(options.publicRoot) : '';
-    const checkDiskExists = Boolean(publicRoot && fs.existsSync(path.join(publicRoot, 'scripts/utils.js')));
-    const candidates = CRITICAL_ESM_MODULEPRELOAD_PATHS.filter((rel) => {
+    const checkWebfontsDisk = Boolean(publicRoot && fs.existsSync(path.join(publicRoot, 'webfonts')));
+    const fontCandidates = CRITICAL_FONT_PRELOAD_PATHS.filter((rel) => {
         if (existingPreloads.has(rel)) return false;
-        if (checkDiskExists && !fs.existsSync(path.join(publicRoot, rel))) return false;
+        if (checkWebfontsDisk && !fs.existsSync(path.join(publicRoot, rel))) return false;
         return true;
     });
 
     const headIndent = headCloseMatch[1] || '';
     const tagIndent = `${headIndent}    `;
+    const cssIndent = `${tagIndent}    `;
     const blockLines = [
-        `${tagIndent}${MODULEPRELOAD_START_MARKER}`,
-        ...candidates.map((rel) => `${tagIndent}<link rel="modulepreload" href="${rel}">`),
-        `${tagIndent}${MODULEPRELOAD_END_MARKER}`,
+        `${tagIndent}${FONT_PRELOAD_START_MARKER}`,
+        ...fontCandidates.map((rel) => `${tagIndent}<link rel="preload" as="font" type="font/woff2" href="${rel}" crossorigin>`),
+        `${tagIndent}<style>`,
+        `${cssIndent}@font-face { font-family: "Font Awesome 6 Free"; font-style: normal; font-weight: 900; font-display: swap; src: url("webfonts/fa-solid-900.woff2") format("woff2"), url("webfonts/fa-solid-900.ttf") format("truetype"); }`,
+        `${cssIndent}@font-face { font-family: "Noto Sans"; font-style: normal; font-weight: 800; font-display: swap; src: url("webfonts/NotoSans/NotoSans-ExtraBold.woff2") format("woff2"), url("webfonts/NotoSans/NotoSans-ExtraBold.woff") format("woff"); }`,
+        `${cssIndent}@font-face { font-family: "Noto Sans"; font-style: italic; font-weight: 800; font-display: swap; src: url("webfonts/NotoSans/NotoSans-ExtraBoldItalic.woff2") format("woff2"), url("webfonts/NotoSans/NotoSans-ExtraBoldItalic.woff") format("woff"); }`,
+        `${cssIndent}:root { --mainFontFamily: ${FONT_FALLBACK_STACK}; }`,
+        `${tagIndent}</style>`,
+        `${tagIndent}${FONT_PRELOAD_END_MARKER}`,
     ];
     const insertIdx = headCloseMatch.index;
     const prefix = htmlSrc.slice(0, insertIdx);
     const suffix = htmlSrc.slice(insertIdx);
     const needsLeadingEol = prefix.length > 0 && !prefix.endsWith('\n');
-    const out = `${prefix}${needsLeadingEol ? eol : ''}${blockLines.join(eol)}${eol}${suffix}`;
-    return { status: 'applied', content: out };
+    return {
+        status: 'applied',
+        content: `${prefix}${needsLeadingEol ? eol : ''}${blockLines.join(eol)}${eol}${suffix}`,
+    };
+}
+
+/**
+ * Injects critical-path ESM `<link rel="modulepreload">` tags and V14 font preloads into `public/index.html` `<head>` idempotently.
+ * @param {string} htmlSrc
+ * @param {{ publicRoot?: string }} [options]
+ * @returns {{ status: 'applied' | 'already_applied' | 'incompatible', content: string }}
+ */
+export function applyIndexHtmlModulePreloadPatch(htmlSrc, options = {}) {
+    if (typeof htmlSrc !== 'string' || !htmlSrc) {
+        return { status: 'incompatible', content: String(htmlSrc || '') };
+    }
+    let out = htmlSrc;
+    let changed = false;
+
+    if (!out.includes(MODULEPRELOAD_START_MARKER)) {
+        const headCloseMatch = out.match(/([ \t]*)<\/head>/i);
+        if (!headCloseMatch || headCloseMatch.index === undefined) {
+            return { status: 'incompatible', content: htmlSrc };
+        }
+
+        const eol = out.includes('\r\n') ? '\r\n' : '\n';
+        const existingPreloads = new Set(
+            [...out.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)]
+                .map((m) => String(m[1] || '').replace(/^\.?\//, '')),
+        );
+        const publicRoot = options.publicRoot ? path.resolve(options.publicRoot) : '';
+        const checkDiskExists = Boolean(publicRoot && fs.existsSync(path.join(publicRoot, 'scripts/utils.js')));
+        const candidates = CRITICAL_ESM_MODULEPRELOAD_PATHS.filter((rel) => {
+            if (existingPreloads.has(rel)) return false;
+            if (checkDiskExists && !fs.existsSync(path.join(publicRoot, rel))) return false;
+            return true;
+        });
+
+        const headIndent = headCloseMatch[1] || '';
+        const tagIndent = `${headIndent}    `;
+        const blockLines = [
+            `${tagIndent}${MODULEPRELOAD_START_MARKER}`,
+            ...candidates.map((rel) => `${tagIndent}<link rel="modulepreload" href="${rel}">`),
+            `${tagIndent}${MODULEPRELOAD_END_MARKER}`,
+        ];
+        const insertIdx = headCloseMatch.index;
+        const prefix = out.slice(0, insertIdx);
+        const suffix = out.slice(insertIdx);
+        const needsLeadingEol = prefix.length > 0 && !prefix.endsWith('\n');
+        out = `${prefix}${needsLeadingEol ? eol : ''}${blockLines.join(eol)}${eol}${suffix}`;
+        changed = true;
+    }
+
+    const fontRes = applyIndexHtmlFontPreloadPatch(out, options);
+    if (fontRes.status === 'incompatible') {
+        return { status: 'incompatible', content: htmlSrc };
+    }
+    if (fontRes.status === 'applied') {
+        out = fontRes.content;
+        changed = true;
+    }
+
+    return { status: changed ? 'applied' : 'already_applied', content: out };
 }
 
 /**
@@ -872,9 +949,9 @@ export async function applyWave8Patches(ctx) {
                     if (rHtml.status === 'applied') {
                         backup.backupFile(indexHtmlAbs);
                         writeFileAtomic(indexHtmlAbs, rHtml.content);
-                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: true, status: 'applied' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: true, status: 'applied' }, 'hook public/index.html (V13 modulepreload + V14 font-preload)', appliedParts, failedParts);
                     } else if (rHtml.status === 'incompatible') {
-                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: false, status: 'incompatible', reason: 'Thiếu thẻ </head>' }, 'hook public/index.html (V13 modulepreload)', appliedParts, failedParts);
+                        recordHookOutcome('patch_v8_wave3_boot_ui', 'public/index.html', { changed: false, status: 'incompatible', reason: 'Thiếu thẻ </head>' }, 'hook public/index.html (V13 modulepreload + V14 font-preload)', appliedParts, failedParts);
                     }
                 }
             }

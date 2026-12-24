@@ -52,6 +52,31 @@ html.st-smooth-gpu .popup {
 }
 
 /* Scoped to ST chrome so card/extension GPU composite animations (e.g. rotating emblems) continue running smoothly */
+html.st-smooth-gpu {
+    -webkit-transform: none;
+    -webkit-backface-visibility: visible;
+    -webkit-perspective: none;
+}
+
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::before,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::after,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::before,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::after,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::before,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::after,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::before,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::after {
+    text-shadow: none !important;
+}
+
 html.st-smooth-gpu,
 html.st-smooth-gpu #chat,
 html.st-smooth-gpu .drawer-content,

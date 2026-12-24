@@ -590,7 +590,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave3_boot_ui::public/script.js': (src) =>
         src.includes('installChatMediaBlobLru('),
     'patch_v8_wave3_boot_ui::public/index.html': (src) =>
-        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13),
+        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13)
+        && src.includes(PATCH_ANCHOR_MARKERS.FONT_PRELOAD_V14),
 
     // Wave 4
     'patch_v8_wave4_final::src/endpoints/chats.js': (src) =>
