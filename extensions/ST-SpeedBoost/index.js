@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import { initLagProfiler } from './profiler.js';
 import {
     createPerfHudController, createTelemetryReporter, createToastrPerfSync,
@@ -16,7 +17,6 @@ import { createDrawerUi } from './drawer-ui.js';
     /** @type {Window & typeof globalThis & Record<string, any>} */ const win = window;
     if (win.__ST_SPEEDBOOST_LOADED__) return;
     win.__ST_SPEEDBOOST_LOADED__ = true;
-
     installStyleNoopGuard();
 
     const STORAGE_KEY = 'st_speedboost_prefs_v2';
@@ -125,7 +125,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '14.0.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '14.0.1', v9CompatMode: Boolean(prefs.v9CompatMode) });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,

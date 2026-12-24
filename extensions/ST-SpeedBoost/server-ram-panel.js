@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 /**
  * Fetches a plugin endpoint with automatic fallback if the server plugin is unavailable.
  * @param {string} pluginPath

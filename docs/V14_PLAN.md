@@ -14,7 +14,7 @@
 
 - **Node.js floor**: **`>= 26.0.0`** hard gate across `package.json`, launchers, `app.mjs`, Scanner, and HTTP API (`HTTP 426` / `NODE_TOO_OLD` below `26.0.0`; suggest staying on `v13.1.1`). Non-blocking security hint when `Node 26.x < 26.15.1` (`CVE-2026-143945`).
 - **`0 npm install`**: Zero `dependencies` and zero `devDependencies` in `package.json`. Runtime uses Node.js built-ins (and SillyTavern's already-installed `@jimp/*` only inside the ST server plugin).
-- **License**: `PolyForm-Noncommercial-1.0.0` (`NOTICE` always packed into release `.zip`). Clean-room implementation only; zero code copied from `AGPL-3.0`/`GPL-3.0` repos.
+- **License**: `PolyForm Strict 1.0.0` (`NOTICE` always packed into release `.zip`). Clean-room implementation only; zero code copied from `AGPL-3.0`/`GPL-3.0` repos.
 - **Byte-identical prompts & save safety**: `100%` SHA-256 parity on LLM prompts/WorldInfo/chat. Strictly obey [`SAVE-SAFETY-INVARIANTS.md`](../SAVE-SAFETY-INVARIANTS.md). `chat[]` stays intact in RAM; SQLite remains strictly a rebuildable L2 cache.
 - **PC image quality default**: Display-Proxy is **OFF by default on PC** (auto-enabled only on Android/LAN; manual toggle available on PC). Original image files on disk are NEVER modified; `expandMessageMedia()` always opens full-res originals.
 - **SillyTavern compatibility**: Support **`1.18.0 – 1.20.1+`** (LF & CRLF), Windows, Linux, Android/Termux; Edge, Chrome, Android Chrome. Every new plugin route MUST keep a clean fallback when `enableServerPlugins: false`.
@@ -429,6 +429,6 @@
   ```
   Expected: `VERSION_OK 14.0.0`, `0` lint/typecheck errors, all tests PASS (note `ST_RUNNING` if live port `8000` is active), `index.js < 650`, release `.zip` contains `NOTICE` and excludes `types/` & `jsconfig.json`.
 - [ ] **Step 3: Independent whole-branch review (fresh read-only reviewer)**
-  - Verify `git diff main` for: privacy (`0` local paths/emails/hardware/card names), license compliance (`PolyForm-Noncommercial-1.0.0`, zero external-repo mentions), `SAVE-SAFETY-INVARIANTS.md`, `A1`–`A7` pass/kill gates documented honestly, and clean `ST-SpeedBoost` standalone boundaries.
+  - Verify `git diff main` for: privacy (`0` local paths/emails/hardware/card names), license compliance (`PolyForm Strict 1.0.0`, zero external-repo mentions), `SAVE-SAFETY-INVARIANTS.md`, `A1`–`A7` pass/kill gates documented honestly, and clean `ST-SpeedBoost` standalone boundaries.
 - [ ] **Step 4: Commit & open PR (do NOT merge/tag/release until user explicitly approves)**
   - Commit `chore(release): prepare v14.0.0`, push feature branch, open PR, wait for CI (`unit-tests`, `Analyze`, `CodeQL`), then report results and wait for user approval to merge & publish `v14.0.0`.

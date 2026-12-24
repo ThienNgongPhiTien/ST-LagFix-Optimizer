@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v12.0.0 Sidecar: Lazy Client for st-v12-compute-worker.js with silent fallback
 
 const CALL_TIMEOUT_MS = 2500;

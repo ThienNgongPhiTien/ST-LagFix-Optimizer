@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v8.0.0 Sidecar (S2 Frontend): Cross-Chat Token LRU + Microtask Batch Coalescer + Idle Pre-Warmer
 
 const GLOBAL_LRU_MAX = 20000;

@@ -17,6 +17,8 @@ const TARGETS = [
     { file: 'README.md', re: /(Phiên bản hiện tại:\*\*\s*`v)\d+\.\d+\.\d+(`)/g },
     { file: 'SECURITY.md', re: /(ST-LagFix-Optimizer-v)\d+\.\d+\.\d+(\.zip)/g },
     { file: 'templates/st-v12-wasm-bridge.js', re: /(const WASM_ASSET_VERSION\s*=\s*')\d+\.\d+\.\d+(')/g },
+    { file: 'rust/st-lagfix-core/Cargo.toml', re: /(name\s*=\s*"st-lagfix-core"\r?\nversion\s*=\s*")\d+\.\d+\.\d+(")/g },
+    { file: 'rust/st-lagfix-core/Cargo.lock', re: /(name\s*=\s*"st-lagfix-core"\r?\nversion\s*=\s*")\d+\.\d+\.\d+(")/g },
 ];
 
 const arg = String(process.argv[2] || '').trim();

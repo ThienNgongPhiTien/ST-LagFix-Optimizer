@@ -273,3 +273,15 @@ test('V13-WASM-5: Flat CSR AC parity (ASCII, Vietnamese đ/Đ, CJK, high fanout,
         bridge.resetWasmCoreForTest();
     }
 });
+
+test('V14.0.1-WASM-LICENSE: embeds public st-lagfix-license custom section matching PolyForm Strict 1.0.0 and package.json version', async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+    const { mod } = await instantiateRawWasm();
+    const sections = WebAssembly.Module.customSections(mod, 'st-lagfix-license');
+    assert.equal(sections.length, 1);
+    const meta = JSON.parse(new TextDecoder().decode(sections[0]));
+    assert.equal(meta.project, 'ST-LagFix-Optimizer');
+    assert.equal(meta.license, 'PolyForm Strict License 1.0.0');
+    assert.equal(meta.url, 'https://polyformproject.org/licenses/strict/1.0.0');
+    assert.equal(meta.version, pkg.version);
+});

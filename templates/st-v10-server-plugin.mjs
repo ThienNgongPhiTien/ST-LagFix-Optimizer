@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
@@ -10,6 +11,8 @@ export const info = {
     id: 'st-lagfix-server',
     name: 'ST-LagFix v10 Server Engine',
     description: 'Zero-core-edit server sidecars, telemetry bridge & static/worldinfo/CDN acceleration',
+    license: 'PolyForm Strict License 1.0.0',
+    copyright: 'Copyright Thiên Ngỗng Phi Tiên',
 };
 
 const TELEMETRY_MAX = 60;
@@ -856,7 +859,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '14.0.0',
+            version: '14.0.1',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,

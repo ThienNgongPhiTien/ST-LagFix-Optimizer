@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 /**
  * @param {{ totalItems?: number, scrollTop?: number, viewportHeight?: number, itemHeight?: number, cols?: number, overscanRows?: number }} [options]
  * @returns {{ startIdx: number, endIdx: number, topPadPx: number, botPadPx: number, totalHeightPx: number, mountedCount: number }}

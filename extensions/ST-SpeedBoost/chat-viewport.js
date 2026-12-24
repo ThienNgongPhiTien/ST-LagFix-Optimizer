@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 export const RECENT_UNVIRTUALIZED_MES_COUNT = 2;
 export const CV_VIRT_MIN_MES_COUNT = 12;
 export const CV_VIRT_KEEP_RECENT = 6;

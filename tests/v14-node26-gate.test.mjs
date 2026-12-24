@@ -267,7 +267,7 @@ test('FM1: optimizer-controller returns HTTP 426 NODE_TOO_OLD on scan/apply/clea
 test('FM1: package.json engines and launchers enforce Node >= 26 with Termux and v13.1.1 guidance', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
     assert.equal(pkg.engines?.node, '>=26.0.0');
-    assert.equal(pkg.version, '14.0.0');
+    assert.match(pkg.version, /^14\./);
     assert.equal(pkg.dependencies, undefined);
     assert.equal(pkg.devDependencies, undefined);
 

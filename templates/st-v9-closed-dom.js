@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const QUARANTINE_CLASS = 'st-v8-quarantined';
 const STYLE_ID = 'st-v8-dom-quarantine-css';
 const CHATU8_TRIGGER_SEL = '#option_toggle_AN88, #chatu8-fab, .chatu8-fab, .st-chatu8-fab, #st-chatu8-fab, [id*="chatu8"][id*="fab"], [class*="chatu8"][class*="fab"], [id*="chatu8"][class*="ball"]';

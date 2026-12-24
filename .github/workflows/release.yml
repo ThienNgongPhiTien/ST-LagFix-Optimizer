@@ -40,6 +40,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "zip_name=ST-LagFix-Optimizer-${TAG}.zip" >> "$GITHUB_OUTPUT"
+          echo "manifest_name=ST-LagFix-Optimizer-${TAG}.manifest.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository at tag
         uses: actions/checkout@v7
@@ -76,37 +77,53 @@ jobs:
       - name: Build clean standalone release zip
         id: pack
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          MANIFEST_NAME: ${{ steps.meta.outputs.manifest_name }}
         run: |
-          python3 scripts/pack-release-zip.py --src . --out "dist/${ZIP_NAME}"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          python3 scripts/pack-release-zip.py \
+            --src . \
+            --out "dist/${ZIP_NAME}" \
+            --manifest-out "dist/${MANIFEST_NAME}" \
+            --tag "${TAG}" \
+            --commit "${COMMIT_SHA}"
           DIGEST="$(awk '{print $1}' "dist/${ZIP_NAME}.sha256")"
           echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/${{ steps.meta.outputs.zip_name }}
+          subject-path: |
+            dist/${{ steps.meta.outputs.zip_name }}
+            dist/${{ steps.meta.outputs.manifest_name }}
+            templates/st-lagfix-core.wasm
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          MANIFEST_NAME: ${{ steps.meta.outputs.manifest_name }}
           SHA256: ${{ steps.pack.outputs.sha256 }}
           REPO: ${{ github.repository }}
         run: |
           ZIP_PATH="dist/${ZIP_NAME}"
           SHA_PATH="dist/${ZIP_NAME}.sha256"
+          MANIFEST_PATH="dist/${MANIFEST_NAME}"
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" -R "$REPO" --clobber
+            gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" "$MANIFEST_PATH" -R "$REPO" --clobber
           else
             cat > dist/release-notes.md <<EOF
-          ## Kiểm tra toàn vẹn (\`SHA-256\`)
+          ## Kiểm tra toàn vẹn (\`SHA-256\` & Provenance)
           - File cài đặt độc lập (giải nén ra thư mục riêng, **KHÔNG** ghi đè vào SillyTavern): \`${ZIP_NAME}\`
           - \`SHA-256\`: \`${SHA256}\`
-          - File được đóng gói tự động trên máy chủ sạch GitHub Actions (kèm Build Provenance).
+          - Danh sách băm từng file trong gói: \`${MANIFEST_NAME}\`
+          - Đã ký Build Provenance cho gói \`.zip\`, \`${MANIFEST_NAME}\` và \`templates/st-lagfix-core.wasm\` trên máy chủ sạch GitHub Actions.
           EOF
-            gh release create "$TAG" "$ZIP_PATH" "$SHA_PATH" \
+            gh release create "$TAG" "$ZIP_PATH" "$SHA_PATH" "$MANIFEST_PATH" \
               -R "$REPO" \
               --title "ST-LagFix Optimizer ${TAG}" \
               --notes-file dist/release-notes.md \

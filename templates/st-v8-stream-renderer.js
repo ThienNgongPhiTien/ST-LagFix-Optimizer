@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v8.0.0 Sidecar (A2): O(T) Incremental Block + rAF-Coalesced AI Stream Renderer
 
 const VOID_HTML_TAGS = new Set([

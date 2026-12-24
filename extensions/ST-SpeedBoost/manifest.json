@@ -6,7 +6,9 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)",
-    "version": "14.0.0",
+    "version": "14.0.1",
     "homePage": "local",
-    "auto_update": false
+    "auto_update": false,
+    "license": "PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0)",
+    "notice": "Copyright Thiên Ngỗng Phi Tiên (https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer) — Copying, modification, or redistribution requires prior written permission."
 }
