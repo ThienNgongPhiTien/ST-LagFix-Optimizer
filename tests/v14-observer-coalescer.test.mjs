@@ -232,7 +232,7 @@ test('V14-2 FM4: deduplicates detached addedNodes and preserves 100% of removedN
     assert.deepEqual(allRemoved, [removed1, removed2], '100% of removedNodes must be preserved');
 
     const stats = api.getStats();
-    assert.ok(stats.droppedDetachedAdded >= 1);
+    assert.equal(stats.droppedDetachedAdded, 1, 'droppedDetachedAdded counts only isConnected === false');
     assert.equal(stats.preservedRemoved, 2);
     api.destroy();
 });
@@ -455,7 +455,6 @@ test('V14-2: patches RossAscends-mods.js (LF & CRLF) with <math> stream guard an
                 assert.equal(patched.includes('\r\n'), true, 'must preserve CRLF');
             }
 
-            // Re-run is idempotent
             const backup2 = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
             const results2 = [];
             await applyFrontendRenderPatch({
@@ -540,4 +539,71 @@ test('V14-2: patches RossAscends-mods.js (LF & CRLF) with <math> stream guard an
             fs.rmSync(tmp, { recursive: true, force: true });
         }
     }
+});
+
+test('V14-2 review fixes: container target with script/iframe descendants still coalesces, instanceof holds, disconnect clears timer, per-target mode re-observe bypasses, takeRecords empty guard & dnaTimer cancel on destroy', async () => {
+    const { installObserverCoalescer } = await import('../extensions/ST-SpeedBoost/observer-coalescer.js');
+    const env = createFakeDomEnv();
+    const api = installObserverCoalescer(env.win, { v9CompatMode: false });
+
+    const chatWithDescendants = {
+        nodeType: 1,
+        tagName: 'DIV',
+        id: 'chat',
+        childElementCount: 5,
+        querySelector: (sel) => (sel.includes('script') || sel.includes('iframe') ? { tagName: 'SCRIPT' } : null),
+    };
+
+    /** @type {any[][]} */
+    const received = [];
+    const obs = new env.win.MutationObserver((muts) => received.push(muts));
+    assert.equal(obs instanceof env.win.MutationObserver, true);
+    obs.observe(chatWithDescendants, { childList: true, subtree: true });
+    const rawObs = env.createdObservers[0].inst;
+
+    env.win.__ST_STREAM_ACTIVE__ = true;
+    const plainP = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+    rawObs.trigger([makeRecord({ target: chatWithDescendants, addedNodes: [plainP] })]);
+    assert.equal(received.length, 0, 'container target with existing script/iframe descendants must still coalesce plain appends');
+    env.advanceTime(120);
+    assert.equal(received.length, 1);
+
+    const detachedOnly = { nodeType: 1, tagName: 'SPAN', isConnected: false };
+    const flushedBefore = api.getStats().flushed;
+    rawObs.trigger([makeRecord({ target: chatWithDescendants, addedNodes: [detachedOnly] })]);
+    const takenEmpty = obs.takeRecords();
+    assert.equal(takenEmpty.length, 0);
+    assert.equal(api.getStats().flushed, flushedBefore, 'empty sanitized takeRecords() must not increment flushed');
+
+    rawObs.trigger([makeRecord({ target: chatWithDescendants, addedNodes: [plainP] })]);
+    obs.disconnect();
+    env.advanceTime(200);
+    assert.equal(received.length, 1, 'disconnect() must clear pending queue and timer with zero post-disconnect delivery');
+
+    obs.observe(chatWithDescendants, { childList: true, subtree: true });
+    rawObs.trigger([makeRecord({ target: chatWithDescendants, addedNodes: [plainP] })]);
+    assert.equal(received.length, 1, 're-observe broad childList resumes coalescing');
+    obs.observe(env.childEl, { attributes: true });
+    assert.equal(received.length, 2, 'adding non-qualifying child target flushes prior pending batch');
+    rawObs.trigger([makeRecord({ type: 'attributes', target: env.childEl, attributeName: 'class' })]);
+    assert.equal(received.length, 3, 'multi-target observer with non-qualifying attributes target bypasses coalescing');
+
+    obs.observe(chatWithDescendants, { attributes: true, subtree: true });
+    rawObs.trigger([makeRecord({ type: 'attributes', target: chatWithDescendants, attributeName: 'data-x' })]);
+    assert.equal(received.length, 4, 're-calling observe() with attributes-only disables coalescing for that target');
+
+    let dnaCalls = 0;
+    function dnaCallback() {
+        const marker = 'st-chatu8-click-trigger-bubble';
+        const ensure = 'ensureClickTriggerDnaButton';
+        if (marker && ensure) dnaCalls++;
+    }
+    const dnaObs = new env.win.MutationObserver(dnaCallback);
+    dnaObs.observe(env.doc.body, { childList: true, subtree: true });
+    const rawDnaObs = env.createdObservers[1].inst;
+    const bubbleEl = { nodeType: 1, classList: { contains: (c) => c === 'st-chatu8-click-trigger-bubble' }, childElementCount: 0, querySelector: () => null };
+    rawDnaObs.trigger([makeRecord({ addedNodes: [bubbleEl] })]);
+    api.destroy();
+    env.advanceTime(200);
+    assert.equal(dnaCalls, 0, 'api.destroy() must cancel in-flight st-chatu8-dna timer');
 });

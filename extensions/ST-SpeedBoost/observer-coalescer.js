@@ -31,10 +31,19 @@ function hasBubbleNode(node) {
  * @param {any} node
  * @returns {boolean}
  */
-function isUrgentNode(node) {
+function isDirectUrgentNode(node) {
     if (!node || typeof node !== 'object' || node.nodeType !== 1) return false;
     const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
-    if (tag === 'IFRAME' || tag === 'SCRIPT' || node.id === 'curEditTextarea') return true;
+    return tag === 'IFRAME' || tag === 'SCRIPT' || node.id === 'curEditTextarea';
+}
+
+/**
+ * @param {any} node
+ * @returns {boolean}
+ */
+function isUrgentNode(node) {
+    if (isDirectUrgentNode(node)) return true;
+    if (!node || typeof node !== 'object' || node.nodeType !== 1) return false;
     if (typeof node.childElementCount === 'number' && node.childElementCount === 0) return false;
     if (typeof node.querySelector === 'function') {
         return Boolean(node.querySelector('iframe, script, #curEditTextarea'));
@@ -50,7 +59,7 @@ function hasUrgentMutation(records) {
     for (let i = 0; i < records.length; i++) {
         const rec = records[i];
         if (!rec) continue;
-        if (isUrgentNode(rec.target)) return true;
+        if (isDirectUrgentNode(rec.target)) return true;
         const added = rec.addedNodes;
         if (added) {
             for (let j = 0; j < added.length; j++) {
@@ -149,7 +158,6 @@ function sanitizeBatchRecords(records, stats) {
                 continue;
             }
             if (seenAdded.has(node)) {
-                stats.droppedDetachedAdded++;
                 continue;
             }
             seenAdded.add(node);
@@ -222,6 +230,8 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
 
     /** @type {Set<{ flush: () => void }>} */
     const activeObservers = new Set();
+    /** @type {Set<() => void>} */
+    const dnaCancelTimers = new Set();
 
     const isBusy = () => Boolean(
         win.__ST_STREAM_ACTIVE__
@@ -252,13 +262,16 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
 
     /** @type {Set<Set<() => void>>} */
     const hookSets = new Set();
-    if (win.__ST_STREAM_SETTLED_HOOKS__ instanceof Set) {
-        win.__ST_STREAM_SETTLED_HOOKS__.add(flushAll);
-        hookSets.add(win.__ST_STREAM_SETTLED_HOOKS__);
-    } else if (typeof globalThis !== 'undefined') {
-        const gs = (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set());
-        gs.add(flushAll);
-        hookSets.add(gs);
+    try {
+        const ws = (win.__ST_STREAM_SETTLED_HOOKS__ ||= new Set());
+        ws.add(flushAll);
+        hookSets.add(ws);
+    } catch {
+        if (typeof globalThis !== 'undefined') {
+            const gs = (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set());
+            gs.add(flushAll);
+            hookSets.add(gs);
+        }
     }
 
     /**
@@ -276,6 +289,13 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         if (src.includes('st-chatu8-click-trigger-bubble') && src.includes('ensureClickTriggerDnaButton')) {
             /** @type {any} */
             let dnaTimer = null;
+            const cancelDnaTimer = () => {
+                if (dnaTimer !== null) {
+                    cancelTimeout(dnaTimer);
+                    dnaTimer = null;
+                }
+            };
+            dnaCancelTimers.add(cancelDnaTimer);
             /**
              * @this {any}
              * @param {MutationRecord[]} mutations
@@ -290,19 +310,17 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
                     }
                 }
                 if (!found) return;
-                if (dnaTimer !== null) cancelTimeout(dnaTimer);
+                cancelDnaTimer();
                 dnaTimer = scheduleTimeout(() => {
                     dnaTimer = null;
-                    cb.call(this, mutations, observer);
+                    if (!destroyed) cb.call(this, mutations, observer);
                 }, DNA_DEBOUNCE_MS);
             };
             const dnaInst = new OrigMO(dnaCb);
             const origDisconnect = dnaInst.disconnect.bind(dnaInst);
             dnaInst.disconnect = function () {
-                if (dnaTimer !== null) {
-                    cancelTimeout(dnaTimer);
-                    dnaTimer = null;
-                }
+                cancelDnaTimer();
+                dnaCancelTimers.delete(cancelDnaTimer);
                 return origDisconnect();
             };
             return dnaInst;
@@ -312,7 +330,15 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             return new OrigMO(cb);
         }
 
-        let shouldCoalesce = false;
+        /** @type {Map<any, boolean>} */
+        const targetModes = new Map();
+        const canCoalesceAllTargets = () => {
+            if (targetModes.size === 0) return false;
+            for (const qualifies of targetModes.values()) {
+                if (!qualifies) return false;
+            }
+            return true;
+        };
         /** @type {any[]} */
         let pendingRecords = [];
         /** @type {any} */
@@ -347,7 +373,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
          */
         const wrappedCb = function (mutations, observer) {
             instRef = observer;
-            if (destroyed || !shouldCoalesce || !isBusy() || isInputBypassActive()) {
+            if (destroyed || !canCoalesceAllTargets() || !isBusy() || isInputBypassActive()) {
                 if (pendingRecords.length > 0) {
                     pendingRecords.push(...mutations);
                     flush();
@@ -378,9 +404,12 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         const origTakeRecords = inst.takeRecords.bind(inst);
 
         inst.observe = function (target, options) {
-            if (shouldCoalesceObserve(target, options, doc)) {
-                shouldCoalesce = true;
+            targetModes.set(target, shouldCoalesceObserve(target, options, doc));
+            if (canCoalesceAllTargets()) {
                 activeObservers.add(entry);
+            } else {
+                activeObservers.delete(entry);
+                if (pendingRecords.length > 0) flush();
             }
             return origObserve(target, options);
         };
@@ -392,14 +421,14 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             const combined = pendingRecords.concat(nativeRecords);
             pendingRecords = [];
             const sanitized = sanitizeBatchRecords(combined, stats);
-            stats.flushed++;
+            if (sanitized.length > 0) stats.flushed++;
             return sanitized;
         };
 
         inst.disconnect = function () {
             clearTimer();
             pendingRecords = [];
-            shouldCoalesce = false;
+            targetModes.clear();
             activeObservers.delete(entry);
             return origDisconnect();
         };
@@ -418,6 +447,10 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            for (const cancelDna of dnaCancelTimers) {
+                cancelDna();
+            }
+            dnaCancelTimers.clear();
             flushAll();
             activeObservers.clear();
             if (doc && typeof doc.removeEventListener === 'function') {
