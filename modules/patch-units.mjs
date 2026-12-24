@@ -778,4 +778,26 @@ export const CORE_PATCH_UNITS = [
             return { status: 'incompatible', details: [] };
         },
     },
+    {
+        id: 'patch_v14_lazy_routers',
+        statusKey: 'v14LazyRoutersStatus',
+        detailsKey: 'v14LazyRoutersDetails',
+        evaluate(ctx) {
+            const startupSrc = ctx.read('src/server-startup.js');
+            if (!startupSrc) return { status: 'incompatible', details: [] };
+            if (isCoreHookApplied('patch_v14_lazy_routers', 'src/server-startup.js', startupSrc)) {
+                return {
+                    status: 'already_applied',
+                    details: ['src/server-startup.js: Đã bật nạp lười (lazy mount) các router lạnh giảm RAM nền & tăng tốc khởi động (v14.0.0)'],
+                };
+            }
+            if (startupSrc.includes('export function setupPrivateEndpoints(')) {
+                return {
+                    status: 'needs_patch',
+                    details: ['src/server-startup.js: Chưa bọc lazy mount cho các router lạnh (vectors, tokenizers, translate, TTS, ...)'],
+                };
+            }
+            return { status: 'incompatible', details: [] };
+        },
+    },
 ];

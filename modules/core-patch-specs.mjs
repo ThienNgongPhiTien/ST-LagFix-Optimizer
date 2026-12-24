@@ -644,6 +644,8 @@ export const CORE_HOOK_PREDICATES = {
             && (!scriptNeedsHoistRegex || src.includes(PATCH_ANCHOR_MARKERS.HOIST_REGEX_SCRIPTS_V13))
             && (!scriptNeedsTypingPrewarm || src.includes(PATCH_ANCHOR_MARKERS.TYPING_PREWARM_V13));
     },
+    'patch_v14_lazy_routers::src/server-startup.js': (src) =>
+        src.includes('function _stLazyRouterV14(') && /app\.use\([^,\n]+,\s*_stLazyRouterV14\(/.test(src),
 };
 
 /**

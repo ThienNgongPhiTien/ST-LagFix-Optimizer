@@ -55,6 +55,7 @@ import {
 } from './patches/ram-caches-and-tokens-patch.mjs';
 import { applyFrontendRenderPatch } from './patches/frontend-render-patch.mjs';
 import { applyServerMiscPatch, applyExtFetchHooksPatch } from './patches/server-misc-patch.mjs';
+import { patchServerStartupLazyRouters } from './patches/server-startup-patch.mjs';
 import { applySqliteIndexPatch } from './patches/sqlite-index-patch.mjs';
 import { applyWave8Patches } from './patches/wave-http-boot-patch.mjs';
 import { applyWave9And10Patches } from './patches/wave-network-plugin-patch.mjs';
@@ -289,6 +290,19 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         await applyMacros2PerfPatch(runCtx);
         await applyFrontendRenderPatch(runCtx);
         await applyServerMiscPatch(runCtx);
+        if (runCtx.selected.has('patch_v14_lazy_routers')) {
+            const rLazy = await patchServerStartupLazyRouters(runCtx);
+            if (rLazy.status === 'incompatible') {
+                runCtx.incompatibleFiles.push({ checkId: 'patch_v14_lazy_routers', rel: 'src/server-startup.js', needle: 'setupPrivateEndpoints' });
+                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'incompatible', message: rLazy.reason || 'src/server-startup.js không khớp cấu trúc router chuẩn.' });
+            } else if (rLazy.status === 'failed') {
+                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'failed', message: rLazy.reason || 'Không thể vá src/server-startup.js.' });
+            } else if (rLazy.changed) {
+                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'applied', message: 'Đã bật nạp lười (lazy mount) các router lạnh trong src/server-startup.js.' });
+            } else {
+                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'skipped', message: 'src/server-startup.js đã bật lazy mount router lạnh sẵn rồi.' });
+            }
+        }
         await applyExtFetchHooksPatch(runCtx);
         await applySqliteIndexPatch(runCtx);
         await applyWave8Patches(runCtx);

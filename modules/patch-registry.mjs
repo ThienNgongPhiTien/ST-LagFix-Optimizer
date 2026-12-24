@@ -400,6 +400,16 @@ export const PATCH_REGISTRY = [
         safetyTier: 'safe',
     },
     {
+        id: 'patch_v14_lazy_routers',
+        group: 'frontend_server',
+        category: 'core',
+        title: 'v14.0.0 Nạp lười (lazy mount) 13 router lạnh trong server-startup.js',
+        targets: ['src/server-startup.js'],
+        dependsOn: [],
+        sidecars: [],
+        safetyTier: 'safe',
+    },
+    {
         id: 'opt_clear_char_cache',
         group: 'maintenance',
         category: 'optional',
@@ -453,6 +463,7 @@ export const CORE_CLEAN_REINSTALL_IDS = resolvePatchOrder([
     'patch_v9_wave2_boot_dom',
     'patch_v9_wave3_final',
     'patch_v10_server_plugin',
+    'patch_v14_lazy_routers',
 ]);
 
 export function getPatchDescriptor(id) {

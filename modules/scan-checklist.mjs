@@ -595,6 +595,17 @@ export function synthesizeScanChecklist(facts) {
             description: 'Cài plugin chính chủ plugins/st-lagfix-server/index.mjs và bật enableServerPlugins: true trong config.yaml (giữ nguyên toàn bộ backup). Hỗ trợ fallback route plugin ít xung đột khi nâng cấp SillyTavern và gửi số liệu FPS/Boot thực tế về bảng điều khiển Optimizer.',
             details: core.v10PluginDetails,
         }] : [])),
+        ...(/** @type {ScanCheckItem[]} */ (core.v14LazyRoutersStatus && core.v14LazyRoutersStatus !== 'incompatible' ? [{
+            id: 'patch_v14_lazy_routers',
+            category: 'core',
+            title: 'v14.0.0 Nạp lười (lazy mount) 13 router lạnh trong server-startup.js',
+            severity: 'medium',
+            status: core.v14LazyRoutersStatus,
+            defaultSelected: core.v14LazyRoutersStatus === 'needs_patch',
+            impact: 'Giảm >100 MB RAM nền & tăng tốc mở server',
+            description: 'Chỉ dynamic import() các router ít dùng (vectors, tokenizers, translate, TTS, ảnh...) khi có yêu cầu đầu tiên. Giữ nguyên 100% HTTP method/status/error forwarding và tương thích SillyTavern 1.18–1.20+.',
+            details: core.v14LazyRoutersDetails || [],
+        }] : [])),
         {
             id: 'patch_ext_fetch_hooks',
             category: 'core',
