@@ -400,7 +400,14 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
         const entriesMap = {};
         for (let i = 0; i < json.entries.length; i++) {
             const e = json.entries[i];
-            if (e && e.uid !== undefined) entriesMap[String(e.uid)] = e;
+            if (!e || typeof e !== 'object') continue;
+            const uidKey = (e.uid !== undefined && e.uid !== null) ? String(e.uid) : String(i);
+            entriesMap[uidKey] = e;
+        }
+        const hasSearch = Boolean(String(opts.search || '').trim());
+        const mappedCount = Object.keys(entriesMap).length;
+        if (!hasSearch && mappedCount === 0) {
+            return { ok: false };
         }
         const pagedData = {
             entries: entriesMap,

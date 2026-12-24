@@ -272,7 +272,8 @@ export const CORE_HOOK_PREDICATES = {
         && !src.includes('raw: jsonText, buf: null')
         && src.includes(ST_GLOBAL_KEYS.INVALIDATE_SETTINGS_RESP_CACHE)
         && (!src.includes('applyServerRamUpdate(') || src.includes(PATCH_ANCHOR_MARKERS.REQUIRE_MULTI_USER_ADMIN))
-        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes(PATCH_ANCHOR_MARKERS.ENQUEUE_WI_OP)),
+        && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes(PATCH_ANCHOR_MARKERS.ENQUEUE_WI_OP))
+        && (!src.includes("router.post('/delete',") || src.includes(PATCH_ANCHOR_MARKERS.WI_IO_QUEUE_V1401)),
     'patch_worldinfo_perf::public/scripts/world-info.js': (src) =>
         src.includes('worldEntryKeyOptionsMap')
         && src.includes('worldEntryKeyCollator')
@@ -296,7 +297,9 @@ export const CORE_HOOK_PREDICATES = {
         && !src.includes('const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;')
         && (!src.includes('detectScroller()') || src.includes(PATCH_ANCHOR_MARKERS.WI_SCROLLER_CACHE_V114))
         && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes(PATCH_ANCHOR_MARKERS.WI_BATCH_TOK_V1191))
-        && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js')),
+        && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js'))
+        && (!src.includes('export async function loadWorldInfo(name)') || src.includes(PATCH_ANCHOR_MARKERS.WI_SAFE_CACHE_V1401))
+        && (!src.includes('export async function importWorldInfo(file)') || src.includes(PATCH_ANCHOR_MARKERS.WI_IMPORT_RACE_FIX_V1401)),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes(PATCH_ANCHOR_MARKERS.STREAM_COMPLETE_FIX_V112))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')
@@ -412,7 +415,9 @@ export const CORE_HOOK_PREDICATES = {
         const hasRawCache = src.includes('const worldInfoRawCache = new Map()');
         const hasMetaCache = !hasWiListRoute || (src.includes('const worldInfoMetaCache = new Map()') && src.includes(PATCH_ANCHOR_MARKERS.WI_LIST_POOL_V52));
         const hasAutoScale = src.includes('caches.worldinfo') && src.includes('Math.round(mb * 0.06)') && src.includes('_stHasWiZstd') && src.includes(PATCH_ANCHOR_MARKERS.WI_BUF_SEND_V6) && src.includes('getWorldInfoBufCached');
-        return hasRawCache && hasMetaCache && hasAutoScale;
+        const hasMissingHdr = !src.includes("World info file ${filename} doesn't exist.") || src.includes('X-ST-WI-Missing');
+        const hasPluginInv = !src.includes('function _deleteWorldInfoRaw(p)') || src.includes(ST_GLOBAL_KEYS.INVALIDATE_WI_PLUGIN_CACHE);
+        return hasRawCache && hasMetaCache && hasAutoScale && hasMissingHdr && hasPluginInv;
     },
     'patch_ram_caches::src/endpoints/settings.js': (src) =>
         src.includes('const presetFileCache = new Map()')

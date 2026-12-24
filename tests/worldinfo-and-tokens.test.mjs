@@ -731,3 +731,396 @@ test('P75 [v9.1.1 WI Client & SQLite FTS]: detects mutated keys, deletes UIDs in
         }
     });
 });
+
+// ---------------------------------------------------------------------------
+// Property 185 (v14.0.1): Empty World Info (1-0..0) on card delete -> re-import -> add lorebook
+// ---------------------------------------------------------------------------
+test('P185 [v14.0.1 Empty Lorebook 1-0..0 Fix]: fresh/upgrade idempotency, missing/stale cache guard, overwrite await, UID backfill & plugin cache invalidation', async () => {
+    const { applyWorldInfoRuntimeHooks } = await import('../modules/patches/worldinfo-runtime-hooks-patch.mjs');
+    const { patchWorldInfoServer } = await import('../modules/patches/worldinfo-server-patch.mjs');
+    const { applyRamCachesPatch } = await import('../modules/patches/ram-caches-and-tokens-patch.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { buildBookIndex } = await import('../templates/st-v9-wi-pager.js');
+    const { fetchWorldInfoPage } = await import('../templates/st-v9-wi-client.js');
+    const { init: initV10Plugin } = await import('../templates/st-v10-server-plugin.mjs');
+
+    const vanillaWiClient = [
+        'export async function loadWorldInfo(name) {',
+        '    if (!name) {',
+        '        return;',
+        '    }',
+        '',
+        '    if (worldInfoCache.has(name)) {',
+        '        return worldInfoCache.get(name);',
+        '    }',
+        '',
+        "    const response = await fetch('/api/worldinfo/get', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({ name: name }),',
+        "        cache: 'no-cache',",
+        '    });',
+        '',
+        '    if (response.ok) {',
+        '        const data = await response.json();',
+        '        migrateWorldInfoData(name, data);',
+        '        worldInfoCache.set(name, data);',
+        '        return data;',
+        '    }',
+        '',
+        '    return null;',
+        '}',
+        '',
+        'export async function saveWorldInfo(name, data, immediately = false) {',
+        '    if (!name || !data) return;',
+        '    if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);',
+        '    if (immediately) return await _save(name, data);',
+        '    saveWorldDebounced(name, data);',
+        '}',
+        '',
+        'export async function deleteWorldInfo(worldInfoName) {',
+        '    if (!world_names.includes(worldInfoName)) return false;',
+        '    if (worldInfoCache.has(worldInfoName)) {',
+        '        worldInfoCache.delete(worldInfoName);',
+        '    }',
+        '    return true;',
+        '}',
+        '',
+        'export async function createNewWorldInfo(worldName, { interactive = false } = {}) {',
+        "    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: interactive, actionName: 'Create', deleteAction: (existingName) => deleteWorldInfo(existingName) });",
+        '    if (!allowed) {',
+        '        return false;',
+        '    }',
+        '    return true;',
+        '}',
+        '',
+        'export async function importWorldInfo(file) {',
+        "    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });",
+        '    if (!allowed) {',
+        '        return false;',
+        '    }',
+        "    const result = await fetch('/api/worldinfo/import', { method: 'POST' });",
+        '    const data = await result.json();',
+        '    if (data.name) {',
+        '        await updateWorldInfoList();',
+        '    }',
+        '    return data.name;',
+        '}',
+        '',
+        'export async function importEmbeddedWorldInfo(skipPopup = false) {',
+        '    await saveWorldInfo(bookName, convertedBook, true);',
+        '    await updateWorldInfoList();',
+        "    $('#character_world').val(bookName).trigger('change');",
+        '',
+        "    toastr.success(t`The world '${bookName}' has been imported and linked to the character successfully.`, t`World/Lorebook imported`);",
+        '',
+        '    const newIndex = world_names.indexOf(bookName);',
+        '    return newIndex;',
+        '}',
+    ].join('\n');
+
+    // 1. Fresh install + idempotency (client hooks)
+    const r1 = applyWorldInfoRuntimeHooks(vanillaWiClient);
+    assert.equal(r1.didChange, true);
+    assert.ok(r1.content.includes('_stWiSafeCacheV1401'));
+    assert.ok(r1.content.includes('_stWiImportRaceFixV1401'));
+    assert.ok(r1.content.includes('_stBumpWiCacheGen(name)'));
+    assert.ok(r1.content.includes('_stBumpWiCacheGen(worldInfoName)'));
+    assert.ok(r1.content.includes('_resolvedBookName'));
+    const r2 = applyWorldInfoRuntimeHooks(r1.content);
+    assert.equal(r2.didChange, false, 'Run 2 of client runtime hooks must be idempotent');
+
+    // 2. Upgrade from v14.0.0 (_stWiInFlightV61 without _stWiSafeCacheV1401)
+    const v1400Load = [
+        '// [ST-LagFix v6.1.0] _stWiInFlightV61',
+        'const _stWiInFlight = new Map();',
+        'export async function loadWorldInfo(name) {',
+        '    if (!name) return;',
+        '    if (worldInfoCache.has(name)) return worldInfoCache.get(name);',
+        '    const _pending = _stWiInFlight.get(name);',
+        '    if (_pending) {',
+        '        const _ok = await _pending;',
+        '        return (_ok && worldInfoCache.has(name)) ? worldInfoCache.get(name) : null;',
+        '    }',
+        '    let _primaryData = null;',
+        '    const _req = (async () => {',
+        "        const response = await fetch('/api/worldinfo/get', { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ name: name }), cache: 'no-cache' });",
+        '        if (response.ok) {',
+        '            const data = await response.json();',
+        '            migrateWorldInfoData(name, data);',
+        '            _primaryData = data;',
+        '            worldInfoCache.set(name, data);',
+        '            return true;',
+        '        }',
+        '        return false;',
+        '    })();',
+        '    _stWiInFlight.set(name, _req);',
+        '    try { const _ok = await _req; return _ok ? _primaryData : null; }',
+        '    finally { if (_stWiInFlight.get(name) === _req) _stWiInFlight.delete(name); }',
+        '}',
+    ].join('\n');
+    const upg1 = applyWorldInfoRuntimeHooks(v1400Load);
+    assert.equal(upg1.didChange, true);
+    assert.ok(upg1.content.includes('_stWiSafeCacheV1401'));
+    assert.equal((upg1.content.match(/const _stWiInFlight = new Map\(\);/g) || []).length, 1);
+    assert.equal(applyWorldInfoRuntimeHooks(upg1.content).didChange, false);
+
+    // 3. Behavioral simulation of client guards (missing file, in-flight race, un-awaited delete overwrite)
+    const wiCache = new Map();
+    const events = [];
+    let releaseStaleGet = null;
+    let releaseDelete = null;
+    let getCallCount = 0;
+    const simCtx = {
+        worldInfoCache: wiCache,
+        world_names: ['existing_book'],
+        sanitizedWorldName: 'existing_book',
+        bookName: 'New: Book?',
+        convertedBook: { entries: { '0': { uid: 0, content: 'ok' } } },
+        getRequestHeaders: () => ({}),
+        migrateWorldInfoData: () => {},
+        _save: async () => {},
+        saveWorldDebounced: () => {},
+        updateWorldInfoList: async () => { events.push('list'); },
+        getSanitizedFilename: async (n) => n.replace(/[:?]/g, ''),
+        checkOverwriteExistingData: async (_t, _names, name, opts) => {
+            events.push('overwrite_prompt');
+            opts.deleteAction(name); // Intentionally NOT awaited (matches vanilla ST utils.js:2488)
+            return true;
+        },
+        $: () => ({ val: () => ({ trigger: () => {} }) }),
+        toastr: { success: () => {} },
+        t: (strings, ...vals) => strings.reduce((a, s, i) => a + s + (vals[i] ?? ''), ''),
+        fetch: async (url, init) => {
+            if (url === '/api/worldinfo/get') {
+                const body = JSON.parse(init.body);
+                getCallCount++;
+                if (body.name === 'missing_book') {
+                    return {
+                        ok: true,
+                        headers: new Headers({ 'X-ST-WI-Missing': '1' }),
+                        json: async () => ({ entries: {} }),
+                    };
+                }
+                if (body.name === 'unlisted_empty') {
+                    return {
+                        ok: true,
+                        headers: new Headers(),
+                        json: async () => ({ entries: {} }),
+                    };
+                }
+                if (body.name === 'race_book') {
+                    return await new Promise((resolve) => {
+                        releaseStaleGet = () => resolve({
+                            ok: true,
+                            headers: new Headers(),
+                            json: async () => ({ entries: {} }),
+                        });
+                    });
+                }
+            }
+            if (url === '/api/worldinfo/import') {
+                events.push('import_api');
+                return { ok: true, json: async () => ({ name: 'existing_book' }) };
+            }
+            return { ok: true, json: async () => ({}) };
+        },
+    };
+    const runnableSrc = r1.content.replace(/export\s+async\s+function/g, 'async function');
+    vm.runInNewContext(
+        `${runnableSrc}\nglobalThis.__fn = { loadWorldInfo, saveWorldInfo, deleteWorldInfo, importWorldInfo };`,
+        simCtx,
+    );
+    const { loadWorldInfo, saveWorldInfo, deleteWorldInfo, importWorldInfo } = simCtx.__fn;
+    // Override deleteWorldInfo for overwrite race test so we can verify await ordering
+    const origDelete = deleteWorldInfo;
+    simCtx.deleteWorldInfo = async (name) => {
+        events.push(`delete_start:${name}`);
+        await new Promise((r) => { releaseDelete = r; });
+        events.push(`delete_end:${name}`);
+        return await origDelete(name);
+    };
+    vm.runInNewContext('deleteWorldInfo = globalThis.deleteWorldInfo;', Object.assign(simCtx, { deleteWorldInfo: simCtx.deleteWorldInfo }));
+
+    // (a) Missing book with X-ST-WI-Missing header MUST NOT enter worldInfoCache
+    const missRes = await loadWorldInfo('missing_book');
+    assert.deepEqual(missRes, { entries: {} });
+    assert.equal(wiCache.has('missing_book'), false);
+
+    // (b) Unlisted empty book (legacy ST server without header) MUST NOT enter worldInfoCache
+    const unlistedRes = await loadWorldInfo('unlisted_empty');
+    assert.deepEqual(unlistedRes, { entries: {} });
+    assert.equal(wiCache.has('unlisted_empty'), false);
+
+    // (c) Stale in-flight GET returning {} AFTER saveWorldInfo MUST NOT clobber worldInfoCache
+    simCtx.world_names.push('race_book');
+    const inflightPromise = loadWorldInfo('race_book');
+    await new Promise((r) => setTimeout(r, 10));
+    const freshBook = { entries: { '0': { uid: 0, content: 'fresh lore' } } };
+    await saveWorldInfo('race_book', freshBook, true);
+    assert.equal(wiCache.get('race_book'), freshBook);
+    assert.equal(typeof releaseStaleGet, 'function');
+    releaseStaleGet();
+    await inflightPromise;
+    assert.equal(wiCache.get('race_book'), freshBook, 'Stale in-flight response must not overwrite newer saved book');
+    assert.ok(getCallCount >= 3);
+
+    // (d) importWorldInfo must await un-awaited deleteAction before calling /api/worldinfo/import & evict stale cache
+    wiCache.set('existing_book', { entries: {} });
+    const impPromise = importWorldInfo({});
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(events.includes('delete_start:existing_book'));
+    assert.equal(events.includes('import_api'), false, 'import API must wait until deleteWorldInfo resolves');
+    releaseDelete();
+    await impPromise;
+    assert.ok(events.indexOf('delete_end:existing_book') < events.indexOf('import_api'));
+    assert.equal(wiCache.has('existing_book'), false, 'importWorldInfo must clear stale cache before editor open');
+
+    // 4. Server patch fresh install & idempotency (both LF & CRLF)
+    for (const eol of ['\n', '\r\n']) {
+        await withTempDir('st-p185-srv-', async (stRoot) => {
+            const wiSrvRel = 'src/endpoints/worldinfo.js';
+            const wiSrvPath = path.join(stRoot, wiSrvRel);
+            fs.mkdirSync(path.dirname(wiSrvPath), { recursive: true });
+            const srvSample = [
+                "import fs from 'node:fs';",
+                "import path from 'node:path';",
+                "import express from 'express';",
+                "import sanitize from 'sanitize-filename';",
+                "import { sync as writeFileAtomicSync } from 'write-file-atomic';",
+                'export function readWorldInfoFile(directories, worldInfoName, allowDummy) {',
+                '    const filename = sanitize(`${worldInfoName}.json`);',
+                '    const pathToWorldInfo = path.join(directories.worlds, filename);',
+                '    const worldInfoText = fs.readFileSync(pathToWorldInfo, \'utf8\');',
+                '    const worldInfo = JSON.parse(worldInfoText);',
+                '    return worldInfo;',
+                '}',
+                'export const router = express.Router();',
+                "router.post('/get', (request, response) => {",
+                '    if (!request.body?.name) {',
+                '        return response.sendStatus(400);',
+                '    }',
+                '',
+                '    const file = readWorldInfoFile(request.user.directories, request.body.name, true);',
+                '',
+                '    return response.send(file);',
+                '});',
+                "router.post('/delete', (request, response) => {",
+                '    if (!request.body?.name) return response.sendStatus(400);',
+                '    const worldInfoName = request.body.name;',
+                '    const filename = sanitize(`${worldInfoName}.json`);',
+                '    const pathToWorldInfo = path.join(request.user.directories.worlds, filename);',
+                '    if (!fs.existsSync(pathToWorldInfo)) {',
+                "        throw new Error(`World info file ${filename} doesn't exist.`);",
+                '    }',
+                '    fs.unlinkSync(pathToWorldInfo);',
+                '    return response.sendStatus(200);',
+                '});',
+                "router.post('/import', (request, response) => {",
+                '    const pathToNewFile = path.join(request.user.directories.worlds, filename);',
+                '    const worldName = path.parse(pathToNewFile).name;',
+                '    writeFileAtomicSync(pathToNewFile, fileContents);',
+                '    return response.send({ name: worldName });',
+                '});',
+                "router.post('/edit', (request, response) => {",
+                '    writeFileAtomicSync(pathToFile, JSON.stringify(request.body.data, null, 4));',
+                '    return response.send({ ok: true });',
+                '});',
+            ].join(eol);
+            fs.writeFileSync(wiSrvPath, srvSample, 'utf8');
+            const backup = { backupFile() {}, recordCreated() {}, restoreSingleFile() {} };
+            const results = [];
+            const selected = new Set(['patch_ram_caches']);
+            await applyRamCachesPatch({ stPath: stRoot, selected, backup, results, incompatibleFiles: [] });
+            const pWi1 = await patchWorldInfoServer({ stPath: stRoot, backup });
+            assert.equal(pWi1.status, 'applied');
+            const patchedSrv = fs.readFileSync(wiSrvPath, 'utf8');
+            assert.ok(patchedSrv.includes("response.setHeader('X-ST-WI-Missing', '1');"));
+            assert.ok(patchedSrv.includes('__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(p)'));
+            assert.ok(patchedSrv.includes('_stWiIoQueueV1401'));
+            assert.equal(isCoreHookApplied('patch_ram_caches', wiSrvRel, patchedSrv), true);
+            assert.equal(isCoreHookApplied('patch_worldinfo_perf', wiSrvRel, patchedSrv), true);
+
+            const pWi2 = await patchWorldInfoServer({ stPath: stRoot, backup });
+            assert.equal(pWi2.status, 'already_applied');
+        });
+    }
+
+    // 5. buildBookIndex UID backfill + fetchWorldInfoPage empty non-search fallback
+    const idxNoUid = buildBookIndex({ entries: { '7': { key: ['hero'], comment: 'No UID field', content: 'Lore' } } });
+    assert.equal(idxNoUid.entries.length, 1);
+    assert.equal(idxNoUid.entries[0].uid, 7);
+
+    const origFetch = globalThis.fetch;
+    try {
+        globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, entries: [], totalEntries: 0, page: 1, pageSize: 25, totalPages: 1, filteredCount: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+        const emptyNoSearch = await fetchWorldInfoPage('empty_book', {}, { page: 1, pageSize: 25, search: '' });
+        assert.equal(emptyNoSearch.ok, false, 'Empty non-search paged response must fall back to loadWorldInfo');
+
+        globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, entries: [{ key: ['k'], content: 'c' }], totalEntries: 1, page: 1, pageSize: 25, totalPages: 1, filteredCount: 1 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+        const missingUidPage = await fetchWorldInfoPage('no_uid_book', {}, { page: 1, pageSize: 25, search: '' });
+        assert.equal(missingUidPage.ok, true);
+        assert.equal(Object.keys(missingUidPage.pagedData.entries).length, 1);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    // 6. st-v10-server-plugin wiBookCache immediate invalidation (same mtimeMs/size) & sanitized book fallback
+    await withTempDir('st-p185-plugin-', async (tmpDir) => {
+        const worldsDir = path.join(tmpDir, 'worlds');
+        fs.mkdirSync(worldsDir, { recursive: true });
+        const bookPath = path.join(worldsDir, 'My Book.json');
+        const fixedTime = new Date('2026-12-25T00:00:00Z');
+        const payload1 = JSON.stringify({ entries: { '0': { uid: 0, comment: 'OLD1', content: 'AAA' } } });
+        fs.writeFileSync(bookPath, payload1, 'utf8');
+        fs.utimesSync(bookPath, fixedTime, fixedTime);
+
+        const routes = new Map();
+        const fakeRouter = {
+            get: (p, fn) => routes.set(`GET ${p}`, fn),
+            post: (p, fn) => routes.set(`POST ${p}`, fn),
+        };
+        const wiPagerMod = await import('../templates/st-v9-wi-pager.js');
+        await initV10Plugin(fakeRouter, {
+            serverDirectory: tmpDir,
+            publicRoot: tmpDir,
+            worldsDir,
+            wiPagerMod,
+            enableUserAccounts: false,
+        });
+        const callWiPage = async (name) => {
+            let statusCode = 200;
+            let body = null;
+            const req = { body: { name, page: 1, pageSize: 25 }, query: {} };
+            const res = {
+                status(code) { statusCode = code; return this; },
+                json(obj) { body = obj; return this; },
+                setHeader() {},
+                end(buf) { body = buf; return this; },
+            };
+            await routes.get('POST /wi-page')(req, res);
+            return { statusCode, body };
+        };
+
+        const first = await callWiPage('My: Book?');
+        assert.equal(first.statusCode, 200);
+        assert.equal(first.body.entries[0].comment, 'OLD1');
+
+        // Overwrite with IDENTICAL byte length and mtimeMs
+        const payload2 = JSON.stringify({ entries: { '0': { uid: 0, comment: 'NEW2', content: 'BBB' } } });
+        assert.equal(payload2.length, payload1.length);
+        fs.writeFileSync(bookPath, payload2, 'utf8');
+        fs.utimesSync(bookPath, fixedTime, fixedTime);
+
+        globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(bookPath);
+        const second = await callWiPage('My Book');
+        assert.equal(second.statusCode, 200);
+        assert.equal(second.body.entries[0].comment, 'NEW2', 'Plugin wiBookCache must invalidate immediately on hook call even when mtimeMs & size match');
+    });
+});

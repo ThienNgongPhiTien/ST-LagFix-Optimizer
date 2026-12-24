@@ -541,6 +541,7 @@ function _deleteWorldInfoRaw(p) {
     }
     if (typeof _stWiParsedCache !== 'undefined') _stWiParsedCache.delete(p);
     try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}
+    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(p); } catch {}
 }
 function _compressColdWorldInfo() {
     const res = compressColdLruEntries(worldInfoRawCache, {
@@ -646,6 +647,24 @@ function getWorldInfoRawCached(pathToWorldInfo) {
                 didChange = true;
             }
         }
+        if (alreadyRaw && out.includes('function _deleteWorldInfoRaw(p) {') && !out.includes('__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(p)')) {
+            const wiInvAnchor = '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n}';
+            const wiInvFallback = '    if (typeof _stWiParsedCache !== \'undefined\') _stWiParsedCache.delete(p);\n}';
+            if (out.includes(wiInvAnchor)) {
+                out = out.replace(wiInvAnchor, '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(p); } catch {}\n}');
+                didChange = true;
+            } else if (out.includes(wiInvFallback)) {
+                out = out.replace(wiInvFallback, '    if (typeof _stWiParsedCache !== \'undefined\') _stWiParsedCache.delete(p);\n    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(p); } catch {}\n}');
+                didChange = true;
+            }
+        }
+        if (out.includes("World info file ${filename} doesn't exist.") && !out.includes('X-ST-WI-Missing')) {
+            const oldMissingGet = "    if (!fs.existsSync(pathToWorldInfo)) {\n        console.error(`World info file ${filename} doesn't exist.`);\n        return response.send({ entries: {} });\n    }";
+            if (out.includes(oldMissingGet)) {
+                out = out.replace(oldMissingGet, "    if (!fs.existsSync(pathToWorldInfo)) {\n        console.error(`World info file ${filename} doesn't exist.`);\n        response.setHeader('X-ST-WI-Missing', '1');\n        return response.send({ entries: {} });\n    }");
+                didChange = true;
+            }
+        }
 
         if (!alreadyRaw) {
             const oldRead = `    const worldInfoText = fs.readFileSync(pathToWorldInfo, 'utf8');\n    const worldInfo = JSON.parse(worldInfoText);\n    return worldInfo;`;
@@ -656,7 +675,7 @@ function getWorldInfoRawCached(pathToWorldInfo) {
             }
             out = out.replace(fnAnchor, liveWiCacheBlock + fnAnchor);
             out = out.replace(oldRead, `    const worldInfoText = getWorldInfoRawCached(pathToWorldInfo);\n    const worldInfo = JSON.parse(worldInfoText);\n    return worldInfo;`);
-            out = out.replace(oldGet, `router.post('/get', (request, response) => {\n    if (!request.body?.name) {\n        return response.sendStatus(400);\n    }\n\n    const filename = sanitize(\`\${request.body.name}.json\`);\n    const pathToWorldInfo = path.join(request.user.directories.worlds, filename);\n    if (!fs.existsSync(pathToWorldInfo)) {\n        console.error(\`World info file \${filename} doesn't exist.\`);\n        return response.send({ entries: {} });\n    }\n    const rawBuf = getWorldInfoBufCached(pathToWorldInfo);\n    return _stSendJsonBufFast(request, response, rawBuf);\n});`);
+            out = out.replace(oldGet, `router.post('/get', (request, response) => {\n    if (!request.body?.name) {\n        return response.sendStatus(400);\n    }\n\n    const filename = sanitize(\`\${request.body.name}.json\`);\n    const pathToWorldInfo = path.join(request.user.directories.worlds, filename);\n    if (!fs.existsSync(pathToWorldInfo)) {\n        console.error(\`World info file \${filename} doesn't exist.\`);\n        response.setHeader('X-ST-WI-Missing', '1');\n        return response.send({ entries: {} });\n    }\n    const rawBuf = getWorldInfoBufCached(pathToWorldInfo);\n    return _stSendJsonBufFast(request, response, rawBuf);\n});`);
             out = out.replace('fs.unlinkSync(pathToWorldInfo);', 'fs.unlinkSync(pathToWorldInfo);\n    _deleteWorldInfoRaw(pathToWorldInfo);');
             out = out.replace('writeFileAtomicSync(pathToNewFile, fileContents);', 'writeFileAtomicSync(pathToNewFile, fileContents);\n    _deleteWorldInfoRaw(pathToNewFile);');
             out = out.replace('writeFileAtomicSync(pathToFile, JSON.stringify(request.body.data, null, 4));', 'writeFileAtomicSync(pathToFile, JSON.stringify(request.body.data, null, 4));\n    _deleteWorldInfoRaw(pathToFile);');

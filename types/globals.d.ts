@@ -29,6 +29,7 @@ interface StLagFixGlobals {
     };
     __ST_SERVER_RAM_CFG__?: Record<string, any> | null;
     __ST_INVALIDATE_SETTINGS_RESP_CACHE__?: () => void;
+    __ST_INVALIDATE_WI_PLUGIN_CACHE__?: (filePath?: string) => void;
     __ST_INVALIDATE_CHAR_CHAT_STATS__?: (dir?: string) => void;
     __ST_SETTINGS_FILE_QUEUES__?: Map<string, Promise<any>>;
     __ST_SETTINGS_RESP_EPOCH__?: number;
@@ -123,6 +124,7 @@ declare var __ST_V9_WRITE_TH_IFRAME_NOW__: ((el: any, html: string) => void) | u
 declare var __ST_SERVER_RAM_BUS__: ({ caches: Record<string, any>; [key: string]: any }) | undefined;
 declare var __ST_SERVER_RAM_CFG__: Record<string, any> | null | undefined;
 declare var __ST_INVALIDATE_SETTINGS_RESP_CACHE__: (() => void) | undefined;
+declare var __ST_INVALIDATE_WI_PLUGIN_CACHE__: ((filePath?: string) => void) | undefined;
 declare var __ST_INVALIDATE_CHAR_CHAT_STATS__: ((dir?: string) => void) | undefined;
 declare var __ST_SETTINGS_FILE_QUEUES__: Map<string, Promise<any>> | undefined;
 declare var __ST_SETTINGS_RESP_EPOCH__: number | undefined;
