@@ -1207,13 +1207,14 @@ body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes
     contain: layout style;
 }
 
-html:not(.st-v9-compat),
+html:not(.st-v9-compat):not(:has(> body.scrollY)),
 html:not(.st-v9-compat) body:not(.scrollY) {
     overflow: clip;
 }
 
 html.st-smooth-gpu:not(.st-streaming) #send_textarea[style*="--prog: 0%"],
+html.st-smooth-gpu:not(.st-streaming) #send_textarea[style*="--prog:0%"],
 html.st-smooth-gpu:not(.st-streaming) #send_textarea:not([style*="--prog"]) {
     clip-path: none !important;
-    transition: none !important;
+    transition: clip-path 0s !important;
 }

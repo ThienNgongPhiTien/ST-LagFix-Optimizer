@@ -394,6 +394,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
                 filter: () => msgDiv,
                 first: () => msgDiv,
                 children: () => swipedElementsDiv,
+                remove() {},
             };
 
             let animateCalls = 0;
@@ -432,6 +433,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
                 messageFormatting: (mes) => { fmtCalls++; return `<p>${mes}</p>`; },
                 chatElement: {
                     children: () => msgDiv,
+                    removeClass() {},
                     scrollTop: (v) => { if (v !== undefined) { scrollTopSet = v; return; } return 500; },
                     prop: () => 500,
                     outerHeight: () => 100,
@@ -516,6 +518,58 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
                 ctx.getMessageTextHTML({ mes: `M${i}`, name: 'Char', is_system: false, is_user: false, swipe_id: i, swipes: [`M${i}`] }, { messageId: 10 });
             }
             assert.ok(globalHost.__ST_SWIPE_HTML_LRU__.size <= 16, `LRU size ${globalHost.__ST_SWIPE_HTML_LRU__.size} must be <= 16`);
+
+            // Persona / regex / MVU / rendered <iframe> regression tests (V14-3a fix round 1)
+            globalHost.__ST_SWIPE_HTML_LRU__.clear();
+            fmtCalls = 0;
+            const regMsg = { mes: 'Ctx check', name: 'Char', is_system: false, is_user: false, swipe_id: 0, variables: [{ hp: 10 }] };
+            ctx.extension_settings = { regex: [{ id: 'r1', findRegex: 'a', replaceString: 'b', disabled: false, promptOnly: false }] };
+            ctx.chat_metadata = { variables: { day: 1 } };
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 1, 'identical context hits LRU');
+
+            // Persona change misses LRU
+            ctx.name1 = 'OtherUser';
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 2, 'persona (name1) change must miss LRU');
+
+            // Enabled MD regex change misses LRU
+            ctx.extension_settings.regex[0].replaceString = 'c';
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 3, 'regex script change must miss LRU');
+
+            // message.variables change misses LRU
+            regMsg.variables = [{ hp: 5 }];
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 4, 'message.variables change must miss LRU');
+
+            // chat_metadata.variables change misses LRU
+            ctx.chat_metadata.variables = { day: 2 };
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 5, 'chat_metadata.variables change must miss LRU');
+
+            // Unserializable circular message.variables bypasses cache cleanly
+            const circ = {};
+            circ.self = circ;
+            const circMsg = { mes: 'Circ check', name: 'Char', is_system: false, is_user: false, swipe_id: 0, variables: circ };
+            ctx.getMessageTextHTML(circMsg, { messageId: 6 });
+            ctx.getMessageTextHTML(circMsg, { messageId: 6 });
+            assert.equal(fmtCalls, 7, 'unserializable variables must bypass LRU');
+
+            // Rendered output containing <iframe> is never stored in LRU
+            const origFmt = ctx.messageFormatting;
+            ctx.messageFormatting = () => { fmtCalls++; return '<div class="wrap"><iframe src="about:blank"></iframe></div>'; };
+            const renderedIframeMsg = { mes: 'Plain trigger text', name: 'Char', is_system: false, is_user: false, swipe_id: 0 };
+            ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
+            ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
+            assert.equal(fmtCalls, 9, 'rendered <iframe> output must not be cached in LRU');
+            ctx.messageFormatting = origFmt;
+
+            // clearChat clears LRU independently
+            assert.ok(globalHost.__ST_SWIPE_HTML_LRU__.size > 0);
+            await ctx.clearChat({ clearData: false });
+            assert.equal(globalHost.__ST_SWIPE_HTML_LRU__.size, 0, 'clearChat must clear swipe HTML LRU');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
@@ -666,6 +720,52 @@ test('V14-3a: messageEditCancel restores .mes_text DOM snapshot without messageF
         await ctx.clearChat({ clearData: false });
         await ctx.messageEditCancel(0);
         assert.equal(fmtCalls, 3, 'snapshot cleared on clearChat');
+
+        // Double-open messageEdit preserves original snapshot (does not overwrite with empty/textarea)
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        const editorDummy = { tag: 'textarea', text: 'wip', children: [] };
+        mesTextEl.children = [editorDummy];
+        await ctx.messageEdit(0);
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, 3, 'double-open edit preserves original snapshot without messageFormatting');
+        assert.equal(mesTextEl.children[0], origChild, 'original DOM node restored after double-open');
+
+        // .code-copy sibling inside <pre> skips redundant addCopyToCodeBlocks
+        let inspectedCodeSel = 0;
+        const makeCodeHost = (codeNodes) => {
+            const arr = makeJq([{}]);
+            const baseFind = arr.find;
+            arr.find = (sel) => {
+                if (sel === 'pre code') { inspectedCodeSel++; return makeJq(codeNodes); }
+                return baseFind(sel);
+            };
+            arr.filter = () => arr;
+            return arr;
+        };
+        const codeNodeWithSibling = {
+            querySelector: () => null,
+            parentElement: { querySelector: (sel) => (sel === '.code-copy' ? {} : null) },
+        };
+        const origChildren = ctx.chatElement.children;
+        let sibCopyCalls = 0;
+        const origAddCopy = ctx.addCopyToCodeBlocks;
+        ctx.addCopyToCodeBlocks = () => { sibCopyCalls++; };
+        ctx.chatElement.children = () => makeCodeHost([codeNodeWithSibling]);
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        await ctx.messageEditCancel(0);
+        assert.equal(inspectedCodeSel, 1, 'pre code query ran on cancel');
+        assert.equal(sibCopyCalls, 0, '.code-copy sibling on parent <pre> must skip addCopyToCodeBlocks');
+
+        // Missing .code-copy on both <code> and <pre> triggers addCopyToCodeBlocks
+        ctx.chatElement.children = () => makeCodeHost([{ querySelector: () => null, parentElement: { querySelector: () => null } }]);
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        await ctx.messageEditCancel(0);
+        assert.equal(sibCopyCalls, 1, 'missing .code-copy triggers addCopyToCodeBlocks');
+        ctx.chatElement.children = origChildren;
+        ctx.addCopyToCodeBlocks = origAddCopy;
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -746,11 +846,11 @@ test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDraw
             drawerClassList.remove('closedDrawer');
             assert.ok(obsCb, 'MutationObserver registered');
             obsCb();
-            await new Promise((r) => setTimeout(r, 20));
             assert.equal(pm._stPmDirty, false);
-            assert.equal(tryGenCalls, 1);
-            assert.equal(renderPmCalls, 1);
-            assert.equal(renderItemsCalls, 1);
+            await new Promise((r) => setTimeout(r, 25));
+            assert.equal(tryGenCalls, 1, 'tryGenerate runs asynchronously once after open');
+            assert.equal(renderPmCalls, 2, 'renders list immediately then refreshes header after async tryGenerate');
+            assert.equal(renderItemsCalls, 1, 'list items built once immediately on open');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
@@ -808,8 +908,10 @@ test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, 
 
     // CSS assertions
     const css = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.match(css, /#send_textarea\[style\*="--prog:0%"\]/);
     assert.match(css, /#send_textarea[\s\S]*clip-path:\s*none\s*!important/);
-    assert.match(css, /html:not\(\.st-v9-compat\)[\s\S]*body:not\(\.scrollY\)[\s\S]*overflow:\s*clip/);
+    assert.match(css, /transition:\s*clip-path\s+0s\s*!important/);
+    assert.match(css, /html:not\(\.st-v9-compat\):not\(:has\(>\s*body\.scrollY\)\)[\s\S]*body:not\(\.scrollY\)[\s\S]*overflow:\s*clip/);
 
     // Root scroll lock JS guard assertions
     const listeners = new Map();
