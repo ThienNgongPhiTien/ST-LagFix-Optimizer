@@ -1,6 +1,7 @@
 // @ts-check
 import { createServerRamPanelController } from './server-ram-panel.js';
 import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
+import { applyLazyChatMedia, shouldEnableDisplayImageProxy } from './chat-viewport.js';
 
 /**
  * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
@@ -152,6 +153,20 @@ export function createDrawerUi(handle = {}) {
                     <span class="st-speedboost-hint">Mặc định TẮT trên PC. Khi bật sẽ tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ (<code>box-shadow</code>, <code>text-shadow</code>, <code>filter: drop-shadow</code>) bên trong <code>#chat</code> và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
                   </span>
                 </label>
+
+                <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
+                  <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
+                    <b>🖼️ Proxy thu nhỏ ảnh WebP khi hiển thị (Giảm băng thông Wi-Fi &amp; VRAM)</b>
+                    <select id="st_sb_display_img_proxy" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
+                      <option value="auto" ${(prefs.displayImageProxy ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (Chỉ Android / LAN — PC tắt)</option>
+                      <option value="off" ${prefs.displayImageProxy === 'off' ? 'selected' : ''}>Tắt (100% ảnh gốc)</option>
+                      <option value="on" ${prefs.displayImageProxy === 'on' ? 'selected' : ''}>Bật thủ công (Mọi thiết bị)</option>
+                    </select>
+                  </label>
+                  <span class="st-speedboost-hint" id="st_sb_img_proxy_hint" style="margin-top:0;">
+                    Mặc định TẮT trên PC (<code>127.0.0.1</code> / <code>localhost</code>), chỉ tự bật trên Android hoặc truy cập qua LAN. Không bao giờ sửa file ảnh gốc, bỏ qua ảnh động GIF/APNG/WebP, bấm ảnh vẫn mở bản gốc full-res.
+                  </span>
+                </div>
 
                 <label class="st-speedboost-row">
                   <input type="checkbox" id="st_sb_pause_anim_scroll" ${prefs.pauseAnimOnScroll ? 'checked' : ''} />
@@ -453,6 +468,26 @@ export function createDrawerUi(handle = {}) {
             refreshFn?.();
         });
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
+        const refreshImgProxyUi = () => {
+            const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_display_img_proxy'));
+            const hint = document.getElementById('st_sb_img_proxy_hint');
+            const mode = ['auto', 'off', 'on'].includes(String(prefs.displayImageProxy || ''))
+                ? String(prefs.displayImageProxy)
+                : 'auto';
+            if (sel && sel.value !== mode) sel.value = mode;
+            if (hint) {
+                const activeNow = shouldEnableDisplayImageProxy(mode);
+                const stateLabel = activeNow ? 'Đang BẬT trên phiên này' : 'Đang TẮT trên phiên này (ảnh gốc 100%)';
+                hint.textContent = `${stateLabel}. Mặc định tự bật trên Android / LAN, tắt trên PC (127.0.0.1 / localhost). File gốc trên ổ cứng không đổi; ảnh động giữ nguyên; bấm ảnh vẫn mở full-res.`;
+            }
+        };
+        document.getElementById('st_sb_display_img_proxy')?.addEventListener('change', (ev) => {
+            const val = /** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto';
+            prefs.displayImageProxy = ['auto', 'off', 'on'].includes(val) ? val : 'auto';
+            savePrefs();
+            refreshImgProxyUi();
+            applyLazyChatMedia(document.getElementById('chat'), { prefs });
+        });
         bind('st_sb_pause_anim_scroll', 'pauseAnimOnScroll', applyCssModes);
         bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
         bind('st_sb_compute_worker', 'computeWorker', () => {
@@ -959,6 +994,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
             syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
+            refreshImgProxyUi();
             refreshScrollWarnUi();
             refreshLagLogUi();
             refreshPreSendUi();

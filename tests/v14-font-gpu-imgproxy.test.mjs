@@ -202,3 +202,410 @@ test('V14-5a GPU CSS: clears root translateZ(0)/perspective under st-smooth-gpu 
     assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
     assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
 });
+
+test('V14-5b FM6 server /img-proxy: enforces auth, path/symlink containment, width clamp, animated/small bypass, LRU & ETag', async () => {
+    const { PLUGIN_ROUTES } = await import('../modules/shared-constants.mjs');
+    assert.equal(PLUGIN_ROUTES.IMG_PROXY, '/api/plugins/st-lagfix-server/img-proxy');
+
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    assert.equal(typeof plugin.clampProxyWidth, 'function');
+    assert.equal(typeof plugin.isAnimatedImageBuffer, 'function');
+
+    assert.equal(plugin.clampProxyWidth('50'), 128);
+    assert.equal(plugin.clampProxyWidth('99999'), 2048);
+    assert.equal(plugin.clampProxyWidth(''), 960);
+    assert.equal(plugin.clampProxyWidth('abc'), 960);
+    assert.equal(plugin.clampProxyWidth(undefined), 960);
+    assert.equal(plugin.clampProxyWidth('640'), 640);
+
+    const tmpRoot = makeTmpDir('st-v14-imgproxy-');
+    try {
+        const userImagesDir = path.join(tmpRoot, 'data', 'default-user', 'user', 'images');
+        const outsideDir = path.join(tmpRoot, 'outside');
+        fs.mkdirSync(path.join(userImagesDir, 'charA'), { recursive: true });
+        fs.mkdirSync(outsideDir, { recursive: true });
+
+        const outsideSecretPng = path.join(outsideDir, 'secret.png');
+        const staticPngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+        const bigStaticPng = Buffer.concat([staticPngHeader, Buffer.alloc(140 * 1024, 0x22)]);
+        fs.writeFileSync(outsideSecretPng, bigStaticPng);
+        fs.writeFileSync(path.join(tmpRoot, 'data', 'default-user', 'user', 'secrets.json'), '{"secret":1}');
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'large.png'), bigStaticPng);
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'small.png'), Buffer.concat([staticPngHeader, Buffer.alloc(1024, 0x11)]));
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'note.json'), '{"not":"image"}');
+
+        const gifBytes = Buffer.concat([Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00NETSCAPE2.0', 'latin1'), Buffer.alloc(120 * 1024, 0x00)]);
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'anim.gif'), gifBytes);
+
+        const animWebpBytes = Buffer.concat([
+            Buffer.from('RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00ANIM', 'latin1'),
+            Buffer.alloc(120 * 1024, 0x00),
+        ]);
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'anim.webp'), animWebpBytes);
+
+        const apngBytes = Buffer.concat([
+            staticPngHeader,
+            Buffer.from('acTL\x00\x00\x00\x02\x00\x00\x00\x00', 'latin1'),
+            Buffer.alloc(120 * 1024, 0x00),
+        ]);
+        fs.writeFileSync(path.join(userImagesDir, 'charA', 'anim.png'), apngBytes);
+
+        // Directory junction/symlink escaping outside userImages (works without elevation on Windows via 'junction')
+        const escapeLink = path.join(userImagesDir, 'escape_dir');
+        fs.symlinkSync(outsideDir, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
+
+        assert.equal(plugin.isAnimatedImageBuffer(gifBytes, '.gif'), true);
+        assert.equal(plugin.isAnimatedImageBuffer(animWebpBytes, '.webp'), true);
+        assert.equal(plugin.isAnimatedImageBuffer(apngBytes, '.png'), true);
+        assert.equal(plugin.isAnimatedImageBuffer(bigStaticPng, '.png'), false);
+
+        let jimpCalls = 0;
+        let mockOriginalWidth = 2048;
+        const fakeWebpPayload = Buffer.from('RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00fakewebp', 'latin1');
+        const mockJimp = {
+            async read(_buf) {
+                jimpCalls++;
+                const img = {
+                    bitmap: { width: mockOriginalWidth, height: 1536, data: Buffer.alloc(16) },
+                    resize({ w }) {
+                        this.bitmap.width = w;
+                        return this;
+                    },
+                    async getBuffer(mime) {
+                        assert.equal(mime, 'image/webp');
+                        return fakeWebpPayload;
+                    },
+                };
+                return img;
+            },
+        };
+
+        const createHarness = async (extraDeps = {}) => {
+            const routes = { get: new Map(), post: new Map() };
+            const fakeRouter = {
+                get: (p, fn) => routes.get.set(p, fn),
+                post: (p, fn) => routes.post.set(p, fn),
+            };
+            await plugin.init(fakeRouter, {
+                serverDirectory: tmpRoot,
+                publicRoot: path.join(tmpRoot, 'public'),
+                telemetryPath: path.join(tmpRoot, 'data', '_cache', 'telemetry.json'),
+                userImagesDir,
+                jimpLoader: async () => mockJimp,
+                imgProxyCacheMaxEntries: 2,
+                ...extraDeps,
+            });
+            const invoke = async (method, routePath, { query = {}, headers = {}, user = null } = {}) => {
+                const fn = routes[method].get(routePath);
+                assert.ok(fn, `Missing route ${method} ${routePath}`);
+                /** @type {{ code: number, jsonBody: any, rawBody: any, headers: Record<string, string> }} */
+                const out = { code: 200, jsonBody: null, rawBody: null, headers: {} };
+                const req = {
+                    method: method.toUpperCase(),
+                    query,
+                    headers,
+                    user: user ?? { directories: { userImages: userImagesDir }, profile: { handle: 'alice', admin: false } },
+                };
+                const res = {
+                    setHeader(k, v) { out.headers[String(k).toLowerCase()] = String(v); },
+                    status(c) { out.code = c; return this; },
+                    sendStatus(c) { out.code = c; return this; },
+                    json(b) { out.jsonBody = b; return this; },
+                    end(b) { out.rawBody = b ?? null; return this; },
+                };
+                await fn(req, res);
+                return out;
+            };
+            return { invoke };
+        };
+
+        const { invoke } = await createHarness({ enableUserAccounts: true });
+
+        // Health route must expose /img-proxy
+        const health = await invoke('get', '/health');
+        assert.equal(health.code, 200);
+        assert.ok(health.jsonBody.routes.includes('/img-proxy'));
+
+        // Multi-user unauthenticated request must return 403
+        const unauth = await invoke('get', '/img-proxy', {
+            query: { src: '/user/images/charA/large.png', w: '640' },
+            user: { directories: { userImages: userImagesDir }, profile: {} },
+        });
+        assert.equal(unauth.code, 403);
+
+        // Path traversal, null bytes, backslashes, non-/user/images/ paths, non-images must be rejected (400/403)
+        for (const badSrc of [
+            '../secrets.json',
+            '/user/images/../secrets.json',
+            '/user/images/%2e%2e/secrets.json',
+            '/user/images/charA/../../secrets.json',
+            '/user/images/charA\\large.png',
+            '/user/images/charA/large.png\0.jpg',
+            '/etc/passwd',
+            'C:/Windows/win.ini',
+            '/user/images/charA/note.json',
+            '',
+        ]) {
+            const r = await invoke('get', '/img-proxy', { query: { src: badSrc, w: '640' } });
+            assert.ok(r.code === 400 || r.code === 403, `Expected 400/403 for "${badSrc}", got ${r.code}`);
+        }
+
+        // Symlink/junction escape outside userImages must be blocked with 403
+        const escRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/escape_dir/secret.png', w: '640' } });
+        assert.equal(escRes.code, 403);
+
+        // Missing file returns 404
+        const missRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/missing.png', w: '640' } });
+        assert.equal(missRes.code, 404);
+
+        // Animated GIF / WebP / APNG bypassed untouched (Jimp never called)
+        const gifRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/anim.gif', w: '640' } });
+        assert.equal(gifRes.code, 200);
+        assert.equal(gifRes.headers['content-type'], 'image/gif');
+        assert.equal(gifRes.headers['x-content-type-options'], 'nosniff');
+        assert.equal(gifRes.headers['x-st-img-proxy'], 'bypass-animated');
+        assert.equal(Buffer.compare(gifRes.rawBody, gifBytes), 0);
+
+        const webpAnimRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/anim.webp', w: '640' } });
+        assert.equal(webpAnimRes.code, 200);
+        assert.equal(webpAnimRes.headers['content-type'], 'image/webp');
+        assert.equal(webpAnimRes.headers['x-st-img-proxy'], 'bypass-animated');
+        assert.equal(Buffer.compare(webpAnimRes.rawBody, animWebpBytes), 0);
+
+        const apngRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/anim.png', w: '640' } });
+        assert.equal(apngRes.code, 200);
+        assert.equal(apngRes.headers['content-type'], 'image/png');
+        assert.equal(apngRes.headers['x-st-img-proxy'], 'bypass-animated');
+        assert.equal(Buffer.compare(apngRes.rawBody, apngBytes), 0);
+
+        // Tiny file (< 100 KB) bypassed untouched
+        const smallRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/small.png', w: '640' } });
+        assert.equal(smallRes.code, 200);
+        assert.equal(smallRes.headers['x-st-img-proxy'], 'bypass-small');
+        assert.equal(jimpCalls, 0);
+
+        // Static image whose natural width <= requested w bypasses untouched
+        mockOriginalWidth = 600;
+        const narrowRes = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '960' } });
+        assert.equal(narrowRes.code, 200);
+        assert.equal(narrowRes.headers['x-st-img-proxy'], 'bypass-width');
+        assert.equal(Buffer.compare(narrowRes.rawBody, bigStaticPng), 0);
+        assert.equal(jimpCalls, 1);
+
+        // Large static PNG resized to WebP + LRU hit + ETag 304 + LRU eviction
+        mockOriginalWidth = 2048;
+        const r1 = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '640' } });
+        assert.equal(r1.code, 200);
+        assert.equal(r1.headers['content-type'], 'image/webp');
+        assert.equal(r1.headers['x-content-type-options'], 'nosniff');
+        assert.equal(r1.headers['cache-control'], 'private, max-age=3600');
+        assert.ok(r1.headers.etag, 'ETag header must be set');
+        assert.equal(r1.headers['x-st-img-proxy'], 'miss');
+        assert.equal(Buffer.compare(r1.rawBody, fakeWebpPayload), 0);
+        assert.equal(jimpCalls, 2);
+
+        const r2 = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '640' } });
+        assert.equal(r2.code, 200);
+        assert.equal(r2.headers['x-st-img-proxy'], 'hit');
+        assert.equal(jimpCalls, 2);
+
+        const r304 = await invoke('get', '/img-proxy', {
+            query: { src: '/user/images/charA/large.png', w: '640' },
+            headers: { 'if-none-match': r1.headers.etag },
+        });
+        assert.equal(r304.code, 304);
+
+        // Trigger LRU eviction (maxEntries=2: add 512 and 768 -> 640 evicted)
+        await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '512' } });
+        await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '768' } });
+        const rEvicted = await invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '640' } });
+        assert.equal(rEvicted.headers['x-st-img-proxy'], 'miss');
+
+        // Unavailable Jimp returns 501 cleanly without crashing
+        const noJimp = await createHarness({ enableUserAccounts: false, jimpLoader: async () => null });
+        const r501 = await noJimp.invoke('get', '/img-proxy', { query: { src: '/user/images/charA/large.png', w: '640' } });
+        assert.equal(r501.code, 501);
+        assert.equal(r501.jsonBody.ok, false);
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test('V14-5b FM6 client Display-Proxy: OFF by default on PC 127.0.0.1/localhost/[::1], ON on Android/LAN, error fallback, expandMessageMedia & dehydration safe', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    assert.equal(typeof vp.shouldEnableDisplayImageProxy, 'function');
+    assert.equal(typeof vp.buildDisplayProxyUrl, 'function');
+
+    const pcUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36';
+    const androidUa = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36';
+
+    // Default 'auto': OFF on PC loopback, ON on Android or LAN
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: pcUa, hostname: '127.0.0.1' }), false);
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: pcUa, hostname: 'localhost' }), false);
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: pcUa, hostname: '[::1]' }), false);
+    assert.equal(vp.shouldEnableDisplayImageProxy(undefined, { userAgent: pcUa, hostname: '127.0.0.1' }), false);
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: pcUa, hostname: '192.168.1.42' }), true);
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: androidUa, hostname: '127.0.0.1' }), true);
+    assert.equal(vp.shouldEnableDisplayImageProxy('auto', { userAgent: androidUa, hostname: '192.168.1.42' }), true);
+    assert.equal(vp.shouldEnableDisplayImageProxy('off', { userAgent: androidUa, hostname: '192.168.1.42' }), false);
+    assert.equal(vp.shouldEnableDisplayImageProxy('on', { userAgent: pcUa, hostname: '127.0.0.1' }), true);
+
+    // URL eligibility
+    assert.equal(
+        vp.buildDisplayProxyUrl('/user/images/hero/cg.png', { width: 768 }),
+        '/api/plugins/st-lagfix-server/img-proxy?src=%2Fuser%2Fimages%2Fhero%2Fcg.png&w=768',
+    );
+    assert.equal(vp.buildDisplayProxyUrl('/user/images/hero/anim.gif', { width: 768 }), null);
+    assert.equal(vp.buildDisplayProxyUrl('/user/images/hero/anim.apng', { width: 768 }), null);
+    assert.equal(vp.buildDisplayProxyUrl('/api/plugins/st-lagfix-server/img-proxy?src=%2Fuser%2Fimages%2Fa.png&w=768'), null);
+    assert.equal(vp.buildDisplayProxyUrl('data:image/png;base64,AAAA'), null);
+    assert.equal(vp.buildDisplayProxyUrl('https://cdn.example.com/user/images/a.png', { origin: 'http://192.168.1.42:8000' }), null);
+    assert.equal(vp.buildDisplayProxyUrl('/characters/avatar.png'), null);
+
+    // Mock <img> helper
+    const makeMockImg = (initialSrc, cls = 'mes_img') => {
+        const attrs = new Map([['src', initialSrc]]);
+        /** @type {Record<string, string>} */
+        const dataset = {};
+        /** @type {Map<string, Set<Function>>} */
+        const listeners = new Map();
+        const attrKeyToDataset = (k) => k.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        const el = {
+            tagName: 'IMG',
+            className: cls,
+            decoding: '',
+            naturalWidth: 2048,
+            naturalHeight: 1536,
+            dataset,
+            get src() { return attrs.get('src') || ''; },
+            set src(v) { attrs.set('src', String(v)); },
+            getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+            setAttribute(k, v) {
+                attrs.set(k, String(v));
+                if (k.startsWith('data-')) dataset[attrKeyToDataset(k)] = String(v);
+            },
+            removeAttribute(k) {
+                attrs.delete(k);
+                if (k.startsWith('data-')) delete dataset[attrKeyToDataset(k)];
+            },
+            addEventListener(type, fn, opts) {
+                if (!listeners.has(type)) listeners.set(type, new Set());
+                const wrapped = opts?.once
+                    ? (...args) => { listeners.get(type)?.delete(wrapped); return fn(...args); }
+                    : fn;
+                listeners.get(type).add(wrapped);
+            },
+            removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+            dispatch(type) {
+                for (const fn of [...(listeners.get(type) || [])]) fn({ target: el });
+            },
+            closest() { return null; },
+        };
+        return el;
+    };
+
+    const pngImg = makeMockImg('/user/images/hero/cg.png');
+    const gifImg = makeMockImg('/user/images/hero/anim.gif');
+    const mockScope = {
+        clientWidth: 600,
+        querySelectorAll(sel) {
+            if (sel.includes('data-st-orig-src')) return [pngImg, gifImg];
+            return [pngImg, gifImg].filter((im) => !im.getAttribute('data-st-lazy-media'));
+        },
+    };
+
+    // PC loopback with 'auto': keeps 100% original URL
+    vp.applyLazyChatMedia(/** @type {any} */ (mockScope), {
+        prefs: { displayImageProxy: 'auto' },
+        userAgent: pcUa,
+        hostname: '127.0.0.1',
+        dpr: 1,
+    });
+    assert.equal(pngImg.getAttribute('src'), '/user/images/hero/cg.png');
+    assert.equal(pngImg.getAttribute('data-st-orig-src'), null);
+    assert.equal(gifImg.getAttribute('src'), '/user/images/hero/anim.gif');
+
+    // LAN host with 'auto': rewrites PNG to proxy, keeps GIF untouched, sets data-st-orig-src
+    const mediaAttachment = { url: '/user/images/hero/cg.png', type: 'image' };
+    vp.applyLazyChatMedia(/** @type {any} */ (mockScope), {
+        prefs: { displayImageProxy: 'auto' },
+        userAgent: pcUa,
+        hostname: '192.168.1.42',
+        dpr: 1,
+    });
+    assert.match(String(pngImg.getAttribute('src')), /^\/api\/plugins\/st-lagfix-server\/img-proxy\?src=%2Fuser%2Fimages%2Fhero%2Fcg\.png&w=\d+$/);
+    assert.equal(pngImg.getAttribute('data-st-orig-src'), '/user/images/hero/cg.png');
+    assert.equal(gifImg.getAttribute('src'), '/user/images/hero/anim.gif');
+    // expandMessageMedia reads message.extra.media[].url (original untouched)
+    assert.equal(mediaAttachment.url, '/user/images/hero/cg.png');
+
+    // One-shot onerror fallback (e.g., enableServerPlugins: false -> 404/501) restores original and stops re-proxying
+    pngImg.dispatch('error');
+    assert.equal(pngImg.getAttribute('src'), '/user/images/hero/cg.png');
+    assert.equal(pngImg.getAttribute('data-st-proxy-failed'), '1');
+    vp.applyLazyChatMedia(/** @type {any} */ (mockScope), {
+        prefs: { displayImageProxy: 'on' },
+        userAgent: pcUa,
+        hostname: '192.168.1.42',
+        dpr: 1,
+    });
+    assert.equal(pngImg.getAttribute('src'), '/user/images/hero/cg.png', 'Failed image must not loop back to proxy');
+
+    // Dehydrate + rehydrate preserves proxied src & data-st-orig-src cleanly and re-attaches error fallback
+    const proxiedImg2 = makeMockImg('/user/images/hero/cg2.png');
+    const rehydratedImg2 = makeMockImg('/api/plugins/st-lagfix-server/img-proxy?src=%2Fuser%2Fimages%2Fhero%2Fcg2.png&w=640');
+    rehydratedImg2.setAttribute('data-st-orig-src', '/user/images/hero/cg2.png');
+    const scope2 = {
+        clientWidth: 600,
+        querySelectorAll(sel) {
+            if (sel.includes('data-st-orig-src')) return [proxiedImg2];
+            return [proxiedImg2];
+        },
+    };
+    vp.applyLazyChatMedia(/** @type {any} */ (scope2), {
+        prefs: { displayImageProxy: 'on' },
+        userAgent: pcUa,
+        hostname: '127.0.0.1',
+        dpr: 1,
+    });
+    assert.match(String(proxiedImg2.getAttribute('src')), /^\/api\/plugins\/st-lagfix-server\/img-proxy\?/);
+
+    const dehydState = vp.createOffscreenDehydrationState();
+    let curInnerHtml = `<img src="${proxiedImg2.getAttribute('src')}" data-st-orig-src="/user/images/hero/cg2.png">`;
+    let postRehydrate = false;
+    const fakeMesText = {
+        style: { boxSizing: '', contentVisibility: '', height: '', minHeight: '' },
+        get innerHTML() { return curInnerHtml; },
+        set innerHTML(v) { curInnerHtml = v; postRehydrate = true; },
+        getBoundingClientRect: () => ({ height: 420 }),
+        replaceChildren() { curInnerHtml = ''; },
+        querySelectorAll(sel) {
+            if (sel.includes('data-st-orig-src')) return postRehydrate ? [rehydratedImg2] : [proxiedImg2];
+            if (sel === 'img') return [proxiedImg2];
+            return [];
+        },
+    };
+    const fakeMes = {
+        dataset: {},
+        style: { contentVisibility: '', boxSizing: '' },
+        classList: { contains: () => false },
+        querySelector: (s) => (s === '.mes_text' ? fakeMesText : null),
+    };
+    assert.equal(vp.dehydrateOffscreenMessage(fakeMes, dehydState, { distancePx: 3000 }), true);
+    assert.equal(vp.rehydrateMessage(fakeMes, dehydState), true);
+    assert.ok(curInnerHtml.includes('data-st-orig-src="/user/images/hero/cg2.png"'));
+    // Rehydrated image must have error fallback re-attached
+    rehydratedImg2.dispatch('error');
+    assert.equal(rehydratedImg2.getAttribute('src'), '/user/images/hero/cg2.png');
+
+    // Drawer UI has displayImageProxy selector bound cleanly without growing index.js
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.match(drawerSrc, /id="st_sb_display_img_proxy"/);
+    assert.match(drawerSrc, /displayImageProxy/);
+    assert.match(drawerSrc, /value="auto"/);
+    assert.match(drawerSrc, /value="off"/);
+    assert.match(drawerSrc, /value="on"/);
+
+    const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
+});

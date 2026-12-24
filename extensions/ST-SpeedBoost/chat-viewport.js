@@ -8,6 +8,180 @@ export const OFFSCREEN_DEHYD_MIN_DISTANCE_PX = 2500;
 export const OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX = 1800;
 export const UI_SCROLL_LOCK_MS = 140;
 export const HEAVY_IDLE_SETTLE_MS = 950;
+export const IMG_PROXY_ENDPOINT = '/api/plugins/st-lagfix-server/img-proxy';
+
+const IMG_PROXY_SKIP_EXT_RE = /\.(?:gif|apng|mp4|webm|svg)$/i;
+const _imgProxyFallbackBound = new WeakSet();
+
+/**
+ * Checks whether a hostname refers to the local loopback interface.
+ * @param {string | null | undefined} hostname
+ * @returns {boolean}
+ */
+export function isLoopbackHost(hostname) {
+    const clean = String(hostname || '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.+$/, '');
+    if (!clean) return true;
+    return clean === '127.0.0.1'
+        || clean === 'localhost'
+        || clean === '::1'
+        || clean === '0.0.0.0'
+        || clean.endsWith('.localhost');
+}
+
+/**
+ * Evaluates whether the server display-proxy should be active (`auto` = Android/LAN only, OFF on PC loopback).
+ * @param {unknown} [mode]
+ * @param {{ userAgent?: string, hostname?: string }} [env]
+ * @returns {boolean}
+ */
+export function shouldEnableDisplayImageProxy(mode = 'auto', env = {}) {
+    const normalized = String(mode ?? 'auto').trim().toLowerCase();
+    if (normalized === 'off') return false;
+    if (normalized === 'on') return true;
+    const ua = env.userAgent !== undefined
+        ? String(env.userAgent || '')
+        : (typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '');
+    if (/Android/i.test(ua)) return true;
+    const host = env.hostname !== undefined
+        ? String(env.hostname || '')
+        : (typeof location !== 'undefined' ? String(location.hostname || '') : '');
+    if (!host.trim()) return false;
+    return !isLoopbackHost(host);
+}
+
+/**
+ * Builds a bounded display-proxy URL for eligible same-origin `/user/images/*` assets, or `null` when skipped.
+ * @param {unknown} rawSrc
+ * @param {{ width?: number, columnWidthPx?: number, dpr?: number, origin?: string }} [opts]
+ * @returns {string | null}
+ */
+export function buildDisplayProxyUrl(rawSrc, opts = {}) {
+    if (typeof rawSrc !== 'string') return null;
+    const trimmed = rawSrc.trim();
+    if (!trimmed || trimmed.includes(IMG_PROXY_ENDPOINT)) return null;
+    if (/^(?:data|blob|javascript|vbscript):/i.test(trimmed)) return null;
+    if (trimmed.includes('\\')) return null;
+
+    const baseOrigin = opts.origin
+        || (typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+            ? location.origin
+            : 'http://localhost.invalid');
+    /** @type {URL} */
+    let parsed;
+    try {
+        parsed = new URL(trimmed, baseOrigin);
+    } catch {
+        return null;
+    }
+    if (parsed.origin !== baseOrigin) return null;
+    const pathname = parsed.pathname || '';
+    if (!pathname.startsWith('/user/images/')) return null;
+    if (pathname.split('/').some((seg) => seg === '..')) return null;
+    if (IMG_PROXY_SKIP_EXT_RE.test(pathname)) return null;
+
+    let targetW;
+    if (Number.isFinite(Number(opts.width)) && Number(opts.width) > 0) {
+        targetW = Math.max(128, Math.min(2048, Math.round(Number(opts.width))));
+    } else {
+        const colW = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
+            ? Number(opts.columnWidthPx)
+            : 720;
+        const rawDpr = Number.isFinite(Number(opts.dpr)) && Number(opts.dpr) > 0
+            ? Number(opts.dpr)
+            : (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0 ? Number(window.devicePixelRatio) : 1);
+        const effDpr = Math.min(2, Math.max(1, rawDpr));
+        const rawPx = Math.ceil((colW * effDpr) / 64) * 64;
+        targetW = Math.max(128, Math.min(2048, rawPx));
+    }
+    return `${IMG_PROXY_ENDPOINT}?src=${encodeURIComponent(pathname)}&w=${targetW}`;
+}
+
+/**
+ * Attaches a one-shot error fallback restoring `data-st-orig-src` if the server plugin is disabled or returns an error.
+ * @param {any} el
+ */
+function attachImgProxyErrorFallback(el) {
+    if (!el || _imgProxyFallbackBound.has(el)) return;
+    _imgProxyFallbackBound.add(el);
+    const restoreOrig = () => {
+        if (typeof el.removeEventListener === 'function') {
+            el.removeEventListener('error', restoreOrig);
+        }
+        const orig = (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-orig-src') : null)
+            || el.dataset?.stOrigSrc
+            || '';
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-st-proxy-failed', '1');
+        else if (el.dataset) el.dataset.stProxyFailed = '1';
+        if (orig) {
+            const cur = (typeof el.getAttribute === 'function' ? el.getAttribute('src') : null) || el.src || '';
+            if (cur !== orig) el.src = orig;
+        }
+    };
+    if (typeof el.addEventListener === 'function') {
+        el.addEventListener('error', restoreOrig, { once: true });
+    } else {
+        const prev = el.onerror;
+        el.onerror = function onImgProxyErr(ev) {
+            el.onerror = prev || null;
+            restoreOrig();
+            if (typeof prev === 'function') return prev.call(this, ev);
+            return undefined;
+        };
+    }
+}
+
+/**
+ * Rewrites eligible `/user/images/*` elements to the display-proxy when enabled, or restores originals when disabled.
+ * @param {Element | Document | any} scope
+ * @param {{ prefs?: Record<string, any>, userAgent?: string, hostname?: string, origin?: string, dpr?: number, width?: number, columnWidthPx?: number }} [opts]
+ */
+export function applyDisplayImageProxy(scope, opts = {}) {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const mode = opts?.prefs?.displayImageProxy ?? 'auto';
+    const pluginDisabled = typeof globalThis !== 'undefined' && globalThis.__ST_V10_PLUGIN_AVAIL__ === false;
+    const enabled = !pluginDisabled && shouldEnableDisplayImageProxy(mode, opts);
+    const candidates = scope.querySelectorAll('img[src*="/user/images/"], img[data-st-orig-src]');
+    if (!candidates || candidates.length === 0) return;
+
+    const columnWidthPx = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
+        ? Number(opts.columnWidthPx)
+        : (Number(/** @type {any} */ (scope).clientWidth) > 0 ? Number(/** @type {any} */ (scope).clientWidth) : 720);
+
+    for (let i = 0; i < candidates.length; i++) {
+        const el = /** @type {any} */ (candidates[i]);
+        if (!el) continue;
+        const curSrc = (typeof el.getAttribute === 'function' ? el.getAttribute('src') : null) || el.src || '';
+        const origSrc = (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-orig-src') : null)
+            || el.dataset?.stOrigSrc
+            || '';
+
+        if (!enabled) {
+            if (origSrc && curSrc.includes(IMG_PROXY_ENDPOINT)) {
+                el.src = origSrc;
+                if (typeof el.removeAttribute === 'function') el.removeAttribute('data-st-orig-src');
+                else if (el.dataset) delete el.dataset.stOrigSrc;
+            }
+            continue;
+        }
+
+        const failed = (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-proxy-failed') : null)
+            || el.dataset?.stProxyFailed;
+        if (failed === '1') continue;
+
+        if (curSrc.includes(IMG_PROXY_ENDPOINT)) {
+            if (origSrc) attachImgProxyErrorFallback(el);
+            continue;
+        }
+
+        const proxyUrl = buildDisplayProxyUrl(curSrc, { ...opts, columnWidthPx });
+        if (!proxyUrl) continue;
+
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-st-orig-src', curSrc);
+        else if (el.dataset) el.dataset.stOrigSrc = curSrc;
+        attachImgProxyErrorFallback(el);
+        el.src = proxyUrl;
+    }
+}
 
 const PANEL_SCROLL_LOCK_IDS = new Set([
     'select_chat_div',
@@ -404,9 +578,10 @@ export function toggleInChatIframeHibernation(
 
 /**
  * @param {Element | Document | null} [rootEl]
+ * @param {{ prefs?: Record<string, any>, userAgent?: string, hostname?: string, origin?: string, dpr?: number, width?: number, columnWidthPx?: number }} [opts]
  * @returns {void}
  */
-export function applyLazyChatMedia(rootEl) {
+export function applyLazyChatMedia(rootEl, opts = {}) {
     const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
     const scope = rootEl || chatEl || (typeof document !== 'undefined' ? document : null);
     if (!scope || !scope.querySelectorAll) return;
@@ -435,6 +610,7 @@ export function applyLazyChatMedia(rootEl) {
             if (!img.getAttribute('loading')) img.setAttribute('loading', 'lazy');
         }
     }
+    applyDisplayImageProxy(scope, opts);
     if (typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ !== true && globalThis.__ST_V8_DISABLE_MEDIA_LRU__ !== true) {
         try { globalThis.__ST_V8_SWEEP_MEDIA_BLOBS__?.(chatEl || scope, { applyLazyAttrs: false }); } catch {}
     }
@@ -709,6 +885,12 @@ export function rehydrateMessage(mesEl, state) {
         if (typeof mesText.querySelectorAll === 'function') {
             const lingeringImgs = mesText.querySelectorAll('img[data-st-dehyd-src], img[data-st-dehyd-srcset]');
             for (let i = 0; i < lingeringImgs.length; i++) restoreDehydratedImage(lingeringImgs[i]);
+            const proxiedImgs = mesText.querySelectorAll('img[data-st-orig-src]');
+            for (let i = 0; i < proxiedImgs.length; i++) {
+                const pImg = /** @type {any} */ (proxiedImgs[i]);
+                const pSrc = (typeof pImg.getAttribute === 'function' ? pImg.getAttribute('src') : null) || pImg.src || '';
+                if (pSrc.includes(IMG_PROXY_ENDPOINT)) attachImgProxyErrorFallback(pImg);
+            }
         }
         if (mesText.style && snap.prevTextStyles) {
             mesText.style.height = snap.prevTextStyles.height;
@@ -1775,7 +1957,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function scheduleLazyChatMedia() {
         scheduler.scheduleWhenIdle('chat-media', () => {
-            applyLazyChatMedia(document.getElementById('chat'));
+            applyLazyChatMedia(document.getElementById('chat'), { prefs });
         }, { settleMs: 180, useRic: true, ricTimeout: 600, cancelOnScroll: true });
     }
 
@@ -2497,7 +2679,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         syncLazyIframeObservers,
         restoreAllDeferredIframes,
         installChatMediaLazyObserver,
-        applyLazyChatMedia,
+        applyLazyChatMedia: (rootEl, opts) => applyLazyChatMedia(rootEl, opts || { prefs }),
         syncRecentChatMessages,
         syncChatMesViewportObserver,
         syncMessageLevelVirtualization,

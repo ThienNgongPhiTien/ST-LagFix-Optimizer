@@ -79,6 +79,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     TOKENIZER_ASSET: '/api/plugins/st-lagfix-server/tokenizer-asset/:assetId',
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
     PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
+    IMG_PROXY: '/api/plugins/st-lagfix-server/img-proxy',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
