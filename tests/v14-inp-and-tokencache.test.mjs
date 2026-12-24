@@ -1,0 +1,855 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+
+import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
+import { BackupSession } from '../modules/patch-primitives.mjs';
+import { applyFrontendRenderPatch } from '../modules/patches/frontend-render-patch.mjs';
+import { installRootScrollLockGuard } from '../extensions/ST-SpeedBoost/runtime-guards.js';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+
+function makeStyleTarget() {
+    const props = new Map();
+    const writes = [];
+    return {
+        props,
+        writes,
+        style: {
+            setProperty(name, value) {
+                writes.push({ name, value });
+                if (value === '') props.delete(name);
+                else props.set(name, value);
+            },
+            getPropertyValue(name) {
+                return props.get(name) ?? '';
+            },
+        },
+    };
+}
+
+function makeFakeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        contains: (c) => set.has(c),
+        add: (...cs) => cs.forEach((c) => set.add(c)),
+        remove: (...cs) => cs.forEach((c) => set.delete(c)),
+        toggle: (c, force) => {
+            if (force === undefined) {
+                if (set.has(c)) { set.delete(c); return false; }
+                set.add(c); return true;
+            }
+            if (force) set.add(c);
+            else set.delete(c);
+            return Boolean(force);
+        },
+    };
+}
+
+function buildScriptFixture(eol = '\n') {
+    const lines = [
+        'let chat = [];',
+        'let this_edit_mes_id = undefined;',
+        'let this_edit_mes_chname = "";',
+        'let isChatLoading = false;',
+        'let chatLoadCount = 0;',
+        'let is_delete_mode = false;',
+        'let extension_prompts = {};',
+        'let itemizedPrompts = [];',
+        'let animation_duration = 125;',
+        'export async function clearChat({ clearData = false } = {}) {',
+        '    if (clearData) {',
+        '        chat.length = 0;',
+        '        isChatLoading = true;',
+        '        chatLoadCount++;',
+        '    }',
+        '    cancelDebouncedChatSave();',
+        '    cancelDebouncedMetadataSave();',
+        '    invalidateDeltaChatState();',
+        '    closeMessageEditor();',
+        '    extension_prompts = {};',
+        '    if (is_delete_mode) {',
+        "        $('#dialogue_del_mes_cancel').trigger('click');",
+        '    }',
+        '    chatElement.children().remove();',
+        "    chatElement.removeClass('chat_opened');",
+        '    await saveItemizedPrompts(getCurrentChatId());',
+        '    itemizedPrompts.length = 0;',
+        '}',
+        'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+        '    /** @type {Partial<DOMPurify.Config>} */',
+        '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+        '',
+        '    return messageFormatting(',
+        '        message.extra?.display_text || message.mes,',
+        '        message.name,',
+        '        message.is_system,',
+        '        message.is_user,',
+        '        messageId,',
+        '        sanitizerOverrides,',
+        '        false,',
+        '    );',
+        '}',
+        'export async function messageEdit(editMessageId) {',
+        '    const editMessage = chat[editMessageId];',
+        '    if (!editMessage) {',
+        '        return;',
+        '    }',
+        '    const messageElement = chatElement.find(`.mes[mesid="${editMessageId}"]`);',
+        '    if (messageElement.length === 0) {',
+        '        return;',
+        '    }',
+        '    this_edit_mes_id = editMessageId;',
+        '    this_edit_mes_chname = editMessage.name || (editMessage.is_user ? name1 : name2);',
+        '    refreshSwipeButtons();',
+        '    const chatScrollPosition = chatElement.scrollTop();',
+        "    const messageBlock = messageElement.find('.mes_block');",
+        "    const messageText = messageBlock.find('.mes_text');",
+        '',
+        '    messageText.empty();',
+        "    messageBlock.find('.mes_buttons').css('display', 'none');",
+        "    messageBlock.find('.mes_edit_buttons').css('display', 'inline-flex');",
+        '}',
+        'async function messageEditCancel(messageId = this_edit_mes_id) {',
+        '    let text = chat[messageId].mes;',
+        '    let thisMesDiv;',
+        "    if (this?.classList?.contains('mes_edit_cancel')) {",
+        "        thisMesDiv = $(this).closest('.mes');",
+        '    } else {',
+        '        thisMesDiv = chatElement.children(\'.mes\').filter(`[mesid="${messageId}"]`);',
+        '    }',
+        '',
+        "    const thisMesBlock = thisMesDiv.find('.mes_block');",
+        "    thisMesBlock.find('.mes_text').empty();",
+        "    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');",
+        "    thisMesBlock.find('.mes_buttons').css('display', '');",
+        "    thisMesBlock.find('.mes_text')",
+        '        .append(messageFormatting(',
+        '            text,',
+        '            this_edit_mes_chname,',
+        '            chat[messageId].is_system,',
+        '            chat[messageId].is_user,',
+        '            messageId,',
+        '            {},',
+        '            false,',
+        '        ));',
+        '    appendMediaToMessage(chat[messageId], thisMesDiv);',
+        '    addCopyToCodeBlocks(thisMesDiv);',
+        '',
+        "    const reasoningEditDone = thisMesBlock.find('.mes_reasoning_edit_cancel:visible');",
+        '    if (reasoningEditDone.length > 0) {',
+        "        reasoningEditDone.trigger('click');",
+        '    }',
+        '',
+        '    await eventSource.emit(event_types.MESSAGE_UPDATED, messageId);',
+        '    if (messageId == this_edit_mes_id) {',
+        '        this_edit_mes_id = undefined;',
+        '    }',
+        '',
+        '    showSwipeButtons();',
+        '}',
+        'async function messageEditDone(div) {',
+        '    if (!(this_edit_mes_id >= 0)) {',
+        '        return;',
+        '    }',
+        '    const updatedMessage = updateMessage(div);',
+        '    if (!updatedMessage) {',
+        '        await messageEditCancel(this_edit_mes_id);',
+        '        return;',
+        '    }',
+        '    let { mesBlock, text, mes, bias } = updatedMessage;',
+        '    await eventSource.emit(event_types.MESSAGE_EDITED, this_edit_mes_id);',
+        '    text = chat[this_edit_mes_id]?.mes ?? text;',
+        "    mesBlock.find('.mes_text').empty();",
+        "    mesBlock.find('.mes_edit_buttons').css('display', 'none');",
+        "    mesBlock.find('.mes_buttons').css('display', '');",
+        "    mesBlock.find('.mes_text').append(messageFormatting(text, this_edit_mes_chname, mes.is_system, mes.is_user, this_edit_mes_id, {}, false));",
+        '    await eventSource.emit(event_types.MESSAGE_UPDATED, this_edit_mes_id);',
+        '    this_edit_mes_id = undefined;',
+        '    await saveChatConditional();',
+        '    showSwipeButtons();',
+        '}',
+        'async function swipe(mesId) {',
+        '    let thisMesDivHeight = 120;',
+        "    let thisMesText = [{ scrollHeight: 160 }];",
+        '    async function animateSwipeTransition(mesId, { xStart = \'0px\', xEnd = \'0px\', duration = animation_duration, classes = \'\', freeze = false } = {}) {',
+        '        if (duration <= 50) return;',
+        '        const MAXIMUM_ANIMATED = 100;',
+        "        const messages = chatElement.children('.mes');",
+        "        const firstDisplayedMesId = Number(messages.first().attr('mesid'));",
+        '        const swipedMessagesDiv = messages.filter((index, div) => {',
+        '            const divMessageId = firstDisplayedMesId + index;',
+        '            return (divMessageId < mesId + MAXIMUM_ANIMATED && divMessageId >= mesId);',
+        '        });',
+        '        if (swipedMessagesDiv.length > 0) {',
+        "            let swipeClasses = '.mes_block, .mesAvatarWrapper';",
+        '            swipeClasses += classes;',
+        '            const swipedElementsDiv = swipedMessagesDiv.children(swipeClasses);',
+        '            if (swipedElementsDiv.length > 0) {',
+        "                document.documentElement.style.setProperty('--slide-mes-x-start', xStart);",
+        "                document.documentElement.style.setProperty('--slide-mes-x-end', xEnd);",
+        "                document.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);",
+        '',
+        "                swipedElementsDiv.removeClass('slide');",
+        '                void swipedElementsDiv[0].offsetWidth;',
+        "                swipedElementsDiv.addClass('slide');",
+        '',
+        '                const endSlide = () => {',
+        "                    swipedElementsDiv.removeClass('slide');",
+        '',
+        "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
+        "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
+        "                    document.documentElement.style.setProperty('--slide-mes-duration', '');",
+        '                    return true;',
+        '                };',
+        '                const animations = swipedElementsDiv[0]?.getAnimations() ?? [];',
+        "                const animation = animations.filter((a) => a instanceof globalThis.CSSAnimation && a.animationName == 'slide')[0];",
+        '                try {',
+        '                    await Promise.race([animation?.finished, createTimeout(duration * 2, `The ${duration}ms swipe animation has not ended after ${duration * 2}ms. It has been skipped.`)].filter(Boolean));',
+        '                } catch (error) {',
+        '                    console.warn(error);',
+        '                }',
+        '',
+        '                return freeze ? endSlide : endSlide();',
+        '            }',
+        '        }',
+        '        return false;',
+        '    }',
+        '    function expandNewMessage(thisMesDiv) {',
+        "        const is_animation_scroll = (chatElement.scrollTop() >= (chatElement.prop('scrollHeight') - chatElement.outerHeight()) - 10);",
+        '',
+        '        let new_height = thisMesDivHeight - (thisMesTextHeight - thisMesText[0].scrollHeight);',
+        '        if (new_height < 103) new_height = 103;',
+        '',
+        "        thisMesDiv.animate({ height: new_height + 'px' }, {",
+        '            duration: 0,',
+        '            queue: false,',
+        '            progress: function (animation, progress, remainingMs) {',
+        '                if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));',
+        '            },',
+        '            complete: function () {',
+        "                thisMesDiv.css('height', 'auto');",
+        '                if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));',
+        '            },',
+        '        });',
+        '    }',
+        '    return { animateSwipeTransition, expandNewMessage };',
+        '}',
+    ];
+    return lines.join(eol) + eol;
+}
+
+function buildPromptManagerFixture(eol = '\n') {
+    return [
+        'export class PromptManager {',
+        '    constructor() {',
+        "        this.configuration = { prefix: '', sortableDelay: 0, promptOrder: { strategy: 'global' } };",
+        '        this.activeCharacter = null;',
+        '        this.error = null;',
+        '        // Enable and disable prompts',
+        '        this.handleToggle = (event) => {',
+        "            const promptID = event.target.closest('.' + this.configuration.prefix + 'prompt_manager_prompt').dataset.pmIdentifier;",
+        '            const promptOrderEntry = this.getPromptOrderEntry(this.activeCharacter, promptID);',
+        '            const counts = this.tokenHandler.getCounts();',
+        '',
+        '            counts[promptID] = null;',
+        '            promptOrderEntry.enabled = !promptOrderEntry.enabled;',
+        '            this.render();',
+        '            this.saveServiceSettings();',
+        '        };',
+        '    }',
+        '    render(afterTryGenerate = true) {',
+        "        if (main_api !== 'openai') return;",
+        '',
+        "        if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;",
+        '        this.error = null;',
+        '',
+        '        waitUntilCondition(() => !is_send_press && !is_group_generating, 1024 * 1024, 100).then(async () => {',
+        '            if (true === afterTryGenerate) {',
+        "                this.profileStart('filling context');",
+        '                this.tryGenerate().finally(async () => {',
+        "                    this.profileEnd('filling context');",
+        "                    this.profileStart('render');",
+        '                    const scrollPosition = this.#getScrollPosition();',
+        '                    await this.renderPromptManager();',
+        '                    await this.renderPromptManagerListItems();',
+        '                    this.makeDraggable();',
+        '                    this.#setScrollPosition(scrollPosition);',
+        "                    this.profileEnd('render');",
+        '                });',
+        '            } else {',
+        "                this.profileStart('render');",
+        '                const scrollPosition = this.#getScrollPosition();',
+        '                await this.renderPromptManager();',
+        '                await this.renderPromptManagerListItems();',
+        '                this.makeDraggable();',
+        '                this.#setScrollPosition(scrollPosition);',
+        "                this.profileEnd('render');",
+        '            }',
+        '        }).catch(() => {',
+        "            console.log('Timeout while waiting for send press to be false');",
+        '        });',
+        '    }',
+        '    #getScrollPosition() { return 0; }',
+        '    #setScrollPosition(_pos) {}',
+        '    makeDraggable() {',
+        '        $(`#${this.configuration.prefix}prompt_manager_list`).sortable({',
+        '            delay: this.configuration.sortableDelay,',
+        "            handle: isMobile() ? '.drag-handle' : null,",
+        '            items: `.${this.configuration.prefix}prompt_manager_prompt_draggable`,',
+        '            update: (event, ui) => {',
+        '                const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);',
+        "                const promptListElement = $(`#${this.configuration.prefix}prompt_manager_list`).sortable('toArray', { attribute: 'data-pm-identifier' });",
+        '                const idToObjectMap = new Map(promptOrder.map(prompt => [prompt.identifier, prompt]));',
+        '                const updatedPromptOrder = promptListElement.map(identifier => idToObjectMap.get(identifier));',
+        '',
+        '                this.removePromptOrderForCharacter(this.activeCharacter);',
+        '                this.addPromptOrderForCharacter(this.activeCharacter, updatedPromptOrder);',
+        '',
+        '                this.log(`Prompt order updated for ${this.activeCharacter.name}.`);',
+        '',
+        '                this.saveServiceSettings();',
+        '            },',
+        '        });',
+        '    }',
+        '}',
+    ].join(eol) + eol;
+}
+
+function buildRossFixture(eol = '\n') {
+    return [
+        '// [ST-LagFix v14.0.0] _stRossObserverV14',
+        'const observer = new MutationObserver(() => {});',
+        'export function wireSendTextarea(sendTextArea, cssAutofit, saveUserInputDebounced, autoFitSendTextAreaDebounced, autoFitSendTextArea) {',
+        "    sendTextArea.addEventListener('input', () => {",
+        '        saveUserInputDebounced();',
+        '',
+        '        if (cssAutofit) {',
+        '            // Unset modifications made with a manual resize',
+        "            sendTextArea.style.height = 'auto';",
+        '            return;',
+        '        }',
+        '',
+        "        const hasContent = sendTextArea.value !== '';",
+        '        if (hasContent) autoFitSendTextAreaDebounced();',
+        '        else autoFitSendTextArea();',
+        '    });',
+        '}',
+    ].join(eol) + eol;
+}
+
+test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under st-smooth-gpu & memoizes HTML LRU', async () => {
+    for (const eol of ['\n', '\r\n']) {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-swipe-'));
+        try {
+            const rel = 'public/script.js';
+            const abs = path.join(tmp, rel);
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            const orig = buildScriptFixture(eol);
+            fs.writeFileSync(abs, orig, 'utf8');
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', rel, orig), false);
+
+            const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+            const results = [];
+            const incompatibleFiles = [];
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup,
+                results,
+                incompatibleFiles,
+            });
+            await backup.commitJsBatch();
+
+            const patched = fs.readFileSync(abs, 'utf8');
+            assert.ok(patched.includes('_stSwipeLocalVarsV14'));
+            assert.ok(patched.includes('_stSwipeHtmlLruV14'));
+            assert.ok(!patched.includes("document.documentElement.style.setProperty('--slide-mes-x-start'"));
+            assert.ok(!patched.includes("'--slide-mes-duration'"));
+            assert.ok(patched.includes("setProperty('--slide-mes-x-duration', '')"));
+            if (eol === '\r\n') assert.ok(patched.includes('\r\n'));
+
+            // Execute patched functions in VM sandbox
+            const docEl = makeStyleTarget();
+            docEl.classList = makeFakeClassList(['st-smooth-gpu']);
+            const elemA = makeStyleTarget();
+            elemA.offsetWidth = 100;
+            elemA.getAnimations = () => [];
+            const elemB = makeStyleTarget();
+            elemB.offsetWidth = 100;
+            elemB.getAnimations = () => [];
+
+            const swipedElementsDiv = Object.assign([elemA, elemB], {
+                length: 2,
+                removeClass() {},
+                addClass() {},
+            });
+            const msgDiv = {
+                length: 1,
+                attr: () => '0',
+                filter: () => msgDiv,
+                first: () => msgDiv,
+                children: () => swipedElementsDiv,
+            };
+
+            let animateCalls = 0;
+            let cssHeight = '';
+            let scrollTopSet = null;
+            const thisMesDiv = {
+                animate: () => { animateCalls++; },
+                css: (k, v) => { if (k === 'height') cssHeight = v; },
+            };
+
+            let fmtCalls = 0;
+            const globalHost = {
+                __ST_REGEX_EPOCH__: 0,
+                __ST_MVU_VAR_EPOCH__: 0,
+                CSSAnimation: class CSSAnimation {},
+            };
+            const ctx = vm.createContext({
+                globalThis: globalHost,
+                document: {
+                    documentElement: docEl,
+                    createDocumentFragment: () => ({ firstChild: null, appendChild() {}, querySelector: () => null }),
+                },
+                console,
+                Promise,
+                Number,
+                String,
+                Boolean,
+                Array,
+                Map,
+                Math,
+                RegExp,
+                setTimeout,
+                clearTimeout,
+                createTimeout: () => Promise.resolve(),
+                getCurrentChatId: () => 'chat-1',
+                messageFormatting: (mes) => { fmtCalls++; return `<p>${mes}</p>`; },
+                chatElement: {
+                    children: () => msgDiv,
+                    scrollTop: (v) => { if (v !== undefined) { scrollTopSet = v; return; } return 500; },
+                    prop: () => 500,
+                    outerHeight: () => 100,
+                },
+                thisMesTextHeight: 120,
+                getMessageBottomHeight: () => 420,
+                cancelDebouncedChatSave: () => {},
+                cancelDebouncedMetadataSave: () => {},
+                invalidateDeltaChatState: () => {},
+                closeMessageEditor: () => {},
+                saveItemizedPrompts: async () => {},
+                $: () => ({ trigger() {} }),
+                eventSource: { emit: async () => {} },
+                event_types: { MESSAGE_UPDATED: 'MESSAGE_UPDATED', MESSAGE_EDITED: 'MESSAGE_EDITED' },
+                refreshSwipeButtons: () => {},
+                showSwipeButtons: () => {},
+                appendMediaToMessage: () => {},
+                addCopyToCodeBlocks: () => {},
+                updateMessage: () => null,
+                saveChatConditional: async () => {},
+                name1: 'User',
+                name2: 'Char',
+            });
+
+            const runnable = patched
+                .replace(/^export\s+/gm, '')
+                .replace('const _stSwipeHtmlLru', 'var _stSwipeHtmlLru');
+            vm.runInContext(runnable, ctx);
+
+            const helpers = await ctx.swipe(0);
+            await helpers.animateSwipeTransition(0, { xStart: '-10px', xEnd: '0px', duration: 100 });
+            assert.equal(docEl.writes.length, 0, '0 writes to document.documentElement.style');
+            assert.ok(elemA.writes.some((w) => w.name === '--slide-mes-x-start' && w.value === '-10px'));
+            assert.ok(elemB.writes.some((w) => w.name === '--slide-mes-x-end' && w.value === '0px'));
+            assert.ok(elemA.writes.some((w) => w.name === '--slide-mes-x-duration' && w.value === '100ms'));
+            assert.ok(elemA.writes.some((w) => w.name === '--slide-mes-x-duration' && w.value === ''));
+            assert.equal(elemA.writes.some((w) => w.name === '--slide-mes-duration'), false);
+
+            // expandNewMessage skips jQuery.animate under st-smooth-gpu
+            helpers.expandNewMessage(thisMesDiv);
+            assert.equal(animateCalls, 0);
+            assert.equal(cssHeight, 'auto');
+            assert.equal(scrollTopSet, 420);
+
+            // Without st-smooth-gpu it runs animate normally
+            docEl.classList.remove('st-smooth-gpu');
+            helpers.expandNewMessage(thisMesDiv);
+            assert.equal(animateCalls, 1);
+
+            // LRU hit/invalidation/bypass tests
+            const baseMsg = { mes: 'Hello swipe', name: 'Char', is_system: false, is_user: false, swipe_id: 0, swipes: ['Hello swipe'] };
+            const html1 = ctx.getMessageTextHTML(baseMsg, { messageId: 0 });
+            const html2 = ctx.getMessageTextHTML(baseMsg, { messageId: 0 });
+            assert.equal(html1, '<p>Hello swipe</p>');
+            assert.equal(html2, html1);
+            assert.equal(fmtCalls, 1, '2nd swipe read must hit LRU');
+
+            // Regex epoch bump invalidates LRU
+            globalHost.__ST_REGEX_EPOCH__ = 1;
+            ctx.getMessageTextHTML(baseMsg, { messageId: 0 });
+            assert.equal(fmtCalls, 2, 'regex epoch bump must invalidate LRU');
+
+            // MVU epoch bump invalidates LRU
+            globalHost.__ST_MVU_VAR_EPOCH__ = 1;
+            ctx.getMessageTextHTML(baseMsg, { messageId: 0 });
+            assert.equal(fmtCalls, 3, 'MVU epoch bump must invalidate LRU');
+
+            // <iframe> bypasses LRU
+            const iframeMsg = { mes: '<iframe src="about:blank"></iframe>', name: 'Char', is_system: false, is_user: false, swipe_id: 0, swipes: ['<iframe src="about:blank"></iframe>'] };
+            ctx.getMessageTextHTML(iframeMsg, { messageId: 1 });
+            ctx.getMessageTextHTML(iframeMsg, { messageId: 1 });
+            assert.equal(fmtCalls, 5, 'iframe messages must bypass LRU');
+
+            // Dynamic macro bypasses LRU
+            const macroMsg = { mes: 'Roll: {{roll:1d6}}', name: 'Char', is_system: false, is_user: false, swipe_id: 0, swipes: ['Roll: {{roll:1d6}}'] };
+            ctx.getMessageTextHTML(macroMsg, { messageId: 2 });
+            ctx.getMessageTextHTML(macroMsg, { messageId: 2 });
+            assert.equal(fmtCalls, 7, 'dynamic macro messages must bypass LRU');
+
+            // LRU bounded to maxEntries = 16
+            for (let i = 0; i < 20; i++) {
+                ctx.getMessageTextHTML({ mes: `M${i}`, name: 'Char', is_system: false, is_user: false, swipe_id: i, swipes: [`M${i}`] }, { messageId: 10 });
+            }
+            assert.ok(globalHost.__ST_SWIPE_HTML_LRU__.size <= 16, `LRU size ${globalHost.__ST_SWIPE_HTML_LRU__.size} must be <= 16`);
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    }
+});
+
+test('V14-3a: messageEditCancel restores .mes_text DOM snapshot without messageFormatting & clears on save/chat switch', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-edit-'));
+    try {
+        const rel = 'public/script.js';
+        const abs = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, buildScriptFixture('\n'), 'utf8');
+
+        const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+        await applyFrontendRenderPatch({
+            stPath: tmp,
+            selected: new Set(['patch_frontend_render_perf']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        await backup.commitJsBatch();
+        const patched = fs.readFileSync(abs, 'utf8');
+        assert.ok(patched.includes('_stEditCancelSnapshotsV14'));
+
+        // Build minimal DOM for .mes_text
+        function makeNode(tag, text = '') {
+            return {
+                tag,
+                text,
+                children: [],
+                get firstChild() { return this.children[0] ?? null; },
+                appendChild(node) { this.children.push(node); return node; },
+                querySelector: () => null,
+            };
+        }
+        const origChild = makeNode('p', 'Original formatted DOM');
+        const mesTextEl = {
+            children: [origChild],
+            get firstChild() { return this.children[0] ?? null; },
+            appendChild(node) {
+                if (node && node.isFragment) {
+                    this.children.push(...node.children);
+                    node.children.length = 0;
+                } else {
+                    this.children.push(node);
+                }
+            },
+            querySelector: () => null,
+        };
+        const makeJq = (nodes = []) => {
+            const arr = Object.assign([...nodes], {
+                length: nodes.length,
+                empty() { if (nodes[0]) nodes[0].children = []; return arr; },
+                css() { return arr; },
+                append(n) { if (nodes[0]) nodes[0].children.push(n); return arr; },
+                find(sel) {
+                    if (sel.startsWith('.mes[')) return makeJq([{}]);
+                    if (sel === '.mes_text') return makeJq([mesTextEl]);
+                    if (sel === '.mes_block') return makeJq([{}]);
+                    if (sel === '.mes_edit_buttons' || sel === '.mes_buttons') return makeJq([{}]);
+                    if (sel === '.mes_reasoning_edit_cancel:visible') return makeJq([]);
+                    if (sel === 'pre code') return makeJq([]);
+                    return makeJq([]);
+                },
+                children() { return makeJq([{}]); },
+                filter() { return makeJq([{}]); },
+                trigger() { return arr; },
+                remove() { return arr; },
+                removeClass() { return arr; },
+                scrollTop() { return 0; },
+            });
+            return arr;
+        };
+
+        let fmtCalls = 0;
+        let mediaCalls = 0;
+        let copyCalls = 0;
+        const emitted = [];
+        const chatData = [{ mes: 'Original raw', name: 'Char', is_system: false, is_user: false, extra: {} }];
+        const ctx = vm.createContext({
+            globalThis: {},
+            document: {
+                documentElement: { classList: makeFakeClassList([]) },
+                createDocumentFragment: () => ({
+                    isFragment: true,
+                    children: [],
+                    appendChild(node) {
+                        if (node === origChild && mesTextEl.children[0] === origChild) {
+                            mesTextEl.children.shift();
+                        }
+                        this.children.push(node);
+                    },
+                    querySelector: () => null,
+                }),
+            },
+            console,
+            Number,
+            String,
+            Boolean,
+            Array,
+            Map,
+            Math,
+            RegExp,
+            Promise,
+            chatElement: makeJq([{}]),
+            messageFormatting: (t) => { fmtCalls++; return `<p>${t}</p>`; },
+            appendMediaToMessage: () => { mediaCalls++; },
+            addCopyToCodeBlocks: () => { copyCalls++; },
+            eventSource: { emit: async (ev, id) => { emitted.push({ ev, id }); } },
+            event_types: { MESSAGE_UPDATED: 'MESSAGE_UPDATED', MESSAGE_EDITED: 'MESSAGE_EDITED' },
+            refreshSwipeButtons: () => {},
+            showSwipeButtons: () => {},
+            updateMessage: () => ({ mesBlock: makeJq([{}]), text: 'Edited raw', mes: chatData[0], bias: '' }),
+            saveChatConditional: async () => {},
+            cancelDebouncedChatSave: () => {},
+            cancelDebouncedMetadataSave: () => {},
+            invalidateDeltaChatState: () => {},
+            closeMessageEditor: () => {},
+            saveItemizedPrompts: async () => {},
+            getCurrentChatId: () => 'c1',
+            $: () => makeJq([]),
+            name1: 'User',
+            name2: 'Char',
+        });
+        vm.runInContext(patched.replace(/^export\s+/gm, '') + '\nchat = __initChat;', Object.assign(ctx, { __initChat: chatData }));
+
+        await ctx.messageEdit(0);
+        assert.equal(mesTextEl.children.length, 0, 'editor cleared live .mes_text');
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, 0, 'cancel must restore snapshot without calling messageFormatting');
+        assert.equal(mediaCalls, 0, 'media not re-appended when message has no media');
+        assert.equal(copyCalls, 0, 'copy buttons not re-run when no code blocks lack .code-copy');
+        assert.equal(mesTextEl.children[0], origChild, 'original DOM node restored');
+        assert.deepEqual(emitted, [{ ev: 'MESSAGE_UPDATED', id: 0 }]);
+
+        // Clear on save
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        await ctx.messageEditDone(makeJq([{}]));
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, 2, 'snapshot cleared on save so subsequent cancel re-runs messageFormatting');
+
+        // Clear on chat switch
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        await ctx.clearChat({ clearData: false });
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, 3, 'snapshot cleared on clearChat');
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDrawer and flushes once on open', async () => {
+    for (const eol of ['\n', '\r\n']) {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-pm-'));
+        try {
+            const rel = 'public/scripts/PromptManager.js';
+            const abs = path.join(tmp, rel);
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            const orig = buildPromptManagerFixture(eol);
+            fs.writeFileSync(abs, orig, 'utf8');
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', rel, orig), false);
+
+            const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+            await applyFrontendRenderPatch({
+                stPath: tmp,
+                selected: new Set(['patch_frontend_render_perf']),
+                backup,
+                results: [],
+                incompatibleFiles: [],
+            });
+            await backup.commitJsBatch();
+
+            const patched = fs.readFileSync(abs, 'utf8');
+            assert.ok(patched.includes('_stFastPromptToggleV51'));
+            assert.ok(patched.includes('_stLazyDragV114'));
+            assert.ok(patched.includes('_stPmVisibilityGateV14'));
+            assert.equal(isCoreHookApplied('patch_frontend_render_perf', rel, patched), true);
+
+            const drawerClassList = makeFakeClassList(['closedDrawer']);
+            let obsCb = null;
+            class FakeMutationObserver {
+                constructor(cb) { obsCb = cb; }
+                observe() {}
+                disconnect() {}
+            }
+            const drawerEl = { classList: drawerClassList, dataset: {} };
+            let tryGenCalls = 0;
+            let renderPmCalls = 0;
+            let renderItemsCalls = 0;
+
+            const ctx = vm.createContext({
+                main_api: 'openai',
+                is_send_press: false,
+                is_group_generating: false,
+                waitUntilCondition: async () => true,
+                document: {
+                    getElementById: (id) => (id === 'left-nav-panel' ? drawerEl : null),
+                    querySelector: () => null,
+                },
+                MutationObserver: FakeMutationObserver,
+                console,
+                Promise,
+                Boolean,
+                setTimeout,
+                clearTimeout,
+            });
+            const PromptManagerCtor = vm.runInContext(patched.replace(/^export\s+/gm, '') + '\nPromptManager;', ctx);
+            const pm = new PromptManagerCtor();
+            pm.profileStart = () => {};
+            pm.profileEnd = () => {};
+            pm.tryGenerate = () => { tryGenCalls++; return Promise.resolve(); };
+            pm.renderPromptManager = async () => { renderPmCalls++; };
+            pm.renderPromptManagerListItems = async () => { renderItemsCalls++; };
+            pm.makeDraggable = () => {};
+
+            pm.render(true);
+            pm.render(false);
+            pm.render(true);
+            assert.equal(pm._stPmDirty, true);
+            assert.equal(tryGenCalls, 0);
+            assert.equal(renderPmCalls, 0);
+
+            // Open drawer
+            drawerClassList.remove('closedDrawer');
+            assert.ok(obsCb, 'MutationObserver registered');
+            obsCb();
+            await new Promise((r) => setTimeout(r, 20));
+            assert.equal(pm._stPmDirty, false);
+            assert.equal(tryGenCalls, 1);
+            assert.equal(renderPmCalls, 1);
+            assert.equal(renderItemsCalls, 1);
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    }
+});
+
+test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, and PageDown root-scroll lock works', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-ross-ta-'));
+    try {
+        const rel = 'public/scripts/RossAscends-mods.js';
+        const abs = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        const orig = buildRossFixture('\n');
+        fs.writeFileSync(abs, orig, 'utf8');
+        assert.equal(isCoreHookApplied('patch_frontend_render_perf', rel, orig), false, 'v14-2 file must be flagged for v14-3a upgrade');
+
+        const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+        await applyFrontendRenderPatch({
+            stPath: tmp,
+            selected: new Set(['patch_frontend_render_perf']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        await backup.commitJsBatch();
+
+        const patched = fs.readFileSync(abs, 'utf8');
+        assert.ok(patched.includes('_stSendTextareaGuardV14'));
+        assert.equal(isCoreHookApplied('patch_frontend_render_perf', rel, patched), true);
+
+        let heightWrites = 0;
+        let heightVal = '';
+        let inputHandler = null;
+        const sendTextArea = {
+            value: '',
+            style: {
+                get height() { return heightVal; },
+                set height(v) { heightWrites++; heightVal = v; },
+            },
+            addEventListener: (ev, fn) => { if (ev === 'input') inputHandler = fn; },
+        };
+        const ctx = vm.createContext({ MutationObserver: class { observe() {} } });
+        vm.runInContext(patched.replace(/^export\s+/gm, ''), ctx);
+        ctx.wireSendTextarea(sendTextArea, true, () => {}, () => {}, () => {});
+
+        inputHandler();
+        assert.equal(heightVal, 'auto');
+        assert.equal(heightWrites, 1, 'first input sets height = auto');
+        inputHandler();
+        inputHandler();
+        assert.equal(heightWrites, 1, 'subsequent inputs skip redundant height write');
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // CSS assertions
+    const css = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    assert.match(css, /#send_textarea[\s\S]*clip-path:\s*none\s*!important/);
+    assert.match(css, /html:not\(\.st-v9-compat\)[\s\S]*body:not\(\.scrollY\)[\s\S]*overflow:\s*clip/);
+
+    // Root scroll lock JS guard assertions
+    const listeners = new Map();
+    const docEl = { scrollTop: 0, classList: makeFakeClassList([]) };
+    const body = { scrollTop: 0, classList: makeFakeClassList([]) };
+    const fakeWin = {
+        addEventListener(ev, fn, opts) { listeners.set(ev, { fn, opts }); },
+        removeEventListener(ev) { listeners.delete(ev); },
+    };
+    const fakeDoc = { documentElement: docEl, body };
+    const prefs = { v9CompatMode: false };
+    const guard = installRootScrollLockGuard(prefs, { targetWindow: /** @type {any} */ (fakeWin), targetDocument: /** @type {any} */ (fakeDoc) });
+    assert.equal(guard.installed, true);
+    assert.equal(listeners.get('scroll')?.opts?.passive, true);
+
+    docEl.scrollTop = 240;
+    body.scrollTop = 120;
+    listeners.get('scroll').fn();
+    assert.equal(docEl.scrollTop, 0);
+    assert.equal(body.scrollTop, 0);
+
+    // Respects body.scrollY
+    body.classList.add('scrollY');
+    docEl.scrollTop = 100;
+    listeners.get('scroll').fn();
+    assert.equal(docEl.scrollTop, 100);
+    body.classList.remove('scrollY');
+
+    // Respects v9CompatMode
+    prefs.v9CompatMode = true;
+    docEl.scrollTop = 80;
+    listeners.get('scroll').fn();
+    assert.equal(docEl.scrollTop, 80);
+
+    guard.destroy();
+    assert.equal(listeners.has('scroll'), false);
+
+    // Line-count invariants
+    const indexLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(ROOT_DIR, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines <= 650, `index.js lines ${indexLines} exceeded limit`);
+    assert.ok(patcherLines <= 600, `patcher.mjs lines ${patcherLines} exceeded limit`);
+});

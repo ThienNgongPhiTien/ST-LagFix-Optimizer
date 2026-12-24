@@ -1111,6 +1111,259 @@ export async function showMoreMessages(messagesToLoad = null) {
             }
         }
 
+        if (!out.includes('_stSwipeLocalVarsV14')) {
+            const oldSwipeVarsSet = [
+                "                document.documentElement.style.setProperty('--slide-mes-x-start', xStart);",
+                "                document.documentElement.style.setProperty('--slide-mes-x-end', xEnd);",
+                "                document.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);",
+            ].join('\n');
+            const newSwipeVarsSet = [
+                '                // [ST-LagFix v14.0.0] _stSwipeLocalVarsV14',
+                '                for (let _si = 0; _si < swipedElementsDiv.length; _si++) {',
+                '                    const _sEl = swipedElementsDiv[_si];',
+                '                    if (_sEl?.style?.setProperty) {',
+                "                        _sEl.style.setProperty('--slide-mes-x-start', xStart);",
+                "                        _sEl.style.setProperty('--slide-mes-x-end', xEnd);",
+                "                        _sEl.style.setProperty('--slide-mes-x-duration', `${duration}ms`);",
+                '                    }',
+                '                }',
+            ].join('\n');
+            const oldSwipeVarsClear = [
+                "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-duration', '');",
+            ].join('\n');
+            const newSwipeVarsClear = [
+                '                    for (let _si = 0; _si < swipedElementsDiv.length; _si++) {',
+                '                        const _sEl = swipedElementsDiv[_si];',
+                '                        if (_sEl?.style?.setProperty) {',
+                "                            _sEl.style.setProperty('--slide-mes-x-start', '');",
+                "                            _sEl.style.setProperty('--slide-mes-x-end', '');",
+                "                            _sEl.style.setProperty('--slide-mes-x-duration', '');",
+                '                        }',
+                '                    }',
+            ].join('\n');
+            if (out.includes(oldSwipeVarsSet) && out.includes(oldSwipeVarsClear)) {
+                out = out.replace(oldSwipeVarsSet, () => newSwipeVarsSet);
+                out = out.replace(oldSwipeVarsClear, () => newSwipeVarsClear);
+                didChange = true;
+            }
+            const oldExpandHead = [
+                '        let new_height = thisMesDivHeight - (thisMesTextHeight - thisMesText[0].scrollHeight);',
+                '        if (new_height < 103) new_height = 103;',
+            ].join('\n');
+            if (out.includes(oldExpandHead) && !out.includes("thisMesDiv.css('height', 'auto');\n            if (is_animation_scroll)")) {
+                const newExpandHead = [
+                    "        if (document.documentElement.classList.contains('st-smooth-gpu')) {",
+                    "            thisMesDiv.css('height', 'auto');",
+                    '            if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));',
+                    '            return;',
+                    '        }',
+                    oldExpandHead,
+                ].join('\n');
+                out = out.replace(oldExpandHead, () => newExpandHead);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stSwipeHtmlLruV14')) {
+            const oldGetMsgTextHtml = [
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    // if mes.extra.uses_system_ui is true, set an override on the sanitizer options',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '',
+                '    return messageFormatting(',
+                '        message.extra?.display_text || message.mes,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                '}',
+            ].join('\n');
+            const oldGetMsgTextHtmlNoComment = [
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '',
+                '    return messageFormatting(',
+                '        message.extra?.display_text || message.mes,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                '}',
+            ].join('\n');
+            const newGetMsgTextHtml = [
+                '// [ST-LagFix v14.0.0] _stSwipeHtmlLruV14',
+                'const _stSwipeHtmlLru = new Map();',
+                'let _stSwipeLruRegexEpoch = 0;',
+                'let _stSwipeLruMvuEpoch = 0;',
+                "if (typeof globalThis !== 'undefined') globalThis.__ST_SWIPE_HTML_LRU__ = _stSwipeHtmlLru;",
+                'function _stFastSwipeRawHash(str) {',
+                '    let h = 2166136261;',
+                '    for (let i = 0; i < str.length; i++) {',
+                '        h ^= str.charCodeAt(i);',
+                '        h = Math.imul(h, 16777619);',
+                '    }',
+                '    return `${str.length}:${h >>> 0}`;',
+                '}',
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '    const _stRaw = message.extra?.display_text || message.mes;',
+                "    const _stG = typeof globalThis !== 'undefined' ? globalThis : null;",
+                '    const _stRegexEp = Number(_stG?.__ST_REGEX_EPOCH__) || 0;',
+                '    const _stMvuEp = Number(_stG?.__ST_MVU_VAR_EPOCH__) || 0;',
+                '    if (_stRegexEp !== _stSwipeLruRegexEpoch || _stMvuEp !== _stSwipeLruMvuEpoch) {',
+                '        _stSwipeHtmlLru.clear();',
+                '        _stSwipeLruRegexEpoch = _stRegexEp;',
+                '        _stSwipeLruMvuEpoch = _stMvuEp;',
+                '    }',
+                "    const _stCacheable = typeof _stRaw === 'string'",
+                '        && messageId >= 0',
+                '        && !message.extra?.uses_system_ui',
+                '        && !/<iframe\\b|<%/i.test(_stRaw)',
+                '        && !/\\{\\{(?!\\s*(?:user|char)\\s*\\}\\})/i.test(_stRaw);',
+                '    let _stLruKey = null;',
+                '    if (_stCacheable) {',
+                "        const _stChatId = typeof getCurrentChatId === 'function' ? (getCurrentChatId() ?? '') : '';",
+                '        _stLruKey = `${_stChatId}|${messageId}|${message.swipe_id ?? 0}|${_stFastSwipeRawHash(_stRaw)}|${_stRegexEp}|${_stMvuEp}`;',
+                '        if (_stSwipeHtmlLru.has(_stLruKey)) {',
+                '            const _stHit = _stSwipeHtmlLru.get(_stLruKey);',
+                '            _stSwipeHtmlLru.delete(_stLruKey);',
+                '            _stSwipeHtmlLru.set(_stLruKey, _stHit);',
+                '            return _stHit;',
+                '        }',
+                '    }',
+                '    const _stHtml = messageFormatting(',
+                '        _stRaw,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                '    if (_stLruKey !== null) {',
+                '        if (_stSwipeHtmlLru.size >= 16) {',
+                '            const _stOldest = _stSwipeHtmlLru.keys().next().value;',
+                '            if (_stOldest !== undefined) _stSwipeHtmlLru.delete(_stOldest);',
+                '        }',
+                '        _stSwipeHtmlLru.set(_stLruKey, _stHtml);',
+                '    }',
+                '    return _stHtml;',
+                '}',
+            ].join('\n');
+            if (out.includes(oldGetMsgTextHtml)) {
+                out = out.replace(oldGetMsgTextHtml, () => newGetMsgTextHtml);
+                didChange = true;
+            } else if (out.includes(oldGetMsgTextHtmlNoComment)) {
+                out = out.replace(oldGetMsgTextHtmlNoComment, () => newGetMsgTextHtml);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stEditCancelSnapshotsV14')) {
+            const editEmptyAnchor = [
+                "    const messageBlock = messageElement.find('.mes_block');",
+                "    const messageText = messageBlock.find('.mes_text');",
+                '',
+                '    messageText.empty();',
+            ].join('\n');
+            const editEmptyRepl = [
+                "    const messageBlock = messageElement.find('.mes_block');",
+                "    const messageText = messageBlock.find('.mes_text');",
+                '',
+                '    const _stSnapTarget = messageText[0];',
+                "    if (_stSnapTarget && typeof document?.createDocumentFragment === 'function') {",
+                '        const _stSnapFrag = document.createDocumentFragment();',
+                '        while (_stSnapTarget.firstChild) {',
+                '            _stSnapFrag.appendChild(_stSnapTarget.firstChild);',
+                '        }',
+                '        _stEditCancelSnapshots.set(Number(editMessageId), _stSnapFrag);',
+                '    } else {',
+                '        messageText.empty();',
+                '    }',
+            ].join('\n');
+            const cancelAnchor = [
+                "    const thisMesBlock = thisMesDiv.find('.mes_block');",
+                "    thisMesBlock.find('.mes_text').empty();",
+                "    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');",
+                "    thisMesBlock.find('.mes_buttons').css('display', '');",
+                "    thisMesBlock.find('.mes_text')",
+                '        .append(messageFormatting(',
+                '            text,',
+                '            this_edit_mes_chname,',
+                '            chat[messageId].is_system,',
+                '            chat[messageId].is_user,',
+                '            messageId,',
+                '            {},',
+                '            false,',
+                '        ));',
+                '    appendMediaToMessage(chat[messageId], thisMesDiv);',
+                '    addCopyToCodeBlocks(thisMesDiv);',
+            ].join('\n');
+            const cancelRepl = [
+                "    const thisMesBlock = thisMesDiv.find('.mes_block');",
+                "    const _stCancelTextEl = thisMesBlock.find('.mes_text');",
+                '    _stCancelTextEl.empty();',
+                "    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');",
+                "    thisMesBlock.find('.mes_buttons').css('display', '');",
+                '    const _stSnapKey = Number(messageId);',
+                '    const _stSavedSnap = _stEditCancelSnapshots.get(_stSnapKey);',
+                '    if (_stSavedSnap && _stCancelTextEl[0]?.appendChild) {',
+                '        _stEditCancelSnapshots.delete(_stSnapKey);',
+                '        _stCancelTextEl[0].appendChild(_stSavedSnap);',
+                '        const _stMsgObj = chat[messageId];',
+                "        const _stHasMediaData = Boolean(_stMsgObj?.extra?.media?.length || _stMsgObj?.extra?.inline_image);",
+                "        const _stHasMediaDom = Boolean(thisMesDiv.find?.('.mes_media_container, .mes_img_container')?.length);",
+                '        if (_stHasMediaData && !_stHasMediaDom) appendMediaToMessage(_stMsgObj, thisMesDiv);',
+                "        const _stCodeNodes = thisMesDiv.find?.('pre code') || [];",
+                '        let _stNeedsCopyBtn = false;',
+                '        for (let _ci = 0; _ci < _stCodeNodes.length; _ci++) {',
+                "            if (!_stCodeNodes[_ci]?.querySelector?.('.code-copy')) { _stNeedsCopyBtn = true; break; }",
+                '        }',
+                '        if (_stNeedsCopyBtn) addCopyToCodeBlocks(thisMesDiv);',
+                '    } else {',
+                '        _stEditCancelSnapshots.delete(_stSnapKey);',
+                '        _stCancelTextEl',
+                '            .append(messageFormatting(',
+                '                text,',
+                '                this_edit_mes_chname,',
+                '                chat[messageId].is_system,',
+                '                chat[messageId].is_user,',
+                '                messageId,',
+                '                {},',
+                '                false,',
+                '            ));',
+                '        appendMediaToMessage(chat[messageId], thisMesDiv);',
+                '        addCopyToCodeBlocks(thisMesDiv);',
+                '    }',
+            ].join('\n');
+            const editCancelFnAnchor = 'async function messageEditCancel(messageId = this_edit_mes_id) {';
+            const editDoneClearAnchor = '    await eventSource.emit(event_types.MESSAGE_EDITED, this_edit_mes_id);';
+            const clearChatAnchor = '    closeMessageEditor();';
+            if (out.includes(editEmptyAnchor) && out.includes(cancelAnchor) && out.includes(editCancelFnAnchor)) {
+                out = out.replace(editCancelFnAnchor, () => `// [ST-LagFix v14.0.0] _stEditCancelSnapshotsV14\nconst _stEditCancelSnapshots = new Map();\n${editCancelFnAnchor}`);
+                out = out.replace(editEmptyAnchor, () => editEmptyRepl);
+                out = out.replace(cancelAnchor, () => cancelRepl);
+                if (out.includes(editDoneClearAnchor)) {
+                    out = out.replace(editDoneClearAnchor, () => `    _stEditCancelSnapshots.delete(Number(this_edit_mes_id));\n${editDoneClearAnchor}`);
+                }
+                if (out.includes(clearChatAnchor)) {
+                    out = out.replace(clearChatAnchor, () => `    _stEditCancelSnapshots.clear();\n    if (typeof _stSwipeHtmlLru !== 'undefined') _stSwipeHtmlLru.clear();\n${clearChatAnchor}`);
+                }
+                didChange = true;
+            }
+        }
+
         if (didChange) {
             out = ensureHeavyShieldImports(out);
             return { status: 'applied', content: out };
@@ -1401,6 +1654,51 @@ async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedPa
     if (rPmDrag.changed) appliedParts.push('Lười khởi tạo PromptManager sortable (PromptManager.js)');
     if (rPmDrag.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'makeDraggable()' });
     if (rPmDrag.status === 'failed') failedParts.push(rPmDrag.reason || 'Patch failed');
+
+    const rPmVis = await patchJsFile(backup, pmPath, (src) => {
+        if (src.includes('_stPmVisibilityGateV14')) return { status: 'already_applied' };
+        const renderHeadAnchor = [
+            '    render(afterTryGenerate = true) {',
+            "        if (main_api !== 'openai') return;",
+            '',
+            "        if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;",
+            '        this.error = null;',
+        ].join('\n');
+        if (!src.includes(renderHeadAnchor)) return { status: 'incompatible' };
+        const renderHeadRepl = [
+            '    render(afterTryGenerate = true) {',
+            "        if (main_api !== 'openai') return;",
+            '',
+            "        if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;",
+            '        this.error = null;',
+            '',
+            '        // [ST-LagFix v14.0.0] _stPmVisibilityGateV14',
+            "        const _stPmDrawer = typeof document !== 'undefined' ? document.getElementById('left-nav-panel') : null;",
+            "        if (_stPmDrawer && _stPmDrawer.classList?.contains('closedDrawer')) {",
+            '            this._stPmDirty = true;',
+            '            this._stPmPendingTryGen = Boolean(this._stPmPendingTryGen || afterTryGenerate);',
+            "            if (!this._stPmVisObsBound && typeof MutationObserver === 'function') {",
+            '                this._stPmVisObsBound = true;',
+            '                const _stPmVisObs = new MutationObserver(() => {',
+            "                    if (!_stPmDrawer.classList?.contains('closedDrawer') && this._stPmDirty) {",
+            '                        const _stNeedTry = Boolean(this._stPmPendingTryGen);',
+            '                        this._stPmDirty = false;',
+            '                        this._stPmPendingTryGen = false;',
+            '                        this.render(_stNeedTry);',
+            '                    }',
+            '                });',
+            "                _stPmVisObs.observe(_stPmDrawer, { attributes: true, attributeFilter: ['class'] });",
+            '            }',
+            '            return;',
+            '        }',
+            '        this._stPmDirty = false;',
+            '        this._stPmPendingTryGen = false;',
+        ].join('\n');
+        return { status: 'applied', content: src.replace(renderHeadAnchor, () => renderHeadRepl) };
+    });
+    if (rPmVis.changed) appliedParts.push('Cổng hiển thị PromptManager.render() khi panel đóng (PromptManager.js)');
+    if (rPmVis.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'render(afterTryGenerate = true)' });
+    if (rPmVis.status === 'failed') failedParts.push(rPmVis.reason || 'Patch failed');
 }
 
 /**
@@ -2343,6 +2641,29 @@ async function patchRossAscendsModsJs(stPath, backup, incompatibleFiles, applied
                     '        });',
                 ].join('\n');
                 out = out.replace(oldResizeBlock, () => newResizeBlock);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stSendTextareaGuardV14')) {
+            const oldTaAutofit = [
+                '        if (cssAutofit) {',
+                '            // Unset modifications made with a manual resize',
+                "            sendTextArea.style.height = 'auto';",
+                '            return;',
+                '        }',
+            ].join('\n');
+            if (out.includes(oldTaAutofit)) {
+                const newTaAutofit = [
+                    '        if (cssAutofit) {',
+                    '            // [ST-LagFix v14.0.0] _stSendTextareaGuardV14',
+                    "            if (sendTextArea.style.height !== 'auto') {",
+                    "                sendTextArea.style.height = 'auto';",
+                    '            }',
+                    '            return;',
+                    '        }',
+                ].join('\n');
+                out = out.replace(oldTaAutofit, () => newTaAutofit);
                 didChange = true;
             }
         }

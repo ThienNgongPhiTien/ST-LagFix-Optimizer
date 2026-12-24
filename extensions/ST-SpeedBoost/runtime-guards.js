@@ -342,6 +342,39 @@ export function installLlmPreconnectTrigger({
 }
 
 /**
+ * Clamps programmatic root scrolling back to 0 when the viewport is locked without `body.scrollY`.
+ * @param {Record<string, any> | null} [prefs]
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ * }} [options]
+ */
+export function installRootScrollLockGuard(prefs = null, {
+    targetWindow = typeof window !== 'undefined' ? window : null,
+    targetDocument = typeof document !== 'undefined' ? document : null,
+} = {}) {
+    if (!targetWindow || !targetDocument || typeof targetWindow.addEventListener !== 'function') {
+        return { installed: false, destroy() {} };
+    }
+    const onScroll = () => {
+        if (prefs?.v9CompatMode === true) return;
+        const docEl = targetDocument.documentElement;
+        const body = targetDocument.body;
+        if (docEl?.classList?.contains?.('st-v9-compat')) return;
+        if (body?.classList?.contains?.('scrollY')) return;
+        if (docEl && docEl.scrollTop !== 0) docEl.scrollTop = 0;
+        if (body && body.scrollTop !== 0) body.scrollTop = 0;
+    };
+    targetWindow.addEventListener('scroll', onScroll, { passive: true });
+    return {
+        installed: true,
+        destroy() {
+            targetWindow.removeEventListener('scroll', onScroll);
+        },
+    };
+}
+
+/**
  * Installs runtime guards for third-party scripts (console shield, DNA observer debounce, MVU stop guard).
  * @param {Record<string, any> | null} [prefs]
  * @returns {void}
@@ -354,6 +387,7 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
         win.__ST_SB_3P_GUARDS_V905__ = true;
 
         installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
+        installRootScrollLockGuard(prefs);
         if (prefs?.v9CompatMode !== true && typeof globalThis.document?.addEventListener === 'function') {
             installLlmPreconnectTrigger();
         }

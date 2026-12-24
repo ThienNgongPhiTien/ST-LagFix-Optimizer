@@ -479,11 +479,15 @@ export const CORE_HOOK_PREDICATES = {
         && !src.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
         && (!src.includes('for (let offset = 0; offset < messages.length; offset++) {') || src.includes(PATCH_ANCHOR_MARKERS.RENDER_GEN_GUARD_V131))
         && (!src.includes('if (_stChatRef !== chat) return;') || src.includes(PATCH_ANCHOR_MARKERS.SHOW_MORE_GEN_GUARD_V131))
-        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
+        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123))
+        && (!src.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") || src.includes('_stSwipeLocalVarsV14'))
+        && (!src.includes('function getMessageTextHTML(') || src.includes('_stSwipeHtmlLruV14'))
+        && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14')),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
         && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)
-        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V114),
+        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V114)
+        && (!src.includes('render(afterTryGenerate = true)') || src.includes('_stPmVisibilityGateV14')),
     'patch_frontend_render_perf::public/scripts/a11y.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.A11Y_FAST_V113),
     'patch_frontend_render_perf::public/scripts/extensions/stable-diffusion/index.js': (src) =>
@@ -522,7 +526,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('_stSkipLocalhostGzip') && src.includes('_stNativeGzipStreamV14'),
     'patch_frontend_render_perf::public/scripts/RossAscends-mods.js': (src) =>
         src.includes('_stRossObserverV14')
-        && (!src.includes('const chatBlockResizeObserver = new ResizeObserver') || src.includes('_stRossResizeV14')),
+        && (!src.includes('const chatBlockResizeObserver = new ResizeObserver') || src.includes('_stRossResizeV14'))
+        && (!src.includes("sendTextArea.style.height = 'auto';") || src.includes('_stSendTextareaGuardV14')),
     'patch_frontend_render_perf::public/scripts/util/StructuredCloneMap.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_CLONE_V62),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>
