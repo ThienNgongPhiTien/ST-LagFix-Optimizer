@@ -186,10 +186,10 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('zlib.crc32') && src.includes('hasNativeCrc32'),
     'patch_png_simd::src/character-card-parser.js': (src) =>
         src.includes('extractChunksFast') && src.includes('zlib.crc32'),
-    'patch_quickreply_list::src/endpoints/quick-replies.js': (src) =>
-        src.includes("router.post('/st-list'"),
     'patch_quickreply_list::public/scripts/extensions/quick-reply/index.js': (src) =>
-        src.includes('/api/quick-replies/st-list'),
+        src.includes('/api/plugins/st-lagfix-server/quick-replies-list')
+        && src.includes('/api/settings/get')
+        && !src.includes('/api/quick-replies/st-list'),
     'patch_characters_cache::src/endpoints/characters.js': (src) =>
         src.includes('const shallowCache = new Map()')
         && src.includes('if (shallow && shallowCache.has(cacheKey))')
@@ -243,7 +243,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('registerV8TokenBatchRoute('),
     'patch_v8_wave1_pipeline::public/scripts/tokenizers.js': (src) =>
         src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
-        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119)),
+        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119))
+        && (!src.includes('async function loadTokenCache()') || src.includes('_stShardedTokCacheV14')),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(')
         && src.includes('syncFlush: false')
@@ -352,7 +353,8 @@ export const CORE_HOOK_PREDICATES = {
             && hasIntegrityRaceFixV1131
             && hasSafeIntegrityWrapperV1151
             && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
-            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'));
+            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
+            && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr');
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -478,11 +480,15 @@ export const CORE_HOOK_PREDICATES = {
         && !src.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
         && (!src.includes('for (let offset = 0; offset < messages.length; offset++) {') || src.includes(PATCH_ANCHOR_MARKERS.RENDER_GEN_GUARD_V131))
         && (!src.includes('if (_stChatRef !== chat) return;') || src.includes(PATCH_ANCHOR_MARKERS.SHOW_MORE_GEN_GUARD_V131))
-        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123)),
+        && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123))
+        && (!src.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") || src.includes('_stSwipeLocalVarsV14'))
+        && (!src.includes('function getMessageTextHTML(') || src.includes('_stSwipeHtmlLruV14'))
+        && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14')),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
         && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)
-        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V114),
+        && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V114)
+        && (!src.includes('render(afterTryGenerate = true)') || src.includes('_stPmVisibilityGateV14')),
     'patch_frontend_render_perf::public/scripts/a11y.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.A11Y_FAST_V113),
     'patch_frontend_render_perf::public/scripts/extensions/stable-diffusion/index.js': (src) =>
@@ -518,7 +524,11 @@ export const CORE_HOOK_PREDICATES = {
     'patch_frontend_render_perf::public/scripts/templates.js': (src) =>
         src.includes('const TEMPLATE_INFLIGHT = new Map()'),
     'patch_frontend_render_perf::public/scripts/request-compression.js': (src) =>
-        src.includes('_stSkipLocalhostGzip'),
+        src.includes('_stSkipLocalhostGzip') && src.includes('_stNativeGzipStreamV14'),
+    'patch_frontend_render_perf::public/scripts/RossAscends-mods.js': (src) =>
+        src.includes('_stRossObserverV14')
+        && (!src.includes('const chatBlockResizeObserver = new ResizeObserver') || src.includes('_stRossResizeV14'))
+        && (!src.includes("sendTextArea.style.height = 'auto';") || src.includes('_stSendTextareaGuardV14')),
     'patch_frontend_render_perf::public/scripts/util/StructuredCloneMap.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_CLONE_V62),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>
@@ -580,7 +590,8 @@ export const CORE_HOOK_PREDICATES = {
     'patch_v8_wave3_boot_ui::public/script.js': (src) =>
         src.includes('installChatMediaBlobLru('),
     'patch_v8_wave3_boot_ui::public/index.html': (src) =>
-        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13),
+        src.includes(PATCH_ANCHOR_MARKERS.MODULEPRELOAD_V13)
+        && src.includes(PATCH_ANCHOR_MARKERS.FONT_PRELOAD_V14),
 
     // Wave 4
     'patch_v8_wave4_final::src/endpoints/chats.js': (src) =>
@@ -644,6 +655,8 @@ export const CORE_HOOK_PREDICATES = {
             && (!scriptNeedsHoistRegex || src.includes(PATCH_ANCHOR_MARKERS.HOIST_REGEX_SCRIPTS_V13))
             && (!scriptNeedsTypingPrewarm || src.includes(PATCH_ANCHOR_MARKERS.TYPING_PREWARM_V13));
     },
+    'patch_v14_lazy_routers::src/server-startup.js': (src) =>
+        src.includes('function _stLazyRouterV14(') && /app\.use\([^,\n]+,\s*_stLazyRouterV14\(/.test(src),
 };
 
 /**

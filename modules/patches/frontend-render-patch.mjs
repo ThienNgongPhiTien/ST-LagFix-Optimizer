@@ -1111,6 +1111,326 @@ export async function showMoreMessages(messagesToLoad = null) {
             }
         }
 
+        if (!out.includes('_stSwipeLocalVarsV14')) {
+            const oldSwipeVarsSet = [
+                "                document.documentElement.style.setProperty('--slide-mes-x-start', xStart);",
+                "                document.documentElement.style.setProperty('--slide-mes-x-end', xEnd);",
+                "                document.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);",
+            ].join('\n');
+            const newSwipeVarsSet = [
+                '                // [ST-LagFix v14.0.0] _stSwipeLocalVarsV14',
+                '                for (let _si = 0; _si < swipedElementsDiv.length; _si++) {',
+                '                    const _sEl = swipedElementsDiv[_si];',
+                '                    if (_sEl?.style?.setProperty) {',
+                "                        _sEl.style.setProperty('--slide-mes-x-start', xStart);",
+                "                        _sEl.style.setProperty('--slide-mes-x-end', xEnd);",
+                "                        _sEl.style.setProperty('--slide-mes-x-duration', `${duration}ms`);",
+                '                    }',
+                '                }',
+            ].join('\n');
+            const oldSwipeVarsClearTypo = [
+                "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-duration', '');",
+            ].join('\n');
+            const oldSwipeVarsClearFixed = [
+                "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-duration', '');",
+            ].join('\n');
+            const matchedSwipeVarsClear = out.includes(oldSwipeVarsClearTypo)
+                ? oldSwipeVarsClearTypo
+                : (out.includes(oldSwipeVarsClearFixed) ? oldSwipeVarsClearFixed : null);
+            const newSwipeVarsClear = [
+                '                    for (let _si = 0; _si < swipedElementsDiv.length; _si++) {',
+                '                        const _sEl = swipedElementsDiv[_si];',
+                '                        if (_sEl?.style?.setProperty) {',
+                "                            _sEl.style.setProperty('--slide-mes-x-start', '');",
+                "                            _sEl.style.setProperty('--slide-mes-x-end', '');",
+                "                            _sEl.style.setProperty('--slide-mes-x-duration', '');",
+                '                        }',
+                '                    }',
+            ].join('\n');
+            if (out.includes(oldSwipeVarsSet) && matchedSwipeVarsClear) {
+                out = out.replace(oldSwipeVarsSet, () => newSwipeVarsSet);
+                out = out.replace(matchedSwipeVarsClear, () => newSwipeVarsClear);
+                didChange = true;
+            }
+            const oldExpandHead = [
+                '        let new_height = thisMesDivHeight - (thisMesTextHeight - thisMesText[0].scrollHeight);',
+                '        if (new_height < 103) new_height = 103;',
+            ].join('\n');
+            if (out.includes(oldExpandHead) && !out.includes("thisMesDiv.css('height', 'auto');\n            if (is_animation_scroll)")) {
+                const newExpandHead = [
+                    "        if (document.documentElement.classList.contains('st-smooth-gpu')) {",
+                    "            thisMesDiv.css('height', 'auto');",
+                    '            if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));',
+                    '            return;',
+                    '        }',
+                    oldExpandHead,
+                ].join('\n');
+                out = out.replace(oldExpandHead, () => newExpandHead);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stSwipeHtmlLruV14')) {
+            const oldGetMsgTextHtml = [
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    // if mes.extra.uses_system_ui is true, set an override on the sanitizer options',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '',
+                '    return messageFormatting(',
+                '        message.extra?.display_text || message.mes,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                '}',
+            ].join('\n');
+            const oldGetMsgTextHtmlNoComment = [
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '',
+                '    return messageFormatting(',
+                '        message.extra?.display_text || message.mes,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                '}',
+            ].join('\n');
+            const newGetMsgTextHtml = [
+                '// [ST-LagFix v14.0.0] _stSwipeHtmlLruV14',
+                'const _stSwipeHtmlLru = new Map();',
+                'let _stSwipeLruRegexEpoch = 0;',
+                'let _stSwipeLruMvuEpoch = 0;',
+                "if (typeof globalThis !== 'undefined') globalThis.__ST_SWIPE_HTML_LRU__ = _stSwipeHtmlLru;",
+                'function _stFastSwipeRawHash(str) {',
+                '    let h = 2166136261;',
+                '    for (let i = 0; i < str.length; i++) {',
+                '        h ^= str.charCodeAt(i);',
+                '        h = Math.imul(h, 16777619);',
+                '    }',
+                '    return `${str.length}:${h >>> 0}`;',
+                '}',
+                'function _stBuildSwipeContextSig(message, messageId) {',
+                '    try {',
+                "        const _stUser = typeof name1 !== 'undefined' ? String(name1 ?? '') : '';",
+                "        const _stChar = typeof name2 !== 'undefined' ? String(name2 ?? '') : '';",
+                '        let _stDepth = -1;',
+                "        if (typeof chat !== 'undefined' && Array.isArray(chat)) {",
+                '            const _stDId = Number(messageId);',
+                '            if (Number.isInteger(_stDId) && _stDId >= 0 && _stDId < chat.length) {',
+                '                _stDepth = 0;',
+                '                for (let _di = _stDId + 1; _di < chat.length; _di++) {',
+                '                    if ((_di in chat) && chat[_di] && !chat[_di].is_system) _stDepth++;',
+                '                }',
+                '            }',
+                '        }',
+                "        const _stChatVars = typeof chat_metadata !== 'undefined' ? (chat_metadata?.variables ?? null) : null;",
+                '        const _stRx = [];',
+                '        const _stPushRx = (arr) => {',
+                '            if (!Array.isArray(arr)) return;',
+                '            for (let i = 0; i < arr.length; i++) {',
+                '                const s = arr[i];',
+                '                if (!s || s.disabled || s.promptOnly) continue;',
+                "                _stRx.push([s.id ?? i, s.findRegex ?? '', s.replaceString ?? '', s.substituteRegex ?? 0, s.trimStrings ?? null, s.minDepth ?? null, s.maxDepth ?? null, s.markdownOnly ?? false, s.placement ?? null]);",
+                '            }',
+                '        };',
+                "        if (typeof extension_settings !== 'undefined') _stPushRx(extension_settings?.regex);",
+                "        if (typeof characters !== 'undefined' && typeof this_chid !== 'undefined') _stPushRx(characters?.[this_chid]?.data?.extensions?.regex_scripts);",
+                "        if (typeof chat_metadata !== 'undefined') _stPushRx(chat_metadata?.extensions?.regex_scripts);",
+                '        return _stFastSwipeRawHash(JSON.stringify([',
+                "            String(message.name ?? ''),",
+                '            Boolean(message.is_system),',
+                '            Boolean(message.is_user),',
+                '            _stUser,',
+                '            _stChar,',
+                '            _stDepth,',
+                '            message.variables ?? null,',
+                '            _stChatVars,',
+                '            _stRx,',
+                '        ]));',
+                '    } catch {',
+                '        return null;',
+                '    }',
+                '}',
+                'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {',
+                '    /** @type {Partial<DOMPurify.Config>} */',
+                '    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};',
+                '    const _stRaw = message.extra?.display_text || message.mes;',
+                "    const _stG = typeof globalThis !== 'undefined' ? globalThis : null;",
+                '    const _stRegexEp = Number(_stG?.__ST_REGEX_EPOCH__) || 0;',
+                '    const _stMvuEp = Number(_stG?.__ST_MVU_VAR_EPOCH__) || 0;',
+                '    if (_stRegexEp !== _stSwipeLruRegexEpoch || _stMvuEp !== _stSwipeLruMvuEpoch) {',
+                '        _stSwipeHtmlLru.clear();',
+                '        _stSwipeLruRegexEpoch = _stRegexEp;',
+                '        _stSwipeLruMvuEpoch = _stMvuEp;',
+                '    }',
+                "    const _stCacheable = typeof _stRaw === 'string'",
+                '        && messageId >= 0',
+                '        && !message.extra?.uses_system_ui',
+                '        && !/<iframe\\b|<%/i.test(_stRaw)',
+                '        && !/\\{\\{(?!\\s*(?:user|char)\\s*\\}\\})/i.test(_stRaw);',
+                '    let _stLruKey = null;',
+                '    if (_stCacheable) {',
+                '        const _stCtxSig = _stBuildSwipeContextSig(message, messageId);',
+                '        if (_stCtxSig !== null) {',
+                "            const _stChatId = typeof getCurrentChatId === 'function' ? (getCurrentChatId() ?? '') : '';",
+                '            _stLruKey = `${_stChatId}|${messageId}|${message.swipe_id ?? 0}|${_stFastSwipeRawHash(_stRaw)}|${_stRegexEp}|${_stMvuEp}|${_stCtxSig}`;',
+                '            if (_stSwipeHtmlLru.has(_stLruKey)) {',
+                '                const _stHit = _stSwipeHtmlLru.get(_stLruKey);',
+                '                _stSwipeHtmlLru.delete(_stLruKey);',
+                '                _stSwipeHtmlLru.set(_stLruKey, _stHit);',
+                '                return _stHit;',
+                '            }',
+                '        }',
+                '    }',
+                '    const _stHtml = messageFormatting(',
+                '        _stRaw,',
+                '        message.name,',
+                '        message.is_system,',
+                '        message.is_user,',
+                '        messageId,',
+                '        sanitizerOverrides,',
+                '        false,',
+                '    );',
+                "    if (_stLruKey !== null && typeof _stHtml === 'string' && !/<iframe\\b|<%/i.test(_stHtml)) {",
+                '        if (_stSwipeHtmlLru.size >= 16) {',
+                '            const _stOldest = _stSwipeHtmlLru.keys().next().value;',
+                '            if (_stOldest !== undefined) _stSwipeHtmlLru.delete(_stOldest);',
+                '        }',
+                '        _stSwipeHtmlLru.set(_stLruKey, _stHtml);',
+                '    }',
+                '    return _stHtml;',
+                '}',
+            ].join('\n');
+            if (out.includes(oldGetMsgTextHtml)) {
+                out = out.replace(oldGetMsgTextHtml, () => newGetMsgTextHtml);
+                didChange = true;
+            } else if (out.includes(oldGetMsgTextHtmlNoComment)) {
+                out = out.replace(oldGetMsgTextHtmlNoComment, () => newGetMsgTextHtml);
+                didChange = true;
+            }
+            const _stClearAnchorLru = '    closeMessageEditor();';
+            const _stClearLruLine = "    if (typeof _stSwipeHtmlLru !== 'undefined') _stSwipeHtmlLru.clear();";
+            if (out.includes(_stClearAnchorLru) && !out.includes(_stClearLruLine)) {
+                out = out.replace(_stClearAnchorLru, () => `${_stClearLruLine}\n${_stClearAnchorLru}`);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stEditCancelSnapshotsV14')) {
+            const editEmptyAnchor = [
+                "    const messageBlock = messageElement.find('.mes_block');",
+                "    const messageText = messageBlock.find('.mes_text');",
+                '',
+                '    messageText.empty();',
+            ].join('\n');
+            const editEmptyRepl = [
+                "    const messageBlock = messageElement.find('.mes_block');",
+                "    const messageText = messageBlock.find('.mes_text');",
+                '',
+                '    const _stEditKey = Number(editMessageId);',
+                '    const _stSnapTarget = messageText[0];',
+                "    if (_stSnapTarget && typeof document?.createDocumentFragment === 'function') {",
+                "        if (!_stEditCancelSnapshots.has(_stEditKey) && _stSnapTarget.firstChild && !_stSnapTarget.querySelector?.('iframe')) {",
+                '            const _stSnapFrag = document.createDocumentFragment();',
+                '            while (_stSnapTarget.firstChild) {',
+                '                _stSnapFrag.appendChild(_stSnapTarget.firstChild);',
+                '            }',
+                '            _stEditCancelSnapshots.set(_stEditKey, { frag: _stSnapFrag, raw: chat[editMessageId]?.mes });',
+                '        } else {',
+                '            messageText.empty();',
+                '        }',
+                '    } else {',
+                '        messageText.empty();',
+                '    }',
+            ].join('\n');
+            const cancelAnchor = [
+                "    const thisMesBlock = thisMesDiv.find('.mes_block');",
+                "    thisMesBlock.find('.mes_text').empty();",
+                "    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');",
+                "    thisMesBlock.find('.mes_buttons').css('display', '');",
+                "    thisMesBlock.find('.mes_text')",
+                '        .append(messageFormatting(',
+                '            text,',
+                '            this_edit_mes_chname,',
+                '            chat[messageId].is_system,',
+                '            chat[messageId].is_user,',
+                '            messageId,',
+                '            {},',
+                '            false,',
+                '        ));',
+                '    appendMediaToMessage(chat[messageId], thisMesDiv);',
+                '    addCopyToCodeBlocks(thisMesDiv);',
+            ].join('\n');
+            const cancelRepl = [
+                "    const thisMesBlock = thisMesDiv.find('.mes_block');",
+                "    const _stCancelTextEl = thisMesBlock.find('.mes_text');",
+                '    _stCancelTextEl.empty();',
+                "    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');",
+                "    thisMesBlock.find('.mes_buttons').css('display', '');",
+                '    const _stSnapKey = Number(messageId);',
+                '    const _stSavedSnap = _stEditCancelSnapshots.get(_stSnapKey);',
+                '    const _stSnapFrag = _stSavedSnap?.frag;',
+                '    const _stHasSnapNodes = Boolean(_stSavedSnap && _stSavedSnap.raw === text && _stSnapFrag && (_stSnapFrag.childNodes ? _stSnapFrag.childNodes.length > 0 : (_stSnapFrag.children ? _stSnapFrag.children.length > 0 : true)));',
+                '    if (_stHasSnapNodes && _stCancelTextEl[0]?.appendChild) {',
+                '        _stEditCancelSnapshots.delete(_stSnapKey);',
+                '        _stCancelTextEl[0].appendChild(_stSnapFrag);',
+                '        const _stMsgObj = chat[messageId];',
+                "        const _stHasMediaData = Boolean(_stMsgObj?.extra?.media?.length || _stMsgObj?.extra?.inline_image);",
+                "        const _stHasMediaDom = Boolean(thisMesDiv.find?.('.mes_media_container, .mes_img_container')?.length);",
+                '        if (_stHasMediaData && !_stHasMediaDom) appendMediaToMessage(_stMsgObj, thisMesDiv);',
+                "        const _stCodeNodes = thisMesDiv.find?.('pre code') || [];",
+                '        let _stNeedsCopyBtn = false;',
+                '        for (let _ci = 0; _ci < _stCodeNodes.length; _ci++) {',
+                '            const _stCn = _stCodeNodes[_ci];',
+                "            if (!_stCn?.querySelector?.('.code-copy') && !_stCn?.parentElement?.querySelector?.('.code-copy')) { _stNeedsCopyBtn = true; break; }",
+                '        }',
+                '        if (_stNeedsCopyBtn) addCopyToCodeBlocks(thisMesDiv);',
+                '    } else {',
+                '        _stEditCancelSnapshots.delete(_stSnapKey);',
+                '        _stCancelTextEl',
+                '            .append(messageFormatting(',
+                '                text,',
+                '                this_edit_mes_chname,',
+                '                chat[messageId].is_system,',
+                '                chat[messageId].is_user,',
+                '                messageId,',
+                '                {},',
+                '                false,',
+                '            ));',
+                '        appendMediaToMessage(chat[messageId], thisMesDiv);',
+                '        addCopyToCodeBlocks(thisMesDiv);',
+                '    }',
+            ].join('\n');
+            const editCancelFnAnchor = 'async function messageEditCancel(messageId = this_edit_mes_id) {';
+            const editDoneClearAnchor = '    await eventSource.emit(event_types.MESSAGE_EDITED, this_edit_mes_id);';
+            const clearChatAnchor = '    closeMessageEditor();';
+            if (out.includes(editEmptyAnchor) && out.includes(cancelAnchor) && out.includes(editCancelFnAnchor)) {
+                out = out.replace(editCancelFnAnchor, () => `// [ST-LagFix v14.0.0] _stEditCancelSnapshotsV14\nconst _stEditCancelSnapshots = new Map();\n${editCancelFnAnchor}`);
+                out = out.replace(editEmptyAnchor, () => editEmptyRepl);
+                out = out.replace(cancelAnchor, () => cancelRepl);
+                if (out.includes(editDoneClearAnchor)) {
+                    out = out.replace(editDoneClearAnchor, () => `    _stEditCancelSnapshots.delete(Number(this_edit_mes_id));\n${editDoneClearAnchor}`);
+                }
+                if (out.includes(clearChatAnchor)) {
+                    out = out.replace(clearChatAnchor, () => `    _stEditCancelSnapshots.clear();\n${clearChatAnchor}`);
+                }
+                didChange = true;
+            }
+        }
+
         if (didChange) {
             out = ensureHeavyShieldImports(out);
             return { status: 'applied', content: out };
@@ -1213,12 +1533,82 @@ async function patchRequestCompressionJs(stPath, backup, incompatibleFiles, appl
     if (!fs.existsSync(rcPath)) return;
     const rRc = await patchJsFile(backup, rcPath, (src) => {
         if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/request-compression.js', src)) return { status: 'already_applied' };
-        const rcAnchor = 'export async function compressRequest(request) {\n    const plainRequest = { ...request };';
-        if (!src.includes(rcAnchor)) return { status: 'incompatible' };
-        const rcPatch = `export async function compressRequest(request) {\n    const plainRequest = { ...request };\n    // [ST-LagFix v4.7.0] _stSkipLocalhostGzip\n    const _stHost = typeof location !== 'undefined' ? location.hostname : '';\n    if (_stHost === '127.0.0.1' || _stHost === 'localhost' || _stHost === '[::1]') {\n        return plainRequest;\n    }`;
-        return { status: 'applied', content: src.replace(rcAnchor, () => rcPatch) };
+        let out = src;
+        let changed = false;
+
+        if (!out.includes('_stSkipLocalhostGzip')) {
+            const rcAnchor = 'export async function compressRequest(request) {\n    const plainRequest = { ...request };';
+            if (!out.includes(rcAnchor)) return { status: 'incompatible' };
+            const rcPatch = `export async function compressRequest(request) {\n    const plainRequest = { ...request };\n    // [ST-LagFix v4.7.0] _stSkipLocalhostGzip\n    const _stHost = typeof location !== 'undefined' ? location.hostname : '';\n    if (_stHost === '127.0.0.1' || _stHost === 'localhost' || _stHost === '[::1]') {\n        return plainRequest;\n    }`;
+            out = out.replace(rcAnchor, () => rcPatch);
+            changed = true;
+        }
+
+        if (!out.includes('_stNativeGzipStreamV14')) {
+            const sizeBlockAnchor = [
+                '    const textEncoder = new TextEncoder();',
+                '    const encodedBody = textEncoder.encode(requestBody);',
+                '    const bodySize = encodedBody.byteLength;',
+                '    const minBytes = Number(requestCompressionConfig.minPayloadSize) || 0;',
+                '    const maxBytes = Number(requestCompressionConfig.maxPayloadSize) || 0;',
+                '',
+                '    if (bodySize < minBytes || (maxBytes > 0 && bodySize > maxBytes)) {',
+                '        return plainRequest;',
+                '    }',
+            ].join('\n');
+            if (!out.includes(sizeBlockAnchor)) return { status: 'incompatible' };
+            const nativeStreamBlock = [
+                '    const minBytes = Number(requestCompressionConfig.minPayloadSize) || 0;',
+                '    const maxBytes = Number(requestCompressionConfig.maxPayloadSize) || 0;',
+                '    // [ST-LagFix v14.0.0] _stNativeGzipStreamV14',
+                "    if (typeof CompressionStream === 'function' && typeof Blob === 'function' && typeof Response === 'function') {",
+                '        let _stStream = null;',
+                "        const _stAbort = typeof AbortController === 'function' ? new AbortController() : null;",
+                '        try {',
+                '            const _stBlob = new Blob([requestBody]);',
+                '            const _stBlobSize = _stBlob.size;',
+                '            if (_stBlobSize < minBytes || (maxBytes > 0 && _stBlobSize > maxBytes)) {',
+                '                return plainRequest;',
+                '            }',
+                "            _stStream = _stBlob.stream().pipeThrough(new CompressionStream('gzip'), _stAbort ? { signal: _stAbort.signal } : undefined);",
+                '            const _stCompressedAb = await withTimeout(',
+                '                new Response(_stStream).arrayBuffer(),',
+                '                requestCompressionConfig.timeout,',
+                "                'compress_stream_gzip',",
+                '            );',
+                '            const _stGzBody = new Uint8Array(_stCompressedAb);',
+                '            if (!_stGzBody.byteLength || _stGzBody.byteLength >= _stBlobSize) {',
+                '                return plainRequest;',
+                '            }',
+                '            const _stHeaders = new Headers(plainRequest.headers ?? {});',
+                "            _stHeaders.set('Content-Encoding', 'gzip');",
+                '            return {',
+                '                ...plainRequest,',
+                '                headers: _stHeaders,',
+                '                body: _stGzBody,',
+                '            };',
+                '        } catch (_stStreamErr) {',
+                '            try { _stAbort?.abort(); } catch {}',
+                '            try { _stStream?.cancel?.().catch(() => {}); } catch {}',
+                "            console.warn('Native CompressionStream gzip failed, falling back to fflate.', _stStreamErr);",
+                '        }',
+                '    }',
+                '',
+                '    const textEncoder = new TextEncoder();',
+                '    const encodedBody = textEncoder.encode(requestBody);',
+                '    const bodySize = encodedBody.byteLength;',
+                '',
+                '    if (bodySize < minBytes || (maxBytes > 0 && bodySize > maxBytes)) {',
+                '        return plainRequest;',
+                '    }',
+            ].join('\n');
+            out = out.replace(sizeBlockAnchor, () => nativeStreamBlock);
+            changed = true;
+        }
+
+        return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
     });
-    if (rRc.changed) appliedParts.push('Bỏ nén gzip JS trên localhost khi lưu chat nặng (request-compression.js)');
+    if (rRc.changed) appliedParts.push('Bỏ nén gzip trên localhost & dùng CompressionStream gzip trên LAN (request-compression.js)');
     if (rRc.status === 'failed') failedParts.push(rRc.reason || 'Patch failed');
     if (rRc.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/request-compression.js', needle: 'export async function compressRequest' });
 }
@@ -1331,6 +1721,79 @@ async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedPa
     if (rPmDrag.changed) appliedParts.push('Lười khởi tạo PromptManager sortable (PromptManager.js)');
     if (rPmDrag.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'makeDraggable()' });
     if (rPmDrag.status === 'failed') failedParts.push(rPmDrag.reason || 'Patch failed');
+
+    const rPmVis = await patchJsFile(backup, pmPath, (src) => {
+        if (src.includes('_stPmVisibilityGateV14')) return { status: 'already_applied' };
+        const renderHeadAnchor = [
+            '    render(afterTryGenerate = true) {',
+            "        if (main_api !== 'openai') return;",
+            '',
+            "        if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;",
+            '        this.error = null;',
+        ].join('\n');
+        if (!src.includes(renderHeadAnchor)) return { status: 'incompatible' };
+        const renderHeadRepl = [
+            '    render(afterTryGenerate = true) {',
+            "        if (main_api !== 'openai') return;",
+            '',
+            "        if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;",
+            '        this.error = null;',
+            '',
+            '        // [ST-LagFix v14.0.0] _stPmVisibilityGateV14',
+            "        const _stPmDrawer = typeof document !== 'undefined' ? document.getElementById('left-nav-panel') : null;",
+            "        if (_stPmDrawer && _stPmDrawer.classList?.contains('closedDrawer')) {",
+            '            this._stPmDirty = true;',
+            '            this._stPmPendingTryGen = Boolean(this._stPmPendingTryGen || afterTryGenerate);',
+            "            if (!this._stPmVisObsBound && typeof MutationObserver === 'function') {",
+            '                this._stPmVisObsBound = true;',
+            '                const _stPmVisObs = new MutationObserver(() => {',
+            "                    if (!_stPmDrawer.classList?.contains('closedDrawer') && this._stPmDirty) {",
+            '                        const _stNeedTry = Boolean(this._stPmPendingTryGen);',
+            '                        this._stPmDirty = false;',
+            '                        this._stPmPendingTryGen = false;',
+            '                        this.render(false);',
+            "                        if (_stNeedTry && typeof this.tryGenerate === 'function') {",
+            '                            const _stCanRun = () => {',
+            "                                if (typeof main_api !== 'undefined' && main_api !== 'openai') return false;",
+            "                                if ('character' === this.configuration?.promptOrder?.strategy && null === this.activeCharacter) return false;",
+            "                                if (_stPmDrawer.classList?.contains('closedDrawer')) {",
+            '                                    this._stPmDirty = true;',
+            '                                    this._stPmPendingTryGen = Boolean(this._stPmPendingTryGen || _stNeedTry);',
+            '                                    return false;',
+            '                                }',
+            '                                return true;',
+            '                            };',
+            '                            const _stRunTry = () => {',
+            '                                if (!_stCanRun()) return;',
+            "                                const _stWait = typeof waitUntilCondition === 'function'",
+            '                                    ? waitUntilCondition(() => !is_send_press && !is_group_generating, 1024 * 1024, 100)',
+            '                                    : true;',
+            '                                Promise.resolve(_stWait).then(() => {',
+            '                                    if (!_stCanRun()) return;',
+            '                                    return Promise.resolve(this.tryGenerate()).then(() => {',
+            '                                        if (_stCanRun()) {',
+            '                                            this.render(false);',
+            '                                        }',
+            '                                    });',
+            '                                }).catch(() => {});',
+            '                            };',
+            "                            if (typeof setTimeout === 'function') setTimeout(_stRunTry, 0);",
+            '                            else _stRunTry();',
+            '                        }',
+            '                    }',
+            '                });',
+            "                _stPmVisObs.observe(_stPmDrawer, { attributes: true, attributeFilter: ['class'] });",
+            '            }',
+            '            return;',
+            '        }',
+            '        this._stPmDirty = false;',
+            '        this._stPmPendingTryGen = false;',
+        ].join('\n');
+        return { status: 'applied', content: src.replace(renderHeadAnchor, () => renderHeadRepl) };
+    });
+    if (rPmVis.changed) appliedParts.push('Cổng hiển thị PromptManager.render() khi panel đóng (PromptManager.js)');
+    if (rPmVis.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/PromptManager.js', needle: 'render(afterTryGenerate = true)' });
+    if (rPmVis.status === 'failed') failedParts.push(rPmVis.reason || 'Patch failed');
 }
 
 /**
@@ -2128,6 +2591,187 @@ async function patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appli
 }
 
 /**
+ * Guards RossAscends-mods.js `<math>` MutationObserver scans while streaming and switches its
+ * chatBlock ResizeObserver to `entry.borderBoxSize?.[0]?.blockSize` with a delta threshold guard.
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
+async function patchRossAscendsModsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
+    const rossPath = path.join(stPath, 'public/scripts/RossAscends-mods.js');
+    if (!fs.existsSync(rossPath)) return;
+    const rRoss = await patchJsFile(backup, rossPath, (src) => {
+        if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/RossAscends-mods.js', src)) {
+            return { status: 'already_applied' };
+        }
+        let out = src;
+        let didChange = false;
+
+        if (!out.includes('_stRossObserverV14')) {
+            const oldMathObserver = [
+                'const observer = new MutationObserver(function (mutations) {',
+                '    mutations.forEach(function (mutation) {',
+                '        if (!(mutation.target instanceof HTMLElement)) {',
+                '            return;',
+                '        }',
+                "        if (mutation.target.classList.contains('online_status_text')) {",
+                '            checkStatusDebounced();',
+                '        } else if (mutation.target.parentNode === SelectedCharacterTab) {',
+                '            countTokensShortDebounced();',
+                "        } else if (mutation.target.classList.contains('mes_text')) {",
+                "            for (const element of mutation.target.getElementsByTagName('math')) {",
+                '                element.childNodes.forEach(function (child) {',
+                '                    if (child.nodeType === Node.TEXT_NODE) {',
+                "                        child.textContent = '';",
+                '                    }',
+                '                });',
+                '            }',
+                '        }',
+                '    });',
+                '});',
+            ].join('\n');
+            if (out.includes(oldMathObserver)) {
+                const newMathObserver = [
+                    '// [ST-LagFix v14.0.0] _stRossObserverV14',
+                    'const _stPendingMathTargets = new Set();',
+                    'const _stStripMathTextNodes = (target) => {',
+                    '    if (!target || !target.isConnected) return;',
+                    "    const mathEls = target.getElementsByTagName('math');",
+                    '    for (let _mi = 0; _mi < mathEls.length; _mi++) {',
+                    '        const children = mathEls[_mi].childNodes;',
+                    '        for (let _ci = 0; _ci < children.length; _ci++) {',
+                    '            const child = children[_ci];',
+                    '            if (child.nodeType === Node.TEXT_NODE) {',
+                    "                child.textContent = '';",
+                    '            }',
+                    '        }',
+                    '    }',
+                    '};',
+                    'const _stFlushPendingMath = () => {',
+                    '    if (!_stPendingMathTargets.size) return;',
+                    '    for (const target of _stPendingMathTargets) {',
+                    '        _stStripMathTextNodes(target);',
+                    '    }',
+                    '    _stPendingMathTargets.clear();',
+                    '};',
+                    "if (typeof globalThis !== 'undefined') {",
+                    '    (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set()).add(_stFlushPendingMath);',
+                    '}',
+                    '',
+                    'const observer = new MutationObserver(function (mutations) {',
+                    "    const _stStreamActive = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;",
+                    '    for (let _i = 0; _i < mutations.length; _i++) {',
+                    '        const mutation = mutations[_i];',
+                    '        if (!(mutation.target instanceof HTMLElement)) {',
+                    '            continue;',
+                    '        }',
+                    "        if (mutation.target.classList.contains('online_status_text')) {",
+                    '            checkStatusDebounced();',
+                    '        } else if (mutation.target.parentNode === SelectedCharacterTab) {',
+                    '            countTokensShortDebounced();',
+                    "        } else if (mutation.target.classList.contains('mes_text')) {",
+                    '            if (_stStreamActive) {',
+                    '                _stPendingMathTargets.add(mutation.target);',
+                    '            } else {',
+                    '                _stStripMathTextNodes(mutation.target);',
+                    '            }',
+                    '        }',
+                    '    }',
+                    '});',
+                ].join('\n');
+                out = out.replace(oldMathObserver, () => newMathObserver);
+                didChange = true;
+            }
+        }
+
+        if (out.includes('const chatBlockResizeObserver = new ResizeObserver') && !out.includes('_stRossResizeV14')) {
+            const oldResizeBlock = [
+                '        let lastHeight = chatBlock.offsetHeight;',
+                '        const chatBlockResizeObserver = new ResizeObserver((entries) => {',
+                '            for (const entry of entries) {',
+                '                if (entry.target !== chatBlock) {',
+                '                    continue;',
+                '                }',
+                '',
+                '                const threshold = 1;',
+                '                const newHeight = chatBlock.offsetHeight;',
+                '                const deltaHeight = newHeight - lastHeight;',
+                '                const isScrollAtBottom = Math.abs(chatBlock.scrollHeight - chatBlock.scrollTop - newHeight) <= threshold;',
+                '',
+                '                if (!isScrollAtBottom && Math.abs(deltaHeight) > threshold) {',
+                '                    chatBlock.scrollTop -= deltaHeight;',
+                '                }',
+                '                lastHeight = newHeight;',
+                '            }',
+                '        });',
+            ].join('\n');
+            if (out.includes(oldResizeBlock)) {
+                const newResizeBlock = [
+                    '        // [ST-LagFix v14.0.0] _stRossResizeV14',
+                    '        let lastHeight = chatBlock.offsetHeight;',
+                    '        const chatBlockResizeObserver = new ResizeObserver((entries) => {',
+                    '            for (const entry of entries) {',
+                    '                if (entry.target !== chatBlock) {',
+                    '                    continue;',
+                    '                }',
+                    '',
+                    '                const threshold = 1;',
+                    '                const boxSize = entry.borderBoxSize?.[0]?.blockSize;',
+                    "                const newHeight = typeof boxSize === 'number' && Number.isFinite(boxSize)",
+                    '                    ? boxSize',
+                    '                    : chatBlock.offsetHeight;',
+                    '                const deltaHeight = newHeight - lastHeight;',
+                    '',
+                    '                if (Math.abs(deltaHeight) > threshold) {',
+                    '                    const isScrollAtBottom = Math.abs(chatBlock.scrollHeight - chatBlock.scrollTop - newHeight) <= threshold;',
+                    '                    if (!isScrollAtBottom) {',
+                    '                        chatBlock.scrollTop -= deltaHeight;',
+                    '                    }',
+                    '                    lastHeight = newHeight;',
+                    '                }',
+                    '            }',
+                    '        });',
+                ].join('\n');
+                out = out.replace(oldResizeBlock, () => newResizeBlock);
+                didChange = true;
+            }
+        }
+
+        if (!out.includes('_stSendTextareaGuardV14')) {
+            const oldTaAutofit = [
+                '        if (cssAutofit) {',
+                '            // Unset modifications made with a manual resize',
+                "            sendTextArea.style.height = 'auto';",
+                '            return;',
+                '        }',
+            ].join('\n');
+            if (out.includes(oldTaAutofit)) {
+                const newTaAutofit = [
+                    '        if (cssAutofit) {',
+                    '            // [ST-LagFix v14.0.0] _stSendTextareaGuardV14',
+                    "            if (sendTextArea.style.height !== 'auto') {",
+                    "                sendTextArea.style.height = 'auto';",
+                    '            }',
+                    '            return;',
+                    '        }',
+                ].join('\n');
+                out = out.replace(oldTaAutofit, () => newTaAutofit);
+                didChange = true;
+            }
+        }
+
+        if (!didChange) return { status: 'incompatible' };
+        return { status: 'applied', content: out };
+    });
+    if (rRoss.changed) appliedParts.push('Hoãn quét <math> khi streaming & ResizeObserver borderBoxSize (RossAscends-mods.js)');
+    if (rRoss.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/RossAscends-mods.js', needle: 'getElementsByTagName(\'math\')' });
+    if (rRoss.status === 'failed') failedParts.push(rRoss.reason || 'Patch failed');
+}
+
+/**
  * Applies frontend render, regex, DOM, and sidecar performance patches across ST client scripts.
  * @param {{
  *   stPath: string,
@@ -2169,6 +2813,7 @@ export async function applyFrontendRenderPatch(ctx) {
     await patchRegexUi(ctx, appliedParts, failedParts);
     await patchExpressionsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts);
     await patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appliedParts, failedParts);
+    await patchRossAscendsModsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts);
 
     const incompFe = incompatibleFiles.filter((f) => f.checkId === 'patch_frontend_render_perf');
     if (failedParts.length > 0) {

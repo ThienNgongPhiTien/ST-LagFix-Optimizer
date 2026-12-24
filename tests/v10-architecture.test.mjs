@@ -4454,8 +4454,9 @@ test('P147 [Task 2.4b Plugin-First QR & WI Names]: v10 plugin serves /quick-repl
         assert.equal(wiRes.status, 200);
         assert.deepEqual(wiRes.body.world_names, ['Alpha', 'Beta']);
 
-        // Verify patchers emit plugin-first + core fallback + settings/get fallback
-        sb.write('src/endpoints/quick-replies.js', 'export const router = express.Router();\n');
+        // Verify patchers emit plugin-first + settings/get fallback without touching src/endpoints/quick-replies.js
+        const vanillaQrSrv = 'export const router = express.Router();\n';
+        const qrSrvPath = sb.write('src/endpoints/quick-replies.js', vanillaQrSrv);
         const qrCliPath = sb.write('public/scripts/extensions/quick-reply/index.js', [
             'const loadSets = async () => {',
             "    const response = await fetch('/api/settings/get', {",
@@ -4479,9 +4480,10 @@ test('P147 [Task 2.4b Plugin-First QR & WI Names]: v10 plugin serves /quick-repl
             incompatibleFiles: [],
             options: {},
         });
+        assert.equal(fs.readFileSync(qrSrvPath, 'utf8'), vanillaQrSrv);
         const qrCliOut = fs.readFileSync(qrCliPath, 'utf8');
-        assert.ok(qrCliOut.indexOf('/api/plugins/st-lagfix-server/quick-replies-list') < qrCliOut.indexOf('/api/quick-replies/st-list'));
-        assert.ok(qrCliOut.includes('/api/settings/get'));
+        assert.ok(qrCliOut.indexOf('/api/plugins/st-lagfix-server/quick-replies-list') < qrCliOut.indexOf('/api/settings/get'));
+        assert.equal(qrCliOut.includes('/api/quick-replies/st-list'), false);
         assert.equal(isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', qrCliOut), true);
         assert.equal((await syntaxCheckJs(qrCliPath)).ok, true);
 

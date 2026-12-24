@@ -8,7 +8,7 @@ import { assertInsideRoot, BACKUP_ROOT_NAME, writeFileAtomic } from './patch-pri
 export const VANILLA_BASELINE_DIR = '_st_vanilla_baseline';
 export const LAGFIX_STATE_FILE = '_st_lagfix_state.json';
 
-const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10|12)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle|fallbackCrc32|hasNativeCrc32|_macroCstCache|router\.post\(['"]\/st-list['"]/;
+const ST_LAGFIX_CORE_MARKER_RE = /ST-LagFix|_stLazyRouterV14|_st[A-Z][A-Za-z0-9_]*|st-v(?:8|9|10|12)-[a-z0-9-]+\.js|st-sqlite-store\.js|worldEntryKeyOptionsMap|extractChunksFast|prewarmCharactersMultiCore|TEMPLATE_INFLIGHT|__stWiVirtV47|content1\.equals\(content2\)|using cached bundle|fallbackCrc32|hasNativeCrc32|_macroCstCache|router\.post\(['"]\/st-list['"]/;
 const GIT_CONFLICT_MARKER_RE = /^<{7}(?: [^\r\n]*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}(?: [^\r\n]*)?/m;
 
 export function hasGitConflictMarkers(text) {

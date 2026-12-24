@@ -55,6 +55,8 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     V8_ENABLE_DELTA_SAVE: '__ST_V8_ENABLE_DELTA_SAVE__',
     V8_SWEEP_MEDIA_BLOBS: '__ST_V8_SWEEP_MEDIA_BLOBS__',
     V8_TRIM_MEDIA_LRU: '__ST_V8_TRIM_MEDIA_LRU__',
+    V9_PRESET_MIRROR: '__ST_V9_PRESET_MIRROR__',
+    MULTITAB_SYNC: '__ST_MULTITAB_SYNC__',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
@@ -79,6 +81,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     TOKENIZER_ASSET: '/api/plugins/st-lagfix-server/tokenizer-asset/:assetId',
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
     PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
+    IMG_PROXY: '/api/plugins/st-lagfix-server/img-proxy',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
@@ -225,6 +228,7 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     STOP_BTN_SYNC_V1201: '_stStopBtnSyncV1201',
     FAST_CHAR_SEARCH_V1149: '_stFastCharSearchV1149',
     MODULEPRELOAD_V13: '[ST-LagFix v13] modulepreload',
+    FONT_PRELOAD_V14: '[ST-LagFix v14] font-preload',
     SMART_PING_V13: '_stSmartPingV13',
     HOIST_REGEX_SCRIPTS_V13: '_stHoistRegexScriptsV13',
     TYPING_PREWARM_V13: '_stTypingPrewarmV13',

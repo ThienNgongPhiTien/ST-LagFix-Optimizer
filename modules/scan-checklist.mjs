@@ -1,5 +1,6 @@
 // @ts-check
 import { TOOL_VERSION } from './logger.mjs';
+import { evaluateNodeRuntimePolicy } from './system-info.mjs';
 
 const MB = 1024 * 1024;
 
@@ -386,13 +387,13 @@ export function synthesizeScanChecklist(facts) {
         {
             id: 'patch_quickreply_list',
             category: 'core',
-            title: 'Tách API /api/quick-replies/st-list (bỏ tải lặp settings lần 2 khi mở ST)',
+            title: 'Dùng plugin quick-replies-list (bỏ tải lặp settings lần 2, không vá lõi server)',
             severity: 'high',
             status: core.qrStatus,
             defaultSelected: core.qrStatus === 'needs_patch',
             impact: 'Giảm 50% tải khởi động',
-            description: 'Quick Reply v2 mặc định gọi lại toàn bộ /api/settings/get khi khởi động. Tách endpoint riêng /api/quick-replies/st-list (không đụng route ST tương lai, tự fallback an toàn) giúp mở SillyTavern nhanh hơn rõ rệt.',
-            details: ['src/endpoints/quick-replies.js', 'public/scripts/extensions/quick-reply/index.js'],
+            description: 'Quick Reply v2 mặc định gọi lại toàn bộ /api/settings/get khi khởi động. Chuyển sang gọi trực tiếp plugin /api/plugins/st-lagfix-server/quick-replies-list (tự fallback về /api/settings/get khi tắt server plugin, không cần sửa src/endpoints/quick-replies.js).',
+            details: ['public/scripts/extensions/quick-reply/index.js'],
         },
         {
             id: 'patch_characters_cache',
@@ -594,6 +595,17 @@ export function synthesizeScanChecklist(facts) {
             description: 'Cài plugin chính chủ plugins/st-lagfix-server/index.mjs và bật enableServerPlugins: true trong config.yaml (giữ nguyên toàn bộ backup). Hỗ trợ fallback route plugin ít xung đột khi nâng cấp SillyTavern và gửi số liệu FPS/Boot thực tế về bảng điều khiển Optimizer.',
             details: core.v10PluginDetails,
         }] : [])),
+        ...(/** @type {ScanCheckItem[]} */ (core.v14LazyRoutersStatus && core.v14LazyRoutersStatus !== 'incompatible' ? [{
+            id: 'patch_v14_lazy_routers',
+            category: 'core',
+            title: 'v14.0.0 Nạp lười (lazy mount) 13 router lạnh trong server-startup.js',
+            severity: 'medium',
+            status: core.v14LazyRoutersStatus,
+            defaultSelected: core.v14LazyRoutersStatus === 'needs_patch',
+            impact: 'Giảm >100 MB RAM nền & tăng tốc mở server',
+            description: 'Chỉ dynamic import() các router ít dùng (vectors, tokenizers, translate, TTS, ảnh...) khi có yêu cầu đầu tiên. Giữ nguyên 100% HTTP method/status/error forwarding và tương thích SillyTavern 1.18–1.20+.',
+            details: core.v14LazyRoutersDetails || [],
+        }] : [])),
         {
             id: 'patch_ext_fetch_hooks',
             category: 'core',
@@ -783,6 +795,28 @@ export function synthesizeScanChecklist(facts) {
                     impact: 'Gọn file PNG & giảm RAM đọc thẻ (tự dọn trong ST)',
                     description: 'Các bản sao regex đã tắt trong thẻ vẫn bị lưu nhân đôi (chara + ccv3 Base64) khiến file PNG phình thêm nhiều MB. Tool chỉ báo, tuyệt đối không tự sửa file thẻ.',
                     details: list.slice(0, 4).map((c) => `${c.file}: ${c.count} regex tắt (${c.totalMB} MB)`),
+                });
+            }
+            const nodePolicy = sysInfo?.node?.version
+                ? evaluateNodeRuntimePolicy(sysInfo.node.version)
+                : (sysInfo?.node?.isNode26Plus === true && sysInfo?.node?.hasNode26JsonParseFix === false
+                    ? evaluateNodeRuntimePolicy('26.0.0')
+                    : null);
+            if (nodePolicy?.needsSecurityUpdate) {
+                extraHints.push({
+                    id: 'info_node26_security_update',
+                    category: 'optional',
+                    title: `Lưu ý bảo mật Node.js ${nodePolicy.version}: nên lên >= 26.15.1 (không chặn)`,
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Vá lỗ hổng CVE-2026-143945 trong JSON.parse() của V8',
+                    description: nodePolicy.message,
+                    details: [
+                        isAndroid
+                            ? 'Android Termux: chạy "pkg upgrade nodejs-lts" khi thuận tiện.'
+                            : 'Windows/macOS/Linux: tải Node.js >= 26.15.1 tại https://nodejs.org/.',
+                    ],
                 });
             }
             return extraHints;

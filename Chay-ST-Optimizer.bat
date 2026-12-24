@@ -6,11 +6,14 @@ pushd "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto :no_node
 
+node -e "const m=parseInt(String(process.versions.node||'').split('.')[0],10)||0;process.exit(m>=26?0:1)"
+if errorlevel 1 goto :node_too_old
+
 echo ==============================================================
 echo   ST-LagFix Optimizer - Toi uu toan dien SillyTavern
 echo   Tac gia: Thiên Ngỗng Phi Tiên
 echo ==============================================================
-echo [MEO] Tren Windows: dung Start-Fast-Node.bat (Node v26.14.0+, on dinh 100%%)
+echo [MEO] Tren Windows: dung Start-Fast-Node.bat (Node ^>= 26.0.0, khuyen ^>= 26.15.1)
 echo       hoac Start-Bun.bat (mo server/cache hang ngay rat nhanh) deu duoc!
 echo Dang khoi dong ST-LagFix Optimizer...
 echo Trinh duyet se tu dong mo trong giay lat. Khong dong cua so nay khi dang dung.
@@ -20,11 +23,24 @@ if errorlevel 1 goto :run_error
 popd
 exit /b 0
 
+:node_too_old
+for /f "delims=" %%v in ('node -v 2^>nul') do set "NODE_CUR_VER=%%v"
+echo ==============================================================
+echo [LOI] ST-LagFix Optimizer v14 yeu cau Node.js ^>= 26.0.0 (hien tai: %NODE_CUR_VER%)!
+echo   - Windows / macOS: Tai Node.js 26 LTS (^>= 26.15.1) tai https://nodejs.org/
+echo   - Android Termux:  pkg upgrade nodejs-lts
+echo   - Neu can giu Node 22/24 cu, hay o lai ST-LagFix Optimizer v13.1.1.
+echo ==============================================================
+pause
+popd
+exit /b 1
+
 :no_node
 echo ==============================================================
 echo [LOI] Khong tim thay Node.js tren may tinh nay!
-echo SillyTavern va cong cu nay can Node.js - khuyen nghi ban 24/26 LTS.
-echo Tai Node.js tai: https://nodejs.org/
+echo ST-LagFix Optimizer v14 yeu cau Node.js ^>= 26.0.0 (khuyen nghi ^>= 26.15.1).
+echo Tai Node.js tai: https://nodejs.org/ (Termux: pkg upgrade nodejs-lts)
+echo Neu can giu Node 22/24 cu, hay o lai ban v13.1.1.
 echo ==============================================================
 pause
 popd

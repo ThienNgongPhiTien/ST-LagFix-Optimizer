@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     getSystemInfo,
+    evaluateNodeRuntimePolicy,
     computeRecommendations,
     browseWindowsFolder,
     autoFindSillyTavern,
@@ -169,6 +170,44 @@ export function createOptimizerController(deps = {}) {
         } finally {
             activeMutationOp = null;
         }
+    }
+
+    const NODE_UPGRADE_COMMANDS = Object.freeze({
+        windows: 'https://nodejs.org/ (tải Node.js 26 LTS >= 26.15.1)',
+        macos: 'brew install node (hoặc tải Node.js 26 LTS >= 26.15.1 tại https://nodejs.org/)',
+        linux: 'Cài Node.js 26 LTS (>= 26.15.1) từ https://nodejs.org/',
+        androidTermux: 'pkg upgrade nodejs-lts',
+        legacyFallback: 'Nếu cần giữ Node 22/24 cũ, hãy ở lại ST-LagFix Optimizer v13.1.1.',
+    });
+
+    function resolveNodePolicy(sys) {
+        const node = sys?.node;
+        if (!node) return null;
+        if (typeof node.major === 'number' && Number.isFinite(node.major)) {
+            if (typeof node.version === 'string' && node.version.trim()) {
+                const parsed = evaluateNodeRuntimePolicy(node.version);
+                if (parsed.major === node.major) return parsed;
+            }
+            return evaluateNodeRuntimePolicy(`${node.major}.0.0`);
+        }
+        if (typeof node.version === 'string' && node.version.trim()) {
+            return evaluateNodeRuntimePolicy(node.version);
+        }
+        return null;
+    }
+
+    function guardNodeRuntime(res, sys) {
+        const policy = resolveNodePolicy(sys);
+        if (!policy || policy.supported) return true;
+        sendJson(res, 426, {
+            ok: false,
+            code: 'NODE_TOO_OLD',
+            error: policy.message,
+            nodeVersion: policy.version,
+            required: '>=26.0.0',
+            upgradeCommands: NODE_UPGRADE_COMMANDS,
+        });
+        return false;
     }
 
     async function guardStNotRunning(res, body, actionLabel) {
@@ -345,6 +384,7 @@ export function createOptimizerController(deps = {}) {
 
         reg.postJson('/api/scan', async ({ res, body }) => {
             const sys = await ensureSystemInfo();
+            if (!guardNodeRuntime(res, sys)) return;
             const report = await svc.scanSillyTavern(body.stPath, sys, body.userHandle || '');
             logger.logScan(report);
             if (!report.ok) {
@@ -359,8 +399,9 @@ export function createOptimizerController(deps = {}) {
             '/api/apply',
             { required: ['stPath'], requiredArrays: ['selectedIds'], missingError: 'Thiếu stPath hoặc danh sách mục cần tối ưu.' },
             async ({ res, body }) => withMutationLock(res, 'Áp dụng tối ưu', async () => {
-                if (!(await guardStNotRunning(res, body, 'áp dụng tối ưu'))) return;
                 const sys = await ensureSystemInfo();
+                if (!guardNodeRuntime(res, sys)) return;
+                if (!(await guardStNotRunning(res, body, 'áp dụng tối ưu'))) return;
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
                     platform: sys.platform,
@@ -394,8 +435,9 @@ export function createOptimizerController(deps = {}) {
             '/api/clean-reinstall',
             { required: ['stPath'], missingError: 'Thiếu stPath.' },
             async ({ res, body }) => withMutationLock(res, 'Cài lại sạch từ gốc ST', async () => {
-                if (!(await guardStNotRunning(res, body, 'cài lại sạch từ gốc ST'))) return;
                 const sys = await ensureSystemInfo();
+                if (!guardNodeRuntime(res, sys)) return;
+                if (!(await guardStNotRunning(res, body, 'cài lại sạch từ gốc ST'))) return;
                 const mergedOptions = {
                     isAndroid: Boolean(sys.isAndroid),
                     platform: sys.platform,

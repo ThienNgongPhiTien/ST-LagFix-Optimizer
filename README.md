@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v13.1.1` · **Giấy phép:** [`PolyForm Noncommercial 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.0.0` · **Giấy phép:** [`PolyForm Noncommercial 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -35,7 +35,7 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 > [!WARNING]
 > **LƯU Ý TRƯỚC KHI CÀI:**
 > - **Cập nhật tất cả các Extension** trên SillyTavern trước khi tải và chạy **ST-LagFix Optimizer**.
-> - **Nên cập nhật Node.js lên `v26` (`v26.14.0+`)** tại [nodejs.org](https://nodejs.org) — khi chạy **Node.js v26**, **`Start-Fast-Node.bat` nhanh hơn cả Bun** và tương thích 100% mọi extension/plugin *(trên Android Termux: chạy `pkg upgrade nodejs-lts`)*.
+> - **Yêu cầu Node.js `>= 26.0.0`** (khuyến nghị **`>= 26.15.1`** để vá `CVE-2026-143945`) tại [nodejs.org](https://nodejs.org) — khi chạy **Node.js v26**, **`Start-Fast-Node.bat` nhanh hơn cả Bun** và tương thích 100% mọi extension/plugin *(trên Android Termux: chạy `pkg upgrade nodejs-lts`; nếu cần giữ Node 22/24 cũ hãy ở lại `v13.1.1`)*.
 
 ---
 

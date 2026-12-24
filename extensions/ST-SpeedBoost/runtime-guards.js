@@ -1,5 +1,8 @@
 // @ts-check
 export * from './diagnostics-telemetry.js';
+import { installObserverCoalescer } from './observer-coalescer.js';
+import { installMultiTabSync } from './multitab-sync.js';
+export { installMultiTabSync };
 
 /**
  * Prevents redundant style mutations when `textContent` or `innerHTML` is unchanged.
@@ -341,6 +344,39 @@ export function installLlmPreconnectTrigger({
 }
 
 /**
+ * Clamps programmatic root scrolling back to 0 when the viewport is locked without `body.scrollY`.
+ * @param {Record<string, any> | null} [prefs]
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ * }} [options]
+ */
+export function installRootScrollLockGuard(prefs = null, {
+    targetWindow = typeof window !== 'undefined' ? window : null,
+    targetDocument = typeof document !== 'undefined' ? document : null,
+} = {}) {
+    if (!targetWindow || !targetDocument || typeof targetWindow.addEventListener !== 'function') {
+        return { installed: false, destroy() {} };
+    }
+    const onScroll = () => {
+        if (prefs?.v9CompatMode === true) return;
+        const docEl = targetDocument.documentElement;
+        const body = targetDocument.body;
+        if (docEl?.classList?.contains?.('st-v9-compat')) return;
+        if (body?.classList?.contains?.('scrollY')) return;
+        if (docEl && docEl.scrollTop !== 0) docEl.scrollTop = 0;
+        if (body && body.scrollTop !== 0) body.scrollTop = 0;
+    };
+    targetWindow.addEventListener('scroll', onScroll, { passive: true });
+    return {
+        installed: true,
+        destroy() {
+            targetWindow.removeEventListener('scroll', onScroll);
+        },
+    };
+}
+
+/**
  * Installs runtime guards for third-party scripts (console shield, DNA observer debounce, MVU stop guard).
  * @param {Record<string, any> | null} [prefs]
  * @returns {void}
@@ -353,59 +389,13 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
         win.__ST_SB_3P_GUARDS_V905__ = true;
 
         installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
+        installRootScrollLockGuard(prefs);
         if (prefs?.v9CompatMode !== true && typeof globalThis.document?.addEventListener === 'function') {
             installLlmPreconnectTrigger();
         }
 
-        // _stDnaObsFixV905: filter & debounce st-chatu8-dna's global DOM observer in runtime
-        if (typeof window.MutationObserver === 'function') {
-            const OrigMO = window.MutationObserver;
-            const fnToStr = Function.prototype.toString;
-            /** @param {Node} n */
-            const hasBubbleNode = (n) => {
-                if (!(n instanceof Element)) return false;
-                return n.classList.contains('st-chatu8-click-trigger-bubble') || (n.childElementCount > 0 && !!n.querySelector('.st-chatu8-click-trigger-bubble'));
-            };
-            /**
-             * @param {MutationCallback} cb
-             * @param {...any} _rest
-             */
-            const GuardedMO = function MutationObserver(cb, ..._rest) {
-                let wrappedCb = cb;
-                if (typeof cb === 'function') {
-                    let src = '';
-                    try { src = fnToStr.call(cb); } catch {}
-                    if (src.includes('st-chatu8-click-trigger-bubble') && src.includes('ensureClickTriggerDnaButton')) {
-                        /** @type {any} */
-                        let timer = 0;
-                        /**
-                         * @this {any}
-                         * @param {MutationRecord[]} mutations
-                         * @param {globalThis.MutationObserver} observer
-                         */
-                        wrappedCb = function (mutations, observer) {
-                            let found = false;
-                            for (let i = 0; i < mutations.length && !found; i++) {
-                                const added = mutations[i].addedNodes;
-                                for (let j = 0; j < added.length; j++) {
-                                    if (hasBubbleNode(added[j])) { found = true; break; }
-                                }
-                            }
-                            if (!found) return;
-                            if (timer) clearTimeout(timer);
-                            timer = setTimeout(() => {
-                                timer = 0;
-                                cb.call(this, mutations, observer);
-                            }, 120);
-                        };
-                    }
-                }
-                return new OrigMO(wrappedCb);
-            };
-            GuardedMO.prototype = OrigMO.prototype;
-            try { Object.setPrototypeOf(GuardedMO, OrigMO); } catch {}
-            win.MutationObserver = /** @type {any} */ (GuardedMO);
-        }
+        // _stDnaObsFixV905: delegated to observer-coalescer.js (honors v9CompatMode)
+        installObserverCoalescer(win, prefs);
 
         // _stMvuStopGuardV906: keep #mes_stop active while TavernHelper/MVU background generation runs
         const _activeThGens = new Map();
@@ -836,9 +826,26 @@ export function installTabAntiResetGuard({
         }
     } catch {}
 
+    const multiTabSync = installMultiTabSync({
+        targetWindow,
+        targetDocument,
+        bindLifecycle: false,
+    });
+
+    const onPageHide = () => {
+        releaseLock();
+        try { multiTabSync.onPageHide(); } catch {}
+    };
+
+    /** @param {any} ev */
+    const onPageShow = (ev) => {
+        try { multiTabSync.onPageShow(ev); } catch {}
+    };
+
     const onVisibility = () => {
         if (targetDocument.visibilityState !== 'hidden') {
             clearHeavyTimer(true);
+            try { multiTabSync.onVisibilityChange(); } catch {}
             return;
         }
         try { targetWindow.__ST_V8_TRIM_SAVE_GUARD__?.(); } catch {}
@@ -853,19 +860,23 @@ export function installTabAntiResetGuard({
     };
 
     targetDocument.addEventListener('visibilitychange', onVisibility);
-    targetWindow.addEventListener('pagehide', releaseLock);
+    targetWindow.addEventListener('pagehide', onPageHide);
+    targetWindow.addEventListener('pageshow', onPageShow);
     targetWindow.addEventListener('beforeunload', releaseLock);
 
     const api = {
         installed: true,
+        multiTabSync,
         getStats: () => ({ ...stats }),
         destroy() {
             destroyed = true;
             clearHeavyTimer(false);
             targetDocument.removeEventListener('visibilitychange', onVisibility);
-            targetWindow.removeEventListener('pagehide', releaseLock);
+            targetWindow.removeEventListener('pagehide', onPageHide);
+            targetWindow.removeEventListener('pageshow', onPageShow);
             targetWindow.removeEventListener('beforeunload', releaseLock);
             releaseLock();
+            try { multiTabSync.destroy(); } catch {}
             if (targetWindow.__ST_TAB_ANTI_RESET_V1092__ === api) {
                 delete targetWindow.__ST_TAB_ANTI_RESET_V1092__;
             }

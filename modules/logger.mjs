@@ -38,7 +38,6 @@ function collectIncompatibleFingerprints(stPath, checks = []) {
             { rel: 'src/endpoints/worldinfo.js', needle: 'express.Router' },
         ],
         patch_quickreply_list: [
-            { rel: 'src/endpoints/quick-replies.js', needle: 'express.Router' },
             { rel: 'public/scripts/extensions/quick-reply/index.js', needle: 'loadSets' },
         ],
         patch_characters_cache: [

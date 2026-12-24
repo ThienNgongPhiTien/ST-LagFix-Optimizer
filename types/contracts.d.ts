@@ -176,6 +176,19 @@ interface ServerRamPolicy {
     customHeadroomDivisor: number;
 }
 
+interface NodeRuntimeInfo {
+    version: string;
+    major: number;
+    minor?: number;
+    patch?: number;
+    isNode26Plus?: boolean;
+    hasNode26JsonParseFix?: boolean;
+    policyCode?: 'ok' | 'NODE_TOO_OLD' | 'NODE_SECURITY_HINT';
+    policyMessage?: string;
+    hasNativeCrc32?: boolean;
+    hasNativeZstd?: boolean;
+}
+
 interface SystemInfoSnapshot {
     platform: string;
     arch?: string;
@@ -188,6 +201,7 @@ interface SystemInfoSnapshot {
     freeRamGB?: number;
     nodeVersion?: string;
     hasNativeCrc32?: boolean;
+    node?: NodeRuntimeInfo;
     storage?: Array<Record<string, any>>;
     android?: {
         isTermux: boolean;

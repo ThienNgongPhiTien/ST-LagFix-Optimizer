@@ -228,7 +228,7 @@ function renderHardware(sys) {
         document.querySelectorAll('.js-reload-key').forEach(el => { el.textContent = ui.reloadKey; });
         const rtTip = $('rtTipBanner');
         if (rtTip && !ui.isWin) {
-            rtTip.innerHTML = `<strong>MẸO CHỌN RUNTIME TRÊN ${esc(ui.osUpper)}:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> và dùng <code>${esc(ui.nodeLauncher)}</code>${ui.nodeAlt ? ` (hoặc <code>${esc(ui.nodeAlt)}</code>)` : ''} — khi chạy Node.js v26, <strong>Node.js nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code>${esc(ui.bunLauncher)}</code>${ui.bunAlt ? ` / <code>${esc(ui.bunAlt)}</code>` : ''}) là tùy chọn phụ dùng chung 100% dữ liệu.`;
+            rtTip.innerHTML = `<strong>MẸO CHỌN RUNTIME TRÊN ${esc(ui.osUpper)}:</strong> ST-LagFix v14 yêu cầu <strong>Node.js <code>&ge; 26.0.0</code></strong> (khuyên <code>&ge; 26.15.1</code> để vá <code>CVE-2026-143945</code>; nếu giữ Node 22/24 hãy ở lại <code>v13.1.1</code>) và dùng <code>${esc(ui.nodeLauncher)}</code>${ui.nodeAlt ? ` (hoặc <code>${esc(ui.nodeAlt)}</code>)` : ''} — khi chạy Node.js v26, <strong>Node.js nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code>${esc(ui.bunLauncher)}</code>${ui.bunAlt ? ` / <code>${esc(ui.bunAlt)}</code>` : ''}) là tùy chọn phụ dùng chung 100% dữ liệu.`;
         }
         const rtMust = $('rtMustUseNote');
         if (rtMust && ui.isMac) {
@@ -255,10 +255,31 @@ function renderHardware(sys) {
     }).join('');
 
     const nodeVerParts = String(sys.node?.version || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
-    const isNode2614Plus = (nodeVerParts[0] > 26) || (nodeVerParts[0] === 26 && nodeVerParts[1] >= 14);
-    const nodeBadge = sys.node?.hasNativeCrc32
-        ? `<span class="pill pill-green">${sys.node?.hasNativeZstd ? 'SIMD + zstd + Compile Cache ✅' : 'SIMD zlib.crc32 ✅'}</span>${(!isAndroid && !isNode2614Plus) ? ' <span class="pill pill-blue" title="Khuyên nâng lên Node.js v26.14.0+ để có đủ node:sqlite, zstd và hiệu năng tốt nhất">Khuyên lên Node v26.14.0+</span>' : ''}`
-        : `<span class="pill pill-amber">${isAndroid ? 'Chạy pkg upgrade nodejs-lts' : 'Nên lên Node v26.14.0+'}</span>`;
+    const nodeMajor = typeof sys.node?.major === 'number' ? sys.node.major : nodeVerParts[0];
+    const isNode26Plus = typeof sys.node?.isNode26Plus === 'boolean' ? sys.node.isNode26Plus : nodeMajor >= 26;
+    const hasJsonParseFix = typeof sys.node?.hasNode26JsonParseFix === 'boolean'
+        ? sys.node.hasNode26JsonParseFix
+        : (nodeMajor > 26 || (nodeMajor === 26 && (nodeVerParts[1] > 15 || (nodeVerParts[1] === 15 && nodeVerParts[2] >= 1))));
+    const needsNodeSecurityUpdate = isNode26Plus && !hasJsonParseFix;
+    const nodeBadge = (nodeMajor > 0 && !isNode26Plus)
+        ? `<span class="pill pill-red">Cần Node &ge; 26.0.0 (hoặc dùng v13.1.1)</span>`
+        : sys.node?.hasNativeCrc32
+            ? `<span class="pill pill-green">${sys.node?.hasNativeZstd ? 'SIMD + zstd + Compile Cache ✅' : 'SIMD zlib.crc32 ✅'}</span>${needsNodeSecurityUpdate ? ' <span class="pill pill-amber" title="Node 26.x < 26.15.1 dính CVE-2026-143945 trong JSON.parse() — không chặn sử dụng">Nên lên &ge; 26.15.1</span>' : ''}`
+            : `<span class="pill pill-amber">${isAndroid ? 'Chạy pkg upgrade nodejs-lts' : 'Nên lên Node >= 26.15.1'}</span>`;
+
+    const nodeRuntimeAlert = $('nodeRuntimeAlert');
+    if (nodeRuntimeAlert) {
+        if (nodeMajor > 0 && !isNode26Plus) {
+            nodeRuntimeAlert.className = 'alert alert-red';
+            nodeRuntimeAlert.innerHTML = `<div>⛔</div><div><strong>Cần nâng cấp Node.js lên &ge; 26.0.0:</strong> Máy đang chạy <code>${esc(sys.node?.version || 'unknown')}</code>. Hãy tải <strong>Node.js 26 LTS (&ge; 26.15.1)</strong> tại <code>nodejs.org</code>${isAndroid ? ' hoặc chạy <code>pkg upgrade nodejs-lts</code> trong Termux' : ''}. Nếu cần giữ Node 22/24 cũ, hãy ở lại bản <strong>v13.1.1</strong>.</div>`;
+        } else if (needsNodeSecurityUpdate) {
+            nodeRuntimeAlert.className = 'alert alert-amber';
+            nodeRuntimeAlert.innerHTML = `<div>ℹ️</div><div><strong>Nhắc nhẹ bảo mật Node.js ${esc(sys.node?.version || '')}:</strong> Bản 26.x &lt; <code>26.15.1</code> dính lỗ hổng <code>CVE-2026-143945</code> (<code>JSON.parse()</code>). Công cụ vẫn chạy bình thường (không chặn); khuyên nâng lên <strong>&ge; 26.15.1</strong> khi thuận tiện${isAndroid ? ' bằng <code>pkg upgrade nodejs-lts</code>' : ' tại <code>nodejs.org</code>'}.</div>`;
+        } else {
+            nodeRuntimeAlert.className = 'hidden';
+            nodeRuntimeAlert.innerHTML = '';
+        }
+    }
 
     const bunBadge = isAndroid
         ? ''
@@ -387,7 +408,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '13.1.1';
+    const latestVer = state.toolVersion || '14.0.0';
     const profilerBadge = $('profilerBadge');
     const btnInstallProfiler = $('btnInstallProfiler');
     const btnRemoveProfiler = $('btnRemoveProfiler');
@@ -497,7 +518,11 @@ function renderScanReport(scan) {
     if (scan.recommendations?.lowSpaceAdvice) {
         alerts.push(`<div class="alert alert-amber"><div>⚠️</div><div><strong>Ổ đĩa gần đầy:</strong> ${esc(scan.recommendations.lowSpaceAdvice.message)}</div></div>`);
     }
-    if (state.system && !state.system.node?.hasNativeCrc32) {
+    if (state.system && state.system.node?.isNode26Plus === false) {
+        alerts.push(`<div class="alert alert-red"><div>⛔</div><div><strong>Cần nâng cấp Node.js lên &ge; 26.0.0:</strong> ${esc(state.system.node.policyMessage || 'Hãy cài Node.js 26 LTS hoặc ở lại v13.1.1.')}</div></div>`);
+    } else if (state.system && state.system.node?.isNode26Plus && state.system.node?.hasNode26JsonParseFix === false) {
+        alerts.push(`<div class="alert alert-amber"><div>ℹ️</div><div><strong>Nhắc nhẹ bảo mật (không chặn):</strong> ${esc(state.system.node.policyMessage || 'Node.js 26.x < 26.15.1 dính CVE-2026-143945 — khuyên nâng lên >= 26.15.1.')}</div></div>`);
+    } else if (state.system && !state.system.node?.hasNativeCrc32) {
         alerts.push(`<div class="alert alert-amber"><div>⚠️</div><div>${esc(scan.recommendations.nodeAdvice)}</div></div>`);
     }
     if (scan.xray) {
@@ -539,7 +564,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '13.1.1')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '14.0.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);

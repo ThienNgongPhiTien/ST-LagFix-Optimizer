@@ -1,6 +1,6 @@
 {
   "name": "st-lagfix-optimizer",
-  "version": "13.1.1",
+  "version": "14.0.0",
   "description": "SillyTavern performance optimizer, lag/freeze fixer, save-safety guard, and isolated live Bug Hunter suite",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "url": "https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "start": "node app.mjs",

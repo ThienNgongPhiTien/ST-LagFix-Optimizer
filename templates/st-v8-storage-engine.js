@@ -690,12 +690,20 @@ export async function scanLargeChatFile(pathToFile, fileSize, withMetadata) {
  * @returns {Promise<void>}
  */
 export function streamWriteChunk(ws, chunk) {
+    if (!ws || ws.destroyed) return Promise.resolve();
     if (ws.write(chunk)) return Promise.resolve();
+    if (ws.destroyed) return Promise.resolve();
     return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
         const onDrain = () => { cleanup(); resolve(); };
+        const onClose = () => { cleanup(); resolve(); };
         const onErr = (err) => { cleanup(); reject(err); };
-        const cleanup = () => { ws.off('drain', onDrain); ws.off('error', onErr); };
+        const cleanup = () => {
+            ws.off?.('drain', onDrain);
+            ws.off?.('close', onClose);
+            ws.off?.('error', onErr);
+        };
         ws.once('drain', onDrain);
+        ws.once('close', onClose);
         ws.once('error', onErr);
     }));
 }
@@ -726,37 +734,248 @@ export async function closeWriteStreamAndWait(ws) {
 }
 
 /**
+ * @param {any} request
+ * @returns {boolean}
+ */
+function isLoopbackRequest(request) {
+    if (!request) return true;
+    const hostHdr = String(request.headers?.host || '').trim().toLowerCase();
+    let hostName = '';
+    if (hostHdr.startsWith('[')) {
+        const bracketEnd = hostHdr.indexOf(']');
+        hostName = bracketEnd > 0 ? hostHdr.slice(0, bracketEnd + 1) : hostHdr;
+    } else {
+        hostName = hostHdr.split(':')[0];
+    }
+    const remoteAddr = String(request.ip || request.socket?.remoteAddress || request.connection?.remoteAddress || '').trim().toLowerCase();
+    const isLoopHost = hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]' || hostName === '::1';
+    const isLoopIp = !remoteAddr || remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    if (hostName && !isLoopHost) return false;
+    return isLoopIp;
+}
+
+/**
+ * @param {any} request
+ * @returns {boolean}
+ */
+function acceptsZstdEncoding(request) {
+    const raw = String(request?.headers?.['accept-encoding'] || '').toLowerCase();
+    if (!raw) return false;
+    for (const part of raw.split(',')) {
+        const [token, ...params] = part.trim().split(';');
+        if (token.trim() !== 'zstd') continue;
+        const qParam = params.find((p) => p.trim().startsWith('q='));
+        if (qParam) {
+            const qVal = Number(qParam.split('=')[1]);
+            if (!Number.isFinite(qVal) || qVal <= 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} response
+ * @param {string} headerName
+ * @param {string} token
+ */
+function appendVaryHeader(response, headerName, token) {
+    const existing = typeof response.getHeader === 'function' ? String(response.getHeader(headerName) || '') : '';
+    if (!existing) {
+        response.setHeader(headerName, token);
+        return;
+    }
+    if (!existing.toLowerCase().split(',').map((s) => s.trim()).includes(token.toLowerCase())) {
+        response.setHeader(headerName, `${existing}, ${token}`);
+    }
+}
+
+/**
  * @param {any} response
  * @param {string} chatFilePath
  * @param {number} fileSize
+ * @param {{ request?: any, disableZstd?: boolean }} [options]
  * @returns {Promise<void>}
  */
-export async function streamNdjsonChatResponse(response, chatFilePath, fileSize) {
+export async function streamNdjsonChatResponse(response, chatFilePath, fileSize, options = {}) {
     try { response.setTimeout(0); } catch {}
     response.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     response.setHeader('X-ST-Chat-Bytes', String(fileSize));
+
+    const req = options?.request;
+    const disableZstd = Boolean(options?.disableZstd) || process.env.ST_LAGFIX_DISABLE_LAN_ZSTD === '1';
+    const useZstd = !disableZstd
+        && typeof zlib.createZstdCompress === 'function'
+        && !isLoopbackRequest(req)
+        && acceptsZstdEncoding(req);
+
     let isAborted = false;
-    const rs = fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
-    const rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
+    let compressor = null;
+    let compressorEnded = false;
+    /** @type {any} */
+    let compressorError = null;
+    /** @type {any} */
+    let readError = null;
+    let waitingForDrain = false;
+    /** @type {Promise<void> | null} */
+    let compressorDone = null;
+
+    const destroyCompressor = () => {
+        if (!compressor) return;
+        const active = compressor;
+        compressor = null;
+        try { active.unpipe?.(response); } catch {}
+        try { if (!active.destroyed) active.destroy(); } catch {}
+    };
+
+    if (useZstd) {
+        const zstdOpts = zlib.constants?.ZSTD_c_compressionLevel !== undefined
+            ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
+            : undefined;
+        try {
+            compressor = zlib.createZstdCompress(zstdOpts);
+        } catch (err) {
+            compressorError = err;
+            compressor = null;
+        }
+        if (compressor) {
+            response.setHeader('Content-Encoding', 'zstd');
+            appendVaryHeader(response, 'Vary', 'Accept-Encoding');
+        }
+    }
+
+    if (compressorError) {
+        if (!response.headersSent && !response.writableEnded) {
+            try { response.removeHeader?.('Content-Encoding'); } catch {}
+            try { response.removeHeader?.('Vary'); } catch {}
+            try { response.setHeader('Content-Type', 'application/json; charset=utf-8'); } catch {}
+            if (typeof response.status === 'function' && typeof response.json === 'function') {
+                response.status(503).json({ error: 'Temporary chat read error' });
+            } else {
+                response.statusCode = 503;
+                response.end(JSON.stringify({ error: 'Temporary chat read error' }));
+            }
+        } else if (!response.destroyed && !response.writableEnded) {
+            try { response.destroy?.(compressorError); } catch {}
+        }
+        return;
+    }
+
+    /** @type {any} */
+    let rs = null;
+    /** @type {any} */
+    let rl = null;
     const onClose = () => {
         isAborted = true;
-        try { rl.close(); } catch {}
-        try { rs.destroy(); } catch {}
+        try { rl?.close(); } catch {}
+        try { rs?.destroy(); } catch {}
+        destroyCompressor();
     };
-    response.once('close', onClose);
+    const onDrain = () => {
+        waitingForDrain = false;
+        try { compressor?.resume?.(); } catch {}
+    };
+
     try {
+        rs = fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
+        rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
+        response.once('close', onClose);
+        rs.on('error', (err) => {
+            readError = err;
+            isAborted = true;
+            try { rl?.close(); } catch {}
+            destroyCompressor();
+        });
+
+        if (compressor) {
+            compressorDone = new Promise((resolve) => {
+                const done = () => resolve();
+                compressor.once('end', done);
+                compressor.once('close', done);
+            });
+            compressor.on('error', (err) => {
+                compressorError = err;
+                isAborted = true;
+                try { rl?.close(); } catch {}
+                try { rs?.destroy(); } catch {}
+                destroyCompressor();
+            });
+            compressor.on('data', (chunk) => {
+                if (isAborted || response.destroyed || response.writableEnded) {
+                    isAborted = true;
+                    destroyCompressor();
+                    return;
+                }
+                try {
+                    const ok = response.write(chunk);
+                    if (ok === false && !isAborted && compressor && !compressor.destroyed) {
+                        compressor.pause();
+                        if (!waitingForDrain) {
+                            waitingForDrain = true;
+                            response.once('drain', onDrain);
+                        }
+                    }
+                } catch {
+                    isAborted = true;
+                    destroyCompressor();
+                }
+            });
+        }
+
         for await (const line of rl) {
-            if (isAborted) break;
+            if (isAborted || response.destroyed || response.writableEnded) break;
             const tr = line.trim();
             if (!tr) continue;
-            await streamWriteChunk(response, tr + '\n');
+            const payload = tr + '\n';
+            if (compressor) {
+                if (compressor.destroyed) break;
+                await streamWriteChunk(compressor, payload);
+            } else {
+                await streamWriteChunk(response, payload);
+            }
         }
+        if (compressor && !isAborted && !readError && !compressorError && !compressor.destroyed) {
+            compressorEnded = true;
+            compressor.end();
+            await compressorDone;
+        }
+    } catch (err) {
+        if (!readError && !compressorError) {
+            readError = err;
+        }
+        isAborted = true;
     } finally {
-        response.off('close', onClose);
-        try { rl.close(); } catch {}
-        try { rs.destroy(); } catch {}
+        waitingForDrain = false;
+        response.off?.('close', onClose);
+        response.off?.('drain', onDrain);
+        try { rl?.close(); } catch {}
+        try { rs?.destroy(); } catch {}
+        if (isAborted || !compressorEnded || readError || compressorError) {
+            destroyCompressor();
+        }
     }
-    if (!isAborted && !response.writableEnded) response.end();
+
+    const streamErr = readError || compressorError;
+    if (streamErr) {
+        if (!response.headersSent && !response.writableEnded) {
+            try { response.removeHeader?.('Content-Encoding'); } catch {}
+            try { response.removeHeader?.('Vary'); } catch {}
+            try { response.setHeader('Content-Type', 'application/json; charset=utf-8'); } catch {}
+            if (typeof response.status === 'function' && typeof response.json === 'function') {
+                response.status(503).json({ error: 'Temporary chat read error' });
+            } else {
+                response.statusCode = 503;
+                response.end(JSON.stringify({ error: 'Temporary chat read error' }));
+            }
+        } else if (!response.destroyed && !response.writableEnded) {
+            try { response.destroy?.(streamErr); } catch {}
+        }
+        return;
+    }
+
+    if (!isAborted && !response.destroyed && !response.writableEnded) {
+        response.end();
+    }
 }
 
 /**

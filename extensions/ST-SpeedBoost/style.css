@@ -52,6 +52,31 @@ html.st-smooth-gpu .popup {
 }
 
 /* Scoped to ST chrome so card/extension GPU composite animations (e.g. rotating emblems) continue running smoothly */
+html.st-smooth-gpu {
+    -webkit-transform: none;
+    -webkit-backface-visibility: visible;
+    -webkit-perspective: none;
+}
+
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::before,
+html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::after,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::before,
+html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::after,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::before,
+html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::after,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::before,
+html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::after {
+    text-shadow: none !important;
+}
+
 html.st-smooth-gpu,
 html.st-smooth-gpu #chat,
 html.st-smooth-gpu .drawer-content,
@@ -1205,4 +1230,16 @@ body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes
 
 #chat .mes.st-heavy-regex-mes:not(.last_mes):not(.st-mes-recent) .mes_text {
     contain: layout style;
+}
+
+html:not(.st-v9-compat):not(:has(> body.scrollY)),
+html:not(.st-v9-compat) body:not(.scrollY) {
+    overflow: clip;
+}
+
+html.st-smooth-gpu:not(.st-streaming) #send_textarea[style*="--prog: 0%"],
+html.st-smooth-gpu:not(.st-streaming) #send_textarea[style*="--prog:0%"],
+html.st-smooth-gpu:not(.st-streaming) #send_textarea:not([style*="--prog"]) {
+    clip-path: none !important;
+    transition: clip-path 0s !important;
 }

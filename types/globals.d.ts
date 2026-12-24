@@ -77,6 +77,8 @@ interface StLagFixGlobals {
     __ST_V8_ENABLE_DELTA_SAVE__?: boolean;
     __ST_V8_SWEEP_MEDIA_BLOBS__?: (rootEl?: Element | Document | null, opts?: Record<string, any>) => any;
     __ST_V8_TRIM_MEDIA_LRU__?: () => void;
+    __ST_V9_PRESET_MIRROR__?: Record<string, any>;
+    __ST_MULTITAB_SYNC__?: Record<string, any>;
 }
 
 interface Window extends StLagFixGlobals {
@@ -153,6 +155,8 @@ declare var __ST_V8_DISABLE_MEDIA_LRU__: boolean | undefined;
 declare var __ST_V8_ENABLE_DELTA_SAVE__: boolean | undefined;
 declare var __ST_V8_SWEEP_MEDIA_BLOBS__: ((rootEl?: Element | Document | null, opts?: Record<string, any>) => any) | undefined;
 declare var __ST_V8_TRIM_MEDIA_LRU__: (() => void) | undefined;
+declare var __ST_V9_PRESET_MIRROR__: Record<string, any> | undefined;
+declare var __ST_MULTITAB_SYNC__: Record<string, any> | undefined;
 
 declare var SillyTavern: any;
 declare var $: any;

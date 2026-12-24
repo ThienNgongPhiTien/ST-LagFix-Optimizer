@@ -717,3 +717,440 @@ export function clearGlobalTokenClientCaches() {
         try { _tokWorker.postMessage({ id: _tokWorkerSeq++, op: 'clear' }); } catch {}
     }
 }
+
+/**
+ * @typedef {{
+ *   getItem: (key: string) => Promise<any>,
+ *   setItem: (key: string, value: any) => Promise<any>,
+ *   removeItem: (key: string) => Promise<any>,
+ *   keys?: () => Promise<string[]>,
+ * }} TokenCacheStoreLike
+ */
+
+/**
+ * @param {unknown} val
+ * @returns {val is Record<string, any>}
+ */
+function isPlainRecord(val) {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isReservedPropKey(key) {
+    return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+/**
+ * @param {unknown} chatId
+ * @returns {string}
+ */
+function normalizeTokenChatId(chatId) {
+    const s = String(chatId ?? 'undefined');
+    return isReservedPropKey(s) ? 'undefined' : s;
+}
+
+/**
+ * @param {{
+ *   store: TokenCacheStoreLike,
+ *   legacyKey?: string,
+ *   indexKey?: string,
+ *   shardPrefix?: string,
+ *   cache?: Record<string, Record<string, number>>,
+ *   targetGlobal?: any,
+ * }} options
+ */
+export function createShardedTokenCacheController({
+    store,
+    legacyKey = 'tokenCache',
+    indexKey = 'tc:__chats__',
+    shardPrefix = 'tc:',
+    cache = {},
+    targetGlobal = globalThis,
+}) {
+    /** @type {Set<string>} */
+    const indexSet = new Set();
+    /** @type {Set<string>} */
+    const dirtyChatIds = new Set();
+    /** @type {Set<string>} */
+    const loadedChatIds = new Set();
+    /** @type {Map<string, Promise<Record<string, number>>>} */
+    const inFlightLoads = new Map();
+
+    let indexLoaded = false;
+    let indexPersisted = false;
+    let migrated = false;
+    /** @type {Promise<{ migrated: boolean, shardCount: number }> | null} */
+    let migrationPromise = null;
+    /** @type {Promise<{ flushed: string[], indexWritten: boolean }> | null} */
+    let flushPromise = null;
+
+    /**
+     * @param {string} id
+     * @returns {string}
+     */
+    function shardKey(id) {
+        return `${shardPrefix}${id}`;
+    }
+
+    async function ensureIndexLoaded() {
+        if (indexLoaded) return;
+        const raw = await store.getItem(indexKey);
+        const list = Array.isArray(raw) ? raw : (isPlainRecord(raw) && Array.isArray(raw.chats) ? raw.chats : null);
+        if (list) {
+            for (const item of list) {
+                if (typeof item === 'string' && !isReservedPropKey(item)) {
+                    indexSet.add(item);
+                }
+            }
+            indexPersisted = true;
+        }
+        indexLoaded = true;
+    }
+
+    /**
+     * @returns {Promise<{ migrated: boolean, shardCount: number }>}
+     */
+    async function migrateLegacyOnce() {
+        if (migrated) return { migrated: false, shardCount: 0 };
+        if (migrationPromise) return await migrationPromise;
+
+        migrationPromise = (async () => {
+            await ensureIndexLoaded();
+            const legacy = await store.getItem(legacyKey);
+            if (!isPlainRecord(legacy)) {
+                migrated = true;
+                return { migrated: false, shardCount: 0 };
+            }
+
+            /** @type {Array<[string, Record<string, any>]>} */
+            const chatEntries = [];
+            for (const [rawId, shardVal] of Object.entries(legacy)) {
+                if (isReservedPropKey(rawId) || !isPlainRecord(shardVal)) continue;
+                chatEntries.push([rawId, shardVal]);
+            }
+
+            let writtenCount = 0;
+            try {
+                for (const [chatId, legacyShard] of chatEntries) {
+                    const key = shardKey(chatId);
+                    const existing = await store.getItem(key);
+                    /** @type {Record<string, number>} */
+                    const merged = {};
+                    for (const [k, v] of Object.entries(legacyShard)) {
+                        if (!isReservedPropKey(k) && typeof v === 'number' && Number.isFinite(v)) {
+                            merged[k] = v;
+                        }
+                    }
+                    if (isPlainRecord(existing)) {
+                        for (const [k, v] of Object.entries(existing)) {
+                            if (!isReservedPropKey(k) && typeof v === 'number' && Number.isFinite(v)) {
+                                merged[k] = v;
+                            }
+                        }
+                    }
+                    await store.setItem(key, merged);
+                    indexSet.add(chatId);
+                    writtenCount++;
+                }
+
+                await store.setItem(indexKey, [...indexSet]);
+                indexPersisted = true;
+                // Only clear legacy key after every shard and index persisted cleanly.
+                await store.removeItem(legacyKey);
+                migrated = true;
+                return { migrated: true, shardCount: writtenCount };
+            } catch (err) {
+                if (writtenCount > 0) {
+                    try {
+                        await store.setItem(indexKey, [...indexSet]);
+                        indexPersisted = true;
+                    } catch {}
+                }
+                throw err;
+            }
+        })();
+
+        try {
+            return await migrationPromise;
+        } finally {
+            migrationPromise = null;
+        }
+    }
+
+    /**
+     * @param {unknown} chatId
+     * @param {{ force?: boolean }} [opts]
+     * @returns {Promise<Record<string, number>>}
+     */
+    async function loadActiveChat(chatId, opts = {}) {
+        const id = normalizeTokenChatId(chatId);
+        const force = Boolean(opts.force);
+        if (!force && loadedChatIds.has(id) && isPlainRecord(cache[id])) {
+            return cache[id];
+        }
+        const existingLoad = inFlightLoads.get(id);
+        if (existingLoad && !force) return await existingLoad;
+
+        const p = (async () => {
+            if (!migrated) {
+                try {
+                    await migrateLegacyOnce();
+                } catch {}
+            }
+
+            let diskShard = null;
+            try {
+                diskShard = await store.getItem(shardKey(id));
+            } catch {}
+
+            if (!isPlainRecord(diskShard) && !migrated) {
+                try {
+                    const legacy = await store.getItem(legacyKey);
+                    if (isPlainRecord(legacy) && isPlainRecord(legacy[id])) {
+                        diskShard = legacy[id];
+                    }
+                } catch {}
+            }
+
+            if (!isPlainRecord(cache[id])) {
+                cache[id] = {};
+            }
+            const target = cache[id];
+            if (force && !dirtyChatIds.has(id)) {
+                for (const k of Object.keys(target)) delete target[k];
+            }
+            if (isPlainRecord(diskShard)) {
+                for (const [k, v] of Object.entries(diskShard)) {
+                    if (isReservedPropKey(k) || typeof v !== 'number' || !Number.isFinite(v)) continue;
+                    if (!Object.prototype.hasOwnProperty.call(target, k)) {
+                        target[k] = v;
+                    }
+                }
+            }
+            loadedChatIds.add(id);
+            return target;
+        })();
+
+        inFlightLoads.set(id, p);
+        try {
+            return await p;
+        } finally {
+            if (inFlightLoads.get(id) === p) inFlightLoads.delete(id);
+        }
+    }
+
+    /**
+     * @param {unknown} chatId
+     * @returns {void}
+     */
+    function markDirty(chatId) {
+        dirtyChatIds.add(normalizeTokenChatId(chatId));
+    }
+
+    /**
+     * @returns {boolean}
+     */
+    function hasDirty() {
+        return dirtyChatIds.size > 0;
+    }
+
+    /**
+     * @returns {Promise<{ flushed: string[], indexWritten: boolean }>}
+     */
+    async function flushDirty() {
+        if (flushPromise) {
+            await flushPromise;
+            if (dirtyChatIds.size === 0) return { flushed: [], indexWritten: false };
+        }
+
+        const run = (async () => {
+            /** @type {string[]} */
+            const flushed = [];
+            let indexWritten = false;
+
+            while (dirtyChatIds.size > 0) {
+                const batch = [...dirtyChatIds];
+                dirtyChatIds.clear();
+                await ensureIndexLoaded();
+
+                let indexChanged = !indexPersisted;
+                let batchFlushed = 0;
+
+                for (let i = 0; i < batch.length; i++) {
+                    const id = batch[i];
+                    const pendingLoad = inFlightLoads.get(id);
+                    if (pendingLoad) {
+                        try {
+                            await pendingLoad;
+                        } catch {}
+                    }
+                    const shard = cache[id];
+                    if (!isPlainRecord(shard)) continue;
+                    try {
+                        const locker = targetGlobal?.__ST_MULTITAB_SYNC__?.withWriteLock;
+                        if (typeof locker === 'function') {
+                            await locker(`token:${id}`, () => store.setItem(shardKey(id), shard));
+                        } else {
+                            await store.setItem(shardKey(id), shard);
+                        }
+                    } catch (err) {
+                        for (let j = i; j < batch.length; j++) {
+                            dirtyChatIds.add(batch[j]);
+                        }
+                        throw err;
+                    }
+                    flushed.push(id);
+                    batchFlushed++;
+                    if (!indexSet.has(id)) {
+                        indexSet.add(id);
+                        indexChanged = true;
+                    }
+                }
+
+                if (batchFlushed > 0 && indexChanged) {
+                    await store.setItem(indexKey, [...indexSet]);
+                    indexPersisted = true;
+                    indexWritten = true;
+                }
+            }
+
+            for (const id of flushed) {
+                try {
+                    targetGlobal?.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'token', key: id });
+                } catch {}
+            }
+
+            return { flushed, indexWritten };
+        })();
+
+        flushPromise = run;
+        try {
+            return await run;
+        } finally {
+            if (flushPromise === run) flushPromise = null;
+        }
+    }
+
+    /**
+     * @returns {Promise<void>}
+     */
+    async function resetAll() {
+        dirtyChatIds.clear();
+        if (migrationPromise) {
+            try { await migrationPromise; } catch {}
+        }
+        if (flushPromise) {
+            try { await flushPromise; } catch {}
+        }
+        dirtyChatIds.clear();
+        const pendingLoads = [...inFlightLoads.values()];
+        inFlightLoads.clear();
+        for (const p of pendingLoads) {
+            try { await p; } catch {}
+        }
+
+        /** @type {Set<string>} */
+        const keysToRemove = new Set();
+        for (const id of indexSet) keysToRemove.add(shardKey(id));
+        for (const id of Object.keys(cache)) {
+            if (!isReservedPropKey(id)) keysToRemove.add(shardKey(id));
+        }
+        for (const id of loadedChatIds) keysToRemove.add(shardKey(id));
+
+        try {
+            const rawIdx = await store.getItem(indexKey);
+            const list = Array.isArray(rawIdx) ? rawIdx : (isPlainRecord(rawIdx) && Array.isArray(rawIdx.chats) ? rawIdx.chats : []);
+            for (const item of list) {
+                if (typeof item === 'string' && !isReservedPropKey(item)) {
+                    keysToRemove.add(shardKey(item));
+                }
+            }
+        } catch {}
+
+        if (typeof store.keys === 'function') {
+            try {
+                const allKeys = await store.keys();
+                if (Array.isArray(allKeys)) {
+                    for (const k of allKeys) {
+                        if (typeof k === 'string' && k.startsWith(shardPrefix) && k !== indexKey) {
+                            keysToRemove.add(k);
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        for (const k of keysToRemove) {
+            await store.removeItem(k);
+        }
+        await store.removeItem(indexKey);
+        await store.removeItem(legacyKey);
+
+        for (const k of Object.keys(cache)) {
+            delete cache[k];
+        }
+        loadedChatIds.clear();
+        indexSet.clear();
+        indexLoaded = false;
+        indexPersisted = false;
+        migrated = false;
+        try {
+            targetGlobal?.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'token', key: '*' });
+        } catch {}
+    }
+
+    /**
+     * Marks a chat shard stale after a remote tab flushed or reset it (never re-broadcasts).
+     * @param {unknown} [chatId]
+     * @returns {void}
+     */
+    function invalidateRemote(chatId) {
+        if (!chatId || chatId === '*') {
+            indexLoaded = false;
+            for (const id of [...loadedChatIds]) {
+                if (!dirtyChatIds.has(id)) {
+                    loadedChatIds.delete(id);
+                    if (Object.prototype.hasOwnProperty.call(cache, id)) delete cache[id];
+                }
+            }
+            return;
+        }
+        const id = normalizeTokenChatId(chatId);
+        loadedChatIds.delete(id);
+        if (!dirtyChatIds.has(id) && Object.prototype.hasOwnProperty.call(cache, id)) {
+            delete cache[id];
+        }
+    }
+
+    if (targetGlobal && typeof targetGlobal === 'object') {
+        const mt = (targetGlobal.__ST_MULTITAB_SYNC__ ||= {});
+        if (!(mt.onToken instanceof Set)) mt.onToken = new Set();
+        mt.onToken.add(invalidateRemote);
+    }
+
+    /**
+     * @returns {string[]}
+     */
+    function getIndex() {
+        return [...indexSet];
+    }
+
+    function destroy() {
+        try { targetGlobal?.__ST_MULTITAB_SYNC__?.onToken?.delete?.(invalidateRemote); } catch {}
+    }
+
+    return {
+        loadActiveChat,
+        markDirty,
+        hasDirty,
+        flushDirty,
+        resetAll,
+        getIndex,
+        migrateLegacyOnce,
+        invalidateRemote,
+        destroy,
+    };
+}

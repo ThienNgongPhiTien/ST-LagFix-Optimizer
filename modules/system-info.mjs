@@ -400,6 +400,61 @@ async function detectWindowsHardwareBatch() {
 }
 
 /**
+ * Evaluates Node.js runtime policy for v14 (>= 26.0.0 hard gate, < 26.15.1 non-blocking security hint).
+ * @param {string} [versionStr]
+ * @returns {{ version: string, major: number, minor: number, patch: number, supported: boolean, needsSecurityUpdate: boolean, code: 'ok' | 'NODE_TOO_OLD' | 'NODE_SECURITY_HINT', message: string }}
+ */
+export function evaluateNodeRuntimePolicy(versionStr = process.version) {
+    const raw = String(versionStr ?? process.version ?? '').trim();
+    const clean = raw.replace(/^v/i, '');
+    const parts = clean.split('.');
+    const major = Number.parseInt(parts[0] || '0', 10) || 0;
+    const minor = Number.parseInt(parts[1] || '0', 10) || 0;
+    const patch = Number.parseInt(parts[2] || '0', 10) || 0;
+    const normalized = clean ? `v${clean}` : 'unknown';
+    const supported = major >= 26;
+    const hasSecurityFix = major > 26 || (major === 26 && (minor > 15 || (minor === 15 && patch >= 1)));
+    const needsSecurityUpdate = supported && !hasSecurityFix;
+
+    if (!supported) {
+        return {
+            version: normalized,
+            major,
+            minor,
+            patch,
+            supported: false,
+            needsSecurityUpdate: false,
+            code: 'NODE_TOO_OLD',
+            message: `ST-LagFix Optimizer v14 yêu cầu Node.js >= 26.0.0 (đang chạy ${normalized}). Hãy nâng cấp lên Node.js 26 LTS (>= 26.15.1 tại https://nodejs.org/, hoặc chạy "pkg upgrade nodejs-lts" trên Android Termux). Nếu cần giữ Node 22/24 cũ, hãy ở lại bản v13.1.1.`,
+        };
+    }
+
+    if (needsSecurityUpdate) {
+        return {
+            version: normalized,
+            major,
+            minor,
+            patch,
+            supported: true,
+            needsSecurityUpdate: true,
+            code: 'NODE_SECURITY_HINT',
+            message: `Node.js ${normalized} vẫn chạy bình thường với v14, nhưng bản 26.x < 26.15.1 dính lỗ hổng CVE-2026-143945 trong JSON.parse(). Khuyến nghị nâng nhẹ lên Node.js >= 26.15.1 khi thuận tiện (không chặn sử dụng).`,
+        };
+    }
+
+    return {
+        version: normalized,
+        major,
+        minor,
+        patch,
+        supported: true,
+        needsSecurityUpdate: false,
+        code: 'ok',
+        message: `Node.js ${normalized} đáp ứng chuẩn v14 (>= 26.0.0) và đã có bản vá CVE-2026-143945.`,
+    };
+}
+
+/**
  * Collects complete cross-platform hardware snapshot (Windows, Android Termux, Linux/macOS).
  */
 export async function getSystemInfo() {
@@ -430,7 +485,7 @@ export async function getSystemInfo() {
         [gpus, disks, bun] = await Promise.all([detectGpus(isAndroid), detectDisks(isAndroid), detectBun()]);
     }
     const nodeVersion = process.version;
-    const nodeMajor = Number(nodeVersion.replace(/^v/, '').split('.')[0]) || 0;
+    const nodePolicy = evaluateNodeRuntimePolicy(nodeVersion);
     const hasNativeCrc32 = typeof zlib.crc32 === 'function';
     const hasNativeZstd = typeof zlib.zstdCompressSync === 'function';
 
@@ -453,7 +508,13 @@ export async function getSystemInfo() {
         disks,
         node: {
             version: nodeVersion,
-            major: nodeMajor,
+            major: nodePolicy.major,
+            minor: nodePolicy.minor,
+            patch: nodePolicy.patch,
+            isNode26Plus: nodePolicy.supported,
+            hasNode26JsonParseFix: nodePolicy.supported && !nodePolicy.needsSecurityUpdate,
+            policyCode: nodePolicy.code,
+            policyMessage: nodePolicy.message,
             hasNativeCrc32,
             hasNativeZstd,
         },
@@ -587,11 +648,14 @@ export function computeRecommendations(sysInfo = {}, scanStats = {}) {
         }
     }
 
+    const nodePolicy = sysInfo.node?.version ? evaluateNodeRuntimePolicy(sysInfo.node.version) : null;
     const nodeAdvice = !sysInfo.node?.hasNativeCrc32
         ? (isAndroid
-            ? `Node.js ${sysInfo.node?.version} trên Termux chưa có zlib.crc32 SIMD. Hãy chạy "pkg upgrade nodejs-lts" trong Termux lên Node 24/26 LTS để tăng tốc đọc/ghi PNG 30–60x bằng phần cứng ARMv8, bật NODE_COMPILE_CACHE và nén gốc zstd!`
-            : `Node.js ${sysInfo.node?.version} chưa có zlib.crc32 tăng tốc SIMD (có từ Node 22.2+). Nâng cấp lên Node 24/26 LTS sẽ tăng tốc đọc/ghi PNG 40–70x, bật V8 Compile Cache, crypto.hash() one-shot và nén gốc zstd!`)
-        : `Node.js ${sysInfo.node?.version} hỗ trợ sẵn zlib.crc32 SIMD${sysInfo.node?.hasNativeZstd ? ' + Zstandard (zstd) + V8 Compile Cache' : ''} — tối ưu tối đa cho SillyTavern!`;
+            ? `Node.js ${sysInfo.node?.version} trên Termux chưa có zlib.crc32 SIMD. Hãy chạy "pkg upgrade nodejs-lts" trong Termux lên Node 26 LTS (>= 26.15.1) để tăng tốc đọc/ghi PNG 30–60x bằng phần cứng ARMv8, bật NODE_COMPILE_CACHE và nén gốc zstd!`
+            : `Node.js ${sysInfo.node?.version} chưa có zlib.crc32 tăng tốc SIMD (có từ Node 22.2+). ST-LagFix v14 yêu cầu Node.js >= 26.0.0 (khuyên >= 26.15.1), hoặc ở lại v13.1.1!`)
+        : (nodePolicy?.needsSecurityUpdate
+            ? `${nodePolicy.message}${sysInfo.node?.hasNativeZstd ? ' (Đã bật SIMD + Zstandard (zstd) + V8 Compile Cache.)' : ''}`
+            : `Node.js ${sysInfo.node?.version} hỗ trợ sẵn zlib.crc32 SIMD${sysInfo.node?.hasNativeZstd ? ' + Zstandard (zstd) + V8 Compile Cache' : ''} — tối ưu tối đa cho SillyTavern!`);
 
     const cpuThreads = sysInfo.cpu?.threads || 4;
     // Use ~65% of logical threads (clamped 4..16) so Node async I/O scales without starving browser/OS

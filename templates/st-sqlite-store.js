@@ -382,7 +382,7 @@ if (process.env.ST_SQLITE_DISABLE !== '1') {
     } else {
         try {
             const mod = /** @type {any} */ (await import('node:sqlite'));
-            const Ctor = mod.DatabaseSync || mod.Database;
+            const Ctor = mod.Database || mod.DatabaseSync;
             if (typeof Ctor === 'function') {
                 DefaultDriverClass = Ctor;
                 defaultEngineName = 'node:sqlite';
@@ -434,6 +434,7 @@ class StSqliteStore {
         this.healedCount = 0;
         this.writesSincePrune = 0;
         this.writesSinceCheckpoint = 0;
+        this.writesSinceOptimize = 0;
         this.walCheckpointTimer = null;
         this.flushTimer = null;
         this.stmts = {};
@@ -472,6 +473,7 @@ class StSqliteStore {
                 getStats: () => this.getStats(),
                 flush: () => this.flush(),
                 clear: () => this.clear(),
+                shrinkMemory: () => this.shrinkMemory(),
                 setFts5Mode: (mode) => this.setFts5Mode(mode),
                 listVault: (limit) => this.listVaultSnapshots(limit),
                 restoreVault: (id, backupDir) => this.restoreVaultSnapshotToBackupDir(id, backupDir),
@@ -506,6 +508,20 @@ class StSqliteStore {
             return Math.max(0, Number(fs.statSync(walPath).size) || 0);
         } catch {
             return 0;
+        }
+    }
+
+    /**
+     * Releases non-essential SQLite memory (page cache, lookaside, temp allocations).
+     * @returns {boolean}
+     */
+    shrinkMemory() {
+        if (!this.available || !this.db) return false;
+        try {
+            this.db.exec('PRAGMA shrink_memory;');
+            return true;
+        } catch {
+            return false;
         }
     }
 
@@ -826,6 +842,8 @@ class StSqliteStore {
 
             this.available = true;
             this._recomputeFts5Enabled();
+            try { db.exec('PRAGMA analysis_limit = 400;'); } catch {}
+            try { db.exec('PRAGMA optimize(0x10002);'); } catch {}
         } catch (err) {
             try { db?.close(); } catch {}
             try { this.db?.close(); } catch {}
@@ -1066,7 +1084,13 @@ class StSqliteStore {
 
             this.writesSincePrune += p.tokUpserts.size;
             this.writesSinceCheckpoint += total;
+            this.writesSinceOptimize += total;
             this._clearPending();
+
+            if (this.writesSinceOptimize >= 1000) {
+                this.writesSinceOptimize = 0;
+                try { this.db.exec('PRAGMA optimize;'); } catch {}
+            }
 
             if (this.journalMode === 'wal' && (this.writesSinceCheckpoint >= 250 || this.getWalBytes() > 16777216)) {
                 this._scheduleWalCheckpoint();

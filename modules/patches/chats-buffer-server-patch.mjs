@@ -411,9 +411,13 @@ const SAFETY_AND_GET_BLOCK_V908 = [
     "        return response.send('[]');",
     '    }',
     "    const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');",
-    "    if ((st.size > 128 * 1024 * 1024 && ndjsonHdr === '1') || ndjsonHdr === 'force') {",
-    '        // [ST-LagFix v9.0.8] _stNdjsonStripStream',
-    '        await _stStreamNdjsonChatResponse(response, chatFilePath, st.size);',
+    "    const _stUa = String(request.headers['user-agent'] || '');",
+    "    const _stDevMem = Number(request.headers['sec-ch-device-memory'] || request.headers['device-memory'] || 0);",
+    "    const _stIsLowRamOrAndroid = /android/i.test(_stUa) || (_stDevMem > 0 && _stDevMem <= 6) || process.platform === 'android';",
+    '    const _stNdjsonThresholdBytes = _stIsLowRamOrAndroid ? 8 * 1024 * 1024 : 24 * 1024 * 1024;',
+    "    if ((st.size >= _stNdjsonThresholdBytes && ndjsonHdr === '1') || ndjsonHdr === 'force') {",
+    '        // [ST-LagFix v9.0.8 / v14.0.0] _stNdjsonStripStream _stDynamicNdjsonV14',
+    '        await _stStreamNdjsonChatResponse(response, chatFilePath, st.size, { request });',
     '        return;',
     '    }',
 ].join('\n');
@@ -1060,6 +1064,25 @@ function patchFastBufAndSafetyBlocks(src, flags) {
     ].join('\n');
     if (out.includes(oldBigStreamBlock) && !out.includes('_stOnResClose')) {
         out = out.replace(oldBigStreamBlock, () => BIG_STREAM_BLOCK_V123);
+        didChange = true;
+    }
+
+    const oldNdjsonBlockRe = /^([ \t]*)const ndjsonHdr = String\(request\.headers\['x-st-ndjson'\] \|\| ''\);\s*\n\1if \(\(st\.size > 128 \* 1024 \* 1024 && ndjsonHdr === '1'\) \|\| ndjsonHdr === 'force'\) \{\s*\n(?:\1[ \t]*\/\/[^\n]*\n)?\1[ \t]*await _stStreamNdjsonChatResponse\(response, chatFilePath, st\.size\);\s*\n\1[ \t]*return;\s*\n\1\}/m;
+    /** @param {string} indent */
+    const buildNdjsonBlockV14 = (indent) => [
+        `${indent}const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');`,
+        `${indent}const _stUa = String(request.headers['user-agent'] || '');`,
+        `${indent}const _stDevMem = Number(request.headers['sec-ch-device-memory'] || request.headers['device-memory'] || 0);`,
+        `${indent}const _stIsLowRamOrAndroid = /android/i.test(_stUa) || (_stDevMem > 0 && _stDevMem <= 6) || process.platform === 'android';`,
+        `${indent}const _stNdjsonThresholdBytes = _stIsLowRamOrAndroid ? 8 * 1024 * 1024 : 24 * 1024 * 1024;`,
+        `${indent}if ((st.size >= _stNdjsonThresholdBytes && ndjsonHdr === '1') || ndjsonHdr === 'force') {`,
+        `${indent}    // [ST-LagFix v9.0.8 / v14.0.0] _stNdjsonStripStream _stDynamicNdjsonV14`,
+        `${indent}    await _stStreamNdjsonChatResponse(response, chatFilePath, st.size, { request });`,
+        `${indent}    return;`,
+        `${indent}}`,
+    ].join('\n');
+    if (oldNdjsonBlockRe.test(out)) {
+        out = out.replace(oldNdjsonBlockRe, (_match, indent) => buildNdjsonBlockV14(indent));
         didChange = true;
     }
 
