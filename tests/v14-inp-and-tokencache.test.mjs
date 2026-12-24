@@ -539,15 +539,20 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
             assert.equal(fmtCalls, 3, 'regex script change must miss LRU');
 
+            // Regex trimStrings change misses LRU
+            ctx.extension_settings.regex[0].trimStrings = ['foo'];
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 4, 'regex trimStrings change must miss LRU');
+
             // message.variables change misses LRU
             regMsg.variables = [{ hp: 5 }];
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 4, 'message.variables change must miss LRU');
+            assert.equal(fmtCalls, 5, 'message.variables change must miss LRU');
 
             // chat_metadata.variables change misses LRU
             ctx.chat_metadata.variables = { day: 2 };
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 5, 'chat_metadata.variables change must miss LRU');
+            assert.equal(fmtCalls, 6, 'chat_metadata.variables change must miss LRU');
 
             // Unserializable circular message.variables bypasses cache cleanly
             const circ = {};
@@ -555,7 +560,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             const circMsg = { mes: 'Circ check', name: 'Char', is_system: false, is_user: false, swipe_id: 0, variables: circ };
             ctx.getMessageTextHTML(circMsg, { messageId: 6 });
             ctx.getMessageTextHTML(circMsg, { messageId: 6 });
-            assert.equal(fmtCalls, 7, 'unserializable variables must bypass LRU');
+            assert.equal(fmtCalls, 8, 'unserializable variables must bypass LRU');
 
             // Rendered output containing <iframe> is never stored in LRU
             const origFmt = ctx.messageFormatting;
@@ -563,7 +568,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             const renderedIframeMsg = { mes: 'Plain trigger text', name: 'Char', is_system: false, is_user: false, swipe_id: 0 };
             ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
             ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
-            assert.equal(fmtCalls, 9, 'rendered <iframe> output must not be cached in LRU');
+            assert.equal(fmtCalls, 10, 'rendered <iframe> output must not be cached in LRU');
             ctx.messageFormatting = origFmt;
 
             // clearChat clears LRU independently
@@ -854,6 +859,90 @@ test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDraw
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
+    }
+});
+
+test('V14-3a: PromptManager deferred tryGenerate waits for idle generation and skips on main_api switch or drawer re-close', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-pm-guards-'));
+    try {
+        const rel = 'public/scripts/PromptManager.js';
+        const abs = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, buildPromptManagerFixture('\n'), 'utf8');
+
+        const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+        await applyFrontendRenderPatch({
+            stPath: tmp,
+            selected: new Set(['patch_frontend_render_perf']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        await backup.commitJsBatch();
+        const patched = fs.readFileSync(abs, 'utf8');
+
+        const drawerClassList = makeFakeClassList(['closedDrawer']);
+        let obsCb = null;
+        class FakeMutationObserver {
+            constructor(cb) { obsCb = cb; }
+            observe() {}
+            disconnect() {}
+        }
+        const drawerEl = { classList: drawerClassList, dataset: {} };
+        let tryGenCalls = 0;
+        let waitPredicates = [];
+        let releaseWait = null;
+
+        const ctx = vm.createContext({
+            main_api: 'openai',
+            is_send_press: true,
+            is_group_generating: false,
+            waitUntilCondition: (pred) => {
+                waitPredicates.push(Boolean(pred()));
+                return new Promise((res) => { releaseWait = res; });
+            },
+            document: {
+                getElementById: (id) => (id === 'left-nav-panel' ? drawerEl : null),
+                querySelector: () => null,
+            },
+            MutationObserver: FakeMutationObserver,
+            console,
+            Promise,
+            Boolean,
+            setTimeout,
+            clearTimeout,
+        });
+        const PromptManagerCtor = vm.runInContext(patched.replace(/^export\s+/gm, '') + '\nPromptManager;', ctx);
+        const pm = new PromptManagerCtor();
+        pm.profileStart = () => {};
+        pm.profileEnd = () => {};
+        pm.tryGenerate = () => { tryGenCalls++; return Promise.resolve(); };
+        pm.renderPromptManager = async () => {};
+        pm.renderPromptManagerListItems = async () => {};
+        pm.makeDraggable = () => {};
+
+        // 1. Re-closing before deferred callback runs restores dirty flags and skips tryGenerate
+        pm.render(true);
+        drawerClassList.remove('closedDrawer');
+        obsCb();
+        drawerClassList.add('closedDrawer');
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(tryGenCalls, 0, 'must skip tryGenerate when drawer re-closes');
+        assert.equal(pm._stPmDirty, true, 'must restore _stPmDirty on re-close');
+        assert.equal(pm._stPmPendingTryGen, true, 'must restore _stPmPendingTryGen on re-close');
+
+        // 2. Switching main_api before wait resolves skips tryGenerate
+        drawerClassList.remove('closedDrawer');
+        obsCb();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(tryGenCalls, 0, 'waits on waitUntilCondition while is_send_press is true');
+        assert.equal(waitPredicates[0], false, 'waitUntilCondition checks !is_send_press && !is_group_generating');
+        ctx.main_api = 'kobold';
+        releaseWait();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(tryGenCalls, 0, 'must skip tryGenerate after main_api changes away from openai');
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
 
