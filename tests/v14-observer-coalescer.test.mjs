@@ -541,7 +541,7 @@ test('V14-2: patches RossAscends-mods.js (LF & CRLF) with <math> stream guard an
     }
 });
 
-test('V14-2 review fixes: container target with script/iframe descendants still coalesces, instanceof holds, disconnect clears timer, per-target mode re-observe bypasses, takeRecords empty guard & dnaTimer cancel on destroy', async () => {
+test('V14-2: observer coalescer edge invariants (container descendants, instanceof, disconnect timer cleanup, per-target mode, empty takeRecords & dnaTimer destroy)', async () => {
     const { installObserverCoalescer } = await import('../extensions/ST-SpeedBoost/observer-coalescer.js');
     const env = createFakeDomEnv();
     const api = installObserverCoalescer(env.win, { v9CompatMode: false });
@@ -606,4 +606,66 @@ test('V14-2 review fixes: container target with script/iframe descendants still 
     api.destroy();
     env.advanceTime(200);
     assert.equal(dnaCalls, 0, 'api.destroy() must cancel in-flight st-chatu8-dna timer');
+});
+
+test('V14-2: live v9CompatMode toggle flushes pending records immediately and passes through synchronously', async () => {
+    const { installObserverCoalescer } = await import('../extensions/ST-SpeedBoost/observer-coalescer.js');
+
+    // 1. Live prefs.v9CompatMode toggle
+    {
+        const env = createFakeDomEnv();
+        const prefs = { v9CompatMode: false };
+        const api = installObserverCoalescer(env.win, prefs);
+        /** @type {any[][]} */
+        const received = [];
+        const obs = new env.win.MutationObserver((muts) => received.push(muts));
+        obs.observe(env.chatEl, { childList: true, subtree: true });
+        const rawObs = env.createdObservers[0].inst;
+
+        env.win.__ST_STREAM_ACTIVE__ = true;
+        const nodeA = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+        const nodeB = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+        rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [nodeA] })]);
+        assert.equal(received.length, 0, 'coalesces before compat toggle');
+
+        prefs.v9CompatMode = true;
+        rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [nodeB] })]);
+        assert.equal(received.length, 2, 'must flush pending record immediately and deliver incoming record synchronously');
+        assert.equal(received[0][0].addedNodes[0], nodeA);
+        assert.equal(received[1][0].addedNodes[0], nodeB);
+
+        const nodeC = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+        rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [nodeC] })]);
+        assert.equal(received.length, 3, 'subsequent mutations pass through synchronously while v9CompatMode is true');
+        api.destroy();
+    }
+
+    // 2. Live win.__ST_V9_COMPAT_MODE__ and globalThis.__ST_V9_COMPAT_MODE__ toggles
+    for (const targetKind of ['win', 'global']) {
+        const env = createFakeDomEnv();
+        const api = installObserverCoalescer(env.win, { v9CompatMode: false });
+        /** @type {any[][]} */
+        const received = [];
+        const obs = new env.win.MutationObserver((muts) => received.push(muts));
+        obs.observe(env.chatEl, { childList: true, subtree: true });
+        const rawObs = env.createdObservers[0].inst;
+        env.win.__ST_STREAM_ACTIVE__ = true;
+
+        const n1 = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+        const n2 = { nodeType: 1, tagName: 'P', isConnected: true, childElementCount: 0 };
+        rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [n1] })]);
+        assert.equal(received.length, 0);
+
+        const prevGlobal = globalThis.__ST_V9_COMPAT_MODE__;
+        try {
+            if (targetKind === 'win') env.win.__ST_V9_COMPAT_MODE__ = true;
+            else globalThis.__ST_V9_COMPAT_MODE__ = true;
+
+            rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [n2] })]);
+            assert.equal(received.length, 2, `${targetKind} compat toggle must flush pending + pass through synchronously`);
+        } finally {
+            globalThis.__ST_V9_COMPAT_MODE__ = prevGlobal;
+            api.destroy();
+        }
+    }
 });

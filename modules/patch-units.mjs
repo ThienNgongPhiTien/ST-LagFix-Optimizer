@@ -123,8 +123,11 @@ const FE_RENDER_SPECS = [
             || s.includes("const _stYield = typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function' ? () => scheduler.yield() : () => new Promise((r) => setTimeout(r, 0));")
             || (s.includes('for (let offset = 0; offset < messages.length; offset++) {') && !s.includes('_stRenderGenGuardV131'))
             || (s.includes('if (_stChatRef !== chat) return;') && !s.includes('_stShowMoreGenGuardV131'))
-            || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123')),
-        appliedDetail: 'public/script.js: Đã bật chốt hủy thế hệ chống lẫn tin nhắn khi đổi thẻ, xuất DocumentFragment cho stream HTML, scheduler.yield/MessageChannel & lá chắn <pre><code> nặng (v13.1.0)',
+            || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123'))
+            || (s.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") && !s.includes('_stSwipeLocalVarsV14'))
+            || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
+            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')),
+        appliedDetail: 'public/script.js: Đã bật chốt hủy thế hệ chống lẫn tin nhắn khi đổi thẻ, xuất DocumentFragment cho stream HTML, lá chắn <pre><code> nặng, swipe local CSS/LRU & khôi phục DOM hủy sửa tức thì (v14.0.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
             : (!(s.includes('_stPopperNoScroll') && s.includes('_stRawSettingsObjV6') && s.includes('_stFastMsgFmtV6') && s.includes('_stCharFragV6') && s.includes('_stProgressivePrintV7') && s.includes('_stHyperV7'))
@@ -143,7 +146,11 @@ const FE_RENDER_SPECS = [
                                     : (((s.includes('for (let offset = 0; offset < messages.length; offset++) {') && !s.includes('_stRenderGenGuardV131'))
                                         || (s.includes('if (_stChatRef !== chat) return;') && !s.includes('_stShowMoreGenGuardV131')))
                                         ? 'public/script.js: Nâng cấp v13.1.0 (chốt hủy thế hệ sau await _stYield(), chống lẫn tin nhắn khi đổi thẻ nhanh)'
-                                        : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))))),
+                                        : (((s.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") && !s.includes('_stSwipeLocalVarsV14'))
+                                            || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
+                                            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')))
+                                            ? 'public/script.js: Nâng cấp v14.0.0 (biến CSS cục bộ khi swipe, LRU HTML swipe & khôi phục tức thì DOM khi hủy sửa tin nhắn)'
+                                            : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))))))),
     },
     {
         file: 'public/scripts/PromptManager.js',
@@ -283,6 +290,15 @@ const FE_RENDER_SPECS = [
         canApply: (s) => s.includes('export function getRegexedString('),
         appliedDetail: 'regex/engine.js: Đã bật fast-path C++, literal prefilter & tắt spam console.debug (v11.9.0)',
         needDetail: 'regex/engine.js: Cần nâng cấp fast-path / tắt log console.debug dày đặc khi bỏ qua regex theo depth',
+    },
+    {
+        file: 'public/scripts/RossAscends-mods.js',
+        isApplied: (s) => isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/RossAscends-mods.js', s),
+        canApply: (s) => s.includes("getElementsByTagName('math')")
+            || s.includes('const chatBlockResizeObserver = new ResizeObserver')
+            || s.includes("sendTextArea.style.height = 'auto';"),
+        appliedDetail: 'RossAscends-mods.js: Đã hoãn quét <math> khi streaming, đọc borderBoxSize & chặn lặp height=auto trên #send_textarea (v14.0.0)',
+        needDetail: 'RossAscends-mods.js: Cần nâng cấp v14.0.0 (hoãn quét <math> khi streaming, ResizeObserver borderBoxSize & chặn lặp #send_textarea height=auto)',
     },
 ];
 

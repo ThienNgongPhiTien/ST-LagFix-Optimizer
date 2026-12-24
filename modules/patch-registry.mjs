@@ -270,6 +270,7 @@ export const PATCH_REGISTRY = [
             'public/scripts/chats.js',
             'public/scripts/dom-handlers.js',
             'public/scripts/utils.js',
+            'public/scripts/RossAscends-mods.js',
         ],
         dependsOn: ['patch_chats_buffer'],
         sidecars: sidecarsFor('patch_frontend_render_perf'),

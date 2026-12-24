@@ -519,10 +519,14 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             }
             assert.ok(globalHost.__ST_SWIPE_HTML_LRU__.size <= 16, `LRU size ${globalHost.__ST_SWIPE_HTML_LRU__.size} must be <= 16`);
 
-            // Persona / regex / MVU / rendered <iframe> regression tests (V14-3a fix round 1)
+            // Context invalidation (persona, char name, depth, regex, MVU) and rendered <iframe> bypass
             globalHost.__ST_SWIPE_HTML_LRU__.clear();
             fmtCalls = 0;
             const regMsg = { mes: 'Ctx check', name: 'Char', is_system: false, is_user: false, swipe_id: 0, variables: [{ hp: 10 }] };
+            vm.runInContext('chat.length = 0;', ctx);
+            for (let i = 0; i < 6; i++) {
+                vm.runInContext('chat.push({ mes: "m", is_system: false });', ctx);
+            }
             ctx.extension_settings = { regex: [{ id: 'r1', findRegex: 'a', replaceString: 'b', disabled: false, promptOnly: false }] };
             ctx.chat_metadata = { variables: { day: 1 } };
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
@@ -534,25 +538,40 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
             assert.equal(fmtCalls, 2, 'persona (name1) change must miss LRU');
 
+            // Character name (name2) change misses LRU
+            ctx.name2 = 'OtherChar';
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 3, 'character name (name2) change must miss LRU');
+
+            // Non-system message appended after messageId changes depth and misses LRU
+            vm.runInContext('chat.push({ mes: "later", is_system: false });', ctx);
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 4, 'non-system depth change after messageId must miss LRU');
+
+            // System message appended after messageId does not change non-system depth
+            vm.runInContext('chat.push({ mes: "sys", is_system: true });', ctx);
+            ctx.getMessageTextHTML(regMsg, { messageId: 5 });
+            assert.equal(fmtCalls, 4, 'system message after messageId preserves non-system depth and hits LRU');
+
             // Enabled MD regex change misses LRU
             ctx.extension_settings.regex[0].replaceString = 'c';
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 3, 'regex script change must miss LRU');
+            assert.equal(fmtCalls, 5, 'regex script change must miss LRU');
 
             // Regex trimStrings change misses LRU
             ctx.extension_settings.regex[0].trimStrings = ['foo'];
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 4, 'regex trimStrings change must miss LRU');
+            assert.equal(fmtCalls, 6, 'regex trimStrings change must miss LRU');
 
             // message.variables change misses LRU
             regMsg.variables = [{ hp: 5 }];
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 5, 'message.variables change must miss LRU');
+            assert.equal(fmtCalls, 7, 'message.variables change must miss LRU');
 
             // chat_metadata.variables change misses LRU
             ctx.chat_metadata.variables = { day: 2 };
             ctx.getMessageTextHTML(regMsg, { messageId: 5 });
-            assert.equal(fmtCalls, 6, 'chat_metadata.variables change must miss LRU');
+            assert.equal(fmtCalls, 8, 'chat_metadata.variables change must miss LRU');
 
             // Unserializable circular message.variables bypasses cache cleanly
             const circ = {};
@@ -560,7 +579,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             const circMsg = { mes: 'Circ check', name: 'Char', is_system: false, is_user: false, swipe_id: 0, variables: circ };
             ctx.getMessageTextHTML(circMsg, { messageId: 6 });
             ctx.getMessageTextHTML(circMsg, { messageId: 6 });
-            assert.equal(fmtCalls, 8, 'unserializable variables must bypass LRU');
+            assert.equal(fmtCalls, 10, 'unserializable variables must bypass LRU');
 
             // Rendered output containing <iframe> is never stored in LRU
             const origFmt = ctx.messageFormatting;
@@ -568,7 +587,7 @@ test('V14-3a: Swipe localizes CSS vars, fixes typo, skips jQuery.animate under s
             const renderedIframeMsg = { mes: 'Plain trigger text', name: 'Char', is_system: false, is_user: false, swipe_id: 0 };
             ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
             ctx.getMessageTextHTML(renderedIframeMsg, { messageId: 7 });
-            assert.equal(fmtCalls, 10, 'rendered <iframe> output must not be cached in LRU');
+            assert.equal(fmtCalls, 12, 'rendered <iframe> output must not be cached in LRU');
             ctx.messageFormatting = origFmt;
 
             // clearChat clears LRU independently
@@ -771,6 +790,25 @@ test('V14-3a: messageEditCancel restores .mes_text DOM snapshot without messageF
         assert.equal(sibCopyCalls, 1, 'missing .code-copy triggers addCopyToCodeBlocks');
         ctx.chatElement.children = origChildren;
         ctx.addCopyToCodeBlocks = origAddCopy;
+
+        // .mes_text containing <iframe> skips snapshot and falls back to messageFormatting
+        const fmtBeforeIframe = fmtCalls;
+        mesTextEl.children = [origChild];
+        mesTextEl.querySelector = (sel) => (sel === 'iframe' ? { tag: 'iframe' } : null);
+        await ctx.messageEdit(0);
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, fmtBeforeIframe + 1, 'messages containing <iframe> must skip snapshot and re-run messageFormatting');
+        mesTextEl.querySelector = () => null;
+
+        // Mutated chat[messageId].mes during edit invalidates snapshot (raw mismatch)
+        const fmtBeforeRawChange = fmtCalls;
+        mesTextEl.children = [origChild];
+        await ctx.messageEdit(0);
+        chatData[0].mes = 'Mutated externally while editing';
+        await ctx.messageEditCancel(0);
+        assert.equal(fmtCalls, fmtBeforeRawChange + 1, 'changed raw chat[messageId].mes must invalidate snapshot and run messageFormatting');
+        assert.equal(mesTextEl.children[0], '<p>Mutated externally while editing</p>');
+        chatData[0].mes = 'Original raw';
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -814,6 +852,7 @@ test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDraw
             let tryGenCalls = 0;
             let renderPmCalls = 0;
             let renderItemsCalls = 0;
+            let makeDragCalls = 0;
 
             const ctx = vm.createContext({
                 main_api: 'openai',
@@ -838,7 +877,7 @@ test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDraw
             pm.tryGenerate = () => { tryGenCalls++; return Promise.resolve(); };
             pm.renderPromptManager = async () => { renderPmCalls++; };
             pm.renderPromptManagerListItems = async () => { renderItemsCalls++; };
-            pm.makeDraggable = () => {};
+            pm.makeDraggable = () => { makeDragCalls++; };
 
             pm.render(true);
             pm.render(false);
@@ -854,8 +893,9 @@ test('V14-3a: PromptManager.render() defers while #left-nav-panel has closedDraw
             assert.equal(pm._stPmDirty, false);
             await new Promise((r) => setTimeout(r, 25));
             assert.equal(tryGenCalls, 1, 'tryGenerate runs asynchronously once after open');
-            assert.equal(renderPmCalls, 2, 'renders list immediately then refreshes header after async tryGenerate');
-            assert.equal(renderItemsCalls, 1, 'list items built once immediately on open');
+            assert.equal(renderPmCalls, 2, 'renders immediately then runs render(false) after async tryGenerate');
+            assert.equal(renderItemsCalls, 2, 'list items refreshed after async tryGenerate for per-prompt token counts');
+            assert.equal(makeDragCalls, 2, 'makeDraggable re-applied after post-tryGenerate render(false)');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
@@ -1445,18 +1485,46 @@ test('V14-3b: wave-http-boot-patch upgrades vanilla & v13.1.1 tokenizers.js (LF/
                 assert.equal(store.map.has('tokenCache'), false, 'legacy tokenCache migrated and cleared');
                 assert.equal(ctx.getTokenCacheObject()['m-1'], 100);
 
-                // 2. Mutating getTokenCacheObject() and flushing via pagehide writes ONLY tc:chat-alpha
+                // 2. Read-only getTokenCacheObject() on chat-beta must NOT dirty chat-beta when saving chat-alpha
                 ctx.getTokenCacheObject()['m-new'] = 77;
-                store.ops.length = 0;
                 await ctx.saveTokenCache();
+                ctx.this_chid = 1;
+                assert.equal(typeof ctx.getTokenCacheObject(), 'object');
+                ctx.this_chid = 0;
+                store.ops.length = 0;
                 assert.equal(typeof winListeners.get('pagehide'), 'function');
                 assert.equal(typeof winListeners.get('beforeunload'), 'function');
                 winListeners.get('pagehide')();
                 await new Promise((r) => setTimeout(r, 20));
                 const writtenOnFlush = store.ops.filter((o) => o.op === 'setItem').map((o) => o.key);
-                assert.deepEqual(writtenOnFlush, ['tc:chat-alpha']);
+                assert.deepEqual(writtenOnFlush, ['tc:chat-alpha'], 'read-only chat-beta lookup must not rewrite tc:chat-beta');
                 assert.deepEqual(store.map.get('tc:chat-alpha'), { 'm-1': 100, 'm-new': 77 });
                 assert.deepEqual(store.map.get('tc:chat-beta'), { 'm-2': 200 });
+
+                // 2b. Saving chat-alpha then switching and saving chat-beta flushes BOTH dirty chats
+                ctx.getTokenCacheObject()['m-a2'] = 88;
+                await ctx.saveTokenCache();
+                ctx.this_chid = 1;
+                ctx.getTokenCacheObject()['m-b2'] = 99;
+                await ctx.saveTokenCache();
+                store.ops.length = 0;
+                winListeners.get('pagehide')();
+                await new Promise((r) => setTimeout(r, 25));
+                const bothWritten = store.ops.filter((o) => o.op === 'setItem').map((o) => o.key);
+                assert.deepEqual(bothWritten.toSorted(), ['tc:chat-alpha', 'tc:chat-beta']);
+                assert.deepEqual(store.map.get('tc:chat-beta'), { 'm-2': 200, 'm-b2': 99 });
+
+                // 2c. Reserved prototype keys (__proto__, constructor, prototype) normalize safely without prototype pollution
+                ctx.characters.push({ chat: '__proto__' }, { chat: 'constructor' }, { chat: 'prototype' });
+                for (let idx = 2; idx <= 4; idx++) {
+                    ctx.this_chid = idx;
+                    const obj = ctx.getTokenCacheObject();
+                    assert.notEqual(obj, Object.prototype);
+                    assert.equal(typeof obj, 'object');
+                    obj[`safe-${idx}`] = idx;
+                }
+                assert.equal(/** @type {any} */ ({})['safe-2'], undefined, 'Object.prototype must not be polluted');
+                ctx.this_chid = 0;
 
                 // 3. resetTokenCache clears timer & removes every shard + index + legacy
                 await ctx.saveTokenCache();
@@ -1469,5 +1537,212 @@ test('V14-3b: wave-http-boot-patch upgrades vanilla & v13.1.1 tokenizers.js (LF/
                 fs.rmSync(tmp, { recursive: true, force: true });
             }
         }
+    }
+});
+
+test('V14 Wave 2 integration: PATCH_REGISTRY & FE_RENDER_SPECS track RossAscends-mods.js and detect v13.1.1 script.js V14 upgrade', async () => {
+    const { PATCH_REGISTRY } = await import('../modules/patch-registry.mjs');
+    const { CORE_PATCH_UNITS } = await import('../modules/patch-units.mjs');
+
+    const feReg = PATCH_REGISTRY.find((p) => p.id === 'patch_frontend_render_perf');
+    assert.ok(feReg, 'patch_frontend_render_perf must exist in PATCH_REGISTRY');
+    assert.ok(
+        feReg.targets.includes('public/scripts/RossAscends-mods.js'),
+        'patch_frontend_render_perf.targets must include public/scripts/RossAscends-mods.js',
+    );
+
+    const feUnit = CORE_PATCH_UNITS.find((u) => u.id === 'patch_frontend_render_perf');
+    assert.ok(feUnit, 'patch_frontend_render_perf must exist in CORE_PATCH_UNITS');
+
+    // v13.1.1-patched public/script.js (all v13.1.1 markers present, vanilla swipe/edit functions without V14-3a)
+    const v1311Script = [
+        'const _stMid = Number(messageId);',
+        '_stChatScrollRafHandler _stBaseStreamInterval _stSvgTextCache',
+        '_stInstantDrawerSwitch _stInstantExtraBtns _stChatFrag',
+        '_stPopperNoScroll _stRawSettingsObjV6 _stFastMsgFmtV6 _stCharFragV6 _stProgressivePrintV7 _stHyperV7',
+        '_stSlicedShowMoreV114 _stFormatFragmentV13 _stRenderGenGuardV131 _stShowMoreGenGuardV131 _stHeavyCodeShieldV123',
+        "document.documentElement.style.setProperty('--slide-mes-x-start', xStart);",
+        'function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {}',
+        'async function messageEditCancel(messageId = this_edit_mes_id) {}',
+    ].join('\n');
+
+    const scriptEval = feUnit.evaluate({
+        read: (rel) => (rel === 'public/script.js' ? v1311Script : null),
+        sidecarUpToDate: () => true,
+    });
+    assert.equal(scriptEval.status, 'needs_patch', 'v13.1.1 script.js must evaluate as needs_patch (not incompatible)');
+    assert.ok(scriptEval.details.some((d) => d.includes('v14.0.0')), 'needDetail should describe v14.0.0 upgrade');
+
+    // RossAscends-mods.js vanilla -> needs_patch; fully V14 patched -> already_applied
+    const rossVanilla = buildRossFixture('\n');
+    const rossNeedEval = feUnit.evaluate({
+        read: (rel) => (rel === 'public/scripts/RossAscends-mods.js' ? rossVanilla : null),
+        sidecarUpToDate: () => true,
+    });
+    assert.equal(rossNeedEval.status, 'needs_patch', 'unpatched/v14-2 RossAscends-mods.js must evaluate as needs_patch');
+    assert.ok(rossNeedEval.details.some((d) => d.includes('RossAscends-mods.js')));
+
+    const rossPatched = '// _stRossObserverV14 _stRossResizeV14 _stSendTextareaGuardV14\n';
+    const rossDoneEval = feUnit.evaluate({
+        read: (rel) => (rel === 'public/scripts/RossAscends-mods.js' ? rossPatched : null),
+        sidecarUpToDate: () => true,
+    });
+    assert.equal(rossDoneEval.status, 'already_applied', 'V14-patched RossAscends-mods.js must evaluate as already_applied');
+    assert.ok(rossDoneEval.details.some((d) => d.includes('RossAscends-mods.js')));
+});
+
+test('V14-3b: flushDirty() awaits inFlightLoads without wiping persisted shard entries, and resetAll() awaits active flush/migration', async () => {
+    const { createShardedTokenCacheController } = await import('../templates/st-v8-token-client.js');
+
+    // 1. flushDirty() during an in-flight loadActiveChat() merges persisted entries before writing
+    let releaseGet = null;
+    const baseStore = createMockLocalForage({
+        'tc:chat-race': { 'persisted-1': 111, 'persisted-2': 222 },
+        'tc:__chats__': ['chat-race'],
+    });
+    let delayOnce = true;
+    const origGet = baseStore.getItem.bind(baseStore);
+    baseStore.getItem = async (key) => {
+        if (key === 'tc:chat-race' && delayOnce) {
+            delayOnce = false;
+            await new Promise((r) => { releaseGet = r; });
+        }
+        return origGet(key);
+    };
+
+    const cache = {};
+    const ctrl = createShardedTokenCacheController({
+        store: baseStore,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+        cache,
+    });
+    // Prime migration state so loadActiveChat reaches getItem('tc:chat-race')
+    await ctrl.migrateLegacyOnce();
+    cache['chat-race'] = { 'new-entry': 333 };
+    const loadP = ctrl.loadActiveChat('chat-race');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(releaseGet, 'loadActiveChat must be awaiting tc:chat-race');
+
+    ctrl.markDirty('chat-race');
+    const flushP = ctrl.flushDirty();
+    let flushDone = false;
+    flushP.then(() => { flushDone = true; });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(flushDone, false, 'flushDirty must wait for inFlightLoads before writing shard');
+
+    releaseGet();
+    await Promise.all([loadP, flushP]);
+    assert.deepEqual(
+        baseStore.map.get('tc:chat-race'),
+        { 'persisted-1': 111, 'persisted-2': 222, 'new-entry': 333 },
+        'flushDirty must preserve all persisted shard entries alongside new writes',
+    );
+
+    // 2. resetAll() awaits active flushPromise and migrationPromise before wiping keys and resetting flags
+    let releaseMigSet = null;
+    const migStore = createMockLocalForage({
+        tokenCache: { 'chat-m': { k: 5 } },
+    });
+    const origMigSet = migStore.setItem.bind(migStore);
+    let blockMigSet = true;
+    migStore.setItem = async (key, val) => {
+        if (key === 'tc:chat-m' && blockMigSet) {
+            blockMigSet = false;
+            await new Promise((r) => { releaseMigSet = r; });
+        }
+        return origMigSet(key, val);
+    };
+    const migCtrl = createShardedTokenCacheController({
+        store: migStore,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+    });
+    const migP = migCtrl.migrateLegacyOnce();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(releaseMigSet, 'migrateLegacyOnce must be in flight');
+
+    const resetDuringMig = migCtrl.resetAll();
+    let resetMigDone = false;
+    resetDuringMig.then(() => { resetMigDone = true; });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(resetMigDone, false, 'resetAll must wait for active migrationPromise');
+
+    releaseMigSet();
+    await Promise.all([migP, resetDuringMig]);
+    assert.equal(migStore.map.has('tc:chat-m'), false, 'no migrated shard survives resetAll');
+    assert.equal(migStore.map.has('tc:__chats__'), false, 'index does not survive resetAll');
+    assert.equal(migStore.map.has('tokenCache'), false, 'legacy key removed');
+
+    // Verify migrated & indexPersisted were reset: re-seeding legacy tokenCache migrates again cleanly
+    migStore.map.set('tokenCache', { 'chat-after': { a: 7 } });
+    const reMig = await migCtrl.migrateLegacyOnce();
+    assert.equal(reMig.migrated, true, 'migrated flag must be false after resetAll finishes');
+    assert.deepEqual(migStore.map.get('tc:chat-after'), { a: 7 });
+
+    // Active flushPromise awaited by resetAll
+    let releaseFlushSet = null;
+    const flStore = createMockLocalForage({});
+    const origFlSet = flStore.setItem.bind(flStore);
+    let blockFlSet = true;
+    flStore.setItem = async (key, val) => {
+        if (key === 'tc:chat-f' && blockFlSet) {
+            blockFlSet = false;
+            await new Promise((r) => { releaseFlushSet = r; });
+        }
+        return origFlSet(key, val);
+    };
+    const flCache = { 'chat-f': { x: 1 } };
+    const flCtrl = createShardedTokenCacheController({
+        store: flStore,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+        cache: flCache,
+    });
+    flCtrl.markDirty('chat-f');
+    const activeFlushP = flCtrl.flushDirty();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(releaseFlushSet, 'flushDirty must be in flight');
+
+    const resetDuringFlush = flCtrl.resetAll();
+    let resetFlDone = false;
+    resetDuringFlush.then(() => { resetFlDone = true; });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(resetFlDone, false, 'resetAll must wait for active flushPromise');
+
+    releaseFlushSet();
+    await Promise.all([activeFlushP, resetDuringFlush]);
+    assert.equal(flStore.map.has('tc:chat-f'), false, 'in-flight flushed shard must not survive resetAll');
+    assert.equal(flStore.map.has('tc:__chats__'), false, 'index must not survive resetAll');
+    assert.deepEqual(Object.keys(flCache), []);
+});
+
+test('V14-3a: swipe local vars patch supports ST 1.20.2+ upstream --slide-mes-x-duration typo fix', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-swipe-1202-'));
+    try {
+        const rel = 'public/script.js';
+        const abs = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        const fixed1202 = buildScriptFixture('\n').replace(
+            "document.documentElement.style.setProperty('--slide-mes-duration', '');",
+            "document.documentElement.style.setProperty('--slide-mes-x-duration', '');",
+        );
+        fs.writeFileSync(abs, fixed1202, 'utf8');
+
+        const backup = new BackupSession(tmp, 'default-user', ['patch_frontend_render_perf']);
+        await applyFrontendRenderPatch({
+            stPath: tmp,
+            selected: new Set(['patch_frontend_render_perf']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        await backup.commitJsBatch();
+
+        const patched = fs.readFileSync(abs, 'utf8');
+        assert.ok(patched.includes('_stSwipeLocalVarsV14'), 'must apply _stSwipeLocalVarsV14 even when upstream uses --slide-mes-x-duration');
+        assert.equal(patched.includes('document.documentElement.style.setProperty'), false);
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
     }
 });

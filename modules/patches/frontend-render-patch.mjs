@@ -1128,11 +1128,19 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '                    }',
                 '                }',
             ].join('\n');
-            const oldSwipeVarsClear = [
+            const oldSwipeVarsClearTypo = [
                 "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
                 "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
                 "                    document.documentElement.style.setProperty('--slide-mes-duration', '');",
             ].join('\n');
+            const oldSwipeVarsClearFixed = [
+                "                    document.documentElement.style.setProperty('--slide-mes-x-start', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-end', '');",
+                "                    document.documentElement.style.setProperty('--slide-mes-x-duration', '');",
+            ].join('\n');
+            const matchedSwipeVarsClear = out.includes(oldSwipeVarsClearTypo)
+                ? oldSwipeVarsClearTypo
+                : (out.includes(oldSwipeVarsClearFixed) ? oldSwipeVarsClearFixed : null);
             const newSwipeVarsClear = [
                 '                    for (let _si = 0; _si < swipedElementsDiv.length; _si++) {',
                 '                        const _sEl = swipedElementsDiv[_si];',
@@ -1143,9 +1151,9 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '                        }',
                 '                    }',
             ].join('\n');
-            if (out.includes(oldSwipeVarsSet) && out.includes(oldSwipeVarsClear)) {
+            if (out.includes(oldSwipeVarsSet) && matchedSwipeVarsClear) {
                 out = out.replace(oldSwipeVarsSet, () => newSwipeVarsSet);
-                out = out.replace(oldSwipeVarsClear, () => newSwipeVarsClear);
+                out = out.replace(matchedSwipeVarsClear, () => newSwipeVarsClear);
                 didChange = true;
             }
             const oldExpandHead = [
@@ -1214,9 +1222,20 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '    }',
                 '    return `${str.length}:${h >>> 0}`;',
                 '}',
-                'function _stBuildSwipeContextSig(message) {',
+                'function _stBuildSwipeContextSig(message, messageId) {',
                 '    try {',
                 "        const _stUser = typeof name1 !== 'undefined' ? String(name1 ?? '') : '';",
+                "        const _stChar = typeof name2 !== 'undefined' ? String(name2 ?? '') : '';",
+                '        let _stDepth = -1;',
+                "        if (typeof chat !== 'undefined' && Array.isArray(chat)) {",
+                '            const _stDId = Number(messageId);',
+                '            if (Number.isInteger(_stDId) && _stDId >= 0 && _stDId < chat.length) {',
+                '                _stDepth = 0;',
+                '                for (let _di = _stDId + 1; _di < chat.length; _di++) {',
+                '                    if ((_di in chat) && chat[_di] && !chat[_di].is_system) _stDepth++;',
+                '                }',
+                '            }',
+                '        }',
                 "        const _stChatVars = typeof chat_metadata !== 'undefined' ? (chat_metadata?.variables ?? null) : null;",
                 '        const _stRx = [];',
                 '        const _stPushRx = (arr) => {',
@@ -1235,6 +1254,8 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '            Boolean(message.is_system),',
                 '            Boolean(message.is_user),',
                 '            _stUser,',
+                '            _stChar,',
+                '            _stDepth,',
                 '            message.variables ?? null,',
                 '            _stChatVars,',
                 '            _stRx,',
@@ -1262,7 +1283,7 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '        && !/\\{\\{(?!\\s*(?:user|char)\\s*\\}\\})/i.test(_stRaw);',
                 '    let _stLruKey = null;',
                 '    if (_stCacheable) {',
-                '        const _stCtxSig = _stBuildSwipeContextSig(message);',
+                '        const _stCtxSig = _stBuildSwipeContextSig(message, messageId);',
                 '        if (_stCtxSig !== null) {',
                 "            const _stChatId = typeof getCurrentChatId === 'function' ? (getCurrentChatId() ?? '') : '';",
                 '            _stLruKey = `${_stChatId}|${messageId}|${message.swipe_id ?? 0}|${_stFastSwipeRawHash(_stRaw)}|${_stRegexEp}|${_stMvuEp}|${_stCtxSig}`;',
@@ -1322,12 +1343,12 @@ export async function showMoreMessages(messagesToLoad = null) {
                 '    const _stEditKey = Number(editMessageId);',
                 '    const _stSnapTarget = messageText[0];',
                 "    if (_stSnapTarget && typeof document?.createDocumentFragment === 'function') {",
-                '        if (!_stEditCancelSnapshots.has(_stEditKey) && _stSnapTarget.firstChild) {',
+                "        if (!_stEditCancelSnapshots.has(_stEditKey) && _stSnapTarget.firstChild && !_stSnapTarget.querySelector?.('iframe')) {",
                 '            const _stSnapFrag = document.createDocumentFragment();',
                 '            while (_stSnapTarget.firstChild) {',
                 '                _stSnapFrag.appendChild(_stSnapTarget.firstChild);',
                 '            }',
-                '            _stEditCancelSnapshots.set(_stEditKey, _stSnapFrag);',
+                '            _stEditCancelSnapshots.set(_stEditKey, { frag: _stSnapFrag, raw: chat[editMessageId]?.mes });',
                 '        } else {',
                 '            messageText.empty();',
                 '        }',
@@ -1361,10 +1382,11 @@ export async function showMoreMessages(messagesToLoad = null) {
                 "    thisMesBlock.find('.mes_buttons').css('display', '');",
                 '    const _stSnapKey = Number(messageId);',
                 '    const _stSavedSnap = _stEditCancelSnapshots.get(_stSnapKey);',
-                '    const _stHasSnapNodes = Boolean(_stSavedSnap && (_stSavedSnap.childNodes ? _stSavedSnap.childNodes.length > 0 : (_stSavedSnap.children ? _stSavedSnap.children.length > 0 : true)));',
+                '    const _stSnapFrag = _stSavedSnap?.frag;',
+                '    const _stHasSnapNodes = Boolean(_stSavedSnap && _stSavedSnap.raw === text && _stSnapFrag && (_stSnapFrag.childNodes ? _stSnapFrag.childNodes.length > 0 : (_stSnapFrag.children ? _stSnapFrag.children.length > 0 : true)));',
                 '    if (_stHasSnapNodes && _stCancelTextEl[0]?.appendChild) {',
                 '        _stEditCancelSnapshots.delete(_stSnapKey);',
-                '        _stCancelTextEl[0].appendChild(_stSavedSnap);',
+                '        _stCancelTextEl[0].appendChild(_stSnapFrag);',
                 '        const _stMsgObj = chat[messageId];',
                 "        const _stHasMediaData = Boolean(_stMsgObj?.extra?.media?.length || _stMsgObj?.extra?.inline_image);",
                 "        const _stHasMediaDom = Boolean(thisMesDiv.find?.('.mes_media_container, .mes_img_container')?.length);",
@@ -1749,8 +1771,8 @@ async function patchPromptManagerJs(stPath, backup, incompatibleFiles, appliedPa
             '                                Promise.resolve(_stWait).then(() => {',
             '                                    if (!_stCanRun()) return;',
             '                                    return Promise.resolve(this.tryGenerate()).then(() => {',
-            "                                        if (_stCanRun() && typeof this.renderPromptManager === 'function') {",
-            '                                            return this.renderPromptManager();',
+            '                                        if (_stCanRun()) {',
+            '                                            this.render(false);',
             '                                        }',
             '                                    });',
             '                                }).catch(() => {});',

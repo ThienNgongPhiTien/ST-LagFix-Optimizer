@@ -979,6 +979,12 @@ export function createShardedTokenCacheController({
 
                 for (let i = 0; i < batch.length; i++) {
                     const id = batch[i];
+                    const pendingLoad = inFlightLoads.get(id);
+                    if (pendingLoad) {
+                        try {
+                            await pendingLoad;
+                        } catch {}
+                    }
                     const shard = cache[id];
                     if (!isPlainRecord(shard)) continue;
                     try {
@@ -1020,7 +1026,18 @@ export function createShardedTokenCacheController({
      */
     async function resetAll() {
         dirtyChatIds.clear();
+        if (migrationPromise) {
+            try { await migrationPromise; } catch {}
+        }
+        if (flushPromise) {
+            try { await flushPromise; } catch {}
+        }
+        dirtyChatIds.clear();
+        const pendingLoads = [...inFlightLoads.values()];
         inFlightLoads.clear();
+        for (const p of pendingLoads) {
+            try { await p; } catch {}
+        }
 
         /** @type {Set<string>} */
         const keysToRemove = new Set();

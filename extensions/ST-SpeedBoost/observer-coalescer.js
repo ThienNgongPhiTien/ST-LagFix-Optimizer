@@ -201,9 +201,13 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         return createNoopHandle();
     }
 
-    const compatDisabled = prefs?.v9CompatMode === true || win.__ST_V9_COMPAT_MODE__ === true;
+    const isCompatDisabled = () => (
+        prefs?.v9CompatMode === true
+        || win.__ST_V9_COMPAT_MODE__ === true
+        || globalThis.__ST_V9_COMPAT_MODE__ === true
+    );
     const existing = win.__ST_OBSERVER_COALESCER_V14__;
-    if (compatDisabled) {
+    if (isCompatDisabled()) {
         if (existing && typeof existing.destroy === 'function') existing.destroy();
         return createNoopHandle();
     }
@@ -373,6 +377,13 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
          */
         const wrappedCb = function (mutations, observer) {
             instRef = observer;
+            if (isCompatDisabled()) {
+                if (pendingRecords.length > 0) {
+                    flush();
+                }
+                cb.call(this, mutations, observer);
+                return;
+            }
             if (destroyed || !canCoalesceAllTargets() || !isBusy() || isInputBypassActive()) {
                 if (pendingRecords.length > 0) {
                     pendingRecords.push(...mutations);
