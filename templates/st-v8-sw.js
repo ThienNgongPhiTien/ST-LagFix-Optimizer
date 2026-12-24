@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const CACHE_PREFIX = 'st-v9-assets-';
 const LEGACY_PREFIX = 'st-v8-assets-';
 const META_URL = '/__st_v9_sw_meta__';

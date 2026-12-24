@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagProfiler v1.4.4 (Integrated module inside unified ST-SpeedBoost & LagLog)
 // Author: Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)
 // Privacy-safe: NEVER records chat text, prompts, lorebook text, or secrets/API keys.

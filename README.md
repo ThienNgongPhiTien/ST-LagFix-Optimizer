@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.0.0` · **Giấy phép:** [`PolyForm Noncommercial 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.0.1` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -24,7 +24,7 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 > **【𝕯𝖎𝖘𝖈𝖑𝖆𝖎𝖒𝖊𝖗】**
 >
 > - **Tự chịu trách nhiệm:** Bằng việc sử dụng công cụ và làm theo hướng dẫn này, bạn mặc định xác nhận đã đọc, hiểu các thông tin, lưu ý và tự chịu trách nhiệm đối với những thao tác do mình thực hiện. Ngỗng cùng các thành viên tham gia đóng góp không chịu trách nhiệm đối với thiệt hại, tổn thất hoặc sự cố phát sinh từ việc sử dụng sai hướng dẫn, cấu hình không phù hợp hoặc các yếu tố nằm ngoài phạm vi kiểm soát.
-> - **Bản quyền & phi thương mại ([`PolyForm Noncommercial 1.0.0`](LICENSE)):** Nội dung hướng dẫn, tài liệu biên soạn, hình ảnh minh họa và mã nguồn trong dự án là thành quả đóng góp của Ngỗng cùng anh em trong cộng đồng. Bạn được phép **sử dụng cho mục đích phi thương mại** (cá nhân, học tập, nghiên cứu, thử nghiệm), **chỉnh sửa và chia sẻ miễn phí** với điều kiện **giữ nguyên bản sao hoặc đường dẫn giấy phép cùng dòng thông báo bản quyền bắt buộc (`Required Notice:`) trong [`NOTICE`](NOTICE) và cuối trang này**; **nghiêm cấm mọi mục đích thương mại**.
+> - **Bản quyền & phi thương mại ([`PolyForm Strict 1.0.0`](LICENSE)):** Nội dung hướng dẫn, tài liệu biên soạn, hình ảnh minh họa và mã nguồn trong dự án là thành quả của Ngỗng cùng các thành viên đóng góp. Bạn được phép **sử dụng cho mục đích cá nhân, phi thương mại** (học tập, nghiên cứu, thử nghiệm, giải trí cá nhân); **nghiêm cấm mọi mục đích thương mại**, và **không được sao chép mã nguồn, chỉnh sửa, tạo bản phái sinh hay phân phối lại** nếu chưa có sự đồng ý trước bằng văn bản từ tác giả (xem chi tiết tại [`LICENSE`](LICENSE) và [`NOTICE`](NOTICE)).
 > - **Không liên kết chính thức:** **ST-LagFix Optimizer** là công cụ cộng đồng độc lập, **không phải sản phẩm chính thức** và **không liên kết** với đội ngũ phát triển SillyTavern.
 > - **Quyền sở hữu bên thứ ba:** Mọi tên dự án, runtime và extension được nhắc tới (`SillyTavern`, `Node.js`, `Bun`, `TavernHelper`, `st-chatu8`, `Minh Nguyệt Thu Thanh`...) **đều thuộc quyền sở hữu của các tác giả và nhóm phát triển tương ứng** *(không thuộc quyền sở hữu của dự án này)*. Repo này **chỉ tương tác cục bộ trên máy người dùng**, không mạo danh và không phân phối lại mã nguồn của các bên đó.
 > - **Hỗ trợ:** Nếu gặp thắc mắc, lỗi kỹ thuật hoặc vấn đề phát sinh trong quá trình cài đặt và sử dụng, vui lòng liên hệ trực tiếp **@Thiên Ngỗng Phi Tiên** (Discord ID: `761975020444319814`) — người đại diện tiếp nhận câu hỏi và phối hợp cùng các thành viên đóng góp để hỗ trợ giải quyết.
@@ -174,8 +174,8 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 ## 6. Tài liệu khác trong repo
 
 - [**`CHANGELOG.md`**](CHANGELOG.md) — Lịch sử chi tiết toàn bộ các bản cập nhật.
-- [**`LICENSE`**](LICENSE) — Giấy phép sử dụng **PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)**.
-- [**`NOTICE`**](NOTICE) — Thông báo ghi công bản quyền bắt buộc (`Required Notice:`) theo giấy phép PolyForm Noncommercial 1.0.0.
+- [**`LICENSE`**](LICENSE) — Giấy phép sử dụng **PolyForm Strict License 1.0.0** (`https://polyformproject.org/licenses/strict/1.0.0`).
+- [**`NOTICE`**](NOTICE) — Thông báo bản quyền & yêu cầu xin phép tác giả bằng văn bản trước khi sao chép, chỉnh sửa, tạo bản phái sinh hoặc tái phân phối.
 - [**`SECURITY.md`**](SECURITY.md) — Cam kết bảo mật, quyền riêng tư & cách tự kiểm tra mã `SHA-256`.
 - [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Hướng dẫn chia branch & gửi Pull Request cho cộng tác viên.
 - [**`SAVE-SAFETY-INVARIANTS.md`**](SAVE-SAFETY-INVARIANTS.md) — Các nguyên tắc bảo vệ file save chat & chống mất dữ liệu.
@@ -186,4 +186,4 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 
 ---
 
-Required Notice: Copyright Thiên Ngỗng Phi Tiên (https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer)
+Copyright Thiên Ngỗng Phi Tiên (https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer) — PolyForm Strict License 1.0.0

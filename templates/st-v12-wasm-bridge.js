@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v12.2.0 Deep Module: Single Rust-WASM Math Bridge with Silent JS Fallback
 // Exports streaming XXH3-128, shared UTF-16 Aho-Corasick (4 slots),
 // and table-verified Vietnamese fold. Always fails open to pure JS when WASM is absent, corrupted,
@@ -46,7 +47,7 @@ export function yieldToMain() {
     }
     return yieldFallback();
 }
-const WASM_ASSET_VERSION = '14.0.0';
+const WASM_ASSET_VERSION = '14.0.1';
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
 const MAX_U16_PER_IO = EXPECTED_IO_CAP >>> 1; // 131072

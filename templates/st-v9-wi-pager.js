@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -107,6 +108,10 @@ export function buildBookIndex(book) {
         const raw = rawEntries[uid];
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
         const entry = normalizeEntry(raw, defaultFilterFactory);
+        if (entry.uid === undefined || entry.uid === null) {
+            entry.uid = /^\d+$/.test(uid) ? Number(uid) : uid;
+            if (entry.displayIndex === undefined || entry.displayIndex === null) entry.displayIndex = entry.uid;
+        }
         entries.push(entry);
         searchRecs.push(buildWiSearchRecord(entry));
     }
@@ -222,27 +227,48 @@ export function registerV9WorldInfoPagerRoutes(router, { getParsedBook, sanitize
     const indexCache = new Map();
     const MAX_INDEX_CACHE = 8;
 
+    const invalidatePagerIndex = (filePath) => {
+        if (filePath) indexCache.delete(path.resolve(String(filePath)));
+        else indexCache.clear();
+    };
+    const prevInv = globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__;
+    const wiInvalidators = (prevInv && /** @type {any} */ (prevInv)._stListeners instanceof Set)
+        ? /** @type {Set<(filePath?: string) => void>} */ (/** @type {any} */ (prevInv)._stListeners)
+        : new Set(typeof prevInv === 'function' ? [prevInv] : []);
+    wiInvalidators.add(invalidatePagerIndex);
+    if (!prevInv || !(/** @type {any} */ (prevInv)._stListeners instanceof Set)) {
+        /** @param {string} [filePath] */
+        const dispatch = (filePath) => {
+            for (const fn of wiInvalidators) {
+                try { fn(filePath); } catch {}
+            }
+        };
+        dispatch._stListeners = wiInvalidators;
+        globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__ = dispatch;
+    }
+
     /**
      * @param {string} pathToFile
      * @returns {{ st: import('node:fs').Stats, index: ReturnType<typeof buildBookIndex> }}
      */
     const getBookAndIndex = (pathToFile) => {
-        const st = fs.statSync(pathToFile);
-        const cached = indexCache.get(pathToFile);
+        const resolvedPath = path.resolve(pathToFile);
+        const st = fs.statSync(resolvedPath);
+        const cached = indexCache.get(resolvedPath);
         if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-            indexCache.delete(pathToFile);
-            indexCache.set(pathToFile, cached);
+            indexCache.delete(resolvedPath);
+            indexCache.set(resolvedPath, cached);
             return { st, index: cached.index };
         }
         const book = typeof getParsedBook === 'function'
-            ? getParsedBook(pathToFile)
-            : JSON.parse(fs.readFileSync(pathToFile, 'utf8'));
+            ? getParsedBook(resolvedPath)
+            : JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
         const index = buildBookIndex(book);
         if (indexCache.size >= MAX_INDEX_CACHE) {
             const oldestKey = indexCache.keys().next().value;
             if (oldestKey !== undefined) indexCache.delete(oldestKey);
         }
-        indexCache.set(pathToFile, { mtimeMs: st.mtimeMs, size: st.size, index });
+        indexCache.set(resolvedPath, { mtimeMs: st.mtimeMs, size: st.size, index });
         return { st, index };
     };
 

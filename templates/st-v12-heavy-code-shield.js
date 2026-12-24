@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const HEAVY_PRE_CSS_ID = 'st-v123-pre-shield-css';
 const HEAVY_PRE_CSS_TEXT = 'html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.language-html),html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-html),html.st-th-render-active #chat pre:not(.st-th-pre-revealed):has(> code.custom-language-html){display:none!important;}#chat pre.st-heavy-code-pre{max-height:420px;overflow:auto;contain:layout style paint;}#chat pre.st-heavy-code-pre>code{white-space:pre!important;word-wrap:normal!important;overflow-wrap:normal!important;word-break:normal!important;}#chat pre.st-pre-th-pending:not(.st-th-pre-revealed){display:none!important;}';
 const NON_HTML_LANG_RE = /\b(?:language|lang)-(?!html\b|xml\b|markup\b)[a-z0-9_+-]+/i;

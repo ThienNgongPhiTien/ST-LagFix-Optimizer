@@ -4,6 +4,26 @@
 
 ---
 
+## v14.0.1 (2026-12-25) — Chuyển Giấy Phép `PolyForm Strict License 1.0.0` & Gia Cố Chứng Cứ Nguồn Gốc Lớp 1
+
+> Bản vá pháp lý & minh bạch nguồn gốc: giữ nguyên **`0 npm install`**, `100%` hành vi tối ưu SillyTavern, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`. Không chỉnh sửa lịch sử commit hoặc các mục lịch sử bản cũ trong `CHANGELOG.md`.
+
+- **Chuyển giấy phép hiện hành sang `PolyForm Strict License 1.0.0` ([LICENSE](LICENSE), [NOTICE](NOTICE), [package.json](package.json), [rust/st-lagfix-core/Cargo.toml](rust/st-lagfix-core/Cargo.toml), [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [docs/V14_DESIGN.md](docs/V14_DESIGN.md), [docs/V14_PLAN.md](docs/V14_PLAN.md)):**
+  - Cập nhật `LICENSE` nguyên văn bản chính thức `PolyForm Strict License 1.0.0` (`https://polyformproject.org/licenses/strict/1.0.0`), cập nhật `NOTICE` yêu cầu sự đồng ý trước bằng văn bản cho sao chép, chỉnh sửa, bản phái sinh và tái phân phối.
+  - Đổi `package.json` sang `"license": "SEE LICENSE IN LICENSE"` và `Cargo.toml` sang `license-file = "../../LICENSE"`.
+- **Gia cố chứng cứ nguồn gốc công khai Lớp 1 ([.github/allowed_signers](.github/allowed_signers), [scripts/build-wasm.mjs](scripts/build-wasm.mjs), [scripts/bump-version.mjs](scripts/bump-version.mjs), [scripts/pack-release-zip.py](scripts/pack-release-zip.py), [.github/workflows/release.yml](.github/workflows/release.yml), [SECURITY.md](SECURITY.md)):**
+  - Hỗ trợ ký mật mã SSH cho commit/tag mới qua `.github/allowed_signers` (chỉ dùng email `noreply` của GitHub).
+  - Bổ sung `--remap-path-prefix` (`CARGO_ENCODED_RUSTFLAGS`), nhúng WebAssembly Custom Section công khai `st-lagfix-license` (`PolyForm Strict License 1.0.0` + phiên bản) vào `templates/st-lagfix-core.wasm` (vẫn `0` imports, `<= 45 KB`), đồng bộ version `Cargo.toml` / `Cargo.lock` trong `bump-version.mjs`.
+  - Hỗ trợ đóng gói `.zip` tất định qua `SOURCE_DATE_EPOCH`, xuất kèm file `manifest.sha256` từng file trong gói và ký Build Provenance cho cả `.zip`, `manifest.sha256` lẫn `templates/st-lagfix-core.wasm`.
+  - Gắn dòng tiêu đề bản quyền hợp lệ `/*! ... */` (tồn tại qua minifier) ở `app.mjs`, `modules/patcher.mjs`, `extensions/ST-SpeedBoost/*.js` và `templates/*.{js,mjs}`, kèm metadata `license`/`copyright` trong `manifest.json` và `st-v10-server-plugin.mjs`.
+- **Sửa lỗi chập chờn nhập thẻ & thêm Lorebook bị hiện trống (`1-0 .. 0`) — đặc biệt khi xóa thẻ cũ rồi nhập lại ([modules/patches/worldinfo-runtime-hooks-patch.mjs](modules/patches/worldinfo-runtime-hooks-patch.mjs), [modules/patches/worldinfo-server-patch.mjs](modules/patches/worldinfo-server-patch.mjs), [modules/patches/ram-caches-and-tokens-patch.mjs](modules/patches/ram-caches-and-tokens-patch.mjs), [templates/st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs), [templates/st-v9-wi-pager.js](templates/st-v9-wi-pager.js), [templates/st-v9-wi-client.js](templates/st-v9-wi-client.js)):**
+  - Chặn `loadWorldInfo()` lưu nhầm sách rỗng `{ entries: {} }` vào `worldInfoCache` khi server trả file chưa tồn tại (thêm header `X-ST-WI-Missing: 1`, vẫn giữ HTTP `200` + `{ entries: {} }`) và thêm bộ đếm thế hệ `_stWiCacheGen` để request cũ về trễ không ghi đè dữ liệu sách mới vừa lưu/nhập.
+  - Sửa lỗi chạy đua khi ghi đè Lorebook trùng tên (`importWorldInfo` / `createNewWorldInfo`): chờ `deleteWorldInfo()` xóa xong trước khi gọi `/api/worldinfo/import`, xóa cache cũ trước khi mở editor, và tuần tự hóa `/delete` + `/import` trên server qua hàng đợi `_stEnqueueWiOp` giống `/edit`.
+  - Đồng bộ xóa cache sách trên plugin `/wi-page` (`wiBookCache`) và pager (`indexCache`) ngay khi lưu/nhập/xóa (`__ST_INVALIDATE_WI_PLUGIN_CACHE__`), hỗ trợ fallback tên file đã làm sạch (`sanitize`) và bù `uid` bị thiếu để không bao giờ trả trang rỗng giả (`1-0 .. 0`).
+  - Xử lý an toàn tên Lorebook nhúng có ký tự đặc biệt trong `importEmbeddedWorldInfo()` để luôn chọn đúng sách mới nhập trong trình sửa World Info.
+
+---
+
 ## v14.0.0 (2026-12-24) — Chuẩn `Node >= 26`, Lazy 13 Router, LAN Zstd/Gzip, Gỡ Điểm Nóng INP, Sửa Lỗi `Page Down`, Display-Proxy Android/LAN & Đồng Bộ Đa Tab HTTP LAN
 
 > Bản phát hành lớn nâng nền tảng lên **`Node.js >= 26.0.0`**, giữ nguyên **`0 npm install`**, giấy phép **PolyForm Noncommercial 1.0.0**, `100%` từng byte prompt gửi AI và toàn bộ bất biến an toàn lưu chat trong `SAVE-SAFETY-INVARIANTS.md`, tương thích SillyTavern `1.18.0 – 1.20.1+` (Windows, Linux, Android/Termux).

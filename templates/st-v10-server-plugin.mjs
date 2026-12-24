@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
@@ -10,6 +11,8 @@ export const info = {
     id: 'st-lagfix-server',
     name: 'ST-LagFix v10 Server Engine',
     description: 'Zero-core-edit server sidecars, telemetry bridge & static/worldinfo/CDN acceleration',
+    license: 'PolyForm Strict License 1.0.0',
+    copyright: 'Copyright Thiên Ngỗng Phi Tiên',
 };
 
 const TELEMETRY_MAX = 60;
@@ -827,15 +830,66 @@ export async function init(router, deps = {}) {
     }
 
     const wiBookCache = new Map();
+    const invalidatePluginWiCache = (filePath) => {
+        if (filePath) wiBookCache.delete(path.resolve(String(filePath)));
+        else wiBookCache.clear();
+    };
+    const prevInv = globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__;
+    const wiInvalidators = (prevInv && /** @type {any} */ (prevInv)._stListeners instanceof Set)
+        ? /** @type {Set<(filePath?: string) => void>} */ (/** @type {any} */ (prevInv)._stListeners)
+        : new Set(typeof prevInv === 'function' ? [prevInv] : []);
+    wiInvalidators.add(invalidatePluginWiCache);
+    if (!prevInv || !(/** @type {any} */ (prevInv)._stListeners instanceof Set)) {
+        /** @param {string} [filePath] */
+        const dispatch = (filePath) => {
+            for (const fn of wiInvalidators) {
+                try { fn(filePath); } catch {}
+            }
+        };
+        dispatch._stListeners = wiInvalidators;
+        globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__ = dispatch;
+    }
+    const sanitizeWorldBookSegment = (raw) => {
+        let out = '';
+        for (let i = 0; i < raw.length; i++) {
+            const code = raw.charCodeAt(i);
+            const ch = raw[i];
+            if (code < 0x20 || ch === '<' || ch === '>' || ch === ':' || ch === '"' || ch === '/' || ch === '\\' || ch === '|' || ch === '?' || ch === '*') {
+                continue;
+            }
+            out += ch;
+        }
+        return out.replace(/[. ]+$/, '').trim();
+    };
+    const resolveWorldBookPath = (worldsDir, rawName) => {
+        const name = String(rawName || '').trim();
+        if (!name || !worldsDir || name.includes('..') || /[\\/]/.test(name)) {
+            return { status: 400, error: 'Invalid world info book name or directory', name, fp: '' };
+        }
+        const resolvedDir = path.resolve(worldsDir);
+        const directTarget = path.resolve(resolvedDir, `${name}.json`);
+        if (directTarget.startsWith(resolvedDir + path.sep) && fs.existsSync(directTarget)) {
+            return { status: 200, error: '', name, fp: directTarget };
+        }
+        const sanitizedBase = sanitizeWorldBookSegment(name);
+        if (sanitizedBase && sanitizedBase !== name && !sanitizedBase.includes('..')) {
+            const sanitizedTarget = path.resolve(resolvedDir, `${sanitizedBase}.json`);
+            if (sanitizedTarget.startsWith(resolvedDir + path.sep) && fs.existsSync(sanitizedTarget)) {
+                return { status: 200, error: '', name, fp: sanitizedTarget };
+            }
+        }
+        return { status: 404, error: 'World file not found', name, fp: '' };
+    };
     const getCachedWorldBook = (fp) => {
-        const st = fs.statSync(fp);
-        const cached = wiBookCache.get(fp);
+        const resolvedFp = path.resolve(fp);
+        const st = fs.statSync(resolvedFp);
+        const cached = wiBookCache.get(resolvedFp);
         if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-            wiBookCache.delete(fp);
-            wiBookCache.set(fp, cached);
+            wiBookCache.delete(resolvedFp);
+            wiBookCache.set(resolvedFp, cached);
             return cached;
         }
-        const rawText = fs.readFileSync(fp, 'utf8');
+        const rawText = fs.readFileSync(resolvedFp, 'utf8');
         const book = JSON.parse(rawText);
         if (!book || typeof book !== 'object' || Array.isArray(book)) {
             throw new Error('Corrupt or non-object world info JSON');
@@ -847,7 +901,7 @@ export async function init(router, deps = {}) {
         if (wiBookCache.size >= WI_INDEX_CACHE_MAX) {
             wiBookCache.delete(wiBookCache.keys().next().value);
         }
-        wiBookCache.set(fp, entry);
+        wiBookCache.set(resolvedFp, entry);
         return entry;
     };
 
@@ -856,7 +910,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '14.0.0',
+            version: '14.0.1',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -1001,15 +1055,12 @@ export async function init(router, deps = {}) {
                 return res.status(404).json({ ok: false, error: 'World info pager module unavailable' });
             }
             const body = await ensureBodyParsed(req);
-            const name = String(body?.name || '').trim();
             const worldsDir = deps.worldsDir || req.user?.directories?.worlds;
-            if (!name || !worldsDir || name.includes('..') || /[\\/]/.test(name)) {
-                return res.status(400).json({ ok: false, error: 'Invalid world info book name or directory' });
+            const resolved = resolveWorldBookPath(worldsDir, body?.name);
+            if (!resolved.fp) {
+                return res.status(resolved.status).json({ ok: false, error: resolved.error });
             }
-            const fp = path.join(worldsDir, `${name}.json`);
-            if (!fs.existsSync(fp)) {
-                return res.status(404).json({ ok: false, error: 'World file not found' });
-            }
+            const { name, fp } = resolved;
             const cached = getCachedWorldBook(fp);
             const paged = cached.index
                 ? wiPagerMod.queryWorldInfoPage(null, body, cached.index)
@@ -1033,15 +1084,12 @@ export async function init(router, deps = {}) {
                 return res.status(404).json({ ok: false, error: 'World info pager module unavailable' });
             }
             const body = await ensureBodyParsed(req);
-            const name = String(body?.name || '').trim();
             const worldsDir = deps.worldsDir || req.user?.directories?.worlds;
-            if (!name || !worldsDir || name.includes('..') || /[\\/]/.test(name)) {
-                return res.status(400).json({ ok: false, error: 'Invalid world info book name or directory' });
+            const resolved = resolveWorldBookPath(worldsDir, body?.name);
+            if (!resolved.fp) {
+                return res.status(resolved.status).json({ ok: false, error: resolved.error });
             }
-            const fp = path.join(worldsDir, `${name}.json`);
-            if (!fs.existsSync(fp)) {
-                return res.status(404).json({ ok: false, error: 'World file not found' });
-            }
+            const { name, fp } = resolved;
             const cached = getCachedWorldBook(fp);
             const keysRes = cached.index
                 ? wiPagerMod.queryWorldInfoKeys(null, body, cached.index)

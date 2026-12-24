@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const B64_DATA_URI_RE = /data:(?:image|audio|video|font|application|text)\/[a-zA-Z0-9.+_-]+(?:;[a-zA-Z0-9=._-]+)*;base64,[A-Za-z0-9+/=]{512,}/g;
 const B64_RAW_MAGIC_RE = /(?:iVBORw0KGgo|\/9j\/4[A-Za-z0-9+/]|UklGR|R0lGOD[lh]|d09GMg|T2dnUw|SUQz|JVBERi0)[A-Za-z0-9+/=]{2048,}/g;
 const B64_TOKEN_RE = /⟦ST_B64_\d+\|[^⟧]+⟧/g;

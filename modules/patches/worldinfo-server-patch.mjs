@@ -217,6 +217,7 @@ async function _stWriteWorldInfoAtomicDirect(pathToFile, jsonText, bookObj) {
     }
     if (typeof worldInfoMetaCache !== 'undefined') worldInfoMetaCache.delete(pathToFile);
     try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}
+    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToFile); } catch {}
 }
 function _stWriteWorldInfoAtomic(pathToFile, jsonText, bookObj) {
     return _stEnqueueWiOp(pathToFile, () => _stWriteWorldInfoAtomicDirect(pathToFile, jsonText, bookObj));
@@ -466,6 +467,69 @@ router.post('/edit', async (request, response) => {
                 ].join('\n');
                 if (out.includes(oldWiWriteBlock)) {
                     out = out.replace(oldWiWriteBlock, () => newWiWriteBlock);
+                    didChange = true;
+                }
+            }
+
+            if (out.includes('function _stEnqueueWiOp(') && !out.includes('_stWiIoQueueV1401')) {
+                const delRouteRe = /router\.post\('\/delete',\s*(?:async\s*)?\(request,\s*response\)\s*=>\s*\{([\s\S]*?)if\s*\(!fs\.existsSync\(pathToWorldInfo\)\)\s*\{\s*throw new Error\(`World info file \$\{filename\} doesn't exist\.`\);\s*\}\s*fs\.unlinkSync\(pathToWorldInfo\);([\s\S]*?)return response\.sendStatus\(200\);\s*\}\);/;
+                if (delRouteRe.test(out)) {
+                    out = out.replace(delRouteRe, (_m, head, tailInv) => {
+                        const invLines = String(tailInv || '').trim().split('\n').map((l) => `            ${l.trim()}`).join('\n');
+                        return [
+                            "router.post('/delete', async (request, response) => { /* _stWiIoQueueV1401 */",
+                            head.replace(/^\n/, '').replace(/\s+$/, ''),
+                            '',
+                            '    try {',
+                            '        await _stEnqueueWiOp(pathToWorldInfo, () => {',
+                            '            if (!fs.existsSync(pathToWorldInfo)) {',
+                            "                throw new Error(`World info file ${filename} doesn't exist.`);",
+                            '            }',
+                            '            fs.unlinkSync(pathToWorldInfo);',
+                            invLines,
+                            '            try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToWorldInfo); } catch {}',
+                            '        });',
+                            '    } catch (err) {',
+                            "        console.error('[ST-LagFix] /api/worldinfo/delete error:', err);",
+                            '        return response.sendStatus(500);',
+                            '    }',
+                            '',
+                            '    return response.sendStatus(200);',
+                            '});',
+                        ].join('\n');
+                    });
+                    didChange = true;
+                }
+
+                const impRouteRe = /router\.post\('\/import',\s*(?:async\s*)?\(request,\s*response\)\s*=>\s*\{([\s\S]*?)writeFileAtomicSync\(pathToNewFile,\s*fileContents\);([\s\S]*?)return response\.send\(\{\s*name:\s*worldName\s*\}\);\s*\}\);/;
+                if (impRouteRe.test(out)) {
+                    out = out.replace(impRouteRe, (_m, head, tailInv) => {
+                        const invLines = String(tailInv || '').trim().split('\n').map((l) => `            ${l.trim()}`).join('\n');
+                        return [
+                            "router.post('/import', async (request, response) => { /* _stWiIoQueueV1401 */",
+                            head.replace(/^\n/, '').replace(/\s+$/, ''),
+                            '    try {',
+                            '        await _stEnqueueWiOp(pathToNewFile, () => {',
+                            '            writeFileAtomicSync(pathToNewFile, fileContents);',
+                            invLines,
+                            '            try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToNewFile); } catch {}',
+                            '        });',
+                            '    } catch (err) {',
+                            "        console.error('[ST-LagFix] /api/worldinfo/import error:', err);",
+                            '        return response.sendStatus(500);',
+                            '    }',
+                            '    return response.send({ name: worldName });',
+                            '});',
+                        ].join('\n');
+                    });
+                    didChange = true;
+                }
+            }
+
+            if (out.includes('async function _stWriteWorldInfoAtomicDirect(') && !out.includes('__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToFile)')) {
+                const atomicCacheAnchor = '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n}';
+                if (out.includes(atomicCacheAnchor)) {
+                    out = out.replace(atomicCacheAnchor, '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToFile); } catch {}\n}');
                     didChange = true;
                 }
             }

@@ -1,8 +1,8 @@
 [package]
 name = "st-lagfix-core"
-version = "12.2.0"
+version = "14.0.1"
 edition = "2021"
-license = "PolyForm-Noncommercial-1.0.0"
+license-file = "../../LICENSE"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

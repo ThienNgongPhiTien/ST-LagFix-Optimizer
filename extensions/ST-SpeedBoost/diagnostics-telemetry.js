@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 /**
  * Installs periodic JS Heap monitoring and warns the user before tab OOM resets.
  * @param {{
@@ -288,7 +289,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '14.0.0',
+    toolVersion = '14.0.1',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,

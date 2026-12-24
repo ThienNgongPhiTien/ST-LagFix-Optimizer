@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v12.0.0 / v12.2.0 Sidecar: Reusable Regex Plan Compiler, Shared AC Batch Prefilter & Window Range Math
 import {
     isWasmCoreReady,

@@ -51,4 +51,4 @@ Lệnh này tự đồng bộ `package.json`, `extensions/ST-SpeedBoost/*`, `tem
 
 ## 5. Giấy phép đóng góp
 
-Bằng việc gửi Pull Request vào repo này, bạn đồng ý đóng góp của mình được phát hành theo cùng giấy phép [**`PolyForm Noncommercial 1.0.0`**](LICENSE) của dự án.
+Bằng việc gửi Pull Request vào repo này, bạn xác nhận mình có đầy đủ quyền hợp lệ đối với phần đóng góp của mình, tuân thủ giấy phép [**`PolyForm Strict 1.0.0`**](LICENSE) (xem thêm [`NOTICE`](NOTICE)), đồng thời trao cho tác giả dự án quyền sử dụng, chỉnh sửa, tích hợp và phân phối phần đóng góp đó như một phần của **ST-LagFix Optimizer** theo giấy phép hiện hành của dự án.

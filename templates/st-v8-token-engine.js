@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v8.0.0 Sidecar (S2 Backend): Batched Token Counting Route (/api/tokenizers/st-v8-batch-count)
 
 import crypto from 'node:crypto';

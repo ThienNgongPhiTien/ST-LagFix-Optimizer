@@ -1,12 +1,74 @@
 // @ts-check
+import { findFunctionBlock } from '../structural-patcher.mjs';
+
 /**
- * Applies World Info client runtime hooks (in-flight deduplication, fast clone/sort, quiet hot-loop log, scroller cache, batch token warmup).
+ * Applies World Info client runtime hooks (in-flight deduplication, cache poisoning guards, overwrite race fix, fast clone/sort, quiet hot-loop log, scroller cache, batch token warmup).
  * @param {string} out
  * @returns {{ content: string, didChange: boolean }}
  */
 export function applyWorldInfoRuntimeHooks(out) {
     let didChange = false;
-        // Part M (v6.1.0): In-flight deduplication in loadWorldInfo() so concurrent CHAT_CHANGED callers share 1 fetch + parse
+        // Part M (v6.1.0 / v14.0.1): In-flight deduplication + missing-file/generation guards in loadWorldInfo()
+        const makeWiLoadNew = (/** @type {boolean} */ withMigrate) => `// [ST-LagFix v6.1.0 / v14.0.1] _stWiInFlightV61 _stWiSafeCacheV1401
+const _stWiInFlight = new Map();
+const _stWiCacheGen = new Map();
+function _stBumpWiCacheGen(name) {
+    if (!name) return;
+    _stWiCacheGen.set(name, (_stWiCacheGen.get(name) || 0) + 1);
+    _stWiInFlight.delete(name);
+}
+export async function loadWorldInfo(name) {
+    if (!name) {
+        return;
+    }
+
+    if (worldInfoCache.has(name)) {
+        return worldInfoCache.get(name);
+    }
+
+    const _pending = _stWiInFlight.get(name);
+    if (_pending) {
+        const _res = await _pending;
+        if (_res?.cached && worldInfoCache.has(name)) return worldInfoCache.get(name);
+        if (_res?.ok && _res.data) return { ..._res.data, entries: { ...(_res.data.entries || {}) } };
+        return null;
+    }
+
+    const _startGen = _stWiCacheGen.get(name) || 0;
+    const _req = (async () => {
+        const response = await fetch('/api/worldinfo/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ name: name }),
+            cache: 'no-cache',
+        });
+
+        if (response.ok) {
+            const _isMissing = response.headers?.get?.('X-ST-WI-Missing') === '1';
+            const data = await response.json();
+            const _entryCount = data?.entries && typeof data.entries === 'object' ? Object.keys(data.entries).length : 0;
+            const _unlistedEmpty = _entryCount === 0 && Array.isArray(world_names) && !world_names.includes(name);
+            if (_isMissing || _unlistedEmpty) {
+                return { ok: true, cached: false, data };
+            }
+            if ((_stWiCacheGen.get(name) || 0) !== _startGen) {
+                return { ok: true, cached: worldInfoCache.has(name), data: worldInfoCache.has(name) ? worldInfoCache.get(name) : data };
+            }
+${withMigrate ? '            migrateWorldInfoData(name, data);\n' : ''}            worldInfoCache.set(name, data);
+            return { ok: true, cached: true, data };
+        }
+        return { ok: false, cached: false, data: null };
+    })();
+    _stWiInFlight.set(name, _req);
+    try {
+        const _res = await _req;
+        if (!_res?.ok) return null;
+        if (_res.cached && worldInfoCache.has(name)) return worldInfoCache.get(name);
+        return _res.data;
+    } finally {
+        if (_stWiInFlight.get(name) === _req) _stWiInFlight.delete(name);
+    }
+}`;
         if (!out.includes('_stWiInFlightV61')) {
             const wiLoadOld = `export async function loadWorldInfo(name) {
     if (!name) {
@@ -57,53 +119,114 @@ export function applyWorldInfoRuntimeHooks(out) {
 
     return null;
 }`;
-            const makeWiLoadNew = (/** @type {boolean} */ withMigrate) => `// [ST-LagFix v6.1.0] _stWiInFlightV61
-const _stWiInFlight = new Map();
-export async function loadWorldInfo(name) {
-    if (!name) {
-        return;
-    }
-
-    if (worldInfoCache.has(name)) {
-        return worldInfoCache.get(name);
-    }
-
-    const _pending = _stWiInFlight.get(name);
-    if (_pending) {
-        const _ok = await _pending;
-        return (_ok && worldInfoCache.has(name)) ? worldInfoCache.get(name) : null;
-    }
-
-    let _primaryData = null;
-    const _req = (async () => {
-        const response = await fetch('/api/worldinfo/get', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ name: name }),
-            cache: 'no-cache',
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-${withMigrate ? '            migrateWorldInfoData(name, data);\n' : ''}            _primaryData = data;
-            worldInfoCache.set(name, data);
-            return true;
-        }
-        return false;
-    })();
-    _stWiInFlight.set(name, _req);
-    try {
-        const _ok = await _req;
-        return _ok ? _primaryData : null;
-    } finally {
-        if (_stWiInFlight.get(name) === _req) _stWiInFlight.delete(name);
-    }
-}`;
             if (out.includes(wiLoadOldV120)) {
                 out = out.replace(wiLoadOldV120, makeWiLoadNew(true));
                 didChange = true;
             } else if (out.includes(wiLoadOld)) {
                 out = out.replace(wiLoadOld, makeWiLoadNew(false));
+                didChange = true;
+            }
+        } else if (!out.includes('_stWiSafeCacheV1401')) {
+            const oldHdr = '// [ST-LagFix v6.1.0] _stWiInFlightV61\nconst _stWiInFlight = new Map();\n';
+            const fnLoad = findFunctionBlock(out, 'loadWorldInfo');
+            if (fnLoad) {
+                const withMigrate = fnLoad.bodyText.includes('migrateWorldInfoData(name, data);');
+                let nextOut = out.slice(0, fnLoad.start) + makeWiLoadNew(withMigrate) + out.slice(fnLoad.end);
+                nextOut = nextOut.replace(oldHdr, '');
+                out = nextOut;
+                didChange = true;
+            }
+        }
+
+        // Part M2 (v14.0.1): Guard saveWorldInfo/deleteWorldInfo/importWorldInfo/createNewWorldInfo/importEmbeddedWorldInfo against stale cache & un-awaited overwrite races
+        const fnSaveWi = findFunctionBlock(out, 'saveWorldInfo');
+        if (fnSaveWi && !fnSaveWi.bodyText.includes('_stBumpWiCacheGen(name)')) {
+            const updatedSave = fnSaveWi.fullText.replace(
+                /([ \t]*)(if \(!data\.__stV9PagedPartial\) worldInfoCache\.set\(name, data\);|worldInfoCache\.set\(name, data\);)/,
+                (_m, ind, stmt) => `${ind}if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);\n${ind}${stmt}`,
+            );
+            if (updatedSave !== fnSaveWi.fullText) {
+                out = out.slice(0, fnSaveWi.start) + updatedSave + out.slice(fnSaveWi.end);
+                didChange = true;
+            }
+        }
+
+        const fnDelWi = findFunctionBlock(out, 'deleteWorldInfo');
+        if (fnDelWi && !fnDelWi.bodyText.includes('_stBumpWiCacheGen(worldInfoName)')) {
+            const updatedDel = fnDelWi.fullText.replace(
+                /([ \t]*)(if \(worldInfoCache\.has\(worldInfoName\)\))/,
+                (_m, ind, stmt) => `${ind}if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(worldInfoName);\n${ind}${stmt}`,
+            );
+            if (updatedDel !== fnDelWi.fullText) {
+                out = out.slice(0, fnDelWi.start) + updatedDel + out.slice(fnDelWi.end);
+                didChange = true;
+            }
+        }
+
+        const patchOverwriteAwait = (/** @type {string} */ fnName, /** @type {string} */ actionName, /** @type {boolean} */ withMarker) => {
+            const fnBlock = findFunctionBlock(out, fnName);
+            if (!fnBlock || fnBlock.bodyText.includes('_stPendingWiDel')) return;
+            const target = `    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: ${actionName === 'Import' ? 'true' : 'interactive'}, actionName: '${actionName}', deleteAction: (existingName) => deleteWorldInfo(existingName) });\n    if (!allowed) {\n        return false;\n    }`;
+            if (!fnBlock.fullText.includes(target)) return;
+            const repl = [
+                withMarker ? '    /* _stWiImportRaceFixV1401 */' : '',
+                '    let _stPendingWiDel = null;',
+                `    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, {`,
+                `        interactive: ${actionName === 'Import' ? 'true' : 'interactive'},`,
+                `        actionName: '${actionName}',`,
+                '        deleteAction: (existingName) => {',
+                '            _stPendingWiDel = deleteWorldInfo(existingName);',
+                '            return _stPendingWiDel;',
+                '        },',
+                '    });',
+                '    if (!allowed) {',
+                '        return false;',
+                '    }',
+                '    if (_stPendingWiDel) {',
+                '        await _stPendingWiDel;',
+                '    }',
+            ].filter(Boolean).join('\n');
+            let updated = fnBlock.fullText.replace(target, () => repl);
+            if (actionName === 'Import') {
+                const postNameAnchor = '        if (data.name) {\n';
+                if (updated.includes(postNameAnchor) && !updated.includes('worldInfoCache.delete(data.name);')) {
+                    updated = updated.replace(
+                        postNameAnchor,
+                        () => `${postNameAnchor}            if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(data.name);\n            worldInfoCache.delete(data.name);\n`,
+                    );
+                }
+            }
+            if (updated !== fnBlock.fullText) {
+                out = out.slice(0, fnBlock.start) + updated + out.slice(fnBlock.end);
+                didChange = true;
+            }
+        };
+        patchOverwriteAwait('importWorldInfo', 'Import', true);
+        patchOverwriteAwait('createNewWorldInfo', 'Create', false);
+
+        const fnImportEmbed = findFunctionBlock(out, 'importEmbeddedWorldInfo');
+        if (fnImportEmbed && !fnImportEmbed.bodyText.includes('_resolvedBookName')) {
+            const oldTail = "    await updateWorldInfoList();\n    $('#character_world').val(bookName).trigger('change');\n\n    toastr.success(t`The world '${bookName}' has been imported and linked to the character successfully.`, t`World/Lorebook imported`);\n\n    const newIndex = world_names.indexOf(bookName);";
+            const newTail = [
+                '    await updateWorldInfoList();',
+                '    let _resolvedBookName = bookName;',
+                "    if (!world_names.includes(_resolvedBookName) && typeof getSanitizedFilename === 'function') {",
+                '        const _sanBook = await getSanitizedFilename(bookName);',
+                '        if (_sanBook && world_names.includes(_sanBook)) {',
+                '            _resolvedBookName = _sanBook;',
+                "            if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(_resolvedBookName);",
+                '            worldInfoCache.delete(_resolvedBookName);',
+                '        }',
+                '    }',
+                "    $('#character_world').val(_resolvedBookName).trigger('change');",
+                '',
+                "    toastr.success(t`The world '${_resolvedBookName}' has been imported and linked to the character successfully.`, t`World/Lorebook imported`);",
+                '',
+                '    const newIndex = world_names.indexOf(_resolvedBookName);',
+            ].join('\n');
+            if (fnImportEmbed.fullText.includes(oldTail)) {
+                const updatedEmbed = fnImportEmbed.fullText.replace(oldTail, () => newTail);
+                out = out.slice(0, fnImportEmbed.start) + updatedEmbed + out.slice(fnImportEmbed.end);
                 didChange = true;
             }
         }

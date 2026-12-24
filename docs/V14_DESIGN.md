@@ -3,7 +3,7 @@
 > **Trạng thái:** Bản thiết kế chờ duyệt (2026-12-24)  
 > **Nền tảng:** `v13.1.1` (`main` @ `4114b76`)  
 > **Kế hoạch triển khai:** [`V14_PLAN.md`](V14_PLAN.md)  
-> **Giấy phép:** `PolyForm Noncommercial 1.0.0` (thiết kế sạch, không sao chép mã nguồn `AGPL-3.0`/`GPL-3.0`)  
+> **Giấy phép:** `PolyForm Strict 1.0.0` (thiết kế sạch, không sao chép mã nguồn `AGPL-3.0`/`GPL-3.0`)  
 > **Nguyên tắc xuyên suốt:** Khóa chuẩn **`Node.js >= 26.0.0`**, **`0 npm install`**, tải `.zip` chạy ngay, **`100%` từng byte prompt gửi AI** (SHA-256), **`100%` `SAVE-SAFETY-INVARIANTS.md`**, tương thích **SillyTavern `1.18.0 – 1.20.1+`** (Windows, Linux, Android/Termux; Edge, Chrome, Android Chrome), kiểm tra kiểu tĩnh **`// @ts-check`** (`0` lỗi), `oxlint` (`0` lỗi), và **mọi tối ưu phải thắng ngưỡng đo A/B bắt buộc trước khi giữ lại**.
 
 ---
@@ -61,7 +61,7 @@
 | Ràng buộc | Yêu cầu bắt buộc |
 | :--- | :--- |
 | **Khóa cứng `Node.js >= 26.0.0`** | Cập nhật `package.json`, launcher `.bat/.sh/.command`, `app.mjs`, Scanner và API (`/api/scan`, `/api/apply`, `/api/clean-reinstall`). Khi chạy trên `Node < 26.0.0`: chặn chạy `v14`, hiển thị hướng dẫn nâng cấp `Node 26 LTS` rõ ràng cho Windows & Android Termux (`pkg upgrade nodejs-lts`) và gợi ý người dùng máy cũ ở lại **`v13.1.1`**. Riêng `Node 26.x < 26.15.1`: chỉ hiện **nhắc nhẹ không chặn** do lỗ hổng `CVE-2026-143945` (`JSON.parse()`). |
-| **`0 npm install` & giấy phép sạch** | `package.json` giữ `0` `dependencies` và `0` `devDependencies`. Tuân thủ **`PolyForm Noncommercial 1.0.0`** (`NOTICE` đóng gói sẵn); tuyệt đối không sao chép mã nguồn `AGPL-3.0`/`GPL-3.0`. |
+| **`0 npm install` & giấy phép sạch** | `package.json` giữ `0` `dependencies` và `0` `devDependencies`. Tuân thủ **`PolyForm Strict 1.0.0`** (`NOTICE` đóng gói sẵn); tuyệt đối không sao chép mã nguồn `AGPL-3.0`/`GPL-3.0`. |
 | **WASM `0-import`** | `templates/st-lagfix-core.wasm` giữ `0` imports, `< 45 KB`, build trên CI kèm Build Provenance và có fallback JS thuần. |
 | **Chất lượng AI & an toàn lưu** | Từng byte prompt/WorldInfo/chat gửi LLM giữ **`100%` SHA-256**. Tuân thủ tuyệt đối [`SAVE-SAFETY-INVARIANTS.md`](../SAVE-SAFETY-INVARIANTS.md). `chat[]` nguyên vẹn trong RAM; SQLite chỉ là L2 cache có thể xóa dựng lại. |
 | **Tương thích SillyTavern** | Hỗ trợ **`1.18.0 – 1.20.1+`** (LF & CRLF), Windows, Linux và Android/Termux; Edge, Chrome, Android Chrome. Mọi route mới trên `st-lagfix-server` đều phải có fallback khi `enableServerPlugins: false`. |

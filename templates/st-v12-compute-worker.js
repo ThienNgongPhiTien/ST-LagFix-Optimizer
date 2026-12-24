@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 // ST-LagFix v12.0.0 Sidecar: Lightweight Compute Worker (<3 MB RAM, PC & Android)
 // Uses st-v12-wasm-bridge.js (XXH3-128, shared AC slot 0, Vietnamese fold) with silent JS fallback.
 import {

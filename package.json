@@ -1,10 +1,10 @@
 {
   "name": "st-lagfix-optimizer",
-  "version": "14.0.0",
+  "version": "14.0.1",
   "description": "SillyTavern performance optimizer, lag/freeze fixer, save-safety guard, and isolated live Bug Hunter suite",
   "private": true,
   "type": "module",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "Thiên Ngỗng Phi Tiên",
   "repository": {
     "type": "git",

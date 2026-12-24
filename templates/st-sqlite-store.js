@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 /**
  * ST-LagFix Optimizer — Unified Persistent L2 SQLite Index Store (v4.2.0 — Phase 1, 2 & 3 Hardened)
  * Author: Thiên Ngỗng Phi Tiên

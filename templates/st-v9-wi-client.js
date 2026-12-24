@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import {
     buildWiSearchRecord,
     countWiEntryKeys,
@@ -399,7 +400,14 @@ export async function fetchWorldInfoPage(name, headers, opts = {}) {
         const entriesMap = {};
         for (let i = 0; i < json.entries.length; i++) {
             const e = json.entries[i];
-            if (e && e.uid !== undefined) entriesMap[String(e.uid)] = e;
+            if (!e || typeof e !== 'object') continue;
+            const uidKey = (e.uid !== undefined && e.uid !== null) ? String(e.uid) : String(i);
+            entriesMap[uidKey] = e;
+        }
+        const hasSearch = Boolean(String(opts.search || '').trim());
+        const mappedCount = Object.keys(entriesMap).length;
+        if (!hasSearch && mappedCount === 0) {
+            return { ok: false };
         }
         const pagedData = {
             entries: entriesMap,

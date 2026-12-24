@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const DYNAMIC_MACRO_RE = /(?:\{\{\s*(?:time|time_UTC|date|isodate|isotime|weekday|random|roll|pick|getvar|getglobalvar|setvar|setglobalvar|incvar|decvar|addvar|subvar|idle_duration|lastmessage|lastUserMessage|lastCharMessage|lastMessageId|lastSwipeId|currentSwipeId|outlet)\b|<%)/i;
 
 /**

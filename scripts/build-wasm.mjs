@@ -23,8 +23,72 @@ const MAX_WASM_BYTES = 45 * 1024;
 const EXPECTED_ABI_VERSION = 1;
 const EXPECTED_IO_CAP = 262_144;
 const EXPECTED_AUX_CAP = 65_536;
+const LICENSE_SECTION_NAME = 'st-lagfix-license';
+const EXPECTED_LICENSE_NAME = 'PolyForm Strict License 1.0.0';
+const PKG_VERSION = String(JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version || '').trim();
 
 const verifyOnly = process.argv.includes('--verify-only');
+
+/**
+ * Encodes a non-negative integer as unsigned LEB128 bytes.
+ * @param {number} value
+ * @returns {Uint8Array}
+ */
+function encodeU32Leb128(value) {
+    /** @type {number[]} */
+    const out = [];
+    let v = value >>> 0;
+    do {
+        let byte = v & 0x7f;
+        v >>>= 7;
+        if (v !== 0) byte |= 0x80;
+        out.push(byte);
+    } while (v !== 0);
+    return Uint8Array.from(out);
+}
+
+/**
+ * Appends a WebAssembly custom section (id = 0) with UTF-8 name and raw payload bytes.
+ * @param {Uint8Array} wasmBytes
+ * @param {string} sectionName
+ * @param {Uint8Array} payloadBytes
+ * @returns {Uint8Array}
+ */
+function appendWasmCustomSection(wasmBytes, sectionName, payloadBytes) {
+    const nameBytes = new TextEncoder().encode(sectionName);
+    const nameLenBytes = encodeU32Leb128(nameBytes.byteLength);
+    const bodyLen = nameLenBytes.byteLength + nameBytes.byteLength + payloadBytes.byteLength;
+    const bodyLenBytes = encodeU32Leb128(bodyLen);
+    const out = new Uint8Array(wasmBytes.byteLength + 1 + bodyLenBytes.byteLength + bodyLen);
+    let offset = 0;
+    out.set(wasmBytes, offset);
+    offset += wasmBytes.byteLength;
+    out[offset++] = 0x00;
+    out.set(bodyLenBytes, offset);
+    offset += bodyLenBytes.byteLength;
+    out.set(nameLenBytes, offset);
+    offset += nameLenBytes.byteLength;
+    out.set(nameBytes, offset);
+    offset += nameBytes.byteLength;
+    out.set(payloadBytes, offset);
+    return out;
+}
+
+/**
+ * Builds the public license/origin JSON payload embedded in the WASM custom section.
+ * @returns {Uint8Array}
+ */
+function buildLicensePayload() {
+    const meta = {
+        project: 'ST-LagFix-Optimizer',
+        author: 'Thiên Ngỗng Phi Tiên',
+        license: EXPECTED_LICENSE_NAME,
+        url: 'https://polyformproject.org/licenses/strict/1.0.0',
+        repo: 'https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer',
+        version: PKG_VERSION,
+    };
+    return new TextEncoder().encode(JSON.stringify(meta));
+}
 
 /**
  * Resolves the Cargo binary path and augmented PATH environment.
@@ -71,6 +135,17 @@ async function verifyWasmBinary(bytes) {
     }
     if (typeof exp.aux_buf_cap !== 'function' || exp.aux_buf_cap() !== EXPECTED_AUX_CAP) {
         throw new Error(`Unexpected aux_buf_cap: ${typeof exp.aux_buf_cap === 'function' ? exp.aux_buf_cap() : 'missing'}`);
+    }
+    const licenseSections = WebAssembly.Module.customSections(mod, LICENSE_SECTION_NAME);
+    if (licenseSections.length !== 1) {
+        throw new Error(`Expected exactly 1 '${LICENSE_SECTION_NAME}' custom section, found ${licenseSections.length}`);
+    }
+    const licMeta = JSON.parse(new TextDecoder().decode(licenseSections[0]));
+    if (licMeta?.license !== EXPECTED_LICENSE_NAME) {
+        throw new Error(`Unexpected WASM license metadata: ${licMeta?.license}`);
+    }
+    if (licMeta?.version !== PKG_VERSION) {
+        throw new Error(`WASM license version mismatch: got ${licMeta?.version}, expected ${PKG_VERSION}`);
     }
     return crypto.createHash('sha256').update(bytes).digest('hex');
 }
@@ -130,18 +205,29 @@ function optimizeWasmIfAvailable(inputPath, env) {
 }
 
 const { cargoCmd, env } = resolveCargoBin();
-const prevRustFlags = env.RUSTFLAGS || '';
-const rustFlags = prevRustFlags.includes('target-feature=+simd128')
-    ? prevRustFlags
-    : `${prevRustFlags} -C target-feature=+simd128`.trim();
-const buildEnv = { ...env, RUSTFLAGS: rustFlags };
+const prevEncodedFlags = env.CARGO_ENCODED_RUSTFLAGS
+    ? env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').filter(Boolean)
+    : (env.RUSTFLAGS ? env.RUSTFLAGS.split(/\s+/).filter(Boolean) : []);
+const encodedFlags = [...prevEncodedFlags];
+if (!encodedFlags.some((f) => f.includes('target-feature=+simd128'))) {
+    encodedFlags.push('-C', 'target-feature=+simd128');
+}
+encodedFlags.push(`--remap-path-prefix=${ROOT_DIR}=/src`);
+encodedFlags.push(`--remap-path-prefix=${os.homedir()}=/home`);
+if (env.CARGO_HOME) {
+    encodedFlags.push(`--remap-path-prefix=${env.CARGO_HOME}=/cargo`);
+}
+/** @type {NodeJS.ProcessEnv} */
+const buildEnv = { ...env, CARGO_ENCODED_RUSTFLAGS: encodedFlags.join('\x1f') };
+delete /** @type {Record<string, string | undefined>} */ (buildEnv).RUSTFLAGS;
 execFileSync(
     cargoCmd,
     ['build', '--manifest-path', MANIFEST_PATH, '--target', 'wasm32-unknown-unknown', '--release'],
     { stdio: 'inherit', env: buildEnv },
 );
 
-const { bytes: wasmBytes, optimized } = optimizeWasmIfAvailable(BUILT_WASM_PATH, buildEnv);
+const { bytes: optimizedBytes, optimized } = optimizeWasmIfAvailable(BUILT_WASM_PATH, buildEnv);
+const wasmBytes = appendWasmCustomSection(optimizedBytes, LICENSE_SECTION_NAME, buildLicensePayload());
 const sha256 = await verifyWasmBinary(wasmBytes);
 const optTag = optimized ? 'wasm-opt -Oz --enable-simd' : 'rustc release+lto+strip';
 
