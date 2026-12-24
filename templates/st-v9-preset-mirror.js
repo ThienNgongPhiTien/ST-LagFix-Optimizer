@@ -24,9 +24,9 @@ function clonePresetData(data) {
 }
 
 /**
- * @param {{ maxEntries?: number, idbBackend?: PresetIdbBackend | null }} [options]
+ * @param {{ maxEntries?: number, idbBackend?: PresetIdbBackend | null, targetGlobal?: any }} [options]
  */
-export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } = {}) {
+export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null, targetGlobal = globalThis } = {}) {
     /** @type {Map<string, { etag: string, data: any }>} */
     const ramMap = new Map();
     /** @type {Map<string, string>} */
@@ -54,6 +54,49 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
         ramMap.set(name, entry);
     };
 
+    const emitPresetSync = (name, etag) => {
+        try {
+            targetGlobal?.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'preset', key: name, etag });
+        } catch {}
+    };
+
+    const runWithPresetLock = (name, writeFn) => {
+        const locker = targetGlobal?.__ST_MULTITAB_SYNC__?.withWriteLock;
+        if (typeof locker === 'function') {
+            return Promise.resolve(locker(`preset:${name}`, writeFn)).catch(() => {});
+        }
+        return Promise.resolve(writeFn()).catch(() => {});
+    };
+
+    /**
+     * @param {string} name
+     * @param {{ remote?: boolean }} [opts]
+     * @returns {boolean}
+     */
+    const invalidateEntry = (name, { remote = false } = {}) => {
+        if (!name) return false;
+        ramMap.delete(name);
+        etagIndex.delete(name);
+        stats.invalidations++;
+        if (!remote) {
+            if (idbBackend && typeof idbBackend.del === 'function') {
+                runWithPresetLock(name, () => idbBackend.del(name));
+            }
+            emitPresetSync(name, undefined);
+        }
+        return true;
+    };
+
+    const onRemotePreset = (/** @type {string | undefined} */ key) => {
+        if (key) invalidateEntry(key, { remote: true });
+    };
+
+    if (targetGlobal && typeof targetGlobal === 'object') {
+        const mt = (targetGlobal.__ST_MULTITAB_SYNC__ ||= {});
+        if (!(mt.onPreset instanceof Set)) mt.onPreset = new Set();
+        mt.onPreset.add(onRemotePreset);
+    }
+
     return {
         /**
          * @param {string} name
@@ -79,7 +122,7 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
             stats.ramHits++;
             return clonePresetData(entry.data);
         },
-        put(name, etag, data, { fromIdb = false } = {}) {
+        put(name, etag, data, { fromIdb = false, remote = false } = {}) {
             if (!name || !data || typeof data !== 'object') return false;
             const normTag = String(etag || etagIndex.get(name) || '');
             const cloned = clonePresetData(data);
@@ -87,20 +130,17 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null } =
             if (normTag) etagIndex.set(name, normTag);
             if (fromIdb) stats.idbWarms++;
             else stats.puts++;
-            if (!fromIdb && idbBackend && typeof idbBackend.put === 'function') {
-                Promise.resolve(idbBackend.put({ name, etag: normTag, data: cloned, ts: Date.now() })).catch(() => {});
+            if (!fromIdb && !remote) {
+                if (idbBackend && typeof idbBackend.put === 'function') {
+                    runWithPresetLock(name, () => idbBackend.put({ name, etag: normTag, data: cloned, ts: Date.now() }));
+                }
+                emitPresetSync(name, normTag);
             }
             return true;
         },
-        invalidate(name) {
-            if (!name) return false;
-            ramMap.delete(name);
-            etagIndex.delete(name);
-            stats.invalidations++;
-            if (idbBackend && typeof idbBackend.del === 'function') {
-                Promise.resolve(idbBackend.del(name)).catch(() => {});
-            }
-            return true;
+        invalidate: invalidateEntry,
+        destroy() {
+            try { targetGlobal?.__ST_MULTITAB_SYNC__?.onPreset?.delete?.(onRemotePreset); } catch {}
         },
         async syncWithEtags(serverEtags) {
             if (!serverEtags || typeof serverEtags !== 'object') return 0;
@@ -238,8 +278,8 @@ export function installV9PresetMirror() {
 
     singletonMirror = {
         getSync: (name) => store.getSync(name),
-        put: (name, etag, data) => store.put(name, etag, data),
-        invalidate: (name) => store.invalidate(name),
+        put: (name, etag, data, opts) => store.put(name, etag, data, opts),
+        invalidate: (name, opts) => store.invalidate(name, opts),
         getStats: () => store.getStats(),
         attachEventSource,
         /**

@@ -759,6 +759,7 @@ function normalizeTokenChatId(chatId) {
  *   indexKey?: string,
  *   shardPrefix?: string,
  *   cache?: Record<string, Record<string, number>>,
+ *   targetGlobal?: any,
  * }} options
  */
 export function createShardedTokenCacheController({
@@ -767,6 +768,7 @@ export function createShardedTokenCacheController({
     indexKey = 'tc:__chats__',
     shardPrefix = 'tc:',
     cache = {},
+    targetGlobal = globalThis,
 }) {
     /** @type {Set<string>} */
     const indexSet = new Set();
@@ -988,7 +990,12 @@ export function createShardedTokenCacheController({
                     const shard = cache[id];
                     if (!isPlainRecord(shard)) continue;
                     try {
-                        await store.setItem(shardKey(id), shard);
+                        const locker = targetGlobal?.__ST_MULTITAB_SYNC__?.withWriteLock;
+                        if (typeof locker === 'function') {
+                            await locker(`token:${id}`, () => store.setItem(shardKey(id), shard));
+                        } else {
+                            await store.setItem(shardKey(id), shard);
+                        }
                     } catch (err) {
                         for (let j = i; j < batch.length; j++) {
                             dirtyChatIds.add(batch[j]);
@@ -1008,6 +1015,12 @@ export function createShardedTokenCacheController({
                     indexPersisted = true;
                     indexWritten = true;
                 }
+            }
+
+            for (const id of flushed) {
+                try {
+                    targetGlobal?.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'token', key: id });
+                } catch {}
             }
 
             return { flushed, indexWritten };
@@ -1084,6 +1097,38 @@ export function createShardedTokenCacheController({
         indexLoaded = false;
         indexPersisted = false;
         migrated = false;
+        try {
+            targetGlobal?.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'token', key: '*' });
+        } catch {}
+    }
+
+    /**
+     * Marks a chat shard stale after a remote tab flushed or reset it (never re-broadcasts).
+     * @param {unknown} [chatId]
+     * @returns {void}
+     */
+    function invalidateRemote(chatId) {
+        if (!chatId || chatId === '*') {
+            indexLoaded = false;
+            for (const id of [...loadedChatIds]) {
+                if (!dirtyChatIds.has(id)) {
+                    loadedChatIds.delete(id);
+                    if (Object.prototype.hasOwnProperty.call(cache, id)) delete cache[id];
+                }
+            }
+            return;
+        }
+        const id = normalizeTokenChatId(chatId);
+        loadedChatIds.delete(id);
+        if (!dirtyChatIds.has(id) && Object.prototype.hasOwnProperty.call(cache, id)) {
+            delete cache[id];
+        }
+    }
+
+    if (targetGlobal && typeof targetGlobal === 'object') {
+        const mt = (targetGlobal.__ST_MULTITAB_SYNC__ ||= {});
+        if (!(mt.onToken instanceof Set)) mt.onToken = new Set();
+        mt.onToken.add(invalidateRemote);
     }
 
     /**
@@ -1091,6 +1136,10 @@ export function createShardedTokenCacheController({
      */
     function getIndex() {
         return [...indexSet];
+    }
+
+    function destroy() {
+        try { targetGlobal?.__ST_MULTITAB_SYNC__?.onToken?.delete?.(invalidateRemote); } catch {}
     }
 
     return {
@@ -1101,5 +1150,7 @@ export function createShardedTokenCacheController({
         resetAll,
         getIndex,
         migrateLegacyOnce,
+        invalidateRemote,
+        destroy,
     };
 }

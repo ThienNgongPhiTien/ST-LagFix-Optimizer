@@ -1,6 +1,8 @@
 // @ts-check
 export * from './diagnostics-telemetry.js';
 import { installObserverCoalescer } from './observer-coalescer.js';
+import { installMultiTabSync } from './multitab-sync.js';
+export { installMultiTabSync };
 
 /**
  * Prevents redundant style mutations when `textContent` or `innerHTML` is unchanged.
@@ -824,9 +826,26 @@ export function installTabAntiResetGuard({
         }
     } catch {}
 
+    const multiTabSync = installMultiTabSync({
+        targetWindow,
+        targetDocument,
+        bindLifecycle: false,
+    });
+
+    const onPageHide = () => {
+        releaseLock();
+        try { multiTabSync.onPageHide(); } catch {}
+    };
+
+    /** @param {any} ev */
+    const onPageShow = (ev) => {
+        try { multiTabSync.onPageShow(ev); } catch {}
+    };
+
     const onVisibility = () => {
         if (targetDocument.visibilityState !== 'hidden') {
             clearHeavyTimer(true);
+            try { multiTabSync.onVisibilityChange(); } catch {}
             return;
         }
         try { targetWindow.__ST_V8_TRIM_SAVE_GUARD__?.(); } catch {}
@@ -841,19 +860,23 @@ export function installTabAntiResetGuard({
     };
 
     targetDocument.addEventListener('visibilitychange', onVisibility);
-    targetWindow.addEventListener('pagehide', releaseLock);
+    targetWindow.addEventListener('pagehide', onPageHide);
+    targetWindow.addEventListener('pageshow', onPageShow);
     targetWindow.addEventListener('beforeunload', releaseLock);
 
     const api = {
         installed: true,
+        multiTabSync,
         getStats: () => ({ ...stats }),
         destroy() {
             destroyed = true;
             clearHeavyTimer(false);
             targetDocument.removeEventListener('visibilitychange', onVisibility);
-            targetWindow.removeEventListener('pagehide', releaseLock);
+            targetWindow.removeEventListener('pagehide', onPageHide);
+            targetWindow.removeEventListener('pageshow', onPageShow);
             targetWindow.removeEventListener('beforeunload', releaseLock);
             releaseLock();
+            try { multiTabSync.destroy(); } catch {}
             if (targetWindow.__ST_TAB_ANTI_RESET_V1092__ === api) {
                 delete targetWindow.__ST_TAB_ANTI_RESET_V1092__;
             }

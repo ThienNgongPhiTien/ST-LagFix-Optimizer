@@ -1,0 +1,110 @@
+name: ST Staging Preflight
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      st_branch:
+        description: 'SillyTavern branch to preflight (default: staging)'
+        required: false
+        default: 'staging'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  staging-preflight:
+    name: Dry-run patch preflight against SillyTavern staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout optimizer repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Shallow clone SillyTavern into temp directory
+        env:
+          INPUT_BRANCH: ${{ inputs.st_branch }}
+        run: |
+          BRANCH="${INPUT_BRANCH:-staging}"
+          if ! echo "$BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+            echo "Invalid branch name: $BRANCH" >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/st-staging"
+          git clone --branch "$BRANCH" --depth 1 https://github.com/SillyTavern/SillyTavern.git "$RUNNER_TEMP/st-staging"
+
+      - name: Run read-only dry-run preflight
+        id: preflight
+        env:
+          ST_DIR: ${{ runner.temp }}/st-staging
+          REPORT_PATH: ${{ runner.temp }}/st-staging-preflight.json
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { execFileSync } from 'node:child_process';
+          import { runDryRunPreflight } from './modules/preflight-engine.mjs';
+          import { CORE_CLEAN_REINSTALL_IDS } from './modules/patch-registry.mjs';
+
+          const stDir = process.env.ST_DIR;
+          const reportPath = process.env.REPORT_PATH;
+          const pkg = JSON.parse(fs.readFileSync(path.join(stDir, 'package.json'), 'utf8'));
+          const stSha = execFileSync('git', ['-C', stDir, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+
+          const res = await runDryRunPreflight(stDir, 'default-user', CORE_CLEAN_REINSTALL_IDS, {});
+          const report = {
+            stVersion: pkg.version || 'unknown',
+            stCommit: stSha,
+            checkedAt: new Date().toISOString(),
+            ...res,
+          };
+          fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8');
+
+          const lines = [
+            `## SillyTavern \`staging\` Preflight Summary`,
+            '',
+            `- **ST Version:** \`${report.stVersion}\` (\`${report.stCommit}\`)`,
+            `- **Status:** \`${String(res.status || 'unknown').toUpperCase()}\` (\`ok=${Boolean(res.ok)}\`, \`${res.durationMs} ms\`)`,
+            `- **Patches:** total=${res.summary?.total ?? 0}, ready=${res.summary?.ready ?? 0}, skipped=${res.summary?.skipped ?? 0}, incompatible=${res.summary?.incompatible ?? 0}, failed=${res.summary?.failed ?? 0}, parityFailures=${res.summary?.parityFailures ?? 0}, missingImports=${res.summary?.missingImports ?? 0}`,
+          ];
+          if (Array.isArray(res.incompatibleFiles) && res.incompatibleFiles.length > 0) {
+            lines.push('', '### Incompatible Anchors', '');
+            for (const inc of res.incompatibleFiles) {
+              lines.push(`- \`${inc.checkId}\` -> \`${inc.rel}\` (${inc.needle || 'anchor mismatch'})`);
+            }
+          }
+          if (Array.isArray(res.parityFailures) && res.parityFailures.length > 0) {
+            lines.push('', '### Parity Failures', '');
+            for (const pf of res.parityFailures) {
+              lines.push(`- \`${pf.id}\` (\`${pf.statusKey}\`): expected \`${pf.expected}\`, got \`${pf.actual}\``);
+            }
+          }
+          if (Array.isArray(res.missingImports) && res.missingImports.length > 0) {
+            lines.push('', '### Missing Relative Imports', '');
+            for (const mi of res.missingImports) {
+              lines.push(`- \`${mi.file}\` -> \`${mi.specifier}\` (\`${mi.resolved}\`)`);
+            }
+          }
+          const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+          if (summaryFile) {
+            fs.appendFileSync(summaryFile, `${lines.join('\n')}\n`, 'utf8');
+          }
+          console.log(lines.join('\n'));
+          if (!res.ok || res.status === 'red' || (res.incompatibleFiles?.length || 0) > 0 || (res.parityFailures?.length || 0) > 0) {
+            process.exitCode = 1;
+          }
+          EOF
+
+      - name: Upload preflight JSON artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-staging-preflight-report
+          path: ${{ runner.temp }}/st-staging-preflight.json
+          retention-days: 30

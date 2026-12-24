@@ -414,19 +414,14 @@ export const CORE_PATCH_UNITS = [
         id: 'patch_quickreply_list',
         statusKey: 'qrStatus',
         evaluate(ctx) {
-            const qrServer = ctx.read('src/endpoints/quick-replies.js');
             const qrClient = ctx.read('public/scripts/extensions/quick-reply/index.js');
-            if (!qrServer || !qrClient) return { status: 'incompatible' };
-            if (
-                isCoreHookApplied('patch_quickreply_list', 'src/endpoints/quick-replies.js', qrServer)
-                && isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', qrClient)
-            ) {
+            if (!qrClient) return { status: 'incompatible' };
+            if (isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', qrClient)) {
                 return { status: 'already_applied' };
             }
             if (
-                qrServer.includes('export const router = express.Router()')
-                && qrClient.includes('const loadSets = async () =>')
-                && (qrClient.includes('/api/settings/get') || qrClient.includes('/api/quick-replies/list'))
+                qrClient.includes('const loadSets = async () =>')
+                && (qrClient.includes('/api/settings/get') || qrClient.includes('/api/quick-replies/list') || qrClient.includes('/api/quick-replies/st-list'))
             ) {
                 return { status: 'needs_patch' };
             }

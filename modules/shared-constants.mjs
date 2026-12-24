@@ -55,6 +55,8 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     V8_ENABLE_DELTA_SAVE: '__ST_V8_ENABLE_DELTA_SAVE__',
     V8_SWEEP_MEDIA_BLOBS: '__ST_V8_SWEEP_MEDIA_BLOBS__',
     V8_TRIM_MEDIA_LRU: '__ST_V8_TRIM_MEDIA_LRU__',
+    V9_PRESET_MIRROR: '__ST_V9_PRESET_MIRROR__',
+    MULTITAB_SYNC: '__ST_MULTITAB_SYNC__',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

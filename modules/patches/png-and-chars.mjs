@@ -58,38 +58,25 @@ export async function applyPngAndCharsPatches(ctx) {
         }
     }
     // =========================================================================
-    // 11. Core Patch: Quick Replies /api/quick-replies/st-list (non-colliding + shape-guarded)
+    // 11. Core Patch: Quick Replies plugin-first /api/plugins/st-lagfix-server/quick-replies-list + native fallback
     // =========================================================================
     if (selected.has('patch_quickreply_list')) {
-        const qrSrvPath = path.join(stPath, 'src/endpoints/quick-replies.js');
         const qrCliPath = path.join(stPath, 'public/scripts/extensions/quick-reply/index.js');
-
-        const rSrv = await patchJsFile(backup, qrSrvPath, (src) => {
-            if (isCoreHookApplied('patch_quickreply_list', 'src/endpoints/quick-replies.js', src)) return { status: 'already_applied' };
-            const newRoute = `router.post('/st-list', (request, response) => {\n    const dir = request.user.directories.quickreplies;\n    const files = fs\n        .readdirSync(dir)\n        .filter(x => path.parse(x).ext === '.json')\n        .sort();\n\n    const quickReplyPresets = [];\n    for (const item of files) {\n        try {\n            quickReplyPresets.push(JSON.parse(fs.readFileSync(path.join(dir, item), 'utf8')));\n        } catch {\n            // skip invalid files\n        }\n    }\n\n    return response.send({ quickReplyPresets });\n});`;
-
-            const oldCustomRoute = newRoute.replace("router.post('/st-list'", "router.post('/list'");
-            if (src.includes(oldCustomRoute)) {
-                return { status: 'applied', content: src.replace(oldCustomRoute, newRoute) };
-            }
-
-            const anchor = 'export const router = express.Router();';
-            if (!src.includes(anchor)) return { status: 'incompatible' };
-            return { status: 'applied', content: src.replace(anchor, `${anchor}\n\n${newRoute}`) };
-        });
-
-        const qrServerReady = rSrv.changed || rSrv.status === 'already_applied';
 
         const rCli = await patchJsFile(backup, qrCliPath, (src) => {
             if (isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', src)) return { status: 'already_applied' };
-            if (!qrServerReady) return { status: 'incompatible' };
 
-            const newBlock = `const loadSets = async () => {\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/quick-replies/st-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
+            const newBlock = `const loadSets = async () => {\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
+
+            const oldV13Block = `const loadSets = async () => {\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/quick-replies/st-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
 
             const oldStockBlock = `const loadSets = async () => {\n    const response = await fetch('/api/settings/get', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (response.ok) {\n        const setList = (await response.json()).quickReplyPresets ?? [];`;
 
             const oldPatchedBlock = `const loadSets = async () => {\n    let response = await fetch('/api/quick-replies/list', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (!response.ok) {\n        response = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n    }\n\n    if (response.ok) {\n        const setList = (await response.json()).quickReplyPresets ?? [];`;
 
+            if (src.includes(oldV13Block)) {
+                return { status: 'applied', content: src.replace(oldV13Block, newBlock) };
+            }
             if (src.includes(oldPatchedBlock)) {
                 return { status: 'applied', content: src.replace(oldPatchedBlock, newBlock) };
             }
@@ -99,11 +86,9 @@ export async function applyPngAndCharsPatches(ctx) {
             return { status: 'incompatible' };
         });
 
-        const failed = [rSrv, rCli].find(r => r.status === 'failed');
-        if (rSrv.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_quickreply_list', rel: 'src/endpoints/quick-replies.js', needle: 'export const router = express.Router()' });
         if (rCli.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_quickreply_list', rel: 'public/scripts/extensions/quick-reply/index.js', needle: 'loadSets' });
-        if (failed) results.push({ id: 'patch_quickreply_list', status: 'failed', message: failed.reason || 'Patch failed' });
-        else if (rSrv.changed || rCli.changed) results.push({ id: 'patch_quickreply_list', status: 'applied', message: 'Đã tách API /api/quick-replies/st-list (không xung đột ST, tự fallback an toàn).' });
+        if (rCli.status === 'failed') results.push({ id: 'patch_quickreply_list', status: 'failed', message: rCli.reason || 'Patch failed' });
+        else if (rCli.changed) results.push({ id: 'patch_quickreply_list', status: 'applied', message: 'Đã chuyển Quick Reply sang plugin quick-replies-list (tự fallback /api/settings/get, không vá lõi server).' });
         else results.push({ id: 'patch_quickreply_list', status: 'skipped', message: 'Quick Reply list đã tối ưu sẵn hoặc phiên bản khác chuẩn.' });
     }
 

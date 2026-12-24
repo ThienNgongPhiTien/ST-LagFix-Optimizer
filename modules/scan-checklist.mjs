@@ -387,13 +387,13 @@ export function synthesizeScanChecklist(facts) {
         {
             id: 'patch_quickreply_list',
             category: 'core',
-            title: 'Tách API /api/quick-replies/st-list (bỏ tải lặp settings lần 2 khi mở ST)',
+            title: 'Dùng plugin quick-replies-list (bỏ tải lặp settings lần 2, không vá lõi server)',
             severity: 'high',
             status: core.qrStatus,
             defaultSelected: core.qrStatus === 'needs_patch',
             impact: 'Giảm 50% tải khởi động',
-            description: 'Quick Reply v2 mặc định gọi lại toàn bộ /api/settings/get khi khởi động. Tách endpoint riêng /api/quick-replies/st-list (không đụng route ST tương lai, tự fallback an toàn) giúp mở SillyTavern nhanh hơn rõ rệt.',
-            details: ['src/endpoints/quick-replies.js', 'public/scripts/extensions/quick-reply/index.js'],
+            description: 'Quick Reply v2 mặc định gọi lại toàn bộ /api/settings/get khi khởi động. Chuyển sang gọi trực tiếp plugin /api/plugins/st-lagfix-server/quick-replies-list (tự fallback về /api/settings/get khi tắt server plugin, không cần sửa src/endpoints/quick-replies.js).',
+            details: ['public/scripts/extensions/quick-reply/index.js'],
         },
         {
             id: 'patch_characters_cache',

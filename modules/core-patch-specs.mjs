@@ -186,10 +186,10 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('zlib.crc32') && src.includes('hasNativeCrc32'),
     'patch_png_simd::src/character-card-parser.js': (src) =>
         src.includes('extractChunksFast') && src.includes('zlib.crc32'),
-    'patch_quickreply_list::src/endpoints/quick-replies.js': (src) =>
-        src.includes("router.post('/st-list'"),
     'patch_quickreply_list::public/scripts/extensions/quick-reply/index.js': (src) =>
-        src.includes('/api/quick-replies/st-list'),
+        src.includes('/api/plugins/st-lagfix-server/quick-replies-list')
+        && src.includes('/api/settings/get')
+        && !src.includes('/api/quick-replies/st-list'),
     'patch_characters_cache::src/endpoints/characters.js': (src) =>
         src.includes('const shallowCache = new Map()')
         && src.includes('if (shallow && shallowCache.has(cacheKey))')

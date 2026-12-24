@@ -1075,6 +1075,9 @@ export function trimSettingsExactCache() {
 
 if (typeof globalThis !== 'undefined') {
     globalThis.__ST_V8_TRIM_SETTINGS_CACHE__ = trimSettingsExactCache;
+    const _mt = (globalThis.__ST_MULTITAB_SYNC__ ||= {});
+    if (!(_mt.onSettings instanceof Set)) _mt.onSettings = new Set();
+    _mt.onSettings.add(resetSettingsDeltaState);
 }
 
 /**
@@ -1088,15 +1091,22 @@ export async function saveSettingsWithDelta(opts) {
     const acuLoaded = typeof globalThis !== 'undefined' && globalThis.__ACU_STAR_DB_III_LOADED__ === true;
     const acuWrittenBefore = acuLoaded ? readLatestAcuSettingsWrittenAt(opts?.payload) : 0;
     const res = await defaultCoordinator.save(opts);
-    if (res && res.ok && acuLoaded) {
-        const acuWrittenAfter = readLatestAcuSettingsWrittenAt(opts?.payload);
-        if (acuWrittenAfter > acuWrittenBefore) {
-            const now = Date.now();
-            if (now < acuWrittenAfter + 1050) {
-                lastAcuMidFlightEmitAt = now;
+    if (res && res.ok) {
+        if (res.op && res.op !== 'noop') {
+            try {
+                globalThis.__ST_MULTITAB_SYNC__?.broadcast?.({ type: 'settings', key: String(res.op) });
+            } catch {}
+        }
+        if (acuLoaded) {
+            const acuWrittenAfter = readLatestAcuSettingsWrittenAt(opts?.payload);
+            if (acuWrittenAfter > acuWrittenBefore) {
+                const now = Date.now();
+                if (now < acuWrittenAfter + 1050) {
+                    lastAcuMidFlightEmitAt = now;
+                }
+            } else if (acuWrittenBefore > 0) {
+                await alignAcuSettingsConfirm(opts?.payload, { writtenAt: acuWrittenBefore });
             }
-        } else if (acuWrittenBefore > 0) {
-            await alignAcuSettingsConfirm(opts?.payload, { writtenAt: acuWrittenBefore });
         }
     }
     return res;
