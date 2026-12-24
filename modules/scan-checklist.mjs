@@ -1,5 +1,6 @@
 // @ts-check
 import { TOOL_VERSION } from './logger.mjs';
+import { evaluateNodeRuntimePolicy } from './system-info.mjs';
 
 const MB = 1024 * 1024;
 
@@ -783,6 +784,28 @@ export function synthesizeScanChecklist(facts) {
                     impact: 'Gọn file PNG & giảm RAM đọc thẻ (tự dọn trong ST)',
                     description: 'Các bản sao regex đã tắt trong thẻ vẫn bị lưu nhân đôi (chara + ccv3 Base64) khiến file PNG phình thêm nhiều MB. Tool chỉ báo, tuyệt đối không tự sửa file thẻ.',
                     details: list.slice(0, 4).map((c) => `${c.file}: ${c.count} regex tắt (${c.totalMB} MB)`),
+                });
+            }
+            const nodePolicy = sysInfo?.node?.version
+                ? evaluateNodeRuntimePolicy(sysInfo.node.version)
+                : (sysInfo?.node?.isNode26Plus === true && sysInfo?.node?.hasNode26JsonParseFix === false
+                    ? evaluateNodeRuntimePolicy('26.0.0')
+                    : null);
+            if (nodePolicy?.needsSecurityUpdate) {
+                extraHints.push({
+                    id: 'info_node26_security_update',
+                    category: 'optional',
+                    title: `Lưu ý bảo mật Node.js ${nodePolicy.version}: nên lên >= 26.15.1 (không chặn)`,
+                    severity: 'info',
+                    status: 'info',
+                    defaultSelected: false,
+                    impact: 'Vá lỗ hổng CVE-2026-143945 trong JSON.parse() của V8',
+                    description: nodePolicy.message,
+                    details: [
+                        isAndroid
+                            ? 'Android Termux: chạy "pkg upgrade nodejs-lts" khi thuận tiện.'
+                            : 'Windows/macOS/Linux: tải Node.js >= 26.15.1 tại https://nodejs.org/.',
+                    ],
                 });
             }
             return extraHints;

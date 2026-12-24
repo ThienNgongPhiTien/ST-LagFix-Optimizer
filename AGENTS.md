@@ -26,7 +26,7 @@
 
 ## 2. Six Immutable Invariants
 
-1. **`0 npm install` (`package.json`)**: Node.js built-in modules only (`>= 22.13.0`, Node `26+` recommended). Never add `dependencies` or `devDependencies`.
+1. **`0 npm install` (`package.json`)**: Node.js built-in modules only (`>= 26.0.0` hard gate, `>= 26.15.1` recommended for `CVE-2026-143945`; legacy Node 22/24 users stay on `v13.1.1`). Never add `dependencies` or `devDependencies`.
 2. **ESM Syntax Checking**: Always use `node --check` for ESM files (`src/`, `public/`, `templates/*.mjs`, `modules/*.mjs`). Never validate ESM with `new vm.Script()`.
 3. **Lossless Save & Backup Safety (`SAVE-SAFETY-INVARIANTS.md`)**:
    - Never truncate, compress, or skip chat saves.

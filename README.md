@@ -35,7 +35,7 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 > [!WARNING]
 > **LƯU Ý TRƯỚC KHI CÀI:**
 > - **Cập nhật tất cả các Extension** trên SillyTavern trước khi tải và chạy **ST-LagFix Optimizer**.
-> - **Nên cập nhật Node.js lên `v26` (`v26.14.0+`)** tại [nodejs.org](https://nodejs.org) — khi chạy **Node.js v26**, **`Start-Fast-Node.bat` nhanh hơn cả Bun** và tương thích 100% mọi extension/plugin *(trên Android Termux: chạy `pkg upgrade nodejs-lts`)*.
+> - **Yêu cầu Node.js `>= 26.0.0`** (khuyến nghị **`>= 26.15.1`** để vá `CVE-2026-143945`) tại [nodejs.org](https://nodejs.org) — khi chạy **Node.js v26**, **`Start-Fast-Node.bat` nhanh hơn cả Bun** và tương thích 100% mọi extension/plugin *(trên Android Termux: chạy `pkg upgrade nodejs-lts`; nếu cần giữ Node 22/24 cũ hãy ở lại `v13.1.1`)*.
 
 ---
 

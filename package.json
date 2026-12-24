@@ -11,7 +11,7 @@
     "url": "https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "start": "node app.mjs",

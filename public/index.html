@@ -226,6 +226,7 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     <div class="hw-grid" id="hwGrid">
       <div class="hw-tile"><div class="hw-label">Đang đọc cấu hình máy...</div><div class="hw-val">Vui lòng chờ 1–2 giây</div></div>
 </div>
+    <div id="nodeRuntimeAlert" class="hidden" role="status" aria-live="polite"></div>
   </section>
 
   <section class="card" id="runtimeCompareCard" aria-labelledby="secRuntimeTitle">
@@ -237,19 +238,19 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     <div class="alert alert-green ui-s40">
       <svg class="icon" aria-hidden="true"><use href="#ic-check"/></svg>
       <div id="rtTipBanner">
-        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> — với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
+        <strong>MẸO CHỌN RUNTIME TRÊN WINDOWS:</strong> ST-LagFix v14 yêu cầu <strong>Node.js <code>&ge; 26.0.0</code></strong> (khuyên <strong><code>&ge; 26.15.1</code></strong> để vá <code>CVE-2026-143945</code>; nếu giữ Node 22/24 hãy ở lại <code>v13.1.1</code>) và dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> — với <strong>Node.js v26</strong>, Node.js <strong>nhanh hơn cả Bun</strong> và tương thích <strong>100%</strong> mọi extension/plugin! <strong>Bun</strong> (<code class="js-bun-launcher">Start-Bun.bat</code>) giờ chỉ là tùy chọn phụ dùng chung 100% dữ liệu nếu bạn muốn thử thêm.
 </div>
 </div>
 
     <div class="rt-grid">
       <div class="rt-card rt-node">
         <div class="rt-head">
-          <h3>Node.js (v26.14.0+) — <code class="js-node-launcher">Start-Fast-Node.bat</code></h3>
+          <h3>Node.js (&ge; 26.0.0, khuyên &ge; 26.15.1) — <code class="js-node-launcher">Start-Fast-Node.bat</code></h3>
           <span class="pill pill-green">Nhanh nhất &amp; Ổn định 100% • Khuyên dùng</span>
 </div>
         <ul class="rt-list">
           <li><strong>Ưu điểm:</strong> Khi chạy <strong>Node.js v26</strong>, tốc độ <strong>nhanh hơn Bun</strong> đồng thời tương thích <strong>100% tuyệt đối</strong> với mọi extension, server plugin và thư viện C++ (<code>sharp</code> xử lý ảnh, tokenizer, <code>node:sqlite</code>, nén gốc <code>zstd</code>); bật sẵn <code>NODE_COMPILE_CACHE</code>, <code>NODE_ENV=production</code> và đa luồng <code>UV_THREADPOOL_SIZE</code>.</li>
-          <li><strong>Khuyến nghị quan trọng:</strong> Nên cập nhật lên <strong>Node.js <code>v26</code> (<code>v26.14.0+</code>)</strong> tại <code>nodejs.org</code> để đạt tốc độ cao hơn Bun cùng đầy đủ <code>node:sqlite</code>, <code>zstd</code> và <code>zlib.crc32</code> SIMD.</li>
+          <li><strong>Yêu cầu phiên bản:</strong> ST-LagFix v14 yêu cầu <strong>Node.js <code>&ge; 26.0.0</code></strong> (khuyến nghị <strong><code>&ge; 26.15.1</code></strong> tại <code>nodejs.org</code> để vá <code>CVE-2026-143945</code>; Android Termux: <code>pkg upgrade nodejs-lts</code>). Máy dùng Node 22/24 cũ hãy ở lại <code>v13.1.1</code>.</li>
         </ul>
 </div>
 
@@ -275,7 +276,7 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     <div class="alert alert-green ui-s40">
       <svg class="icon" aria-hidden="true"><use href="#ic-info"/></svg>
       <div>
-        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code> và <code class="js-bun-launcher">Start-Bun.bat</code> dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> cùng <strong>Node.js <code>v26.14.0+</code></strong> để đạt tốc độ nhanh nhất và ổn định nhất.
+        <strong>Không ảnh hưởng dữ liệu khi đổi qua lại!</strong> <code class="js-node-launcher">Start-Fast-Node.bat</code> và <code class="js-bun-launcher">Start-Bun.bat</code> dùng chung 100% lịch sử chat, thẻ nhân vật, preset và lorebook — khuyên dùng <code class="js-node-launcher">Start-Fast-Node.bat</code> cùng <strong>Node.js <code>&ge; 26.15.1</code></strong> để đạt tốc độ nhanh nhất và ổn định nhất.
 </div>
 </div>
 
