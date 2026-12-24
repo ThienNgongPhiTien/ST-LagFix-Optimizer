@@ -1067,14 +1067,7 @@ function patchFastBufAndSafetyBlocks(src, flags) {
         didChange = true;
     }
 
-    const oldNdjsonBlockV908 = [
-        "    const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');",
-        "    if ((st.size > 128 * 1024 * 1024 && ndjsonHdr === '1') || ndjsonHdr === 'force') {",
-        '        // [ST-LagFix v9.0.8] _stNdjsonStripStream',
-        '        await _stStreamNdjsonChatResponse(response, chatFilePath, st.size);',
-        '        return;',
-        '    }',
-    ].join('\n');
+    const oldNdjsonBlockRe = /^([ \t]*)const ndjsonHdr = String\(request\.headers\['x-st-ndjson'\] \|\| ''\);\s*\n\1if \(\(st\.size > 128 \* 1024 \* 1024 && ndjsonHdr === '1'\) \|\| ndjsonHdr === 'force'\) \{\s*\n(?:\1[ \t]*\/\/[^\n]*\n)?\1[ \t]*await _stStreamNdjsonChatResponse\(response, chatFilePath, st\.size\);\s*\n\1[ \t]*return;\s*\n\1\}/m;
     const newNdjsonBlockV14 = [
         "    const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');",
         "    const _stUa = String(request.headers['user-agent'] || '');",
@@ -1087,8 +1080,8 @@ function patchFastBufAndSafetyBlocks(src, flags) {
         '        return;',
         '    }',
     ].join('\n');
-    if (out.includes(oldNdjsonBlockV908)) {
-        out = out.replace(oldNdjsonBlockV908, () => newNdjsonBlockV14);
+    if (oldNdjsonBlockRe.test(out)) {
+        out = out.replace(oldNdjsonBlockRe, () => newNdjsonBlockV14);
         didChange = true;
     }
 

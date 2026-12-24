@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
@@ -13,7 +14,7 @@ import { BackupSession } from '../modules/patch-primitives.mjs';
 import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
 import { applyFrontendRenderPatch } from '../modules/patches/frontend-render-patch.mjs';
 import { patchChatsBufferServer } from '../modules/patches/chats-buffer-server-patch.mjs';
-import { streamNdjsonChatResponse } from '../templates/st-v8-storage-engine.js';
+import { streamNdjsonChatResponse, streamWriteChunk } from '../templates/st-v8-storage-engine.js';
 import { createSqliteStore } from '../templates/st-sqlite-store.js';
 
 const STOCK_REQUEST_COMPRESSION_JS = [
@@ -153,7 +154,6 @@ function sha256(buf) {
 }
 
 /**
- * @param {string} bodyText
  * @param {Record<string, any>} [opts]
  */
 function createMockResponse(opts = {}) {
@@ -164,12 +164,25 @@ function createMockResponse(opts = {}) {
     const chunks = [];
     let ended = false;
     let destroyed = false;
+    let headersSent = false;
     let writeCount = 0;
+    /** @type {Error | null} */
+    let destroyErr = null;
     const res = Object.assign(em, {
         statusCode: 200,
         setTimeout() {},
         getHeader(name) { return headers[String(name).toLowerCase()]; },
         setHeader(name, value) { headers[String(name).toLowerCase()] = String(value); },
+        removeHeader(name) { delete headers[String(name).toLowerCase()]; },
+        status(code) { res.statusCode = code; return res; },
+        json(obj) {
+            headersSent = true;
+            headers['content-type'] = 'application/json; charset=utf-8';
+            chunks.push(Buffer.from(JSON.stringify(obj), 'utf8'));
+            ended = true;
+            em.emit('finish');
+            return res;
+        },
         write(chunk) {
             writeCount++;
             if (typeof opts.onWrite === 'function') {
@@ -177,15 +190,18 @@ function createMockResponse(opts = {}) {
                 if (ret === false) return false;
             }
             if (destroyed || ended) return false;
+            headersSent = true;
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
             return true;
         },
         end(chunk) {
             if (chunk !== undefined) res.write(chunk);
+            headersSent = true;
             ended = true;
             em.emit('finish');
         },
-        destroy() {
+        destroy(err) {
+            if (err instanceof Error) destroyErr = err;
             destroyed = true;
             em.emit('close');
         },
@@ -195,10 +211,12 @@ function createMockResponse(opts = {}) {
         },
         getHeaders() { return headers; },
         getBody() { return Buffer.concat(chunks); },
+        getDestroyError() { return destroyErr; },
     });
     Object.defineProperties(res, {
         writableEnded: { get() { return ended; }, enumerable: true },
         destroyed: { get() { return destroyed; }, enumerable: true },
+        headersSent: { get() { return headersSent; }, enumerable: true },
     });
     return res;
 }
@@ -310,6 +328,67 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
             assert.equal(__fflateCalls.count, 1, 'must fall back to fflate when CompressionStream throws');
             assert.equal(throwRes.headers.get('Content-Encoding'), 'gzip');
             assert.equal(sha256(zlib.gunzipSync(throwRes.body)), sha256(Buffer.from(payload, 'utf8')));
+
+            // maxPayloadSize skips compression completely
+            setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 16, timeout: 5000 });
+            __fflateCalls.count = 0;
+            const tooBigRes = await compressRequest({ method: 'POST', body: payload });
+            assert.equal(tooBigRes.body, payload, 'must skip payloads exceeding maxPayloadSize');
+            assert.equal(__fflateCalls.count, 0);
+
+            // compressed.byteLength >= bodySize returns plainRequest
+            setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 10 * 1024 * 1024, timeout: 5000 });
+            // @ts-ignore test global stub
+            globalThis.CompressionStream = class ExpandingCS extends RealCS {
+                constructor() {
+                    super('gzip');
+                }
+            };
+            const tiny = 'abc';
+            const tinyRes = await compressRequest({ method: 'POST', body: tiny });
+            assert.equal(tinyRes.body, tiny, 'must return plainRequest when gzipped output >= input size');
+
+            // CompressionStream timeout cancels stream before falling back to fflate
+            setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 10 * 1024 * 1024, timeout: 25 });
+            let cancelCalled = false;
+            const origBlobStream = Blob.prototype.stream;
+            Blob.prototype.stream = function () {
+                return /** @type {any} */ ({
+                    pipeThrough() {
+                        return {
+                            cancel() {
+                                cancelCalled = true;
+                                return Promise.resolve();
+                            },
+                            getReader() {
+                                return {
+                                    read() { return new Promise(() => {}); },
+                                    releaseLock() {},
+                                };
+                            },
+                        };
+                    },
+                });
+            };
+            const origResponse = globalThis.Response;
+            // @ts-ignore test global stub
+            globalThis.Response = class HangingResponse {
+                arrayBuffer() {
+                    return new Promise(() => {});
+                }
+            };
+            // @ts-ignore test global stub
+            globalThis.CompressionStream = class DummyCS {};
+            try {
+                __fflateCalls.count = 0;
+                const timeoutRes = await compressRequest({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
+                assert.equal(cancelCalled, true, 'must cancel CompressionStream on timeout before falling back');
+                assert.equal(__fflateCalls.count, 1, 'must fall back to fflate after CompressionStream timeout');
+                assert.equal(timeoutRes.headers.get('Content-Encoding'), 'gzip');
+            } finally {
+                Blob.prototype.stream = origBlobStream;
+                globalThis.Response = origResponse;
+            }
         } finally {
             console.warn = origWarn;
         }
@@ -421,6 +500,74 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
             },
         });
         assert.equal(resAbort.destroyed, true);
+
+        // 7. streamWriteChunk resolves on close/destroy under backpressure (no hang)
+        const bpRes = createMockResponse({
+            onWrite: () => false,
+        });
+        const pendingWrite = streamWriteChunk(bpRes, 'hello\n');
+        setTimeout(() => bpRes.destroy(), 10);
+        await Promise.race([
+            pendingWrite,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('streamWriteChunk hung on close under backpressure')), 500)),
+        ]);
+        const alreadyDestroyed = createMockResponse();
+        alreadyDestroyed.destroy();
+        await streamWriteChunk(alreadyDestroyed, 'nope\n');
+
+        // 8. Missing chat file error before headersSent -> 503 JSON without Content-Encoding/Vary
+        const missingPath = path.join(tmpDir, 'does-not-exist.jsonl');
+        const resErr = createMockResponse();
+        await Promise.race([
+            streamNdjsonChatResponse(resErr, missingPath, 1024, {
+                request: {
+                    headers: { host: '192.168.1.10:8000', 'accept-encoding': 'zstd' },
+                    socket: { remoteAddress: '192.168.1.25' },
+                },
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('streamNdjsonChatResponse hung on read error')), 1000)),
+        ]);
+        assert.equal(resErr.statusCode, 503);
+        assert.equal(resErr.getHeader('content-encoding'), undefined);
+        assert.equal(resErr.getHeader('vary'), undefined);
+        assert.match(resErr.getBody().toString('utf8'), /Temporary chat read error/);
+
+        // 9. Mid-stream read error after headersSent === true -> destroys response with error
+        const origCreateReadStream = fs.createReadStream;
+        fs.createReadStream = /** @type {any} */ (() => {
+            const pt = new PassThrough();
+            pt.setEncoding('utf8');
+            setImmediate(() => {
+                pt.write('{"a":1}\n');
+                setTimeout(() => pt.destroy(new Error('disk_read_boom')), 15);
+            });
+            return pt;
+        });
+        try {
+            const resMidErr = createMockResponse();
+            await streamNdjsonChatResponse(resMidErr, chatPath, fileSize, {
+                request: {
+                    headers: { host: '127.0.0.1:8000', 'accept-encoding': 'identity' },
+                    socket: { remoteAddress: '127.0.0.1' },
+                },
+            });
+            assert.equal(resMidErr.headersSent, true);
+            assert.equal(resMidErr.destroyed, true, 'mid-stream read error after headersSent must destroy response');
+            assert.equal(resMidErr.getDestroyError()?.message, 'disk_read_boom');
+        } finally {
+            fs.createReadStream = origCreateReadStream;
+        }
+
+        // 10. Malformed IPv6 Host header (missing ']') does not crash or misclassify as loopback
+        const resMalformedHost = createMockResponse();
+        await streamNdjsonChatResponse(resMalformedHost, chatPath, fileSize, {
+            request: {
+                headers: { host: '[::1', 'accept-encoding': 'zstd' },
+                socket: { remoteAddress: '192.168.1.25' },
+            },
+        });
+        assert.equal(resMalformedHost.getHeader('content-encoding'), 'zstd');
+        assert.equal(sha256(zlib.zstdDecompressSync(resMalformedHost.getBody())), expectedHash);
     } finally {
         if (origDisable === undefined) delete process.env.ST_LAGFIX_DISABLE_LAN_ZSTD;
         else process.env.ST_LAGFIX_DISABLE_LAN_ZSTD = origDisable;
@@ -495,6 +642,24 @@ test('V14-4: chats-buffer-server-patch upgrades hardcoded 128 MB threshold to dy
         assert.equal(await decide({ headers: { 'x-st-ndjson': '1', 'sec-ch-device-memory': '8' } }, { size: 24 * MB }, { platform: 'win32' }, queues, 'c'), 'ndjson');
         assert.equal(await decide({ headers: { 'x-st-ndjson': 'force' } }, { size: 1024 }, { platform: 'win32' }, queues, 'c'), 'ndjson');
         assert.equal(await decide({ headers: { 'x-st-ndjson': '1' } }, { size: 10 * MB }, { platform: 'android' }, queues, 'c'), 'ndjson');
+
+        // Also verifies upgrade regex tolerates altered comment text / whitespace
+        const altDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-chats-alt-'));
+        try {
+            const altPath = path.join(altDir, 'src/endpoints/chats.js');
+            fs.mkdirSync(path.dirname(altPath), { recursive: true });
+            const altLegacy = legacyChats
+                .replace('// [ST-LagFix v9.0.8] _stNdjsonStripStream', '// custom comment   ')
+                .replace("    const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');", "    const ndjsonHdr = String(request.headers['x-st-ndjson'] || '');  ");
+            fs.writeFileSync(altPath, altLegacy, 'utf8');
+            const altBackup = new BackupSession(altDir, path.join(altDir, '.backups'));
+            await patchChatsBufferServer({ stPath: altDir, backup: altBackup });
+            const altPatched = fs.readFileSync(altPath, 'utf8');
+            assert.equal(altPatched.includes('128 * 1024 * 1024'), false, 'upgrade regex must handle comment/whitespace drift');
+            assert.ok(altPatched.includes('_stDynamicNdjsonV14'));
+        } finally {
+            fs.rmSync(altDir, { recursive: true, force: true });
+        }
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
