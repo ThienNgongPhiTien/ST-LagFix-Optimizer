@@ -726,37 +726,178 @@ export async function closeWriteStreamAndWait(ws) {
 }
 
 /**
+ * @param {any} request
+ * @returns {boolean}
+ */
+function isLoopbackRequest(request) {
+    if (!request) return true;
+    const hostHdr = String(request.headers?.host || '').trim().toLowerCase();
+    const hostName = hostHdr.startsWith('[')
+        ? hostHdr.slice(0, hostHdr.indexOf(']') + 1)
+        : hostHdr.split(':')[0];
+    const remoteAddr = String(request.ip || request.socket?.remoteAddress || request.connection?.remoteAddress || '').trim().toLowerCase();
+    const isLoopHost = hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]' || hostName === '::1';
+    const isLoopIp = !remoteAddr || remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    if (hostName && !isLoopHost) return false;
+    return isLoopIp;
+}
+
+/**
+ * @param {any} request
+ * @returns {boolean}
+ */
+function acceptsZstdEncoding(request) {
+    const raw = String(request?.headers?.['accept-encoding'] || '').toLowerCase();
+    if (!raw) return false;
+    for (const part of raw.split(',')) {
+        const [token, ...params] = part.trim().split(';');
+        if (token.trim() !== 'zstd') continue;
+        const qParam = params.find((p) => p.trim().startsWith('q='));
+        if (qParam) {
+            const qVal = Number(qParam.split('=')[1]);
+            if (!Number.isFinite(qVal) || qVal <= 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} response
+ * @param {string} headerName
+ * @param {string} token
+ */
+function appendVaryHeader(response, headerName, token) {
+    const existing = typeof response.getHeader === 'function' ? String(response.getHeader(headerName) || '') : '';
+    if (!existing) {
+        response.setHeader(headerName, token);
+        return;
+    }
+    if (!existing.toLowerCase().split(',').map((s) => s.trim()).includes(token.toLowerCase())) {
+        response.setHeader(headerName, `${existing}, ${token}`);
+    }
+}
+
+/**
  * @param {any} response
  * @param {string} chatFilePath
  * @param {number} fileSize
+ * @param {{ request?: any, disableZstd?: boolean }} [options]
  * @returns {Promise<void>}
  */
-export async function streamNdjsonChatResponse(response, chatFilePath, fileSize) {
+export async function streamNdjsonChatResponse(response, chatFilePath, fileSize, options = {}) {
     try { response.setTimeout(0); } catch {}
     response.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     response.setHeader('X-ST-Chat-Bytes', String(fileSize));
+
+    const req = options?.request;
+    const disableZstd = Boolean(options?.disableZstd) || process.env.ST_LAGFIX_DISABLE_LAN_ZSTD === '1';
+    const useZstd = !disableZstd
+        && typeof zlib.createZstdCompress === 'function'
+        && !isLoopbackRequest(req)
+        && acceptsZstdEncoding(req);
+
     let isAborted = false;
+    let compressor = null;
+    let compressorEnded = false;
+    let compressorError = null;
+    /** @type {Promise<void> | null} */
+    let compressorDone = null;
+
+    const destroyCompressor = () => {
+        if (!compressor) return;
+        const active = compressor;
+        compressor = null;
+        try { active.unpipe?.(response); } catch {}
+        try { if (!active.destroyed) active.destroy(); } catch {}
+    };
+
     const rs = fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
     const rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
     const onClose = () => {
         isAborted = true;
         try { rl.close(); } catch {}
         try { rs.destroy(); } catch {}
+        destroyCompressor();
+    };
+    const onDrain = () => {
+        try { compressor?.resume?.(); } catch {}
     };
     response.once('close', onClose);
+    rs.on('error', () => {
+        isAborted = true;
+        try { rl.close(); } catch {}
+        destroyCompressor();
+    });
+
+    if (useZstd) {
+        const zstdOpts = zlib.constants?.ZSTD_c_compressionLevel !== undefined
+            ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
+            : undefined;
+        compressor = zlib.createZstdCompress(zstdOpts);
+        response.setHeader('Content-Encoding', 'zstd');
+        appendVaryHeader(response, 'Vary', 'Accept-Encoding');
+        compressorDone = new Promise((resolve) => {
+            const done = () => resolve();
+            compressor.once('end', done);
+            compressor.once('close', done);
+        });
+        compressor.on('error', (err) => {
+            compressorError = err;
+            isAborted = true;
+            try { rl.close(); } catch {}
+            try { rs.destroy(); } catch {}
+            destroyCompressor();
+        });
+        compressor.on('data', (chunk) => {
+            if (isAborted || response.destroyed || response.writableEnded) {
+                isAborted = true;
+                destroyCompressor();
+                return;
+            }
+            try {
+                const ok = response.write(chunk);
+                if (ok === false && !isAborted && compressor && !compressor.destroyed) {
+                    compressor.pause();
+                    response.once('drain', onDrain);
+                }
+            } catch {
+                isAborted = true;
+                destroyCompressor();
+            }
+        });
+    }
+
     try {
         for await (const line of rl) {
-            if (isAborted) break;
+            if (isAborted || response.destroyed || response.writableEnded) break;
             const tr = line.trim();
             if (!tr) continue;
-            await streamWriteChunk(response, tr + '\n');
+            const payload = tr + '\n';
+            if (compressor) {
+                if (compressor.destroyed) break;
+                await streamWriteChunk(compressor, payload);
+            } else {
+                await streamWriteChunk(response, payload);
+            }
+        }
+        if (compressor && !isAborted && !compressorError && !compressor.destroyed) {
+            compressorEnded = true;
+            compressor.end();
+            await compressorDone;
         }
     } finally {
-        response.off('close', onClose);
+        response.off?.('close', onClose);
+        response.off?.('drain', onDrain);
         try { rl.close(); } catch {}
         try { rs.destroy(); } catch {}
+        if (isAborted || !compressorEnded || compressorError) {
+            destroyCompressor();
+        }
     }
-    if (!isAborted && !response.writableEnded) response.end();
+    if (!isAborted && !compressorError && !response.destroyed && !response.writableEnded) {
+        response.end();
+    }
 }
 
 /**

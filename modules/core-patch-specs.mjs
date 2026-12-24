@@ -352,7 +352,8 @@ export const CORE_HOOK_PREDICATES = {
             && hasIntegrityRaceFixV1131
             && hasSafeIntegrityWrapperV1151
             && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
-            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'));
+            && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
+            && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr');
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -518,7 +519,7 @@ export const CORE_HOOK_PREDICATES = {
     'patch_frontend_render_perf::public/scripts/templates.js': (src) =>
         src.includes('const TEMPLATE_INFLIGHT = new Map()'),
     'patch_frontend_render_perf::public/scripts/request-compression.js': (src) =>
-        src.includes('_stSkipLocalhostGzip'),
+        src.includes('_stSkipLocalhostGzip') && src.includes('_stNativeGzipStreamV14'),
     'patch_frontend_render_perf::public/scripts/util/StructuredCloneMap.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_CLONE_V62),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>

@@ -1213,12 +1213,78 @@ async function patchRequestCompressionJs(stPath, backup, incompatibleFiles, appl
     if (!fs.existsSync(rcPath)) return;
     const rRc = await patchJsFile(backup, rcPath, (src) => {
         if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/request-compression.js', src)) return { status: 'already_applied' };
-        const rcAnchor = 'export async function compressRequest(request) {\n    const plainRequest = { ...request };';
-        if (!src.includes(rcAnchor)) return { status: 'incompatible' };
-        const rcPatch = `export async function compressRequest(request) {\n    const plainRequest = { ...request };\n    // [ST-LagFix v4.7.0] _stSkipLocalhostGzip\n    const _stHost = typeof location !== 'undefined' ? location.hostname : '';\n    if (_stHost === '127.0.0.1' || _stHost === 'localhost' || _stHost === '[::1]') {\n        return plainRequest;\n    }`;
-        return { status: 'applied', content: src.replace(rcAnchor, () => rcPatch) };
+        let out = src;
+        let changed = false;
+
+        if (!out.includes('_stSkipLocalhostGzip')) {
+            const rcAnchor = 'export async function compressRequest(request) {\n    const plainRequest = { ...request };';
+            if (!out.includes(rcAnchor)) return { status: 'incompatible' };
+            const rcPatch = `export async function compressRequest(request) {\n    const plainRequest = { ...request };\n    // [ST-LagFix v4.7.0] _stSkipLocalhostGzip\n    const _stHost = typeof location !== 'undefined' ? location.hostname : '';\n    if (_stHost === '127.0.0.1' || _stHost === 'localhost' || _stHost === '[::1]') {\n        return plainRequest;\n    }`;
+            out = out.replace(rcAnchor, () => rcPatch);
+            changed = true;
+        }
+
+        if (!out.includes('_stNativeGzipStreamV14')) {
+            const sizeBlockAnchor = [
+                '    const textEncoder = new TextEncoder();',
+                '    const encodedBody = textEncoder.encode(requestBody);',
+                '    const bodySize = encodedBody.byteLength;',
+                '    const minBytes = Number(requestCompressionConfig.minPayloadSize) || 0;',
+                '    const maxBytes = Number(requestCompressionConfig.maxPayloadSize) || 0;',
+                '',
+                '    if (bodySize < minBytes || (maxBytes > 0 && bodySize > maxBytes)) {',
+                '        return plainRequest;',
+                '    }',
+            ].join('\n');
+            if (!out.includes(sizeBlockAnchor)) return { status: 'incompatible' };
+            const nativeStreamBlock = [
+                '    const minBytes = Number(requestCompressionConfig.minPayloadSize) || 0;',
+                '    const maxBytes = Number(requestCompressionConfig.maxPayloadSize) || 0;',
+                '    // [ST-LagFix v14.0.0] _stNativeGzipStreamV14',
+                "    if (typeof CompressionStream === 'function' && typeof Blob === 'function' && typeof Response === 'function') {",
+                '        try {',
+                '            const _stBlob = new Blob([requestBody]);',
+                '            const _stBlobSize = _stBlob.size;',
+                '            if (_stBlobSize < minBytes || (maxBytes > 0 && _stBlobSize > maxBytes)) {',
+                '                return plainRequest;',
+                '            }',
+                "            const _stStream = _stBlob.stream().pipeThrough(new CompressionStream('gzip'));",
+                '            const _stCompressedAb = await withTimeout(',
+                '                new Response(_stStream).arrayBuffer(),',
+                '                requestCompressionConfig.timeout,',
+                "                'compress_stream_gzip',",
+                '            );',
+                '            const _stGzBody = new Uint8Array(_stCompressedAb);',
+                '            if (!_stGzBody.byteLength || _stGzBody.byteLength >= _stBlobSize) {',
+                '                return plainRequest;',
+                '            }',
+                '            const _stHeaders = new Headers(plainRequest.headers ?? {});',
+                "            _stHeaders.set('Content-Encoding', 'gzip');",
+                '            return {',
+                '                ...plainRequest,',
+                '                headers: _stHeaders,',
+                '                body: _stGzBody,',
+                '            };',
+                '        } catch (_stStreamErr) {',
+                "            console.warn('Native CompressionStream gzip failed, falling back to fflate.', _stStreamErr);",
+                '        }',
+                '    }',
+                '',
+                '    const textEncoder = new TextEncoder();',
+                '    const encodedBody = textEncoder.encode(requestBody);',
+                '    const bodySize = encodedBody.byteLength;',
+                '',
+                '    if (bodySize < minBytes || (maxBytes > 0 && bodySize > maxBytes)) {',
+                '        return plainRequest;',
+                '    }',
+            ].join('\n');
+            out = out.replace(sizeBlockAnchor, () => nativeStreamBlock);
+            changed = true;
+        }
+
+        return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
     });
-    if (rRc.changed) appliedParts.push('Bỏ nén gzip JS trên localhost khi lưu chat nặng (request-compression.js)');
+    if (rRc.changed) appliedParts.push('Bỏ nén gzip trên localhost & dùng CompressionStream gzip trên LAN (request-compression.js)');
     if (rRc.status === 'failed') failedParts.push(rRc.reason || 'Patch failed');
     if (rRc.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/request-compression.js', needle: 'export async function compressRequest' });
 }
