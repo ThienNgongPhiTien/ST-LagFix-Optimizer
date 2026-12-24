@@ -2198,6 +2198,164 @@ async function patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appli
 }
 
 /**
+ * Guards RossAscends-mods.js `<math>` MutationObserver scans while streaming and switches its
+ * chatBlock ResizeObserver to `entry.borderBoxSize?.[0]?.blockSize` with a delta threshold guard.
+ * @param {string} stPath
+ * @param {import('../patch-primitives.mjs').BackupSession} backup
+ * @param {import('../patcher.mjs').IncompatibleHookInfo[]} incompatibleFiles
+ * @param {string[]} appliedParts
+ * @param {string[]} failedParts
+ * @returns {Promise<void>}
+ */
+async function patchRossAscendsModsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts) {
+    const rossPath = path.join(stPath, 'public/scripts/RossAscends-mods.js');
+    if (!fs.existsSync(rossPath)) return;
+    const rRoss = await patchJsFile(backup, rossPath, (src) => {
+        if (isCoreHookApplied('patch_frontend_render_perf', 'public/scripts/RossAscends-mods.js', src)) {
+            return { status: 'already_applied' };
+        }
+        let out = src;
+        let didChange = false;
+
+        if (!out.includes('_stRossObserverV14')) {
+            const oldMathObserver = [
+                'const observer = new MutationObserver(function (mutations) {',
+                '    mutations.forEach(function (mutation) {',
+                '        if (!(mutation.target instanceof HTMLElement)) {',
+                '            return;',
+                '        }',
+                "        if (mutation.target.classList.contains('online_status_text')) {",
+                '            checkStatusDebounced();',
+                '        } else if (mutation.target.parentNode === SelectedCharacterTab) {',
+                '            countTokensShortDebounced();',
+                "        } else if (mutation.target.classList.contains('mes_text')) {",
+                "            for (const element of mutation.target.getElementsByTagName('math')) {",
+                '                element.childNodes.forEach(function (child) {',
+                '                    if (child.nodeType === Node.TEXT_NODE) {',
+                "                        child.textContent = '';",
+                '                    }',
+                '                });',
+                '            }',
+                '        }',
+                '    });',
+                '});',
+            ].join('\n');
+            if (out.includes(oldMathObserver)) {
+                const newMathObserver = [
+                    '// [ST-LagFix v14.0.0] _stRossObserverV14',
+                    'const _stPendingMathTargets = new Set();',
+                    'const _stStripMathTextNodes = (target) => {',
+                    '    if (!target || !target.isConnected) return;',
+                    "    const mathEls = target.getElementsByTagName('math');",
+                    '    for (let _mi = 0; _mi < mathEls.length; _mi++) {',
+                    '        const children = mathEls[_mi].childNodes;',
+                    '        for (let _ci = 0; _ci < children.length; _ci++) {',
+                    '            const child = children[_ci];',
+                    '            if (child.nodeType === Node.TEXT_NODE) {',
+                    "                child.textContent = '';",
+                    '            }',
+                    '        }',
+                    '    }',
+                    '};',
+                    'const _stFlushPendingMath = () => {',
+                    '    if (!_stPendingMathTargets.size) return;',
+                    '    for (const target of _stPendingMathTargets) {',
+                    '        _stStripMathTextNodes(target);',
+                    '    }',
+                    '    _stPendingMathTargets.clear();',
+                    '};',
+                    "if (typeof globalThis !== 'undefined') {",
+                    '    (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set()).add(_stFlushPendingMath);',
+                    '}',
+                    '',
+                    'const observer = new MutationObserver(function (mutations) {',
+                    "    const _stStreamActive = typeof globalThis !== 'undefined' && globalThis.__ST_STREAM_ACTIVE__ === true;",
+                    '    for (let _i = 0; _i < mutations.length; _i++) {',
+                    '        const mutation = mutations[_i];',
+                    '        if (!(mutation.target instanceof HTMLElement)) {',
+                    '            continue;',
+                    '        }',
+                    "        if (mutation.target.classList.contains('online_status_text')) {",
+                    '            checkStatusDebounced();',
+                    '        } else if (mutation.target.parentNode === SelectedCharacterTab) {',
+                    '            countTokensShortDebounced();',
+                    "        } else if (mutation.target.classList.contains('mes_text')) {",
+                    '            if (_stStreamActive) {',
+                    '                _stPendingMathTargets.add(mutation.target);',
+                    '            } else {',
+                    '                _stStripMathTextNodes(mutation.target);',
+                    '            }',
+                    '        }',
+                    '    }',
+                    '});',
+                ].join('\n');
+                out = out.replace(oldMathObserver, () => newMathObserver);
+                didChange = true;
+            }
+        }
+
+        if (out.includes('const chatBlockResizeObserver = new ResizeObserver') && !out.includes('_stRossResizeV14')) {
+            const oldResizeBlock = [
+                '        let lastHeight = chatBlock.offsetHeight;',
+                '        const chatBlockResizeObserver = new ResizeObserver((entries) => {',
+                '            for (const entry of entries) {',
+                '                if (entry.target !== chatBlock) {',
+                '                    continue;',
+                '                }',
+                '',
+                '                const threshold = 1;',
+                '                const newHeight = chatBlock.offsetHeight;',
+                '                const deltaHeight = newHeight - lastHeight;',
+                '                const isScrollAtBottom = Math.abs(chatBlock.scrollHeight - chatBlock.scrollTop - newHeight) <= threshold;',
+                '',
+                '                if (!isScrollAtBottom && Math.abs(deltaHeight) > threshold) {',
+                '                    chatBlock.scrollTop -= deltaHeight;',
+                '                }',
+                '                lastHeight = newHeight;',
+                '            }',
+                '        });',
+            ].join('\n');
+            if (out.includes(oldResizeBlock)) {
+                const newResizeBlock = [
+                    '        // [ST-LagFix v14.0.0] _stRossResizeV14',
+                    '        let lastHeight = chatBlock.offsetHeight;',
+                    '        const chatBlockResizeObserver = new ResizeObserver((entries) => {',
+                    '            for (const entry of entries) {',
+                    '                if (entry.target !== chatBlock) {',
+                    '                    continue;',
+                    '                }',
+                    '',
+                    '                const threshold = 1;',
+                    '                const boxSize = entry.borderBoxSize?.[0]?.blockSize;',
+                    "                const newHeight = typeof boxSize === 'number' && Number.isFinite(boxSize)",
+                    '                    ? boxSize',
+                    '                    : chatBlock.offsetHeight;',
+                    '                const deltaHeight = newHeight - lastHeight;',
+                    '',
+                    '                if (Math.abs(deltaHeight) > threshold) {',
+                    '                    const isScrollAtBottom = Math.abs(chatBlock.scrollHeight - chatBlock.scrollTop - newHeight) <= threshold;',
+                    '                    if (!isScrollAtBottom) {',
+                    '                        chatBlock.scrollTop -= deltaHeight;',
+                    '                    }',
+                    '                    lastHeight = newHeight;',
+                    '                }',
+                    '            }',
+                    '        });',
+                ].join('\n');
+                out = out.replace(oldResizeBlock, () => newResizeBlock);
+                didChange = true;
+            }
+        }
+
+        if (!didChange) return { status: 'incompatible' };
+        return { status: 'applied', content: out };
+    });
+    if (rRoss.changed) appliedParts.push('Hoãn quét <math> khi streaming & ResizeObserver borderBoxSize (RossAscends-mods.js)');
+    if (rRoss.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_frontend_render_perf', rel: 'public/scripts/RossAscends-mods.js', needle: 'getElementsByTagName(\'math\')' });
+    if (rRoss.status === 'failed') failedParts.push(rRoss.reason || 'Patch failed');
+}
+
+/**
  * Applies frontend render, regex, DOM, and sidecar performance patches across ST client scripts.
  * @param {{
  *   stPath: string,
@@ -2239,6 +2397,7 @@ export async function applyFrontendRenderPatch(ctx) {
     await patchRegexUi(ctx, appliedParts, failedParts);
     await patchExpressionsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts);
     await patchDomHandlersAndUtils(stPath, backup, incompatibleFiles, appliedParts, failedParts);
+    await patchRossAscendsModsJs(stPath, backup, incompatibleFiles, appliedParts, failedParts);
 
     const incompFe = incompatibleFiles.filter((f) => f.checkId === 'patch_frontend_render_perf');
     if (failedParts.length > 0) {

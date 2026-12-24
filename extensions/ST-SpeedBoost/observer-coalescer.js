@@ -1,0 +1,441 @@
+// @ts-check
+
+const COALESCE_WINDOW_MS = 100;
+const INPUT_BYPASS_MS = 300;
+const DNA_DEBOUNCE_MS = 120;
+
+/**
+ * @returns {{ destroy: () => void, flushNow: () => void, getStats: () => { coalesced: number, flushed: number, droppedDetachedAdded: number, preservedRemoved: number } }}
+ */
+function createNoopHandle() {
+    return {
+        destroy() {},
+        flushNow() {},
+        getStats: () => ({ coalesced: 0, flushed: 0, droppedDetachedAdded: 0, preservedRemoved: 0 }),
+    };
+}
+
+/**
+ * @param {any} node
+ * @returns {boolean}
+ */
+function hasBubbleNode(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof Element !== 'undefined' && !(node instanceof Element)) return false;
+    if (node.classList?.contains?.('st-chatu8-click-trigger-bubble')) return true;
+    const mayHaveChildren = typeof node.childElementCount === 'number' ? node.childElementCount > 0 : true;
+    return Boolean(mayHaveChildren && node.querySelector?.('.st-chatu8-click-trigger-bubble'));
+}
+
+/**
+ * @param {any} node
+ * @returns {boolean}
+ */
+function isUrgentNode(node) {
+    if (!node || typeof node !== 'object' || node.nodeType !== 1) return false;
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (tag === 'IFRAME' || tag === 'SCRIPT' || node.id === 'curEditTextarea') return true;
+    if (typeof node.childElementCount === 'number' && node.childElementCount === 0) return false;
+    if (typeof node.querySelector === 'function') {
+        return Boolean(node.querySelector('iframe, script, #curEditTextarea'));
+    }
+    return false;
+}
+
+/**
+ * @param {any[]} records
+ * @returns {boolean}
+ */
+function hasUrgentMutation(records) {
+    for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        if (!rec) continue;
+        if (isUrgentNode(rec.target)) return true;
+        const added = rec.addedNodes;
+        if (added) {
+            for (let j = 0; j < added.length; j++) {
+                if (isUrgentNode(added[j])) return true;
+            }
+        }
+        const removed = rec.removedNodes;
+        if (removed) {
+            for (let j = 0; j < removed.length; j++) {
+                if (isUrgentNode(removed[j])) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * @param {any} target
+ * @param {any} doc
+ * @returns {boolean}
+ */
+function isBroadRootTarget(target, doc) {
+    if (!target || typeof target !== 'object') return false;
+    if (doc && (target === doc || target === doc.documentElement || target === doc.body)) {
+        return true;
+    }
+    return target.id === 'chat';
+}
+
+/**
+ * @param {any} target
+ * @param {MutationObserverInit | undefined} options
+ * @param {any} doc
+ * @returns {boolean}
+ */
+function shouldCoalesceObserve(target, options, doc) {
+    if (!options || options.subtree !== true) return false;
+    if (/** @type {any} */ (options).__stBypassCoalescer === true) return false;
+    if (!isBroadRootTarget(target, doc)) return false;
+    if ((options.attributes === true || options.characterData === true) && options.childList !== true) {
+        return false;
+    }
+    return options.childList === true || (options.attributes !== true && options.characterData !== true);
+}
+
+/**
+ * @param {string} src
+ * @returns {boolean}
+ */
+function isSelfManagedObserverSource(src) {
+    return src.includes('_stRossObserverV14')
+        || src.includes('__ST_STREAM_ACTIVE__')
+        || src.includes('__ST_OBSERVER_BYPASS__')
+        || src.includes('st-speedboost');
+}
+
+/**
+ * @param {any[]} arr
+ * @returns {NodeList}
+ */
+function toNodeListLike(arr) {
+    Object.defineProperty(arr, 'item', {
+        value: (/** @type {number} */ idx) => (idx >= 0 && idx < arr.length ? arr[idx] : null),
+        enumerable: false,
+        configurable: true,
+    });
+    return /** @type {NodeList} */ (/** @type {unknown} */ (arr));
+}
+
+/**
+ * @param {any[]} records
+ * @param {{ droppedDetachedAdded: number, preservedRemoved: number }} stats
+ * @returns {MutationRecord[]}
+ */
+function sanitizeBatchRecords(records, stats) {
+    /** @type {Set<any>} */
+    const seenAdded = new Set();
+    /** @type {MutationRecord[]} */
+    const out = [];
+
+    for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        if (!rec) continue;
+        if (rec.type !== 'childList') {
+            out.push(rec);
+            continue;
+        }
+        const rawAdded = rec.addedNodes || [];
+        const rawRemoved = rec.removedNodes || [];
+        /** @type {any[]} */
+        const keptAdded = [];
+        for (let j = 0; j < rawAdded.length; j++) {
+            const node = rawAdded[j];
+            if (node && node.isConnected === false) {
+                stats.droppedDetachedAdded++;
+                continue;
+            }
+            if (seenAdded.has(node)) {
+                stats.droppedDetachedAdded++;
+                continue;
+            }
+            seenAdded.add(node);
+            keptAdded.push(node);
+        }
+
+        /** @type {any[]} */
+        const keptRemoved = [];
+        for (let j = 0; j < rawRemoved.length; j++) {
+            keptRemoved.push(rawRemoved[j]);
+        }
+        stats.preservedRemoved += keptRemoved.length;
+
+        if (keptAdded.length === 0 && keptRemoved.length === 0) continue;
+
+        out.push(/** @type {MutationRecord} */ (/** @type {unknown} */ ({
+            type: rec.type,
+            target: rec.target,
+            addedNodes: toNodeListLike(keptAdded),
+            removedNodes: toNodeListLike(keptRemoved),
+            previousSibling: rec.previousSibling ?? null,
+            nextSibling: rec.nextSibling ?? null,
+            attributeName: rec.attributeName ?? null,
+            attributeNamespace: rec.attributeNamespace ?? null,
+            oldValue: rec.oldValue ?? null,
+        })));
+    }
+
+    return out;
+}
+
+/**
+ * Installs a MutationObserver coalescer for third-party broad subtree observers during streaming/scrolling.
+ * Preserves st-chatu8-dna filtering, preserves all removedNodes, drops detached addedNodes,
+ * flushes urgently on critical mounts/input/settled hooks, and stays disabled in v9CompatMode.
+ * @param {(Window & typeof globalThis & Record<string, any>) | null} [win]
+ * @param {Record<string, any> | null} [prefs]
+ */
+export function installObserverCoalescer(win = (typeof window !== 'undefined' ? window : null), prefs = null) {
+    if (!win || typeof win.MutationObserver !== 'function') {
+        return createNoopHandle();
+    }
+
+    const compatDisabled = prefs?.v9CompatMode === true || win.__ST_V9_COMPAT_MODE__ === true;
+    const existing = win.__ST_OBSERVER_COALESCER_V14__;
+    if (compatDisabled) {
+        if (existing && typeof existing.destroy === 'function') existing.destroy();
+        return createNoopHandle();
+    }
+    if (existing && existing.installed) {
+        return existing;
+    }
+
+    const OrigMO = win.MutationObserver;
+    const doc = win.document || (typeof document !== 'undefined' ? document : null);
+    const fnToStr = Function.prototype.toString;
+    const scheduleTimeout = typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+    const cancelTimeout = typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+    const now = () => (typeof win.performance?.now === 'function' ? win.performance.now() : Date.now());
+
+    const stats = {
+        coalesced: 0,
+        flushed: 0,
+        droppedDetachedAdded: 0,
+        preservedRemoved: 0,
+    };
+
+    let destroyed = false;
+    let lastInputAt = -Infinity;
+
+    /** @type {Set<{ flush: () => void }>} */
+    const activeObservers = new Set();
+
+    const isBusy = () => Boolean(
+        win.__ST_STREAM_ACTIVE__
+        || win.__ST_IS_SCROLLING__
+        || globalThis.__ST_STREAM_ACTIVE__
+        || globalThis.__ST_IS_SCROLLING__,
+    );
+
+    const isInputBypassActive = () => (now() - lastInputAt) < INPUT_BYPASS_MS;
+
+    const flushAll = () => {
+        for (const entry of activeObservers) {
+            try {
+                entry.flush();
+            } catch {}
+        }
+    };
+
+    const onUserInput = () => {
+        lastInputAt = now();
+        flushAll();
+    };
+
+    if (doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('pointerdown', onUserInput, { capture: true, passive: true });
+        doc.addEventListener('keydown', onUserInput, { capture: true, passive: true });
+    }
+
+    /** @type {Set<Set<() => void>>} */
+    const hookSets = new Set();
+    if (win.__ST_STREAM_SETTLED_HOOKS__ instanceof Set) {
+        win.__ST_STREAM_SETTLED_HOOKS__.add(flushAll);
+        hookSets.add(win.__ST_STREAM_SETTLED_HOOKS__);
+    } else if (typeof globalThis !== 'undefined') {
+        const gs = (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set());
+        gs.add(flushAll);
+        hookSets.add(gs);
+    }
+
+    /**
+     * @param {MutationCallback} cb
+     */
+    const GuardedMO = function MutationObserver(cb) {
+        if (typeof cb !== 'function') {
+            return new OrigMO(cb);
+        }
+
+        let src = '';
+        try { src = fnToStr.call(cb); } catch {}
+
+        // _stDnaObsFixV905: filter & debounce st-chatu8-dna's global DOM observer
+        if (src.includes('st-chatu8-click-trigger-bubble') && src.includes('ensureClickTriggerDnaButton')) {
+            /** @type {any} */
+            let dnaTimer = null;
+            /**
+             * @this {any}
+             * @param {MutationRecord[]} mutations
+             * @param {globalThis.MutationObserver} observer
+             */
+            const dnaCb = function (mutations, observer) {
+                let found = false;
+                for (let i = 0; i < mutations.length && !found; i++) {
+                    const added = mutations[i].addedNodes;
+                    for (let j = 0; j < added.length; j++) {
+                        if (hasBubbleNode(added[j])) { found = true; break; }
+                    }
+                }
+                if (!found) return;
+                if (dnaTimer !== null) cancelTimeout(dnaTimer);
+                dnaTimer = scheduleTimeout(() => {
+                    dnaTimer = null;
+                    cb.call(this, mutations, observer);
+                }, DNA_DEBOUNCE_MS);
+            };
+            const dnaInst = new OrigMO(dnaCb);
+            const origDisconnect = dnaInst.disconnect.bind(dnaInst);
+            dnaInst.disconnect = function () {
+                if (dnaTimer !== null) {
+                    cancelTimeout(dnaTimer);
+                    dnaTimer = null;
+                }
+                return origDisconnect();
+            };
+            return dnaInst;
+        }
+
+        if (/** @type {any} */ (cb).__stBypassCoalescer === true || isSelfManagedObserverSource(src)) {
+            return new OrigMO(cb);
+        }
+
+        let shouldCoalesce = false;
+        /** @type {any[]} */
+        let pendingRecords = [];
+        /** @type {any} */
+        let batchTimer = null;
+        /** @type {globalThis.MutationObserver | null} */
+        let instRef = null;
+
+        const clearTimer = () => {
+            if (batchTimer !== null) {
+                cancelTimeout(batchTimer);
+                batchTimer = null;
+            }
+        };
+
+        const flush = () => {
+            clearTimer();
+            if (pendingRecords.length === 0) return;
+            const rawBatch = pendingRecords;
+            pendingRecords = [];
+            const sanitized = sanitizeBatchRecords(rawBatch, stats);
+            if (sanitized.length === 0) return;
+            stats.flushed++;
+            cb.call(instRef, sanitized, /** @type {globalThis.MutationObserver} */ (instRef));
+        };
+
+        const entry = { flush };
+
+        /**
+         * @this {any}
+         * @param {MutationRecord[]} mutations
+         * @param {globalThis.MutationObserver} observer
+         */
+        const wrappedCb = function (mutations, observer) {
+            instRef = observer;
+            if (destroyed || !shouldCoalesce || !isBusy() || isInputBypassActive()) {
+                if (pendingRecords.length > 0) {
+                    pendingRecords.push(...mutations);
+                    flush();
+                    return;
+                }
+                cb.call(this, mutations, observer);
+                return;
+            }
+
+            if (hasUrgentMutation(mutations)) {
+                pendingRecords.push(...mutations);
+                flush();
+                return;
+            }
+
+            pendingRecords.push(...mutations);
+            stats.coalesced += mutations.length;
+            if (batchTimer === null) {
+                batchTimer = scheduleTimeout(flush, COALESCE_WINDOW_MS);
+            }
+        };
+
+        const inst = new OrigMO(wrappedCb);
+        instRef = inst;
+
+        const origObserve = inst.observe.bind(inst);
+        const origDisconnect = inst.disconnect.bind(inst);
+        const origTakeRecords = inst.takeRecords.bind(inst);
+
+        inst.observe = function (target, options) {
+            if (shouldCoalesceObserve(target, options, doc)) {
+                shouldCoalesce = true;
+                activeObservers.add(entry);
+            }
+            return origObserve(target, options);
+        };
+
+        inst.takeRecords = function () {
+            const nativeRecords = origTakeRecords();
+            if (pendingRecords.length === 0) return nativeRecords;
+            clearTimer();
+            const combined = pendingRecords.concat(nativeRecords);
+            pendingRecords = [];
+            const sanitized = sanitizeBatchRecords(combined, stats);
+            stats.flushed++;
+            return sanitized;
+        };
+
+        inst.disconnect = function () {
+            clearTimer();
+            pendingRecords = [];
+            shouldCoalesce = false;
+            activeObservers.delete(entry);
+            return origDisconnect();
+        };
+
+        return inst;
+    };
+
+    GuardedMO.prototype = OrigMO.prototype;
+    try { Object.setPrototypeOf(GuardedMO, OrigMO); } catch {}
+    win.MutationObserver = /** @type {any} */ (GuardedMO);
+
+    const api = {
+        installed: true,
+        flushNow: flushAll,
+        getStats: () => ({ ...stats }),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            flushAll();
+            activeObservers.clear();
+            if (doc && typeof doc.removeEventListener === 'function') {
+                doc.removeEventListener('pointerdown', onUserInput, { capture: true });
+                doc.removeEventListener('keydown', onUserInput, { capture: true });
+            }
+            for (const hs of hookSets) {
+                hs.delete(flushAll);
+            }
+            hookSets.clear();
+            if (win.MutationObserver === /** @type {any} */ (GuardedMO)) {
+                win.MutationObserver = OrigMO;
+            }
+            if (win.__ST_OBSERVER_COALESCER_V14__ === api) {
+                delete win.__ST_OBSERVER_COALESCER_V14__;
+            }
+        },
+    };
+    win.__ST_OBSERVER_COALESCER_V14__ = api;
+    return api;
+}

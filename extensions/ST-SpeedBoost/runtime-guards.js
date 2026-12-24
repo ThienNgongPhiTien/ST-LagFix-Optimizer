@@ -1,5 +1,6 @@
 // @ts-check
 export * from './diagnostics-telemetry.js';
+import { installObserverCoalescer } from './observer-coalescer.js';
 
 /**
  * Prevents redundant style mutations when `textContent` or `innerHTML` is unchanged.
@@ -357,55 +358,8 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
             installLlmPreconnectTrigger();
         }
 
-        // _stDnaObsFixV905: filter & debounce st-chatu8-dna's global DOM observer in runtime
-        if (typeof window.MutationObserver === 'function') {
-            const OrigMO = window.MutationObserver;
-            const fnToStr = Function.prototype.toString;
-            /** @param {Node} n */
-            const hasBubbleNode = (n) => {
-                if (!(n instanceof Element)) return false;
-                return n.classList.contains('st-chatu8-click-trigger-bubble') || (n.childElementCount > 0 && !!n.querySelector('.st-chatu8-click-trigger-bubble'));
-            };
-            /**
-             * @param {MutationCallback} cb
-             * @param {...any} _rest
-             */
-            const GuardedMO = function MutationObserver(cb, ..._rest) {
-                let wrappedCb = cb;
-                if (typeof cb === 'function') {
-                    let src = '';
-                    try { src = fnToStr.call(cb); } catch {}
-                    if (src.includes('st-chatu8-click-trigger-bubble') && src.includes('ensureClickTriggerDnaButton')) {
-                        /** @type {any} */
-                        let timer = 0;
-                        /**
-                         * @this {any}
-                         * @param {MutationRecord[]} mutations
-                         * @param {globalThis.MutationObserver} observer
-                         */
-                        wrappedCb = function (mutations, observer) {
-                            let found = false;
-                            for (let i = 0; i < mutations.length && !found; i++) {
-                                const added = mutations[i].addedNodes;
-                                for (let j = 0; j < added.length; j++) {
-                                    if (hasBubbleNode(added[j])) { found = true; break; }
-                                }
-                            }
-                            if (!found) return;
-                            if (timer) clearTimeout(timer);
-                            timer = setTimeout(() => {
-                                timer = 0;
-                                cb.call(this, mutations, observer);
-                            }, 120);
-                        };
-                    }
-                }
-                return new OrigMO(wrappedCb);
-            };
-            GuardedMO.prototype = OrigMO.prototype;
-            try { Object.setPrototypeOf(GuardedMO, OrigMO); } catch {}
-            win.MutationObserver = /** @type {any} */ (GuardedMO);
-        }
+        // _stDnaObsFixV905: delegated to observer-coalescer.js (honors v9CompatMode)
+        installObserverCoalescer(win, prefs);
 
         // _stMvuStopGuardV906: keep #mes_stop active while TavernHelper/MVU background generation runs
         const _activeThGens = new Map();

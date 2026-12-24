@@ -132,6 +132,7 @@ export const ST_SPEEDBOOST_FILES = [
     'index.js',
     'profiler.js',
     'diagnostics-telemetry.js',
+    'observer-coalescer.js',
     'runtime-guards.js',
     'chat-viewport.js',
     'stream-steady-read.js',

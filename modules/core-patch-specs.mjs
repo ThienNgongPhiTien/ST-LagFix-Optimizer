@@ -520,6 +520,9 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('const TEMPLATE_INFLIGHT = new Map()'),
     'patch_frontend_render_perf::public/scripts/request-compression.js': (src) =>
         src.includes('_stSkipLocalhostGzip') && src.includes('_stNativeGzipStreamV14'),
+    'patch_frontend_render_perf::public/scripts/RossAscends-mods.js': (src) =>
+        src.includes('_stRossObserverV14')
+        && (!src.includes('const chatBlockResizeObserver = new ResizeObserver') || src.includes('_stRossResizeV14')),
     'patch_frontend_render_perf::public/scripts/util/StructuredCloneMap.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_CLONE_V62),
     'patch_frontend_render_perf::public/scripts/st-context.js': (src) =>
