@@ -1044,3 +1044,430 @@ test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, 
     assert.ok(indexLines <= 650, `index.js lines ${indexLines} exceeded limit`);
     assert.ok(patcherLines <= 600, `patcher.mjs lines ${patcherLines} exceeded limit`);
 });
+
+function createMockLocalForage(initialEntries = {}) {
+    /** @type {Map<string, any>} */
+    const map = new Map();
+    for (const [k, v] of Object.entries(initialEntries)) {
+        map.set(k, structuredClone(v));
+    }
+    /** @type {Array<{ op: string, key: string }>} */
+    const ops = [];
+    /** @type {((key: string, value: any) => void) | null} */
+    let failOnSetKey = null;
+
+    return {
+        map,
+        ops,
+        setFailOnSet(fn) {
+            failOnSetKey = fn;
+        },
+        async getItem(key) {
+            ops.push({ op: 'getItem', key });
+            return map.has(key) ? structuredClone(map.get(key)) : null;
+        },
+        async setItem(key, value) {
+            ops.push({ op: 'setItem', key });
+            if (typeof failOnSetKey === 'function') failOnSetKey(key, value);
+            map.set(key, structuredClone(value));
+            return value;
+        },
+        async removeItem(key) {
+            ops.push({ op: 'removeItem', key });
+            map.delete(key);
+        },
+        async keys() {
+            ops.push({ op: 'keys', key: '*' });
+            return [...map.keys()];
+        },
+    };
+}
+
+function buildTokenizersFixture({ variant = 'vanilla', eol = '\n' } = {}) {
+    const isV13 = variant === 'v13';
+    const lines = [
+        "import { localforage } from '../lib.js';",
+        isV13
+            ? "import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';"
+            : "import { characters, event_types, eventSource, main_api, nai_settings, online_status, this_chid } from '../script.js';",
+        ...(isV13
+            ? ["import { batchCountOpenAIMessages, coalescedCountText, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';"]
+            : []),
+        'const objectStore = localforage.createInstance({ name: "SillyTavern_ChatCompletions" });',
+        'let tokenCache = {};',
+        'async function loadTokenCache() {',
+        '    try {',
+        "        console.debug('Chat Completions: loading token cache');",
+        "        tokenCache = await objectStore.getItem('tokenCache') || {};",
+        '    } catch (e) {',
+        "        console.log('Chat Completions: unable to load token cache, using default value', e);",
+        '        tokenCache = {};',
+        '    }',
+        '}',
+        ...(isV13
+            ? [
+                '// [ST-LagFix v11.9.0] _stDebounceTokCacheV119',
+                'let _stTokSaveTimer = null;',
+                'let _stTokSaveDirty = false;',
+                'async function _stFlushTokenCacheNow() {',
+                '    if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }',
+                '    if (!_stTokSaveDirty) return;',
+                '    _stTokSaveDirty = false;',
+                '    try {',
+                "        console.debug('Chat Completions: saving token cache');",
+                "        await objectStore.setItem('tokenCache', tokenCache);",
+                '    } catch (e) {',
+                "        console.log('Chat Completions: unable to save token cache', e);",
+                '    }',
+                '}',
+                "if (typeof window !== 'undefined' && !window.__ST_TOK_FLUSH_BOUND__) {",
+                '    window.__ST_TOK_FLUSH_BOUND__ = true;',
+                "    window.addEventListener('pagehide', () => { void _stFlushTokenCacheNow(); });",
+                "    window.addEventListener('beforeunload', () => { void _stFlushTokenCacheNow(); });",
+                '}',
+                'export async function saveTokenCache() {',
+                '    _stTokSaveDirty = true;',
+                '    if (_stTokSaveTimer) return;',
+                '    _stTokSaveTimer = setTimeout(() => {',
+                '        _stTokSaveTimer = null;',
+                '        void _stFlushTokenCacheNow();',
+                '    }, 1500);',
+                '}',
+            ]
+            : [
+                'export async function saveTokenCache() {',
+                '    try {',
+                "        console.debug('Chat Completions: saving token cache');",
+                "        await objectStore.setItem('tokenCache', tokenCache);",
+                '    } catch (e) {',
+                "        console.log('Chat Completions: unable to save token cache', e);",
+                '    }',
+                '}',
+            ]),
+        'async function resetTokenCache() {',
+        '    try {',
+        "        console.debug('Chat Completions: resetting token cache');",
+        '        Object.keys(tokenCache).forEach(key => delete tokenCache[key]);',
+        "        await objectStore.removeItem('tokenCache');",
+        '        toastr.success("Token cache cleared.");',
+        '    } catch (e) {',
+        "        console.log('Chat Completions: unable to reset token cache', e);",
+        '    }',
+        '}',
+        'export async function getTokenCountAsync(str, padding = 0) {',
+        '    const cacheObject = getTokenCacheObject();',
+        '    const cacheKey = `k-${str}`;',
+        "    if (typeof cacheObject[cacheKey] === 'number') {",
+        '        return cacheObject[cacheKey];',
+        '    }',
+        '',
+        '    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;',
+        '    cacheObject[cacheKey] = result;',
+        '    return result;',
+        '}',
+        'export function countTokensOpenAI(messages) {',
+        '    const cacheObject = getTokenCacheObject();',
+        '    for (const message of messages) {',
+        '        const hash = getStringHash(JSON.stringify(message));',
+        '        const cacheKey = `${model}-${hash}`;',
+        '        const cachedCount = cacheObject[cacheKey];',
+        '',
+        "        if (typeof cachedCount === 'number') {",
+        '            return cachedCount;',
+        '        }',
+        '    }',
+        '    return 0;',
+        '}',
+        'export async function countTokensOpenAIAsync(messages, full = false) {',
+        '    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${getTokenizerModel()}`;',
+        '    const cacheObject = getTokenCacheObject();',
+        '',
+        '    if (!Array.isArray(messages)) {',
+        '        messages = [messages];',
+        '    }',
+        ...(isV13 ? ['    return await batchCountOpenAIMessages({ messages, model: getTokenizerModel(), full, cacheObject, fallbackSingleFn: async () => 0 });'] : ['    return 0;']),
+        '}',
+        'function getTokenCacheObject() {',
+        "    let chatId = 'undefined';",
+        '',
+        '    try {',
+        '        if (selected_group) {',
+        '            chatId = groups.find(x => x.id == selected_group)?.chat_id;',
+        '        } else if (this_chid !== undefined) {',
+        '            chatId = characters[this_chid].chat;',
+        '        }',
+        '    } catch {',
+        "        console.log('No character / group selected. Using default cache item');",
+        '    }',
+        '',
+        "    if (typeof tokenCache[chatId] !== 'object') {",
+        '        tokenCache[chatId] = {};',
+        '    }',
+        '',
+        '    return tokenCache[String(chatId)];',
+        '}',
+        'export async function initTokenizers() {',
+        '    await loadTokenCache();',
+        ...(isV13 ? ["    installTokenPrewarmer({});"] : []),
+        "    registerDebugFunction('resetTokenCache', 'Reset token cache', 'Purge', resetTokenCache);",
+        '}',
+    ];
+    return lines.join(eol) + eol;
+}
+
+test('V14-3b: createShardedTokenCacheController writes ONLY dirty chat shard + index and works without OPFS/SecureContext', async () => {
+    const mod = await import('../templates/st-v8-token-client.js');
+    assert.equal(typeof mod.createShardedTokenCacheController, 'function');
+
+    const store = createMockLocalForage({
+        'tc:chat-a': { 'gpt4-1': 11 },
+        'tc:chat-b': { 'gpt4-2': 22 },
+        'tc:__chats__': ['chat-a', 'chat-b'],
+    });
+    const ctrl = mod.createShardedTokenCacheController({
+        store,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+    });
+
+    const chatA = await ctrl.loadActiveChat('chat-a');
+    assert.deepEqual(chatA, { 'gpt4-1': 11 });
+    chatA['gpt4-3'] = 33;
+    ctrl.markDirty('chat-a');
+
+    store.ops.length = 0;
+    const flushRes = await ctrl.flushDirty();
+    assert.deepEqual(flushRes.flushed, ['chat-a']);
+
+    const setKeys = new Set(store.ops.filter((o) => o.op === 'setItem').map((o) => o.key));
+    assert.ok(setKeys.has('tc:chat-a'), 'must write dirty chat-a shard');
+    assert.ok(!setKeys.has('tc:chat-b'), 'must NEVER rewrite untouched chat-b');
+    assert.ok(!setKeys.has('tokenCache'), 'must NEVER write legacy monolithic tokenCache');
+    assert.deepEqual(store.map.get('tc:chat-a'), { 'gpt4-1': 11, 'gpt4-3': 33 });
+    assert.deepEqual(store.map.get('tc:chat-b'), { 'gpt4-2': 22 });
+
+    // Adding a brand-new chat writes ONLY tc:chat-c and tc:__chats__
+    const chatC = await ctrl.loadActiveChat('chat-c');
+    chatC['gpt4-9'] = 99;
+    ctrl.markDirty('chat-c');
+    store.ops.length = 0;
+    await ctrl.flushDirty();
+    const newSetKeys = store.ops.filter((o) => o.op === 'setItem').map((o) => o.key);
+    assert.deepEqual(newSetKeys.toSorted(), ['tc:__chats__', 'tc:chat-c']);
+    assert.deepEqual(ctrl.getIndex().toSorted(), ['chat-a', 'chat-b', 'chat-c']);
+    assert.deepEqual(store.map.get('tc:__chats__').toSorted(), ['chat-a', 'chat-b', 'chat-c']);
+});
+
+test('V14-3b: lazy 1-way legacy migration preserves 100% entries and retains legacy key when a shard write fails', async () => {
+    const mod = await import('../templates/st-v8-token-client.js');
+    const legacyData = {
+        'chat-a': { 'oai-1': 10, 'oai-2': 25 },
+        'chat-b': { 'oai-3': 35 },
+        'chat-c': { 'oai-4': 45, 'oai-5': 55 },
+    };
+    const store = createMockLocalForage({ tokenCache: legacyData });
+    const ctrl = mod.createShardedTokenCacheController({
+        store,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+    });
+
+    // Simulate mid-migration failure on chat-b
+    store.setFailOnSet((key) => {
+        if (key === 'tc:chat-b') throw new Error('Simulated QuotaExceededError');
+    });
+    await assert.rejects(() => ctrl.migrateLegacyOnce(), /Simulated QuotaExceededError/);
+    assert.deepEqual(store.map.get('tokenCache'), legacyData, 'legacy key MUST remain intact when shard write fails');
+    assert.equal(store.ops.some((o) => o.op === 'removeItem' && o.key === 'tokenCache'), false);
+
+    // Clear failure and retry migration -> succeeds and clears legacy key
+    store.setFailOnSet(null);
+    const migRes = await ctrl.migrateLegacyOnce();
+    assert.equal(migRes.migrated, true);
+    assert.equal(migRes.shardCount, 3);
+    assert.equal(store.map.has('tokenCache'), false, 'legacy key removed ONLY after all shards + index succeed');
+    assert.deepEqual(store.map.get('tc:chat-a'), legacyData['chat-a']);
+    assert.deepEqual(store.map.get('tc:chat-b'), legacyData['chat-b']);
+    assert.deepEqual(store.map.get('tc:chat-c'), legacyData['chat-c']);
+    assert.deepEqual(ctrl.getIndex().toSorted(), ['chat-a', 'chat-b', 'chat-c']);
+
+    // Second call is idempotent no-op
+    const secondRes = await ctrl.migrateLegacyOnce();
+    assert.equal(secondRes.migrated, false);
+
+    // Loading chat-a reads ONLY tc:chat-a
+    store.ops.length = 0;
+    const loadedA = await ctrl.loadActiveChat('chat-a');
+    assert.deepEqual(loadedA, legacyData['chat-a']);
+    const getKeys = store.ops.filter((o) => o.op === 'getItem').map((o) => o.key);
+    assert.deepEqual(getKeys, ['tc:chat-a']);
+});
+
+test('V14-3b: resetAll() wipes every tc:* shard (including orphans), tc:__chats__, and legacy tokenCache', async () => {
+    const mod = await import('../templates/st-v8-token-client.js');
+    const cache = {};
+    const store = createMockLocalForage({
+        'tc:chat-a': { k1: 1 },
+        'tc:chat-b': { k2: 2 },
+        'tc:chat-orphan': { k3: 3 },
+        'tc:__chats__': ['chat-a', 'chat-b'],
+        tokenCache: { 'chat-legacy': { k0: 9 } },
+        unrelatedKey: { keep: true },
+    });
+    const ctrl = mod.createShardedTokenCacheController({
+        store,
+        legacyKey: 'tokenCache',
+        indexKey: 'tc:__chats__',
+        cache,
+    });
+
+    const a = await ctrl.loadActiveChat('chat-a');
+    assert.equal(a.k1, 1);
+
+    await ctrl.resetAll();
+    assert.equal(store.map.has('tc:chat-a'), false);
+    assert.equal(store.map.has('tc:chat-b'), false);
+    assert.equal(store.map.has('tc:chat-orphan'), false);
+    assert.equal(store.map.has('tc:__chats__'), false);
+    assert.equal(store.map.has('tokenCache'), false);
+    assert.deepEqual(store.map.get('unrelatedKey'), { keep: true }, 'unrelated keys in store stay untouched');
+    assert.deepEqual(Object.keys(cache), []);
+    assert.deepEqual(ctrl.getIndex(), []);
+});
+
+test('V14-3b: wave-http-boot-patch upgrades vanilla & v13.1.1 tokenizers.js (LF/CRLF), keeps pagehide/beforeunload & backwards-compatible getTokenCacheObject', async () => {
+    const { applyWave8Patches } = await import('../modules/patches/wave-http-boot-patch.mjs');
+    const { createShardedTokenCacheController } = await import('../templates/st-v8-token-client.js');
+
+    for (const variant of ['vanilla', 'v13']) {
+        for (const eol of ['\n', '\r\n']) {
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `st-v14-tok-${variant}-`));
+            try {
+                const rel = 'public/scripts/tokenizers.js';
+                const abs = path.join(tmp, rel);
+                fs.mkdirSync(path.dirname(abs), { recursive: true });
+                const orig = buildTokenizersFixture({ variant, eol });
+                fs.writeFileSync(abs, orig, 'utf8');
+
+                assert.equal(
+                    isCoreHookApplied('patch_v8_wave1_pipeline', rel, orig),
+                    false,
+                    `${variant} (${eol === '\r\n' ? 'CRLF' : 'LF'}) must need V14 sharded upgrade`,
+                );
+
+                const backup = new BackupSession(tmp, 'default-user', ['patch_v8_wave1_pipeline']);
+                const results = [];
+                await applyWave8Patches({
+                    stPath: tmp,
+                    selected: new Set(['patch_v8_wave1_pipeline']),
+                    backup,
+                    results,
+                    recordHookOutcome: () => {},
+                });
+                await backup.commitJsBatch();
+
+                const patched = fs.readFileSync(abs, 'utf8');
+                assert.ok(patched.includes('_stShardedTokCacheV14'), 'must stamp _stShardedTokCacheV14');
+                assert.ok(patched.includes('_stDebounceTokCacheV119'), 'must preserve _stDebounceTokCacheV119');
+                assert.ok(patched.includes('createShardedTokenCacheController'), 'must import & use sharded controller');
+                assert.ok(patched.includes("'pagehide'") && patched.includes("'beforeunload'"), 'must keep pagehide/beforeunload flush');
+                assert.equal(isCoreHookApplied('patch_v8_wave1_pipeline', rel, patched), true);
+                if (eol === '\r\n') assert.ok(patched.includes('\r\n'), 'must preserve CRLF');
+
+                // Idempotency check
+                const backup2 = new BackupSession(tmp, 'default-user', ['patch_v8_wave1_pipeline']);
+                await applyWave8Patches({
+                    stPath: tmp,
+                    selected: new Set(['patch_v8_wave1_pipeline']),
+                    backup: backup2,
+                    results: [],
+                    recordHookOutcome: () => {},
+                });
+                await backup2.commitJsBatch();
+                assert.equal(fs.readFileSync(abs, 'utf8'), patched, 'second patch run must be idempotent');
+
+                // Runtime VM verification of patched loadTokenCache / getTokenCacheObject / saveTokenCache / pagehide / resetTokenCache
+                const store = createMockLocalForage({
+                    tokenCache: {
+                        'chat-alpha': { 'm-1': 100 },
+                        'chat-beta': { 'm-2': 200 },
+                    },
+                });
+                const winListeners = new Map();
+                const evListeners = new Map();
+                const fakeWindow = {
+                    addEventListener(ev, fn) { winListeners.set(ev, fn); },
+                };
+                const toastrCalls = [];
+                const stripped = patched
+                    .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\r?\n?/gm, '')
+                    .replace(/^export\s+/gm, '');
+
+                const ctx = vm.createContext({
+                    localforage: { createInstance: () => store },
+                    createShardedTokenCacheController,
+                    batchCountOpenAIMessages: async () => 0,
+                    coalescedCountText: async () => 0,
+                    extractTokenizerKeyFromUrl: () => null,
+                    getCachedOpenAIMsg: () => undefined,
+                    installTokenPrewarmer: () => {},
+                    characters: [{ chat: 'chat-alpha' }, { chat: 'chat-beta' }],
+                    this_chid: 0,
+                    selected_group: null,
+                    groups: [],
+                    event_types: { CHAT_CHANGED: 'chat_changed' },
+                    eventSource: { on: (ev, fn) => { evListeners.set(ev, fn); } },
+                    getRequestHeaders: () => ({}),
+                    main_api: 'openai',
+                    nai_settings: {},
+                    online_status: '',
+                    power_user: { tokenizer: 0 },
+                    tokenizers: { BEST_MATCH: 99 },
+                    TOKENIZER_URLS: {},
+                    getTokenizerBestMatch: () => 0,
+                    getTokenizerModel: () => 'gpt-4',
+                    getStringHash: (s) => s.length,
+                    callTokenizerAsync: async () => 10,
+                    registerDebugFunction: () => {},
+                    toastr: { success: (m) => toastrCalls.push(m) },
+                    t: (s) => String(s),
+                    window: fakeWindow,
+                    console: { debug: () => {}, log: () => {}, warn: () => {} },
+                    setTimeout,
+                    clearTimeout,
+                    Promise,
+                });
+
+                vm.runInContext(stripped, ctx);
+
+                // 1. loadTokenCache migrates legacy and loads active chat-alpha
+                await ctx.loadTokenCache();
+                assert.equal(store.map.has('tokenCache'), false, 'legacy tokenCache migrated and cleared');
+                assert.equal(ctx.getTokenCacheObject()['m-1'], 100);
+
+                // 2. Mutating getTokenCacheObject() and flushing via pagehide writes ONLY tc:chat-alpha
+                ctx.getTokenCacheObject()['m-new'] = 77;
+                store.ops.length = 0;
+                await ctx.saveTokenCache();
+                assert.equal(typeof winListeners.get('pagehide'), 'function');
+                assert.equal(typeof winListeners.get('beforeunload'), 'function');
+                winListeners.get('pagehide')();
+                await new Promise((r) => setTimeout(r, 20));
+                const writtenOnFlush = store.ops.filter((o) => o.op === 'setItem').map((o) => o.key);
+                assert.deepEqual(writtenOnFlush, ['tc:chat-alpha']);
+                assert.deepEqual(store.map.get('tc:chat-alpha'), { 'm-1': 100, 'm-new': 77 });
+                assert.deepEqual(store.map.get('tc:chat-beta'), { 'm-2': 200 });
+
+                // 3. resetTokenCache clears timer & removes every shard + index + legacy
+                await ctx.saveTokenCache();
+                await ctx.resetTokenCache();
+                assert.equal(store.map.has('tc:chat-alpha'), false);
+                assert.equal(store.map.has('tc:chat-beta'), false);
+                assert.equal(store.map.has('tc:__chats__'), false);
+                assert.equal(toastrCalls.length, 1);
+            } finally {
+                fs.rmSync(tmp, { recursive: true, force: true });
+            }
+        }
+    }
+});

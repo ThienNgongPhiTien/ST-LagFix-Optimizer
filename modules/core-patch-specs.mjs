@@ -243,7 +243,8 @@ export const CORE_HOOK_PREDICATES = {
         src.includes('registerV8TokenBatchRoute('),
     'patch_v8_wave1_pipeline::public/scripts/tokenizers.js': (src) =>
         src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')
-        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119)),
+        && (!src.includes("await objectStore.setItem('tokenCache', tokenCache);") || src.includes(PATCH_ANCHOR_MARKERS.DEBOUNCE_TOK_CACHE_V119))
+        && (!src.includes('async function loadTokenCache()') || src.includes('_stShardedTokCacheV14')),
     'patch_v8_wave1_pipeline::public/script.js': (src) =>
         src.includes('renderStreamIncremental(')
         && src.includes('syncFlush: false')

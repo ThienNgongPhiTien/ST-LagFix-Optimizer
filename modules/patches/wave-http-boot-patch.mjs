@@ -213,15 +213,156 @@ export async function applyWave8Patches(ctx) {
             });
             recordHookOutcome('patch_v8_wave1_pipeline', 'src/endpoints/tokenizers.js', rTokEpHook, 'hook src/endpoints/tokenizers.js (S2)', appliedParts, failedParts);
 
-            // C. Hook public/scripts/tokenizers.js (S2 Frontend)
+            // C. Hook public/scripts/tokenizers.js (S2 Frontend + V14 Sharded tokenCache)
             const tokCliAbs = path.join(stPath, 'public/scripts/tokenizers.js');
             const rTokCliHook = await patchJsFile(backup, tokCliAbs, (src) => {
                 const initAnchor = '    await loadTokenCache();\n    registerDebugFunction(\'resetTokenCache\'';
+                const loadTokOld = `async function loadTokenCache() {\n    try {\n        console.debug('Chat Completions: loading token cache');\n        tokenCache = await objectStore.getItem('tokenCache') || {};\n    } catch (e) {\n        console.log('Chat Completions: unable to load token cache, using default value', e);\n        tokenCache = {};\n    }\n}`;
+                const loadTokSharded = [
+                    '// [ST-LagFix v14.0.0] _stShardedTokCacheV14',
+                    'function _stGetActiveTokenChatId() {',
+                    "    let chatId = 'undefined';",
+                    '    try {',
+                    '        if (selected_group) {',
+                    '            chatId = groups.find(x => x.id == selected_group)?.chat_id;',
+                    '        } else if (this_chid !== undefined) {',
+                    '            chatId = characters[this_chid]?.chat;',
+                    '        }',
+                    '    } catch {',
+                    "        console.log('No character / group selected. Using default cache item');",
+                    '    }',
+                    "    return String(chatId ?? 'undefined');",
+                    '}',
+                    'const _stTokShardCtrl = createShardedTokenCacheController({',
+                    '    store: objectStore,',
+                    "    legacyKey: 'tokenCache',",
+                    "    indexKey: 'tc:__chats__',",
+                    '    cache: tokenCache,',
+                    '});',
+                    'let _stTokChatChangedBound = false;',
+                    'async function loadTokenCache() {',
+                    '    try {',
+                    "        console.debug('Chat Completions: loading token cache');",
+                    '        await _stTokShardCtrl.migrateLegacyOnce();',
+                    '        await _stTokShardCtrl.loadActiveChat(_stGetActiveTokenChatId());',
+                    '    } catch (e) {',
+                    "        console.log('Chat Completions: unable to load token cache, using default value', e);",
+                    '    }',
+                    "    if (!_stTokChatChangedBound && typeof eventSource?.on === 'function' && event_types?.CHAT_CHANGED) {",
+                    '        _stTokChatChangedBound = true;',
+                    '        eventSource.on(event_types.CHAT_CHANGED, () => {',
+                    '            void _stTokShardCtrl.loadActiveChat(_stGetActiveTokenChatId());',
+                    '        });',
+                    '    }',
+                    '}',
+                ].join('\n');
                 const saveTokOld = `export async function saveTokenCache() {\n    try {\n        console.debug('Chat Completions: saving token cache');\n        await objectStore.setItem('tokenCache', tokenCache);\n    } catch (e) {\n        console.log('Chat Completions: unable to save token cache', e);\n    }\n}`;
-                const saveTokNew = `// [ST-LagFix v11.9.0] _stDebounceTokCacheV119\nlet _stTokSaveTimer = null;\nlet _stTokSaveDirty = false;\nasync function _stFlushTokenCacheNow() {\n    if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }\n    if (!_stTokSaveDirty) return;\n    _stTokSaveDirty = false;\n    try {\n        console.debug('Chat Completions: saving token cache');\n        await objectStore.setItem('tokenCache', tokenCache);\n    } catch (e) {\n        console.log('Chat Completions: unable to save token cache', e);\n    }\n}\nif (typeof window !== 'undefined' && !window.__ST_TOK_FLUSH_BOUND__) {\n    window.__ST_TOK_FLUSH_BOUND__ = true;\n    window.addEventListener('pagehide', () => { void _stFlushTokenCacheNow(); });\n    window.addEventListener('beforeunload', () => { void _stFlushTokenCacheNow(); });\n}\nexport async function saveTokenCache() {\n    _stTokSaveDirty = true;\n    if (_stTokSaveTimer) return;\n    _stTokSaveTimer = setTimeout(() => {\n        _stTokSaveTimer = null;\n        void _stFlushTokenCacheNow();\n    }, 1500);\n}`;
+                const saveTokV119 = `// [ST-LagFix v11.9.0] _stDebounceTokCacheV119\nlet _stTokSaveTimer = null;\nlet _stTokSaveDirty = false;\nasync function _stFlushTokenCacheNow() {\n    if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }\n    if (!_stTokSaveDirty) return;\n    _stTokSaveDirty = false;\n    try {\n        console.debug('Chat Completions: saving token cache');\n        await objectStore.setItem('tokenCache', tokenCache);\n    } catch (e) {\n        console.log('Chat Completions: unable to save token cache', e);\n    }\n}\nif (typeof window !== 'undefined' && !window.__ST_TOK_FLUSH_BOUND__) {\n    window.__ST_TOK_FLUSH_BOUND__ = true;\n    window.addEventListener('pagehide', () => { void _stFlushTokenCacheNow(); });\n    window.addEventListener('beforeunload', () => { void _stFlushTokenCacheNow(); });\n}\nexport async function saveTokenCache() {\n    _stTokSaveDirty = true;\n    if (_stTokSaveTimer) return;\n    _stTokSaveTimer = setTimeout(() => {\n        _stTokSaveTimer = null;\n        void _stFlushTokenCacheNow();\n    }, 1500);\n}`;
+                const saveTokSharded = [
+                    '// [ST-LagFix v11.9.0] _stDebounceTokCacheV119',
+                    'let _stTokSaveTimer = null;',
+                    'let _stTokSaveDirty = false;',
+                    'async function _stFlushTokenCacheNow() {',
+                    '    if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }',
+                    '    if (!_stTokSaveDirty) return;',
+                    '    _stTokSaveDirty = false;',
+                    '    try {',
+                    "        console.debug('Chat Completions: saving token cache');",
+                    '        await _stTokShardCtrl.flushDirty();',
+                    '    } catch (e) {',
+                    '        _stTokSaveDirty = true;',
+                    "        console.log('Chat Completions: unable to save token cache', e);",
+                    '    }',
+                    '}',
+                    "if (typeof window !== 'undefined' && !window.__ST_TOK_FLUSH_BOUND__) {",
+                    '    window.__ST_TOK_FLUSH_BOUND__ = true;',
+                    "    window.addEventListener('pagehide', () => { void _stFlushTokenCacheNow(); });",
+                    "    window.addEventListener('beforeunload', () => { void _stFlushTokenCacheNow(); });",
+                    '}',
+                    'export async function saveTokenCache() {',
+                    '    if (!_stTokShardCtrl.hasDirty()) {',
+                    '        const _activeId = _stGetActiveTokenChatId();',
+                    "        if (tokenCache[_activeId] && typeof tokenCache[_activeId] === 'object') {",
+                    '            _stTokShardCtrl.markDirty(_activeId);',
+                    '        }',
+                    '    }',
+                    '    _stTokSaveDirty = true;',
+                    '    if (_stTokSaveTimer) return;',
+                    '    _stTokSaveTimer = setTimeout(() => {',
+                    '        _stTokSaveTimer = null;',
+                    '        void _stFlushTokenCacheNow();',
+                    '    }, 1500);',
+                    '}',
+                ].join('\n');
+                const resetTokInnerOld = "        Object.keys(tokenCache).forEach(key => delete tokenCache[key]);\n        await objectStore.removeItem('tokenCache');";
+                const resetTokInnerNew = [
+                    '        if (_stTokSaveTimer) { clearTimeout(_stTokSaveTimer); _stTokSaveTimer = null; }',
+                    '        _stTokSaveDirty = false;',
+                    '        await _stTokShardCtrl.resetAll();',
+                ].join('\n');
+                const getTokObjOld = [
+                    'function getTokenCacheObject() {',
+                    "    let chatId = 'undefined';",
+                    '',
+                    '    try {',
+                    '        if (selected_group) {',
+                    '            chatId = groups.find(x => x.id == selected_group)?.chat_id;',
+                    '        } else if (this_chid !== undefined) {',
+                    '            chatId = characters[this_chid].chat;',
+                    '        }',
+                    '    } catch {',
+                    "        console.log('No character / group selected. Using default cache item');",
+                    '    }',
+                    '',
+                    "    if (typeof tokenCache[chatId] !== 'object') {",
+                    '        tokenCache[chatId] = {};',
+                    '    }',
+                    '',
+                    '    return tokenCache[String(chatId)];',
+                    '}',
+                ].join('\n');
+                const getTokObjSharded = [
+                    'function getTokenCacheObject() {',
+                    '    const chatId = _stGetActiveTokenChatId();',
+                    '',
+                    "    if (typeof tokenCache[chatId] !== 'object' || tokenCache[chatId] === null) {",
+                    '        tokenCache[chatId] = {};',
+                    '        void _stTokShardCtrl.loadActiveChat(chatId);',
+                    '    }',
+                    '',
+                    '    _stTokShardCtrl.markDirty(chatId);',
+                    '    return tokenCache[chatId];',
+                    '}',
+                ].join('\n');
+                const applyShardedTokCache = (code) => {
+                    if (code.includes('_stShardedTokCacheV14')) return code;
+                    const saveAnchor = code.includes(saveTokV119) ? saveTokV119 : (code.includes(saveTokOld) ? saveTokOld : null);
+                    if (!saveAnchor || !code.includes(loadTokOld) || !code.includes(resetTokInnerOld) || !code.includes(getTokObjOld)) {
+                        return null;
+                    }
+                    let next = code.replace(
+                        /(import\s*\{)([^}]*)(\}\s*from\s*['"]\.\/st-v8-token-client\.js['"];)/,
+                        (m, p1, names, p3) => (names.includes('createShardedTokenCacheController')
+                            ? m
+                            : `${p1}${names.trimEnd()}, createShardedTokenCacheController ${p3}`),
+                    );
+                    if (!next.includes('createShardedTokenCacheController')) return null;
+                    next = next.replace(loadTokOld, () => loadTokSharded);
+                    next = next.replace(saveAnchor, () => saveTokSharded);
+                    next = next.replace(resetTokInnerOld, () => resetTokInnerNew);
+                    next = next.replace(getTokObjOld, () => getTokObjSharded);
+                    return next;
+                };
                 if (src.includes('batchCountOpenAIMessages(') && src.includes('installTokenPrewarmer(')) {
+                    if (src.includes('_stShardedTokCacheV14')) {
+                        return { status: 'already_applied' };
+                    }
+                    const upgraded = applyShardedTokCache(src);
+                    if (upgraded) {
+                        return { status: 'applied', content: upgraded };
+                    }
                     if (src.includes(saveTokOld) && !src.includes('_stDebounceTokCacheV119')) {
-                        return { status: 'applied', content: src.replace(saveTokOld, () => saveTokNew) };
+                        return { status: 'applied', content: src.replace(saveTokOld, () => saveTokV119) };
                     }
                     return { status: 'already_applied' };
                 }
@@ -230,15 +371,18 @@ export async function applyWave8Patches(ctx) {
                 const oaiSyncAnchor = '        const hash = getStringHash(JSON.stringify(message));\n        const cacheKey = `${model}-${hash}`;\n        const cachedCount = cacheObject[cacheKey];\n\n        if (typeof cachedCount === \'number\') {';
                 const oaiAsyncAnchor = 'export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${getTokenizerModel()}`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }';
                 let out = applyAnchorReplacements(src, [
-                    [impAnchor, () => `import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';\nimport { batchCountOpenAIMessages, coalescedCountText, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';`],
+                    [impAnchor, () => `import { characters, event_types, eventSource, getRequestHeaders, main_api, nai_settings, online_status, this_chid } from '../script.js';\nimport { batchCountOpenAIMessages, coalescedCountText, createShardedTokenCacheController, extractTokenizerKeyFromUrl, getCachedOpenAIMsg, installTokenPrewarmer } from './st-v8-token-client.js';`],
                     [textCountAnchor, () => `    if (typeof cacheObject[cacheKey] === 'number') {\n        return cacheObject[cacheKey];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__ && TOKENIZER_URLS[tokenizerType]?.count) {\n        const _tokSlug = extractTokenizerKeyFromUrl(TOKENIZER_URLS[tokenizerType].count);\n        if (_tokSlug) {\n            return await coalescedCountText({\n                tokenizerKey: _tokSlug,\n                text: str,\n                padding,\n                cacheObject,\n                stCacheKey: cacheKey,\n                getHeadersFn: getRequestHeaders,\n                fallbackSingleFn: (t) => callTokenizerAsync(tokenizerType, t),\n            });\n        }\n    }\n\n    const result = (await callTokenizerAsync(tokenizerType, str)) + padding;`],
                     [oaiSyncAnchor, () => `        const _serMsg = JSON.stringify(message);\n        const hash = getStringHash(_serMsg);\n        const cacheKey = \`\${model}-\${hash}\`;\n        const cachedCount = typeof cacheObject[cacheKey] === 'number' ? cacheObject[cacheKey] : getCachedOpenAIMsg(model, _serMsg);\n\n        if (typeof cachedCount === 'number') {`],
                     [oaiAsyncAnchor, () => `export async function countTokensOpenAIAsync(messages, full = false) {\n    const tokenizerEndpoint = \`/api/tokenizers/openai/count?model=\${getTokenizerModel()}\`;\n    const cacheObject = getTokenCacheObject();\n\n    if (!Array.isArray(messages)) {\n        messages = [messages];\n    }\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        return await batchCountOpenAIMessages({\n            messages,\n            model: getTokenizerModel(),\n            full,\n            cacheObject,\n            getStringHashFn: getStringHash,\n            getHeadersFn: getRequestHeaders,\n            fallbackSingleFn: async (msg, m) => {\n                const d = await jQuery.ajax({\n                    async: true,\n                    type: 'POST',\n                    url: \`/api/tokenizers/openai/count?model=\${m}\`,\n                    data: JSON.stringify([msg]),\n                    dataType: 'json',\n                    contentType: 'application/json',\n                });\n                return Number(d.token_count);\n            },\n        });\n    }`],
                     [initAnchor, () => `    await loadTokenCache();\n    if (!globalThis.__ST_V8_DISABLE_TOKEN_BATCH__) {\n        installTokenPrewarmer({\n            eventSource,\n            event_types,\n            getMainApi: () => main_api,\n            getModel: getTokenizerModel,\n            getTokenizerInfo: () => {\n                let t = power_user.tokenizer;\n                if (t === tokenizers.BEST_MATCH) t = getTokenizerBestMatch(main_api);\n                return extractTokenizerKeyFromUrl(TOKENIZER_URLS[t]?.count || '');\n            },\n            getHeadersFn: getRequestHeaders,\n        });\n    }\n    registerDebugFunction('resetTokenCache'`],
                 ]);
                 if (!out) return { status: 'incompatible' };
-                if (out.includes(saveTokOld) && !out.includes('_stDebounceTokCacheV119')) {
-                    out = out.replace(saveTokOld, () => saveTokNew);
+                const shardedOut = applyShardedTokCache(out);
+                if (shardedOut) {
+                    out = shardedOut;
+                } else if (out.includes(saveTokOld) && !out.includes('_stDebounceTokCacheV119')) {
+                    out = out.replace(saveTokOld, () => saveTokV119);
                 }
                 return { status: 'applied', content: out };
             });
