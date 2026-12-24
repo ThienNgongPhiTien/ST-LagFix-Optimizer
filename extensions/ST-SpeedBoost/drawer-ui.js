@@ -476,8 +476,11 @@ export function createDrawerUi(handle = {}) {
                 : 'auto';
             if (sel && sel.value !== mode) sel.value = mode;
             if (hint) {
-                const activeNow = shouldEnableDisplayImageProxy(mode);
-                const stateLabel = activeNow ? 'Đang BẬT trên phiên này' : 'Đang TẮT trên phiên này (ảnh gốc 100%)';
+                const pluginAvail = globalThis.__ST_V10_PLUGIN_AVAIL__ !== false;
+                const activeNow = pluginAvail && shouldEnableDisplayImageProxy(mode);
+                const stateLabel = !pluginAvail
+                    ? 'Đang TẮT (Server Plugin chưa bật — ảnh gốc 100%)'
+                    : (activeNow ? 'Đang BẬT trên phiên này' : 'Đang TẮT trên phiên này (ảnh gốc 100%)');
                 hint.textContent = `${stateLabel}. Mặc định tự bật trên Android / LAN, tắt trên PC (127.0.0.1 / localhost). File gốc trên ổ cứng không đổi; ảnh động giữ nguyên; bấm ảnh vẫn mở full-res.`;
             }
         };

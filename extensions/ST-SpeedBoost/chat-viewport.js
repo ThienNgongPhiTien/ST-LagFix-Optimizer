@@ -104,18 +104,18 @@ function attachImgProxyErrorFallback(el) {
     if (!el || _imgProxyFallbackBound.has(el)) return;
     _imgProxyFallbackBound.add(el);
     const restoreOrig = () => {
+        _imgProxyFallbackBound.delete(el);
         if (typeof el.removeEventListener === 'function') {
             el.removeEventListener('error', restoreOrig);
         }
+        const cur = (typeof el.getAttribute === 'function' ? el.getAttribute('src') : null) || el.src || '';
+        if (!cur.includes(IMG_PROXY_ENDPOINT)) return;
         const orig = (typeof el.getAttribute === 'function' ? el.getAttribute('data-st-orig-src') : null)
             || el.dataset?.stOrigSrc
             || '';
         if (typeof el.setAttribute === 'function') el.setAttribute('data-st-proxy-failed', '1');
         else if (el.dataset) el.dataset.stProxyFailed = '1';
-        if (orig) {
-            const cur = (typeof el.getAttribute === 'function' ? el.getAttribute('src') : null) || el.src || '';
-            if (cur !== orig) el.src = orig;
-        }
+        if (orig && cur !== orig) el.src = orig;
     };
     if (typeof el.addEventListener === 'function') {
         el.addEventListener('error', restoreOrig, { once: true });
@@ -140,7 +140,7 @@ export function applyDisplayImageProxy(scope, opts = {}) {
     const mode = opts?.prefs?.displayImageProxy ?? 'auto';
     const pluginDisabled = typeof globalThis !== 'undefined' && globalThis.__ST_V10_PLUGIN_AVAIL__ === false;
     const enabled = !pluginDisabled && shouldEnableDisplayImageProxy(mode, opts);
-    const candidates = scope.querySelectorAll('img[src*="/user/images/"], img[data-st-orig-src]');
+    const candidates = scope.querySelectorAll('img[src*="user/images/"], img[data-st-orig-src]');
     if (!candidates || candidates.length === 0) return;
 
     const columnWidthPx = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0

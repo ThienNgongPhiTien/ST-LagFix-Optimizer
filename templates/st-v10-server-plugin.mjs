@@ -22,7 +22,8 @@ const IMG_PROXY_MIN_WIDTH = 128;
 const IMG_PROXY_MAX_WIDTH = 2048;
 const IMG_PROXY_DEFAULT_WIDTH = 960;
 const IMG_PROXY_MIN_BYTES = 100 * 1024;
-const IMG_PROXY_MAX_INPUT_BYTES = 64 * 1024 * 1024;
+const IMG_PROXY_MAX_INPUT_BYTES = 32 * 1024 * 1024;
+const IMG_PROXY_MAX_PIXELS = 64_000_000;
 const IMG_PROXY_CACHE_MAX_ENTRIES = 64;
 const IMG_PROXY_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const IMG_PROXY_WEBP_QUALITY = 86;
@@ -58,7 +59,7 @@ export function clampProxyWidth(rawW, fallback = IMG_PROXY_DEFAULT_WIDTH) {
 }
 
 /**
- * Detects animated GIF, animated WebP (ANIM/ANMF), APNG (acTL), or animated/video extensions.
+ * Detects animated GIF, animated WebP (VP8X animation bit / ANIM / ANMF RIFF chunks), APNG (acTL chunk before IDAT), or animated/video extensions.
  * @param {Buffer | Uint8Array | null | undefined} buf
  * @param {string} [ext]
  * @returns {boolean}
@@ -68,22 +69,52 @@ export function isAnimatedImageBuffer(buf, ext = '') {
     if (IMG_PROXY_ANIMATED_EXTS.has(cleanExt)) return true;
     if (!buf || buf.length < 8) return false;
     const nodeBuf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
-    const head = nodeBuf.subarray(0, Math.min(nodeBuf.length, 4096));
-    if (head.length >= 6) {
-        const sig6 = head.subarray(0, 6).toString('latin1');
-        if (sig6 === 'GIF87a' || sig6 === 'GIF89a') return true;
+
+    if (nodeBuf.length >= 6) {
+        const sig6 = nodeBuf.subarray(0, 6).toString('latin1');
+        if (sig6 === 'GIF87a' || sig6 === 'GIF89a') {
+            return true;
+        }
     }
-    if (head.includes('NETSCAPE2.0')) return true;
-    if (head.length >= 12 && head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP') {
-        if (head.includes('ANIM') || head.includes('ANMF')) return true;
-    }
+
     if (
-        head.length >= 8
-        && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47
-        && head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
+        nodeBuf.length >= 12
+        && nodeBuf.subarray(0, 4).toString('latin1') === 'RIFF'
+        && nodeBuf.subarray(8, 12).toString('latin1') === 'WEBP'
     ) {
-        if (head.includes('acTL')) return true;
+        let offset = 12;
+        while (offset + 8 <= nodeBuf.length) {
+            const chunkType = nodeBuf.subarray(offset, offset + 4).toString('latin1');
+            const chunkSize = nodeBuf.readUInt32LE(offset + 4);
+            if (chunkType === 'ANIM' || chunkType === 'ANMF') return true;
+            if (chunkType === 'VP8X' && chunkSize >= 1 && offset + 8 < nodeBuf.length) {
+                if ((nodeBuf[offset + 8] & 0x02) !== 0) return true;
+            }
+            const nextOffset = offset + 8 + chunkSize + (chunkSize & 1);
+            if (nextOffset <= offset || nextOffset > nodeBuf.length) break;
+            offset = nextOffset;
+        }
+        return false;
     }
+
+    if (
+        nodeBuf.length >= 8
+        && nodeBuf[0] === 0x89 && nodeBuf[1] === 0x50 && nodeBuf[2] === 0x4e && nodeBuf[3] === 0x47
+        && nodeBuf[4] === 0x0d && nodeBuf[5] === 0x0a && nodeBuf[6] === 0x1a && nodeBuf[7] === 0x0a
+    ) {
+        let offset = 8;
+        while (offset + 8 <= nodeBuf.length) {
+            const chunkLen = nodeBuf.readUInt32BE(offset);
+            const chunkType = nodeBuf.subarray(offset + 4, offset + 8).toString('latin1');
+            if (chunkType === 'acTL') return true;
+            if (chunkType === 'IDAT' || chunkType === 'IEND') break;
+            const nextOffset = offset + 12 + chunkLen;
+            if (chunkLen > nodeBuf.length || nextOffset <= offset) break;
+            offset = nextOffset;
+        }
+        return false;
+    }
+
     return false;
 }
 
@@ -163,6 +194,11 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     if (!normTarget.startsWith(normBase)) {
         return { ok: false, status: 403, error: 'Symlink escape outside userImages is forbidden' };
     }
+    const realExt = path.extname(realTarget).toLowerCase();
+    const realMime = IMG_PROXY_MIME_MAP[realExt];
+    if (!realMime) {
+        return { ok: false, status: 403, error: 'Resolved target has unsupported image format' };
+    }
     let stat;
     try {
         stat = fs.statSync(realTarget);
@@ -172,7 +208,7 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     if (!stat.isFile()) {
         return { ok: false, status: 404, error: 'Target is not a file' };
     }
-    return { ok: true, realTarget, ext, mime, stat };
+    return { ok: true, realTarget, ext: realExt, mime: realMime, stat };
 }
 
 /**
@@ -194,44 +230,55 @@ async function importStPackage(pkgName, serverDirectory) {
 }
 
 /**
- * Lazily constructs a minimal Jimp instance from SillyTavern's bundled `@jimp/*` packages.
+ * Lazily loads SillyTavern's bundled Jimp (preferring `src/jimp.js`, falling back to `@jimp/*` only when WebP + PNG + JPEG all resolve).
  * @param {string} serverDirectory
+ * @param {{ importPkg?: (pkgName: string, serverDirectory: string) => Promise<any> }} [opts]
  * @returns {() => Promise<any>}
  */
-function createLazyJimpLoader(serverDirectory) {
+export function createLazyJimpLoader(serverDirectory, opts = {}) {
+    const loadPkg = typeof opts.importPkg === 'function' ? opts.importPkg : importStPackage;
     /** @type {Promise<any> | null} */
     let loadPromise = null;
     return () => {
         if (loadPromise) return loadPromise;
         loadPromise = (async () => {
             try {
-                const [coreMod, resizeMod, webpMod, pngMod, jpegMod] = await Promise.all([
-                    importStPackage('@jimp/core', serverDirectory),
-                    importStPackage('@jimp/plugin-resize', serverDirectory),
-                    importStPackage('@jimp/wasm-webp', serverDirectory),
-                    importStPackage('@jimp/wasm-png', serverDirectory),
-                    importStPackage('@jimp/wasm-jpeg', serverDirectory),
+                const stJimpPath = path.join(serverDirectory, 'src', 'jimp.js');
+                if (fs.existsSync(stJimpPath)) {
+                    const stJimpMod = await import(pathToFileURL(stJimpPath).href);
+                    const bundled = stJimpMod?.Jimp || stJimpMod?.default;
+                    if (bundled && typeof bundled.read === 'function') return bundled;
+                }
+            } catch {}
+            try {
+                const [coreMod, resizeMod, webpMod, wasmPngMod, jsPngMod, wasmJpegMod, jsJpegMod] = await Promise.all([
+                    loadPkg('@jimp/core', serverDirectory),
+                    loadPkg('@jimp/plugin-resize', serverDirectory),
+                    loadPkg('@jimp/wasm-webp', serverDirectory),
+                    loadPkg('@jimp/wasm-png', serverDirectory),
+                    loadPkg('@jimp/js-png', serverDirectory),
+                    loadPkg('@jimp/wasm-jpeg', serverDirectory),
+                    loadPkg('@jimp/js-jpeg', serverDirectory),
                 ]);
                 const createJimp = coreMod?.createJimp;
-                const webpFmt = webpMod?.default;
                 const resizeMethods = resizeMod?.methods;
-                if (typeof createJimp === 'function' && typeof webpFmt === 'function' && resizeMethods) {
-                    const formats = [webpFmt];
-                    if (typeof pngMod?.default === 'function') formats.push(pngMod.default);
-                    if (typeof jpegMod?.default === 'function') formats.push(jpegMod.default);
+                const webpFmt = webpMod?.default;
+                const pngFmt = wasmPngMod?.default || jsPngMod?.default;
+                const jpegFmt = wasmJpegMod?.default || jsJpegMod?.default;
+                if (
+                    typeof createJimp === 'function'
+                    && resizeMethods
+                    && typeof webpFmt === 'function'
+                    && typeof pngFmt === 'function'
+                    && typeof jpegFmt === 'function'
+                ) {
+                    const formats = [webpFmt, pngFmt, jpegFmt];
                     const optionalPkgs = ['@jimp/wasm-avif', '@jimp/js-bmp', '@jimp/js-tiff'];
-                    const optionalMods = await Promise.all(optionalPkgs.map((p) => importStPackage(p, serverDirectory)));
+                    const optionalMods = await Promise.all(optionalPkgs.map((p) => loadPkg(p, serverDirectory)));
                     for (const mod of optionalMods) {
                         if (typeof mod?.default === 'function') formats.push(mod.default);
                     }
                     return createJimp({ formats, plugins: [resizeMethods] });
-                }
-            } catch {}
-            try {
-                const stJimpPath = path.join(serverDirectory, 'src', 'jimp.js');
-                if (fs.existsSync(stJimpPath)) {
-                    const stJimpMod = await import(pathToFileURL(stJimpPath).href);
-                    if (stJimpMod?.Jimp || stJimpMod?.default) return stJimpMod.Jimp || stJimpMod.default;
                 }
             } catch {}
             return null;
@@ -1237,12 +1284,18 @@ export async function init(router, deps = {}) {
     const imgProxyMinBytes = Number.isFinite(Number(deps.imgProxyMinBytes)) && Number(deps.imgProxyMinBytes) >= 0
         ? Math.floor(Number(deps.imgProxyMinBytes))
         : IMG_PROXY_MIN_BYTES;
+    const imgProxyMaxConcurrent = Number.isFinite(Number(deps.imgProxyMaxConcurrent)) && Number(deps.imgProxyMaxConcurrent) > 0
+        ? Math.floor(Number(deps.imgProxyMaxConcurrent))
+        : (process.platform === 'android' ? 2 : 3);
     const loadImgProxyJimp = typeof deps.jimpLoader === 'function'
         ? deps.jimpLoader
         : createLazyJimpLoader(serverDirectory);
     /** @type {Map<string, { buf: Buffer, etag: string }>} */
     const imgProxyCache = new Map();
+    /** @type {Map<string, Promise<{ unavailable: true } | { buf: Buffer, contentType: string, etag: string, status: string }>>} */
+    const imgProxyInFlight = new Map();
     let imgProxyCacheBytes = 0;
+    let imgProxyActiveJobs = 0;
 
     /**
      * @param {string} key
@@ -1294,7 +1347,7 @@ export async function init(router, deps = {}) {
     router.get('/img-proxy', async (req, res) => {
         if (!requireMultiUserSession(req, res)) return;
         try {
-            const userImagesDir = deps.userImagesDir || req.user?.directories?.userImages;
+            const userImagesDir = req.user?.directories?.userImages || deps.userImagesDir;
             const resolved = resolveImgProxyTarget(req.query?.src, userImagesDir);
             if (!resolved.ok) {
                 return res.status(resolved.status).json({ ok: false, error: resolved.error });
@@ -1325,32 +1378,72 @@ export async function init(router, deps = {}) {
                 return sendImgProxyResponse(req, res, cached.buf, 'image/webp', cached.etag, 'hit');
             }
 
+            const sharedJob = imgProxyInFlight.get(cacheKey);
+            if (sharedJob) {
+                const sharedRes = await sharedJob;
+                if ('unavailable' in sharedRes) {
+                    return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
+                }
+                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+            }
+
             const origBuf = await fs.promises.readFile(realTarget);
             if (isAnimatedImageBuffer(origBuf, ext)) {
                 return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
             }
 
-            const Jimp = await loadImgProxyJimp();
-            if (!Jimp || typeof Jimp.read !== 'function') {
-                return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
+            const recheckedInFlight = imgProxyInFlight.get(cacheKey);
+            if (recheckedInFlight) {
+                const sharedRes = await recheckedInFlight;
+                if ('unavailable' in sharedRes) {
+                    return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
+                }
+                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
             }
 
-            try {
-                const image = await Jimp.read(origBuf);
-                const origWidth = Number(image?.bitmap?.width) || 0;
-                if (origWidth <= 0 || origWidth <= targetW) {
-                    return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-width');
-                }
-                image.resize({ w: targetW });
-                const webpBuf = await image.getBuffer('image/webp', { quality: IMG_PROXY_WEBP_QUALITY });
-                if (!Buffer.isBuffer(webpBuf) || webpBuf.length === 0 || webpBuf.length >= origBuf.length) {
-                    return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-larger');
-                }
-                putImgProxyCache(cacheKey, webpBuf, proxyEtag);
-                return sendImgProxyResponse(req, res, webpBuf, 'image/webp', proxyEtag, 'miss');
-            } catch {
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-fallback');
+            if (imgProxyActiveJobs >= imgProxyMaxConcurrent) {
+                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-busy');
             }
+
+            imgProxyActiveJobs++;
+            const jobPromise = (async () => {
+                try {
+                    const Jimp = await loadImgProxyJimp();
+                    if (!Jimp || typeof Jimp.read !== 'function') {
+                        return { unavailable: /** @type {const} */ (true) };
+                    }
+                    try {
+                        const image = await Jimp.read(origBuf);
+                        const origWidth = Number(image?.bitmap?.width) || 0;
+                        const origHeight = Number(image?.bitmap?.height) || 0;
+                        if (origWidth > 0 && origHeight > 0 && (origWidth * origHeight) > IMG_PROXY_MAX_PIXELS) {
+                            return { buf: origBuf, contentType: mime, etag: origEtag, status: 'bypass-pixels' };
+                        }
+                        if (origWidth <= 0 || origWidth <= targetW) {
+                            return { buf: origBuf, contentType: mime, etag: origEtag, status: 'bypass-width' };
+                        }
+                        image.resize({ w: targetW });
+                        const webpBuf = await image.getBuffer('image/webp', { quality: IMG_PROXY_WEBP_QUALITY });
+                        if (!Buffer.isBuffer(webpBuf) || webpBuf.length === 0 || webpBuf.length >= origBuf.length) {
+                            return { buf: origBuf, contentType: mime, etag: origEtag, status: 'bypass-larger' };
+                        }
+                        putImgProxyCache(cacheKey, webpBuf, proxyEtag);
+                        return { buf: webpBuf, contentType: 'image/webp', etag: proxyEtag, status: 'miss' };
+                    } catch {
+                        return { buf: origBuf, contentType: mime, etag: origEtag, status: 'bypass-fallback' };
+                    }
+                } finally {
+                    imgProxyActiveJobs = Math.max(0, imgProxyActiveJobs - 1);
+                    imgProxyInFlight.delete(cacheKey);
+                }
+            })();
+            imgProxyInFlight.set(cacheKey, jobPromise);
+
+            const jobRes = await jobPromise;
+            if ('unavailable' in jobRes) {
+                return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
+            }
+            return sendImgProxyResponse(req, res, jobRes.buf, jobRes.contentType, jobRes.etag, jobRes.status);
         } catch (err) {
             return res.status(500).json({ ok: false, error: err?.message || 'Image proxy failed' });
         }

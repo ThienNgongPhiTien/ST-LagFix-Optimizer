@@ -245,7 +245,9 @@ test('V14-5b FM6 server /img-proxy: enforces auth, path/symlink containment, wid
 
         const apngBytes = Buffer.concat([
             staticPngHeader,
-            Buffer.from('acTL\x00\x00\x00\x02\x00\x00\x00\x00', 'latin1'),
+            Buffer.alloc(17, 0x00), // 13-byte IHDR data + 4-byte CRC
+            Buffer.from([0x00, 0x00, 0x00, 0x08]), // acTL length = 8
+            Buffer.from('acTL\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00', 'latin1'),
             Buffer.alloc(120 * 1024, 0x00),
         ]);
         fs.writeFileSync(path.join(userImagesDir, 'charA', 'anim.png'), apngBytes);
@@ -608,4 +610,310 @@ test('V14-5b FM6 client Display-Proxy: OFF by default on PC 127.0.0.1/localhost/
 
     const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
     assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
+});
+
+test('V14-5b fix-round-1: Jimp loader format resolution & src/jimp.js preference, chunk-accurate animation detection, concurrency/pixel caps & client edge cases', async () => {
+    const plugin = await import('../templates/st-v10-server-plugin.mjs');
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    // 1. createLazyJimpLoader: prefers src/jimp.js, falls back to js-png/js-jpeg, and rejects incomplete formats
+    assert.equal(typeof plugin.createLazyJimpLoader, 'function');
+    const fakeStJimp = { async read() { return null; }, _tag: 'st-jimp' };
+    const tmpLoaderDir = makeTmpDir('st-v14-jimploader-');
+    try {
+        fs.mkdirSync(path.join(tmpLoaderDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(tmpLoaderDir, 'src', 'jimp.js'), 'export const Jimp = { async read() { return null; }, _fromFile: true };\n', 'utf8');
+
+        const loaderPrefersSt = plugin.createLazyJimpLoader(tmpLoaderDir);
+        const loadedSt = await loaderPrefersSt();
+        assert.equal(loadedSt?._fromFile, true, 'Must prefer ST bundled src/jimp.js when available');
+
+        // Fallback to @jimp/core + @jimp/js-png + @jimp/js-jpeg when src/jimp.js & wasm-png/wasm-jpeg are unavailable
+        const emptyDir = path.join(tmpLoaderDir, 'empty');
+        fs.mkdirSync(emptyDir, { recursive: true });
+        let capturedFormats = null;
+        const mockPkgs = {
+            '@jimp/core': {
+                createJimp({ formats, plugins }) {
+                    capturedFormats = formats;
+                    assert.ok(Array.isArray(plugins) && plugins.length === 1);
+                    return fakeStJimp;
+                },
+            },
+            '@jimp/plugin-resize': { methods: { resize() {} } },
+            '@jimp/wasm-webp': { default: () => ({ mime: 'image/webp' }) },
+            '@jimp/js-png': { default: () => ({ mime: 'image/png' }) },
+            '@jimp/js-jpeg': { default: () => ({ mime: 'image/jpeg' }) },
+        };
+        const loaderJsFallback = plugin.createLazyJimpLoader(emptyDir, {
+            importPkg: async (name) => mockPkgs[name] || null,
+        });
+        const loadedFallback = await loaderJsFallback();
+        assert.equal(loadedFallback, fakeStJimp);
+        assert.equal(capturedFormats.length, 3, 'Must resolve WebP, PNG, and JPEG formats');
+
+        // Reject incomplete formats (missing JPEG) -> returns null (so /img-proxy returns 501)
+        const loaderIncomplete = plugin.createLazyJimpLoader(emptyDir, {
+            importPkg: async (name) => (name === '@jimp/js-jpeg' ? null : (mockPkgs[name] || null)),
+        });
+        const loadedIncomplete = await loaderIncomplete();
+        assert.equal(loadedIncomplete, null, 'Must return null when JPEG format is missing');
+    } finally {
+        fs.rmSync(tmpLoaderDir, { recursive: true, force: true });
+    }
+
+    // 2. Chunk-accurate PNG & WebP animation detection (past 4096 bytes & no false positives in tEXt/EXIF)
+    const makePngChunk = (type, payload) => {
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(payload.length, 0);
+        const typeBuf = Buffer.from(type, 'latin1');
+        const crcBuf = Buffer.alloc(4, 0);
+        return Buffer.concat([lenBuf, typeBuf, payload, crcBuf]);
+    };
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdrChunk = makePngChunk('IHDR', Buffer.alloc(13, 0));
+    const bigTextWithFakeMarkers = makePngChunk('tEXt', Buffer.concat([Buffer.alloc(5000, 0x41), Buffer.from('acTL NETSCAPE2.0 ANIM ANMF', 'latin1')]));
+    const idatChunk = makePngChunk('IDAT', Buffer.alloc(16, 0x01));
+    const iendChunk = makePngChunk('IEND', Buffer.alloc(0));
+
+    // Static PNG whose tEXt chunk contains literal 'acTL' & 'NETSCAPE2.0' must NOT be misclassified as animated
+    const staticPngWithText = Buffer.concat([pngSig, ihdrChunk, bigTextWithFakeMarkers, idatChunk, iendChunk]);
+    assert.equal(plugin.isAnimatedImageBuffer(staticPngWithText, '.png'), false);
+
+    // Real APNG with acTL placed AFTER a > 5000-byte tEXt chunk must be detected as animated
+    const apngLateActl = Buffer.concat([pngSig, ihdrChunk, bigTextWithFakeMarkers, makePngChunk('acTL', Buffer.alloc(8, 0)), idatChunk, iendChunk]);
+    assert.equal(plugin.isAnimatedImageBuffer(apngLateActl, '.png'), true);
+
+    // WebP RIFF chunk helper
+    const makeRiffChunk = (fourcc, payload) => {
+        const hdr = Buffer.alloc(8);
+        hdr.write(fourcc, 0, 4, 'latin1');
+        hdr.writeUInt32LE(payload.length, 4);
+        const pad = (payload.length & 1) ? Buffer.alloc(1, 0) : Buffer.alloc(0);
+        return Buffer.concat([hdr, payload, pad]);
+    };
+    const wrapWebp = (chunks) => {
+        const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), ...chunks]);
+        const riff = Buffer.alloc(8);
+        riff.write('RIFF', 0, 4, 'latin1');
+        riff.writeUInt32LE(body.length, 4);
+        return Buffer.concat([riff, body]);
+    };
+
+    // Static WebP with EXIF > 5000 bytes containing 'ANIM' text in payload must NOT be misclassified as animated
+    const staticWebpWithExif = wrapWebp([
+        makeRiffChunk('VP8X', Buffer.from([0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0])), // EXIF bit only, no animation bit 0x02
+        makeRiffChunk('EXIF', Buffer.concat([Buffer.alloc(5000, 0x42), Buffer.from('ANIM ANMF NETSCAPE2.0', 'latin1')])),
+        makeRiffChunk('VP8 ', Buffer.alloc(16, 0)),
+    ]);
+    assert.equal(plugin.isAnimatedImageBuffer(staticWebpWithExif, '.webp'), false);
+
+    // Animated WebP with ANIM chunk past byte 5000 (after big ICCP chunk) must be detected as animated
+    const animWebpLate = wrapWebp([
+        makeRiffChunk('ICCP', Buffer.alloc(5000, 0x43)),
+        makeRiffChunk('ANIM', Buffer.alloc(6, 0)),
+    ]);
+    assert.equal(plugin.isAnimatedImageBuffer(animWebpLate, '.webp'), true);
+
+    // Animated WebP via VP8X animation flag (0x02) must be detected
+    const animWebpVp8x = wrapWebp([
+        makeRiffChunk('VP8X', Buffer.from([0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    ]);
+    assert.equal(plugin.isAnimatedImageBuffer(animWebpVp8x, '.webp'), true);
+
+    // 3. Concurrency dedup, semaphore saturation bypass, 64MP pixel cap, req.user precedence & intra-userImages symlink extension validation
+    const tmpRoot = makeTmpDir('st-v14-imgproxy-r1-');
+    try {
+        const defaultUserImgs = path.join(tmpRoot, 'default-user', 'user', 'images');
+        const aliceUserImgs = path.join(tmpRoot, 'alice', 'user', 'images');
+        fs.mkdirSync(defaultUserImgs, { recursive: true });
+        fs.mkdirSync(aliceUserImgs, { recursive: true });
+
+        const bigStaticPng = Buffer.concat([pngSig, ihdrChunk, idatChunk, iendChunk, Buffer.alloc(120 * 1024, 0x11)]);
+        fs.writeFileSync(path.join(aliceUserImgs, 'a.png'), bigStaticPng);
+        fs.writeFileSync(path.join(aliceUserImgs, 'b.png'), bigStaticPng);
+        fs.writeFileSync(path.join(aliceUserImgs, 'c.png'), bigStaticPng);
+        fs.writeFileSync(path.join(aliceUserImgs, 'huge_pixels.png'), bigStaticPng);
+        fs.writeFileSync(path.join(aliceUserImgs, 'secret.json'), '{"bad":true}');
+
+        // Attempt intra-userImages symlink fake.png -> secret.json (best-effort if OS permits file symlinks)
+        let createdFileSymlink = false;
+        try {
+            fs.symlinkSync(path.join(aliceUserImgs, 'secret.json'), path.join(aliceUserImgs, 'fake.png'), 'file');
+            createdFileSymlink = true;
+        } catch {}
+
+        let readCount = 0;
+        let resizeCount = 0;
+        let releaseGate = null;
+        let holdReads = false;
+        let nextDims = { w: 2048, h: 1536 };
+        const fakeWebp = Buffer.from('RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00tiny', 'latin1');
+
+        const mockJimp = {
+            async read(_buf) {
+                readCount++;
+                const dims = { ...nextDims };
+                if (holdReads) {
+                    await new Promise((resolve) => {
+                        const prev = releaseGate;
+                        releaseGate = () => { prev?.(); resolve(); };
+                    });
+                }
+                return {
+                    bitmap: { width: dims.w, height: dims.h, data: Buffer.alloc(16) },
+                    resize({ w }) {
+                        resizeCount++;
+                        this.bitmap.width = w;
+                        return this;
+                    },
+                    async getBuffer() { return fakeWebp; },
+                };
+            },
+        };
+
+        const routes = { get: new Map(), post: new Map() };
+        const fakeRouter = {
+            get: (p, fn) => routes.get.set(p, fn),
+            post: (p, fn) => routes.post.set(p, fn),
+        };
+        await plugin.init(fakeRouter, {
+            serverDirectory: tmpRoot,
+            publicRoot: path.join(tmpRoot, 'public'),
+            telemetryPath: path.join(tmpRoot, 'telemetry.json'),
+            userImagesDir: defaultUserImgs, // must lose to req.user.directories.userImages
+            jimpLoader: async () => mockJimp,
+            imgProxyMaxConcurrent: 2,
+        });
+
+        const invoke = async (query, userDir = aliceUserImgs) => {
+            const fn = routes.get.get('/img-proxy');
+            const out = { code: 200, jsonBody: null, rawBody: null, headers: {} };
+            const req = {
+                method: 'GET',
+                query,
+                headers: {},
+                user: { directories: { userImages: userDir }, profile: { handle: 'alice' } },
+            };
+            const res = {
+                setHeader(k, v) { out.headers[String(k).toLowerCase()] = String(v); },
+                status(c) { out.code = c; return this; },
+                sendStatus(c) { out.code = c; return this; },
+                json(b) { out.jsonBody = b; return this; },
+                end(b) { out.rawBody = b ?? null; return this; },
+            };
+            await fn(req, res);
+            return out;
+        };
+
+        // req.user.directories.userImages takes precedence over deps.userImagesDir (a.png exists only in aliceUserImgs)
+        holdReads = true;
+        const pDedup = Promise.all([
+            invoke({ src: '/user/images/a.png', w: '640' }),
+            invoke({ src: '/user/images/a.png', w: '640' }),
+            invoke({ src: '/user/images/a.png', w: '640' }),
+            invoke({ src: '/user/images/a.png', w: '640' }),
+            invoke({ src: '/user/images/a.png', w: '640' }),
+        ]);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(readCount, 1, '5 concurrent requests for the same cacheKey must dedup to 1 Jimp.read()');
+        releaseGate?.();
+        releaseGate = null;
+        const dedupResults = await pDedup;
+        for (const r of dedupResults) {
+            assert.equal(r.code, 200);
+            assert.equal(r.headers['content-type'], 'image/webp');
+        }
+
+        // Semaphore cap (maxConcurrent=2): 3 distinct images concurrently -> 2 encode, 3rd bypasses cleanly as bypass-busy
+        const p1 = invoke({ src: '/user/images/b.png', w: '640' });
+        const p2 = invoke({ src: '/user/images/c.png', w: '640' });
+        await new Promise((r) => setTimeout(r, 20));
+        const rBusy = await invoke({ src: '/user/images/huge_pixels.png', w: '640' });
+        assert.equal(rBusy.code, 200);
+        assert.equal(rBusy.headers['x-st-img-proxy'], 'bypass-busy');
+        assert.equal(Buffer.compare(rBusy.rawBody, bigStaticPng), 0);
+        releaseGate?.();
+        releaseGate = null;
+        const [rb, rc] = await Promise.all([p1, p2]);
+        assert.equal(rb.headers['content-type'], 'image/webp');
+        assert.equal(rc.headers['content-type'], 'image/webp');
+
+        // 64 MP pixel cap bypasses without calling resize()
+        holdReads = false;
+        nextDims = { w: 9000, h: 8000 }; // 72M pixels > 64M cap
+        const beforeResizeCount = resizeCount;
+        const rPixels = await invoke({ src: '/user/images/huge_pixels.png', w: '640' });
+        assert.equal(rPixels.code, 200);
+        assert.equal(rPixels.headers['x-st-img-proxy'], 'bypass-pixels');
+        assert.equal(resizeCount, beforeResizeCount, 'Images > 64MP must not invoke resize()');
+
+        // Intra-userImages symlink pointing to .json must be rejected with 403
+        if (createdFileSymlink) {
+            const rSym = await invoke({ src: '/user/images/fake.png', w: '640' });
+            assert.equal(rSym.code, 403);
+        }
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+
+    // 4. Client relative URL (`user/images/...`) matching + restoreOrig bails out after proxy toggled off + drawer-ui plugin-avail guard
+    const attrs = new Map([['src', 'user/images/hero/rel.png']]);
+    /** @type {Record<string, string>} */
+    const dataset = {};
+    /** @type {Map<string, Set<Function>>} */
+    const listeners = new Map();
+    const relImg = {
+        tagName: 'IMG',
+        dataset,
+        get src() { return attrs.get('src') || ''; },
+        set src(v) { attrs.set('src', String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        setAttribute(k, v) {
+            attrs.set(k, String(v));
+            if (k.startsWith('data-')) dataset[k.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+        },
+        removeAttribute(k) {
+            attrs.delete(k);
+            if (k.startsWith('data-')) delete dataset[k.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
+        },
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+        dispatch(type) { for (const fn of [...(listeners.get(type) || [])]) fn({ target: relImg }); },
+    };
+    const relScope = {
+        clientWidth: 640,
+        querySelectorAll(sel) {
+            // Verify selector matches relative `user/images/` without requiring leading `/`
+            if (sel.includes('img[src*="user/images/"]')) return [relImg];
+            return [];
+        },
+    };
+    vp.applyDisplayImageProxy(relScope, {
+        prefs: { displayImageProxy: 'on' },
+        origin: 'http://192.168.1.5:8000',
+        dpr: 1,
+    });
+    assert.match(String(relImg.getAttribute('src')), /^\/api\/plugins\/st-lagfix-server\/img-proxy\?src=%2Fuser%2Fimages%2Fhero%2Frel\.png&w=\d+$/);
+    assert.equal(relImg.getAttribute('data-st-orig-src'), 'user/images/hero/rel.png');
+
+    // Toggle proxy OFF -> restores original; a later image error on the original URL must NOT set data-st-proxy-failed
+    vp.applyDisplayImageProxy(relScope, {
+        prefs: { displayImageProxy: 'off' },
+        origin: 'http://192.168.1.5:8000',
+        dpr: 1,
+    });
+    assert.equal(relImg.getAttribute('src'), 'user/images/hero/rel.png');
+    relImg.dispatch('error');
+    assert.equal(relImg.getAttribute('data-st-proxy-failed'), null, 'Error after toggling proxy off must not mark data-st-proxy-failed');
+
+    // Relative non-user/images path must still be rejected by buildDisplayProxyUrl
+    assert.equal(vp.buildDisplayProxyUrl('/other/user/images/hero/rel.png', { origin: 'http://192.168.1.5:8000' }), null);
+
+    // Drawer UI factors __ST_V10_PLUGIN_AVAIL__ !== false into activeNow hint
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.match(drawerSrc, /__ST_V10_PLUGIN_AVAIL__\s*!==\s*false/);
 });
