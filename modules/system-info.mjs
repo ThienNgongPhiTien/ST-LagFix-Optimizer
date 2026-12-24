@@ -405,7 +405,7 @@ async function detectWindowsHardwareBatch() {
  * @returns {{ version: string, major: number, minor: number, patch: number, supported: boolean, needsSecurityUpdate: boolean, code: 'ok' | 'NODE_TOO_OLD' | 'NODE_SECURITY_HINT', message: string }}
  */
 export function evaluateNodeRuntimePolicy(versionStr = process.version) {
-    const raw = String(versionStr || process.version || '').trim();
+    const raw = String(versionStr ?? process.version ?? '').trim();
     const clean = raw.replace(/^v/i, '');
     const parts = clean.split('.');
     const major = Number.parseInt(parts[0] || '0', 10) || 0;

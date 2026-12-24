@@ -468,6 +468,7 @@ export function installMultiTabSync({
                         }
                     };
                     workPromise = runWork();
+                    workPromise.catch(() => {});
                 });
             });
         } catch {

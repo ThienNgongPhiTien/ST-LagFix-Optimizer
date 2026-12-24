@@ -299,6 +299,26 @@ test('V14-1: generated _stLazyRouterV14 dedupes concurrent imports, preserves HT
         const missingRes = await dispatch(missingMw, { method: 'GET', url: '/err' });
         assert.ok(missingRes.err instanceof Error, 'Rejected import must forward Error via next(err)');
 
+        const retryPath = path.join(sb.dir, 'src/endpoints/mock-retry.mjs');
+        const retryMw = _stLazyRouterV14('./endpoints/mock-retry.mjs');
+        const firstFail = await dispatch(retryMw, { method: 'GET', url: '/retry-1' });
+        assert.ok(firstFail.err instanceof Error, 'Transient rejected import must forward Error on 1st request');
+        fs.writeFileSync(
+            retryPath,
+            [
+                'export function router(req, res) {',
+                '  res.statusCode = 200;',
+                '  res.body = { recovered: true, url: req.url };',
+                '}',
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+        const secondOk = await dispatch(retryMw, { method: 'GET', url: '/retry-2' });
+        assert.equal(secondOk.err, null, '2nd request after transient import failure must recover');
+        assert.equal(secondOk.res.statusCode, 200);
+        assert.deepEqual(secondOk.res.body, { recovered: true, url: '/retry-2' });
+
         const badExportMw = _stLazyRouterV14('./endpoints/mock-bad-export.mjs');
         const badExportRes = await dispatch(badExportMw, { method: 'GET', url: '/bad' });
         assert.ok(badExportRes.err instanceof Error, 'Missing router export must forward Error via next(err)');

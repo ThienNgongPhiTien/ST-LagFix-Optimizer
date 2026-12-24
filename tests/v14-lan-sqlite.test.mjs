@@ -280,7 +280,6 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
             assert.equal(__fflateCalls.count, 0, `must not call fflate on ${host}`);
         }
 
-        // Non-loopback LAN with native CompressionStream
         // @ts-ignore test global stub
         globalThis.location = { hostname: '192.168.1.42' };
         let csCalls = 0;
@@ -299,12 +298,10 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
         assert.equal(lanRes.headers.get('Content-Encoding'), 'gzip');
         assert.equal(sha256(zlib.gunzipSync(lanRes.body)), sha256(Buffer.from(payload, 'utf8')));
 
-        // Small payload below minPayloadSize stays plain
         const small = JSON.stringify({ ok: true });
         const smallRes = await compressRequest({ method: 'POST', body: small });
         assert.equal(smallRes.body, small);
 
-        // Fallback when CompressionStream is absent
         // @ts-ignore test global stub
         globalThis.CompressionStream = undefined;
         __fflateCalls.count = 0;
@@ -313,7 +310,6 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
         assert.equal(absentRes.headers.get('Content-Encoding'), 'gzip');
         assert.equal(sha256(zlib.gunzipSync(absentRes.body)), sha256(Buffer.from(payload, 'utf8')));
 
-        // Fallback when CompressionStream throws
         // @ts-ignore test global stub
         globalThis.CompressionStream = class ThrowingCS {
             constructor() {
@@ -329,14 +325,12 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
             assert.equal(throwRes.headers.get('Content-Encoding'), 'gzip');
             assert.equal(sha256(zlib.gunzipSync(throwRes.body)), sha256(Buffer.from(payload, 'utf8')));
 
-            // maxPayloadSize skips compression completely
             setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 16, timeout: 5000 });
             __fflateCalls.count = 0;
             const tooBigRes = await compressRequest({ method: 'POST', body: payload });
             assert.equal(tooBigRes.body, payload, 'must skip payloads exceeding maxPayloadSize');
             assert.equal(__fflateCalls.count, 0);
 
-            // compressed.byteLength >= bodySize returns plainRequest
             setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 10 * 1024 * 1024, timeout: 5000 });
             // @ts-ignore test global stub
             globalThis.CompressionStream = class ExpandingCS extends RealCS {
@@ -348,7 +342,6 @@ test('V14-4: patched compressRequest skips loopback, uses CompressionStream on L
             const tinyRes = await compressRequest({ method: 'POST', body: tiny });
             assert.equal(tinyRes.body, tiny, 'must return plainRequest when gzipped output >= input size');
 
-            // CompressionStream timeout cancels stream before falling back to fflate
             setRequestCompressionConfig({ enabled: true, minPayloadSize: 1, maxPayloadSize: 10 * 1024 * 1024, timeout: 25 });
             let cancelCalled = false;
             const origBlobStream = Blob.prototype.stream;
@@ -416,7 +409,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         const fileSize = fs.statSync(chatPath).size;
         const expectedHash = sha256(Buffer.from(rawNdjson, 'utf8'));
 
-        // 1. Non-loopback + Accept-Encoding: zstd -> zstd compressed with exact SHA-256 parity
         const resLanZstd = createMockResponse();
         await streamNdjsonChatResponse(resLanZstd, chatPath, fileSize, {
             request: {
@@ -431,7 +423,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         const decoded = zlib.zstdDecompressSync(resLanZstd.getBody());
         assert.equal(sha256(decoded), expectedHash);
 
-        // 2. Loopback 127.0.0.1 -> skips zstd even with Accept-Encoding: zstd
         const resLoop = createMockResponse();
         await streamNdjsonChatResponse(resLoop, chatPath, fileSize, {
             request: {
@@ -442,13 +433,11 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         assert.equal(resLoop.getHeader('content-encoding'), undefined);
         assert.equal(sha256(resLoop.getBody()), expectedHash);
 
-        // 3. No options (backwards compat) -> skips zstd
         const resLegacy = createMockResponse();
         await streamNdjsonChatResponse(resLegacy, chatPath, fileSize);
         assert.equal(resLegacy.getHeader('content-encoding'), undefined);
         assert.equal(sha256(resLegacy.getBody()), expectedHash);
 
-        // 4. Non-loopback omitting zstd or setting q=0 -> skips zstd
         for (const ae of ['gzip, br', 'zstd;q=0, gzip']) {
             const resNoZ = createMockResponse();
             await streamNdjsonChatResponse(resNoZ, chatPath, fileSize, {
@@ -461,7 +450,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
             assert.equal(sha256(resNoZ.getBody()), expectedHash);
         }
 
-        // 5. Env kill-switch ST_LAGFIX_DISABLE_LAN_ZSTD=1 or options.disableZstd
         process.env.ST_LAGFIX_DISABLE_LAN_ZSTD = '1';
         const resEnvOff = createMockResponse();
         await streamNdjsonChatResponse(resEnvOff, chatPath, fileSize, {
@@ -483,7 +471,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         });
         assert.equal(resOptOff.getHeader('content-encoding'), undefined);
 
-        // 6. Premature abort during zstd stream terminates cleanly without hanging or throwing
         const resAbort = createMockResponse({
             onWrite: (_chunk, count, r) => {
                 if (count === 1) {
@@ -501,7 +488,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         });
         assert.equal(resAbort.destroyed, true);
 
-        // 7. streamWriteChunk resolves on close/destroy under backpressure (no hang)
         const bpRes = createMockResponse({
             onWrite: () => false,
         });
@@ -515,7 +501,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         alreadyDestroyed.destroy();
         await streamWriteChunk(alreadyDestroyed, 'nope\n');
 
-        // 8. Missing chat file error before headersSent -> 503 JSON without Content-Encoding/Vary
         const missingPath = path.join(tmpDir, 'does-not-exist.jsonl');
         const resErr = createMockResponse();
         await Promise.race([
@@ -532,7 +517,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         assert.equal(resErr.getHeader('vary'), undefined);
         assert.match(resErr.getBody().toString('utf8'), /Temporary chat read error/);
 
-        // 9. Mid-stream read error after headersSent === true -> destroys response with error
         const origCreateReadStream = fs.createReadStream;
         fs.createReadStream = /** @type {any} */ (() => {
             const pt = new PassThrough();
@@ -558,7 +542,6 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
             fs.createReadStream = origCreateReadStream;
         }
 
-        // 10. Malformed IPv6 Host header (missing ']') does not crash or misclassify as loopback
         const resMalformedHost = createMockResponse();
         await streamNdjsonChatResponse(resMalformedHost, chatPath, fileSize, {
             request: {
@@ -643,7 +626,6 @@ test('V14-4: chats-buffer-server-patch upgrades hardcoded 128 MB threshold to dy
         assert.equal(await decide({ headers: { 'x-st-ndjson': 'force' } }, { size: 1024 }, { platform: 'win32' }, queues, 'c'), 'ndjson');
         assert.equal(await decide({ headers: { 'x-st-ndjson': '1' } }, { size: 10 * MB }, { platform: 'android' }, queues, 'c'), 'ndjson');
 
-        // Also verifies upgrade regex tolerates altered comment text / whitespace
         const altDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-chats-alt-'));
         try {
             const altPath = path.join(altDir, 'src/endpoints/chats.js');

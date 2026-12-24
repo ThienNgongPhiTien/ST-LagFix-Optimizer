@@ -300,7 +300,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
             } else if (rLazy.changed) {
                 runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'applied', message: 'Đã bật nạp lười (lazy mount) các router lạnh trong src/server-startup.js.' });
             } else {
-                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: 'skipped', message: 'src/server-startup.js đã bật lazy mount router lạnh sẵn rồi.' });
+                runCtx.results.push({ id: 'patch_v14_lazy_routers', status: rLazy.status === 'already_applied' ? 'already_applied' : 'skipped', message: rLazy.status === 'already_applied' ? 'src/server-startup.js đã bật lazy mount router lạnh sẵn rồi.' : (rLazy.reason || 'Bỏ qua src/server-startup.js.') });
             }
         }
         await applyExtFetchHooksPatch(runCtx);

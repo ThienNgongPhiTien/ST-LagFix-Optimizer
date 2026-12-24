@@ -44,6 +44,7 @@ jobs:
         env:
           ST_DIR: ${{ runner.temp }}/st-staging
           REPORT_PATH: ${{ runner.temp }}/st-staging-preflight.json
+          ST_BRANCH: ${{ inputs.st_branch || 'staging' }}
         run: |
           node --input-type=module <<'EOF'
           import fs from 'node:fs';
@@ -54,11 +55,13 @@ jobs:
 
           const stDir = process.env.ST_DIR;
           const reportPath = process.env.REPORT_PATH;
+          const stBranch = process.env.ST_BRANCH || 'staging';
           const pkg = JSON.parse(fs.readFileSync(path.join(stDir, 'package.json'), 'utf8'));
           const stSha = execFileSync('git', ['-C', stDir, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
 
           const res = await runDryRunPreflight(stDir, 'default-user', CORE_CLEAN_REINSTALL_IDS, {});
           const report = {
+            stBranch,
             stVersion: pkg.version || 'unknown',
             stCommit: stSha,
             checkedAt: new Date().toISOString(),
@@ -67,7 +70,7 @@ jobs:
           fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8');
 
           const lines = [
-            `## SillyTavern \`staging\` Preflight Summary`,
+            `## SillyTavern \`${stBranch}\` Preflight Summary`,
             '',
             `- **ST Version:** \`${report.stVersion}\` (\`${report.stCommit}\`)`,
             `- **Status:** \`${String(res.status || 'unknown').toUpperCase()}\` (\`ok=${Boolean(res.ok)}\`, \`${res.durationMs} ms\`)`,
