@@ -15,6 +15,7 @@ import { refreshBrowserGpuPanel, initBrowserPanel } from './browser-panel.mjs';
 import { loadChatImportCharacters, initChatToolsPanel } from './chat-tools-panel.mjs';
 import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews, showConfirm, showToast } from './modals.mjs';
 import { initV10Panels, refreshTelemetrySummary } from './v10-panels.mjs';
+import { initLanPanel, refreshLanPanel } from './lan-panel.mjs';
 
 /**
  * @typedef {object} UiContext
@@ -489,6 +490,7 @@ function renderScanReport(scan) {
     }
     loadChatImportCharacters(ctx, scan.stPath, scan.userHandle);
     refreshTelemetrySummary(ctx);
+    refreshLanPanel(ctx);
 
     /** @type {string[]} */
     const alerts = [];
@@ -1425,6 +1427,7 @@ initBrowserPanel(ctx);
 initChatToolsPanel(ctx);
 initModals(ctx);
 initV10Panels(ctx);
+initLanPanel(ctx);
 refreshPermanentBackupViews(ctx);
 
 (async () => {

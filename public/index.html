@@ -212,6 +212,97 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
     </section>
 </div>
 
+  <details class="tool-group" id="groupLanMobile">
+    <summary class="tool-group-summary">
+      <span>📱 Chơi Trên Điện Thoại (LAN + Mã QR)</span>
+      <span class="tool-group-meta">Bật LAN 1-click • Firewall • Quét QR</span>
+    </summary>
+    <div class="tool-group-body">
+      <section class="card lan-card" aria-labelledby="secLanMobileTitle">
+        <div class="section-title">
+          <h2 id="secLanMobileTitle">📱 Chơi SillyTavern Trên Điện Thoại (Cùng Wi-Fi / LAN)</h2>
+          <button id="btnLanRefresh" type="button" class="btn-ghost ui-s2">Làm mới trạng thái</button>
+        </div>
+
+        <p class="lan-note">
+          Dùng điện thoại (iOS / Android) kết nối thẳng vào SillyTavern chạy trên máy tính này trong cùng mạng Wi-Fi. Chế độ gia đình dùng dải <code>/24</code> (chỉ cho thiết bị cùng mạng Wi-Fi nhà bạn, chặn truy cập từ bên ngoài) và tự sao lưu <code>config.yaml</code> trước khi đổi.
+        </p>
+
+        <div id="lanStatusSummary" class="lan-status-row" role="status" aria-live="polite">
+          <span class="pill pill-gray">Hãy chọn hoặc quét thư mục SillyTavern trước</span>
+        </div>
+
+        <div class="lan-grid">
+          <div class="lan-controls">
+            <div class="lan-field">
+              <label for="lanNicSelect">Card mạng LAN của máy tính (ưu tiên Wi-Fi / dây mạng thật)</label>
+              <select id="lanNicSelect" disabled>
+                <option value="">Đang chờ quét thư mục SillyTavern...</option>
+              </select>
+            </div>
+
+            <div class="lan-field">
+              <div id="lanUrlLabel" class="lan-field-label">Đường dẫn mở trên trình duyệt điện thoại</div>
+              <div class="lan-url-row">
+                <code id="lanUrlDisplay" class="lan-url-code" aria-labelledby="lanUrlLabel">Chưa có địa chỉ IP mạng LAN</code>
+                <button id="btnLanCopyUrl" type="button" class="btn-ghost ui-s33"><svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg>Copy link</button>
+              </div>
+            </div>
+
+            <div class="lan-auth-box">
+              <div class="lan-auth-toggle-row">
+                <input id="lanBasicAuthToggle" type="checkbox" />
+                <label for="lanBasicAuthToggle" class="ui-s21"><strong>Thêm mật khẩu đăng nhập (Basic Auth)</strong> — khuyên bật nếu dùng chung Wi-Fi nhiều người</label>
+              </div>
+              <div id="lanBasicAuthFields" class="lan-auth-fields hidden">
+                <div class="lan-field">
+                  <label for="lanBasicAuthUser">Tên đăng nhập riêng</label>
+                  <input id="lanBasicAuthUser" type="text" autocomplete="off" spellcheck="false" placeholder="Ví dụ: tenrieng (không dùng user)" />
+                </div>
+                <div class="lan-field">
+                  <label for="lanBasicAuthPass">Mật khẩu riêng</label>
+                  <input id="lanBasicAuthPass" type="password" autocomplete="new-password" placeholder="Không dùng mặc định password" />
+                </div>
+              </div>
+              <div class="lan-note">Lưu ý an toàn: Tên đăng nhập và mật khẩu tuyệt đối không được giữ mặc định <code>user</code> / <code>password</code>.</div>
+            </div>
+
+            <div class="lan-actions-row">
+              <button id="btnLanEnable" type="button" class="btn-primary">Bật LAN Gia Đình (/24)</button>
+              <button id="btnLanDisable" type="button" class="btn-ghost">Tắt LAN (chỉ PC)</button>
+            </div>
+
+            <div id="lanActionMsg" class="alert hidden" role="status" aria-live="polite"></div>
+          </div>
+
+          <div class="lan-qr-panel">
+            <div id="lanQrBox" class="lan-qr-box">
+              <div class="lan-qr-empty">Quét thư mục SillyTavern để hiện mã QR.</div>
+            </div>
+            <div class="lan-qr-caption">Mở Camera điện thoại quét mã QR này khi cùng mạng Wi-Fi với máy tính.</div>
+          </div>
+        </div>
+
+        <div id="lanWarnings" class="lan-warning-list" aria-live="polite"></div>
+
+        <div class="lan-firewall-box">
+          <div class="ui-s10">Tường Lửa (Firewall) Cho Cổng SillyTavern</div>
+          <div class="lan-note">Tường lửa Windows có thể chặn điện thoại kết nối vào cổng SillyTavern. Nút bên dưới chỉ mở riêng cho mạng gia đình (<code>Private</code> / <code>LocalSubnet</code>), không mở ra mạng công cộng.</div>
+          <div id="lanFirewallStatus" class="lan-note">Đang chờ kiểm tra trạng thái Firewall...</div>
+          <div class="lan-actions-row">
+            <button id="btnLanFirewallAdd" type="button" class="btn-ghost">Mở cổng Firewall (Private LAN)</button>
+            <button id="btnLanFirewallRemove" type="button" class="btn-danger-ghost">Gỡ rule Firewall</button>
+          </div>
+          <div id="lanFwManualWrap" class="lan-fw-cmd-row">
+            <code id="lanFwManualCmd" class="lan-fw-cmd"></code>
+            <button id="btnLanCopyFwCmd" type="button" class="btn-ghost ui-s33"><svg class="icon" aria-hidden="true"><use href="#ic-copy"/></svg>Copy lệnh PowerShell</button>
+          </div>
+          <div id="lanFirewallMsg" class="alert hidden" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+    </div>
+  </details>
+
   <details class="tool-group" id="groupSystemRuntime">
     <summary class="tool-group-summary">
       <span>Hệ Thống, Phần Cứng &amp; Runtime</span>
