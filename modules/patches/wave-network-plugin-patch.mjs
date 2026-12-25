@@ -508,7 +508,9 @@ export async function applyWave9And10Patches(ctx) {
                 const ajaxAnchor = "ajax: dynamicSelect2DataViaAjax(() => worldEntryKeyOptionsCache),";
                 const saveCondAnchor = "    if (\n        entryKeys.length >= 80 &&\n        dirty &&\n        !dirty.fullRequired &&\n        dirty.uids.size > 0 &&\n        dirty.uids.size <= 25 &&\n        entryKeys.length === dirty.entryCount\n    ) {";
                 const fullSaveAnchor = "    if (!savedDelta) {\n        await fetch('/api/worldinfo/edit', {";
-                const cacheSetAnchor = "    // Update cache immediately, so any future call can pull from this\n    worldInfoCache.set(name, data);";
+                const cacheSetAnchorV14 = "    // Update cache immediately, so any future call can pull from this\n    if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);\n    worldInfoCache.set(name, data);";
+                const cacheSetAnchorVanilla = "    // Update cache immediately, so any future call can pull from this\n    worldInfoCache.set(name, data);";
+                const cacheSetAnchor = src.includes(cacheSetAnchorV14) ? cacheSetAnchorV14 : cacheSetAnchorVanilla;
 
                 if (
                     !src.includes(impAnchor) ||
@@ -622,8 +624,11 @@ export async function showWorldEditor(name) {
     }
     if (!savedDelta) {
         await fetch('/api/worldinfo/edit', {`);
-                out = out.replace(cacheSetAnchor, () => `    // Update cache immediately, so any future call can pull from this
-    if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);`);
+                out = out.replace(cacheSetAnchor, () => (
+                    cacheSetAnchor === cacheSetAnchorV14
+                        ? "    // Update cache immediately, so any future call can pull from this\n    if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);\n    if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);"
+                        : "    // Update cache immediately, so any future call can pull from this\n    if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);"
+                ));
                 return { status: 'applied', content: out };
             });
             recordHookOutcome('patch_v9_wave2_boot_dom', 'public/scripts/world-info.js', rWiCliV9, 'hook public/scripts/world-info.js (S4-v9)', appliedParts, failedParts);

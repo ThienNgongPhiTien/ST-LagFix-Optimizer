@@ -1124,3 +1124,146 @@ test('P185 [v14.0.1 Empty Lorebook 1-0..0 Fix]: fresh/upgrade idempotency, missi
         assert.equal(second.body.entries[0].comment, 'NEW2', 'Plugin wiBookCache must invalidate immediately on hook call even when mtimeMs & size match');
     });
 });
+
+// ---------------------------------------------------------------------------
+// Property 186 (v14.0.3): Clean-install chain patch_worldinfo_perf -> patch_v9_wave2_boot_dom
+// ---------------------------------------------------------------------------
+test('P186 [v14.0.3 Clean-Install Chain]: patch_worldinfo_perf (_stBumpWiCacheGen) -> patch_v9_wave2_boot_dom applies cleanly on vanilla world-info.js without breaking cacheSetAnchor', async () => {
+    const { applyWorldInfoRuntimeHooks } = await import('../modules/patches/worldinfo-runtime-hooks-patch.mjs');
+    const { applyWave9And10Patches } = await import('../modules/patches/wave-network-plugin-patch.mjs');
+    const { BackupSession, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+
+    const baseWiClient = [
+        "import { batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields } from './st-v9-wi-client.js';",
+        '',
+        'export async function showWorldEditor(name) {',
+        '    if (!name) {',
+        '        await hideWorldEditor();',
+        '        return;',
+        '    }',
+        '',
+        '    const wiData = await loadWorldInfo(name);',
+        '    await displayWorldEntries(name, wiData);',
+        '}',
+        '',
+        'export async function loadWorldInfo(name) {',
+        '    if (!name) {',
+        '        return;',
+        '    }',
+        '',
+        '    if (worldInfoCache.has(name)) {',
+        '        return worldInfoCache.get(name);',
+        '    }',
+        '',
+        "    const response = await fetch('/api/worldinfo/get', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({ name: name }),',
+        "        cache: 'no-cache',",
+        '    });',
+        '',
+        '    if (response.ok) {',
+        '        const data = await response.json();',
+        '        migrateWorldInfoData(name, data);',
+        '        worldInfoCache.set(name, data);',
+        '        return data;',
+        '    }',
+        '',
+        '    return null;',
+        '}',
+        '',
+        'function updateWorldEntryKeyOptionsCache(keyOptions, { remove = false, reset = false } = {}) {',
+        '    if (!keyOptions.length) return;',
+        '}',
+        '',
+        'function getWorldInfoData() {',
+        '        // Cache keys',
+        '        const keys = entriesArray.flatMap(entry => [...entry.key, ...entry.keysecondary]);',
+        '        updateWorldEntryKeyOptionsCache(keys, { reset: true });',
+        '    return {',
+        '        ajax: dynamicSelect2DataViaAjax(() => worldEntryKeyOptionsCache),',
+        '    };',
+        '}',
+        '',
+        'export async function saveWorldInfo(name, data, immediately = false) {',
+        '    const entryKeys = Object.keys(data.entries || {});',
+        '    let savedDelta = false;',
+        '    if (',
+        '        entryKeys.length >= 80 &&',
+        '        dirty &&',
+        '        !dirty.fullRequired &&',
+        '        dirty.uids.size > 0 &&',
+        '        dirty.uids.size <= 25 &&',
+        '        entryKeys.length === dirty.entryCount',
+        '    ) {',
+        '        savedDelta = true;',
+        '    }',
+        '    if (!savedDelta) {',
+        "        await fetch('/api/worldinfo/edit', {",
+        "            method: 'POST',",
+        '        });',
+        '    }',
+        '    // Update cache immediately, so any future call can pull from this',
+        '    worldInfoCache.set(name, data);',
+        '}',
+    ].join('\n');
+
+    const wiHooked = applyWorldInfoRuntimeHooks(baseWiClient);
+    assert.equal(wiHooked.didChange, true);
+    assert.ok(wiHooked.content.includes("if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);\n    worldInfoCache.set(name, data);"));
+
+    await withTempDir('st-p186-clean-wi-', async (dir) => {
+        const wiCliRel = 'public/scripts/world-info.js';
+        const wiCliAbs = path.join(dir, wiCliRel);
+        const wiSrvAbs = path.join(dir, 'src/endpoints/worldinfo.js');
+        const scriptAbs = path.join(dir, 'public/script.js');
+        fs.mkdirSync(path.dirname(wiCliAbs), { recursive: true });
+        fs.mkdirSync(path.dirname(wiSrvAbs), { recursive: true });
+
+        fs.writeFileSync(wiSrvAbs, "import { stSqliteStore } from '../st-sqlite-store.js';\nfunction _stWiGetParsedBook() {}\nrouter.post('/save', (req, response) => {\n    if (_stWiParsedCache.size >= 2) {}\n    return response.send({ ok: true });\n});\n", 'utf8');
+        fs.writeFileSync(scriptAbs, 'export function stub() {}\n', 'utf8');
+
+        for (const [label, wiContent] of [
+            ['after_v1401_hooks', wiHooked.content],
+            ['pre_v1401_vanilla', baseWiClient],
+        ]) {
+            fs.writeFileSync(wiCliAbs, wiContent, 'utf8');
+            const results = [];
+            const incompatibleFiles = [];
+            const backup = new BackupSession(dir, 'default-user', ['patch_v9_wave2_boot_dom']);
+            const recordHookOutcome = (checkId, relPath, resObj, hookLabel, appliedParts, failedParts) => {
+                if (resObj.changed) appliedParts.push(hookLabel);
+                if (resObj.status === 'incompatible') {
+                    incompatibleFiles.push({ checkId, rel: relPath, needle: hookLabel });
+                    failedParts.push(`hook ${relPath} incompatible (${hookLabel})`);
+                }
+                if (resObj.status === 'failed') failedParts.push(resObj.reason);
+            };
+            await applyWave9And10Patches({
+                stPath: dir,
+                configPath: path.join(dir, 'config.yaml'),
+                selected: new Set(['patch_v9_wave2_boot_dom']),
+                backup,
+                results,
+                incompatibleFiles,
+                recordHookOutcome,
+            });
+            assert.equal(
+                incompatibleFiles.filter((f) => f.rel === wiCliRel).length,
+                0,
+                `${label}: world-info.js must not be marked incompatible`,
+            );
+            const out = fs.readFileSync(wiCliAbs, 'utf8');
+            assert.equal((await syntaxCheckJs(wiCliAbs)).ok, true, `${label}: output must pass syntax check`);
+            assert.equal(isCoreHookApplied('patch_v9_wave2_boot_dom', wiCliRel, out), true, `${label}: v9_wave2 predicate must pass`);
+            assert.ok(out.includes('if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);'), `${label}: partial cache guard must be applied`);
+            if (label === 'after_v1401_hooks') {
+                assert.ok(
+                    out.includes("if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);\n    if (!data.__stV9PagedPartial) worldInfoCache.set(name, data);"),
+                    'after_v1401_hooks must preserve _stBumpWiCacheGen(name) right above worldInfoCache.set',
+                );
+            }
+        }
+    });
+});
