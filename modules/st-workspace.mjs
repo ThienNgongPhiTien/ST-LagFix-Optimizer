@@ -3,6 +3,80 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
+ * Strips unquoted YAML inline comments (`#...` at start of line or after whitespace).
+ * @param {string} line
+ * @returns {string}
+ */
+function stripYamlComment(line) {
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle && line[i - 1] !== '\\') {
+            inDouble = !inDouble;
+        } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function unquoteYamlScalar(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2) {
+        if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+            return trimmed.slice(1, -1).replace(/\\(["\\])/g, '$1');
+        }
+        if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+            return trimmed.slice(1, -1).replace(/''/g, "'");
+        }
+    }
+    return trimmed;
+}
+
+/**
+ * Parses a single-line YAML flow array such as `[]` or `['::1', '127.0.0.1']`.
+ * @param {string} raw
+ * @returns {string[] | null}
+ */
+function parseYamlFlowArray(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return [];
+    /** @type {string[]} */
+    const out = [];
+    let buf = '';
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            buf += ch;
+        } else if (ch === '"' && !inSingle && inner[i - 1] !== '\\') {
+            inDouble = !inDouble;
+            buf += ch;
+        } else if (ch === ',' && !inSingle && !inDouble) {
+            const item = unquoteYamlScalar(buf);
+            if (item) out.push(item);
+            buf = '';
+        } else {
+            buf += ch;
+        }
+    }
+    const last = unquoteYamlScalar(buf);
+    if (last) out.push(last);
+    return out;
+}
+
+/**
  * @param {string} configPath
  * @returns {ParsedStConfig}
  */
@@ -24,6 +98,16 @@ export function parseConfigYaml(configPath) {
         privateAddressWhitelistMode: null,
         trustedProxies: [],
         maxUploadFileSizeMb: null,
+        whitelistMode: true,
+        whitelist: [],
+        basicAuthMode: false,
+        basicAuthUsername: '',
+        basicAuthIsDefault: true,
+        sslEnabled: false,
+        protocolIpv4: true,
+        protocolIpv6: false,
+        hostWhitelistEnabled: false,
+        enableForwardedWhitelist: true,
     };
     if (!fs.existsSync(configPath)) return result;
     result.exists = true;
@@ -31,41 +115,59 @@ export function parseConfigYaml(configPath) {
     const lines = fs.readFileSync(configPath, 'utf8').split(/\r?\n/);
     let topSection = '';
     let subSection = '';
+    let basicAuthPassword = '';
 
     for (const rawLine of lines) {
-        const stripped = rawLine.replace(/#.*$/, '');
+        const stripped = stripYamlComment(rawLine);
         if (!stripped.trim()) continue;
         const indentMatch = rawLine.match(/^(\s*)/);
         const indent = indentMatch ? indentMatch[1].length : 0;
         const listMatch = stripped.trim().match(/^-\s+(.+)$/);
         if (listMatch) {
-            const item = listMatch[1].trim().replace(/^['"]|['"]$/g, '');
+            const item = unquoteYamlScalar(listMatch[1]);
             if (topSection === 'forwardedHeaders' && subSection === 'trustedProxies' && item) {
                 result.trustedProxies.push(item);
+            } else if (topSection === 'whitelist' && !subSection && item) {
+                result.whitelist.push(item);
             }
             continue;
         }
         const m = stripped.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
         if (!m) continue;
         const key = m[1];
-        const val = m[2].trim().replace(/^['"]|['"]$/g, '');
+        const rawVal = m[2].trim();
+        const val = unquoteYamlScalar(rawVal);
+        const valLower = val.toLowerCase();
 
         if (indent === 0) {
             topSection = key;
             subSection = '';
             if (key === 'port' && val) result.port = Number(val) || 8000;
             if (key === 'dataRoot' && val) result.dataRoot = val;
-            if (key === 'listen' && val) result.listen = val === 'true';
-            if (key === 'enableUserAccounts' && val) result.enableUserAccounts = val === 'true';
-            if (key === 'enableKeepAlive' && val) result.enableKeepAlive = val === 'true';
+            if (key === 'listen' && val) result.listen = valLower === 'true';
+            if (key === 'enableUserAccounts' && val) result.enableUserAccounts = valLower === 'true';
+            if (key === 'enableKeepAlive' && val) result.enableKeepAlive = valLower === 'true';
+            if (key === 'whitelistMode' && val) result.whitelistMode = valLower === 'true';
+            if (key === 'enableForwardedWhitelist' && val) result.enableForwardedWhitelist = valLower === 'true';
+            if (key === 'basicAuthMode' && val) result.basicAuthMode = valLower === 'true';
+            if (key === 'whitelist' && rawVal) {
+                const flowItems = parseYamlFlowArray(rawVal);
+                if (flowItems) result.whitelist = flowItems;
+            }
         } else if (indent <= 2) {
-            if (!val) {
-                subSection = key;
+            if (!rawVal) {
+                if (topSection === 'basicAuthUser' && key === 'username') {
+                    result.basicAuthUsername = '';
+                } else if (topSection === 'basicAuthUser' && key === 'password') {
+                    basicAuthPassword = '';
+                } else {
+                    subSection = key;
+                }
             } else {
                 if (topSection === 'performance') {
                     if (key === 'memoryCacheCapacity') result.memoryCacheCapacity = val;
-                    if (key === 'lazyLoadCharacters') result.lazyLoadCharacters = val === 'true';
-                    if (key === 'useDiskCache') result.useDiskCache = val !== 'false';
+                    if (key === 'lazyLoadCharacters') result.lazyLoadCharacters = valLower === 'true';
+                    if (key === 'useDiskCache') result.useDiskCache = valLower !== 'false';
                 }
                 if (topSection === 'thumbnails' && key === 'quality') {
                     result.thumbnailQuality = Number(val) || 95;
@@ -77,6 +179,20 @@ export function parseConfigYaml(configPath) {
                     const n = Number(val);
                     if (Number.isFinite(n)) result.maxUploadFileSizeMb = n;
                 }
+                if (topSection === 'basicAuthUser') {
+                    if (key === 'username') result.basicAuthUsername = val;
+                    if (key === 'password') basicAuthPassword = val;
+                }
+                if (topSection === 'ssl' && key === 'enabled') {
+                    result.sslEnabled = valLower === 'true';
+                }
+                if (topSection === 'protocol') {
+                    if (key === 'ipv4') result.protocolIpv4 = valLower === 'true';
+                    if (key === 'ipv6') result.protocolIpv6 = valLower === 'true';
+                }
+                if (topSection === 'hostWhitelist' && key === 'enabled') {
+                    result.hostWhitelistEnabled = valLower === 'true';
+                }
             }
         } else {
             if (topSection === 'backups' && subSection === 'common' && key === 'numberOfBackups') {
@@ -85,8 +201,26 @@ export function parseConfigYaml(configPath) {
             if (topSection === 'backups' && subSection === 'chat' && key === 'maxTotalBackups') {
                 result.maxTotalBackups = Number(val);
             }
+            if (!subSection && topSection === 'basicAuthUser') {
+                if (key === 'username') result.basicAuthUsername = val;
+                if (key === 'password') basicAuthPassword = val;
+            }
+            if (!subSection && topSection === 'ssl' && key === 'enabled' && rawVal) {
+                result.sslEnabled = valLower === 'true';
+            }
+            if (!subSection && topSection === 'protocol' && rawVal) {
+                if (key === 'ipv4') result.protocolIpv4 = valLower === 'true';
+                if (key === 'ipv6') result.protocolIpv6 = valLower === 'true';
+            }
+            if (!subSection && topSection === 'hostWhitelist' && key === 'enabled' && rawVal) {
+                result.hostWhitelistEnabled = valLower === 'true';
+            }
         }
     }
+
+    const userNorm = result.basicAuthUsername.trim();
+    const passNorm = basicAuthPassword.trim();
+    result.basicAuthIsDefault = !userNorm || !passNorm || (userNorm === 'user' && passNorm === 'password');
 
     return result;
 }

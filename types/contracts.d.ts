@@ -14,7 +14,19 @@ interface ParsedStConfig {
     privateAddressWhitelistMode: string | null;
     trustedProxies: string[];
     maxUploadFileSizeMb: number | null;
+    whitelistMode: boolean;
+    whitelist: string[];
+    basicAuthMode: boolean;
+    basicAuthUsername: string;
+    basicAuthIsDefault: boolean;
+    sslEnabled: boolean;
+    protocolIpv4: boolean;
+    protocolIpv6: boolean;
+    hostWhitelistEnabled: boolean;
+    enableForwardedWhitelist: boolean;
 }
+
+type StConfigYamlInfo = ParsedStConfig;
 
 interface WorkspacePaths {
     stPath: string;
@@ -262,4 +274,126 @@ interface PluginRouteSpec {
     method: 'GET' | 'POST';
     path: string;
     handler: (req: any, res: any, urlObj?: URL) => any;
+}
+
+interface RawNetworkInterfaceEntry {
+    address?: string;
+    netmask?: string;
+    family?: 'IPv4' | 'IPv6' | 4 | 6 | string | number;
+    mac?: string;
+    internal?: boolean;
+    cidr?: string | null;
+}
+
+type RawNetworkInterfaceMap = Record<string, RawNetworkInterfaceEntry[] | undefined>;
+
+interface LanInterfaceInfo {
+    name: string;
+    address: string;
+    netmask: string;
+    cidr: string;
+    subnetCidr: string;
+    isVirtual: boolean;
+    tag: string;
+    score: number;
+}
+
+interface LanInterfacesResult {
+    primary: LanInterfaceInfo | null;
+    interfaces: LanInterfaceInfo[];
+    error?: string;
+}
+
+interface WindowsFirewallStatus {
+    supported: boolean;
+    networkCategory: 'private' | 'public' | 'domain' | 'unknown';
+    networkName: string;
+    hasPortRule: boolean;
+    hasManagedRule: boolean;
+    ruleName: string;
+    manualAddCmd: string;
+    manualRemoveCmd: string;
+    platformHint?: string;
+}
+
+interface WindowsFirewallCommandResult {
+    ok: boolean;
+    ruleName: string;
+    psCommand: string;
+    error?: string;
+}
+
+interface WindowsFirewallApplyResult {
+    ok: boolean;
+    action: string;
+    ruleName: string;
+    cancelled?: boolean;
+    error?: string;
+    manualCommand: string;
+}
+
+interface LanConfigUpdateOptions {
+    listen?: boolean;
+    whitelistMode?: boolean;
+    addWhitelistEntries?: string[];
+    removeWhitelistEntries?: string[];
+    basicAuthMode?: boolean;
+    basicAuthUsername?: string;
+    basicAuthPassword?: string;
+    enableUserAccounts?: boolean;
+}
+
+interface LanConfigUpdateResult {
+    ok: boolean;
+    content: string;
+    changed: boolean;
+    error?: string;
+}
+
+interface LanUrlEntry {
+    name: string;
+    address: string;
+    url: string;
+    subnetCidr: string;
+    isVirtual: boolean;
+    isPrimary: boolean;
+    tag: string;
+}
+
+interface LanWarningItem {
+    code: string;
+    severity: 'high' | 'medium' | 'info';
+    title: string;
+    message: string;
+}
+
+interface LanSetupStatus {
+    ok: boolean;
+    error?: string;
+    stPath?: string;
+    configPath?: string;
+    configExists?: boolean;
+    config?: ParsedStConfig;
+    port?: number;
+    scheme?: 'http' | 'https';
+    stRunning?: boolean;
+    interfaces?: LanInterfaceInfo[];
+    primaryInterface?: LanInterfaceInfo | null;
+    interfacesError?: string;
+    firewall?: WindowsFirewallStatus;
+    hasLegacyWhitelistTxt?: boolean;
+    privateAddressWarning?: boolean;
+    primaryUrl?: string | null;
+    urls?: LanUrlEntry[];
+    warnings?: LanWarningItem[];
+    ready?: boolean;
+}
+
+interface LanApplyResult {
+    ok: boolean;
+    changed: boolean;
+    backupId: string | null;
+    needsStRestart: boolean;
+    status?: LanSetupStatus;
+    error?: string;
 }
