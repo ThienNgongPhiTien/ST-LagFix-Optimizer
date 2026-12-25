@@ -4,6 +4,17 @@
 
 ---
 
+## v14.0.3 (2026-12-25) — Sửa Lỗi Lệch Neo `patch_v9_wave2_boot_dom` Khi Cài Mới / `Cài Lại Sạch`
+
+> Bản vá nóng khắc phục lỗi **`patch_v9_wave2_boot_dom: hook public/scripts/world-info.js không khớp anchor`** khi cài mới từ đầu hoặc bấm **`Cài lại sạch`** trên `v14.0.1` / `v14.0.2`. Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Tương thích nối tiếp giữa `patch_worldinfo_perf` (`v14.0.1`) và `patch_v9_wave2_boot_dom` ([modules/patches/wave-network-plugin-patch.mjs](modules/patches/wave-network-plugin-patch.mjs)):**
+  - Cập nhật `cacheSetAnchor` để nhận diện cả dạng có `if (typeof _stBumpWiCacheGen === 'function') _stBumpWiCacheGen(name);` (do `v14.0.1` chèn khi vá World Info trước) lẫn dạng SillyTavern gốc trước `v14.0.1`, đồng thời giữ nguyên dòng `_stBumpWiCacheGen(name)` và thêm khóa `if (!data.__stV9PagedPartial)`.
+- **Bổ sung kiểm thử hồi quy chuỗi cài mới ([tests/worldinfo-and-tokens.test.mjs](tests/worldinfo-and-tokens.test.mjs)):**
+  - Thêm bài test `P186` kiểm chứng cả luồng cài mới (`applyWorldInfoRuntimeHooks` → `patch_v9_wave2_boot_dom`) lẫn luồng trước `v14.0.1`, bảo đảm không lệch neo, đúng cú pháp và giữ nguyên đủ cả `_stBumpWiCacheGen` lẫn bảo vệ cache phân trang.
+
+---
+
 ## v14.0.2 (2026-12-25) — Sửa Lỗi Hậu Kiểm `patch_quickreply_list` Khi Nâng Cấp Từ Bản Cũ
 
 > Bản vá nhỏ xử lý lỗi `patch_quickreply_list: Hậu kiểm thất bại (chưa đủ neo vá trên: public/scripts/extensions/quick-reply/index.js)` khi người dùng nâng cấp từ ST-LagFix `v11.x` / `v10.x` lên `v14`, giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
