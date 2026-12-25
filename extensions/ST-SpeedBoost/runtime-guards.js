@@ -6,20 +6,50 @@ import { installMultiTabSync } from './multitab-sync.js';
 export { installMultiTabSync };
 
 /**
- * Prevents redundant style mutations when `textContent` or `innerHTML` is unchanged.
+ * Syncs `html.st-no-shadow` from `--shadowWidth` (0/0px) or `body.noShadows` without root `[style*=...]` selectors.
+ * @param {Document | null | undefined} [targetDocument]
+ * @returns {boolean}
+ */
+export function syncRootShadowClass(targetDocument = typeof document !== 'undefined' ? document : null) {
+    const docEl = targetDocument?.documentElement;
+    if (!docEl?.classList) return false;
+    const rawSw = String(docEl.style?.getPropertyValue?.('--shadowWidth') ?? '').trim();
+    const isNoShadow = rawSw === '0'
+        || rawSw === '0px'
+        || Boolean(targetDocument?.body?.classList?.contains?.('noShadows'));
+    const hasCls = Boolean(docEl.classList.contains?.('st-no-shadow'));
+    if (hasCls !== isNoShadow) {
+        docEl.classList.toggle('st-no-shadow', isNoShadow);
+    }
+    return isNoShadow;
+}
+
+/**
+ * Prevents redundant style mutations when `textContent`, `innerHTML`, or CSS custom properties (`--*`) are unchanged.
+ * @param {{
+ *   targetWindow?: (Window & typeof globalThis & Record<string, any>) | null,
+ *   targetDocument?: Document | null,
+ * }} [options]
  * @returns {void}
  */
-export function installStyleNoopGuard() {
+export function installStyleNoopGuard({
+    targetWindow = typeof window !== 'undefined' ? /** @type {any} */ (window) : null,
+    targetDocument = typeof document !== 'undefined' ? document : null,
+} = {}) {
     try {
-        /** @type {Window & typeof globalThis & Record<string, any>} */
-        const win = window;
-        if (!win.__ST_STYLE_NOOP_GUARD__ && typeof HTMLStyleElement !== 'undefined') {
+        /** @type {Record<string, any> | null} */
+        const win = targetWindow;
+        if (!win) return;
+        const StyleElCtor = win.HTMLStyleElement || (typeof HTMLStyleElement !== 'undefined' ? HTMLStyleElement : null);
+        if (!win.__ST_STYLE_NOOP_GUARD__ && StyleElCtor) {
             win.__ST_STYLE_NOOP_GUARD__ = true;
-            const descTc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+            const NodeCtor = win.Node || (typeof Node !== 'undefined' ? Node : null);
+            const ElemCtor = win.Element || (typeof Element !== 'undefined' ? Element : null);
+            const descTc = NodeCtor ? Object.getOwnPropertyDescriptor(NodeCtor.prototype, 'textContent') : null;
             if (descTc && typeof descTc.get === 'function' && typeof descTc.set === 'function') {
                 const getTc = descTc.get;
                 const setTc = descTc.set;
-                Object.defineProperty(HTMLStyleElement.prototype, 'textContent', {
+                Object.defineProperty(StyleElCtor.prototype, 'textContent', {
                     configurable: true,
                     enumerable: descTc.enumerable ?? true,
                     /** @this {HTMLStyleElement} */
@@ -34,11 +64,11 @@ export function installStyleNoopGuard() {
                     },
                 });
             }
-            const descIh = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+            const descIh = ElemCtor ? Object.getOwnPropertyDescriptor(ElemCtor.prototype, 'innerHTML') : null;
             if (descIh && typeof descIh.get === 'function' && typeof descIh.set === 'function') {
                 const getIh = descIh.get;
                 const setIh = descIh.set;
-                Object.defineProperty(HTMLStyleElement.prototype, 'innerHTML', {
+                Object.defineProperty(StyleElCtor.prototype, 'innerHTML', {
                     configurable: true,
                     enumerable: descIh.enumerable ?? true,
                     /** @this {HTMLStyleElement} */
@@ -54,6 +84,99 @@ export function installStyleNoopGuard() {
                 });
             }
         }
+
+        const StyleDeclCtor = win.CSSStyleDeclaration || (typeof CSSStyleDeclaration !== 'undefined' ? CSSStyleDeclaration : null);
+        if (!win.__ST_STYLE_PROP_NOOP_GUARD__ && StyleDeclCtor?.prototype) {
+            const origSetProp = StyleDeclCtor.prototype.setProperty;
+            const origGetVal = StyleDeclCtor.prototype.getPropertyValue;
+            const origGetPrio = StyleDeclCtor.prototype.getPropertyPriority;
+            const origRemoveProp = StyleDeclCtor.prototype.removeProperty;
+            if (typeof origSetProp === 'function' && typeof origGetVal === 'function') {
+                win.__ST_STYLE_PROP_NOOP_GUARD__ = true;
+                const scheduleFn = typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+                const cancelFn = typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+                /** @type {{ style: CSSStyleDeclaration, val: string | null, prio: string } | null} */
+                let pendingRootFormHeight = null;
+                /** @type {any} */
+                let formHeightTimer = null;
+                const isRootVarBusy = () => Boolean(
+                    win.__ST_IS_SCROLLING__
+                    || win.__ST_STREAM_ACTIVE__
+                    || globalThis.__ST_IS_SCROLLING__
+                    || globalThis.__ST_STREAM_ACTIVE__,
+                );
+                const flushPendingRootFormHeight = () => {
+                    formHeightTimer = null;
+                    const pending = pendingRootFormHeight;
+                    if (!pending) return;
+                    if (isRootVarBusy() && !win.__ST_V9_COMPAT_MODE__ && !globalThis.__ST_V9_COMPAT_MODE__) {
+                        formHeightTimer = scheduleFn(flushPendingRootFormHeight, 160);
+                        return;
+                    }
+                    pendingRootFormHeight = null;
+                    const nextVal = pending.val === null || pending.val === undefined ? '' : String(pending.val);
+                    const nextPrio = pending.prio ? String(pending.prio) : '';
+                    const curVal = origGetVal.call(pending.style, '--formSheldHeight');
+                    const curPrio = typeof origGetPrio === 'function' ? (origGetPrio.call(pending.style, '--formSheldHeight') || '') : '';
+                    if (curVal !== nextVal || curPrio !== nextPrio) {
+                        origSetProp.call(pending.style, '--formSheldHeight', pending.val, pending.prio);
+                    }
+                };
+                /**
+                 * @this {CSSStyleDeclaration}
+                 * @param {string} prop
+                 * @param {string | null} value
+                 * @param {string} [priority]
+                 */
+                StyleDeclCtor.prototype.setProperty = function (prop, value, priority = '') {
+                    if (typeof prop === 'string' && prop.startsWith('--')) {
+                        const nextVal = value === null || value === undefined ? '' : String(value);
+                        const nextPrio = priority ? String(priority) : '';
+                        const curVal = origGetVal.call(this, prop);
+                        const curPrio = typeof origGetPrio === 'function' ? (origGetPrio.call(this, prop) || '') : '';
+                        if (curVal === nextVal && curPrio === nextPrio) {
+                            if (prop === '--formSheldHeight' && pendingRootFormHeight && pendingRootFormHeight.style === this) {
+                                pendingRootFormHeight = null;
+                                if (formHeightTimer !== null) { cancelFn(formHeightTimer); formHeightTimer = null; }
+                            }
+                            return;
+                        }
+                        if (
+                            prop === '--formSheldHeight'
+                            && targetDocument?.documentElement?.style === this
+                            && !win.__ST_V9_COMPAT_MODE__
+                            && !globalThis.__ST_V9_COMPAT_MODE__
+                            && isRootVarBusy()
+                        ) {
+                            pendingRootFormHeight = { style: this, val: value, prio: nextPrio };
+                            if (formHeightTimer !== null) cancelFn(formHeightTimer);
+                            formHeightTimer = scheduleFn(flushPendingRootFormHeight, 160);
+                            return;
+                        }
+                        origSetProp.call(this, prop, value, priority);
+                        if (prop === '--shadowWidth' && targetDocument?.documentElement?.style === this) {
+                            syncRootShadowClass(targetDocument);
+                        }
+                        return;
+                    }
+                    return origSetProp.call(this, prop, value, priority);
+                };
+                if (typeof origRemoveProp === 'function') {
+                    /**
+                     * @this {CSSStyleDeclaration}
+                     * @param {string} prop
+                     */
+                    StyleDeclCtor.prototype.removeProperty = function (prop) {
+                        const prev = origRemoveProp.call(this, prop);
+                        if (prop === '--shadowWidth' && targetDocument?.documentElement?.style === this) {
+                            syncRootShadowClass(targetDocument);
+                        }
+                        return prev;
+                    };
+                }
+            }
+        }
+        syncRootShadowClass(targetDocument);
     } catch {}
 }
 
@@ -357,9 +480,55 @@ export function installRootScrollLockGuard(prefs = null, {
     targetDocument = typeof document !== 'undefined' ? document : null,
 } = {}) {
     if (!targetWindow || !targetDocument || typeof targetWindow.addEventListener !== 'function') {
-        return { installed: false, destroy() {} };
+        return { installed: false, sync() {}, destroy() {} };
     }
+    const syncRootClasses = () => {
+        const docEl = targetDocument.documentElement;
+        const body = targetDocument.body;
+        if (docEl?.classList) {
+            const disabled = prefs?.v9CompatMode === true || Boolean(docEl.classList.contains?.('st-v9-compat'));
+            const allowClip = !disabled && !Boolean(body?.classList?.contains?.('scrollY'));
+            if (Boolean(docEl.classList.contains?.('st-root-scroll-clip')) !== allowClip) {
+                docEl.classList.toggle('st-root-scroll-clip', allowClip);
+            }
+        }
+        syncRootShadowClass(targetDocument);
+    };
+
+    /** @type {MutationObserver | null} */
+    let bodyObs = null;
+    const attachBodyObserver = () => {
+        if (bodyObs || !targetDocument.body) return;
+        const MOCtor = targetWindow.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+        if (typeof MOCtor !== 'function') return;
+        try {
+            const cb = () => syncRootClasses();
+            /** @type {any} */ (cb).__stBypassCoalescer = true;
+            bodyObs = new MOCtor(cb);
+            bodyObs.observe(targetDocument.body, /** @type {any} */ ({
+                attributes: true,
+                attributeFilter: ['class'],
+                __stBypassCoalescer: true,
+            }));
+        } catch {
+            bodyObs = null;
+        }
+    };
+
+    const onDomReady = () => {
+        syncRootClasses();
+        attachBodyObserver();
+    };
+
+    syncRootClasses();
+    if (targetDocument.body) {
+        attachBodyObserver();
+    } else if (typeof targetDocument.addEventListener === 'function') {
+        targetDocument.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+    }
+
     const onScroll = () => {
+        syncRootClasses();
         if (prefs?.v9CompatMode === true) return;
         const docEl = targetDocument.documentElement;
         const body = targetDocument.body;
@@ -371,8 +540,17 @@ export function installRootScrollLockGuard(prefs = null, {
     targetWindow.addEventListener('scroll', onScroll, { passive: true });
     return {
         installed: true,
+        sync: syncRootClasses,
         destroy() {
             targetWindow.removeEventListener('scroll', onScroll);
+            if (typeof targetDocument.removeEventListener === 'function') {
+                targetDocument.removeEventListener('DOMContentLoaded', onDomReady);
+            }
+            if (bodyObs) {
+                try { bodyObs.disconnect(); } catch {}
+                bodyObs = null;
+            }
+            targetDocument.documentElement?.classList?.remove?.('st-root-scroll-clip');
         },
     };
 }

@@ -1040,13 +1040,26 @@ test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, 
     assert.match(css, /#send_textarea\[style\*="--prog:0%"\]/);
     assert.match(css, /#send_textarea[\s\S]*clip-path:\s*none\s*!important/);
     assert.match(css, /transition:\s*clip-path\s+0s\s*!important/);
-    assert.match(css, /html:not\(\.st-v9-compat\):not\(:has\(>\s*body\.scrollY\)\)[\s\S]*body:not\(\.scrollY\)[\s\S]*overflow:\s*clip/);
+    assert.equal(/html[^\s,{]*:has\(/i.test(css), false, 'style.css must not attach :has() directly to html');
+    assert.match(css, /html\.st-root-scroll-clip:not\(\.st-v9-compat\)[\s\S]*>\s*body:not\(\.scrollY\)[\s\S]*overflow:\s*clip/);
 
     // Root scroll lock JS guard assertions
     const listeners = new Map();
     const docEl = { scrollTop: 0, classList: makeFakeClassList([]) };
     const body = { scrollTop: 0, classList: makeFakeClassList([]) };
+    /** @type {Array<() => void>} */
+    const bodyObsCallbacks = [];
+    let bodyObsDisconnected = false;
+    class FakeMO {
+        constructor(cb) { this._cb = cb; }
+        observe(_t, opts) {
+            assert.equal(opts.subtree, undefined, 'body observer must be single-node (no subtree: true)');
+            bodyObsCallbacks.push(this._cb);
+        }
+        disconnect() { bodyObsDisconnected = true; }
+    }
     const fakeWin = {
+        MutationObserver: FakeMO,
         addEventListener(ev, fn, opts) { listeners.set(ev, { fn, opts }); },
         removeEventListener(ev) { listeners.delete(ev); },
     };
@@ -1055,6 +1068,7 @@ test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, 
     const guard = installRootScrollLockGuard(prefs, { targetWindow: /** @type {any} */ (fakeWin), targetDocument: /** @type {any} */ (fakeDoc) });
     assert.equal(guard.installed, true);
     assert.equal(listeners.get('scroll')?.opts?.passive, true);
+    assert.equal(docEl.classList.contains('st-root-scroll-clip'), true);
 
     docEl.scrollTop = 240;
     body.scrollTop = 120;
@@ -1062,21 +1076,29 @@ test('V14-3a: #send_textarea height guard runs once, idle clip-path suppressed, 
     assert.equal(docEl.scrollTop, 0);
     assert.equal(body.scrollTop, 0);
 
-    // Respects body.scrollY
+    // Respects body.scrollY & removes st-root-scroll-clip on body class change
     body.classList.add('scrollY');
+    bodyObsCallbacks.forEach((cb) => cb());
+    assert.equal(docEl.classList.contains('st-root-scroll-clip'), false);
     docEl.scrollTop = 100;
     listeners.get('scroll').fn();
     assert.equal(docEl.scrollTop, 100);
     body.classList.remove('scrollY');
+    bodyObsCallbacks.forEach((cb) => cb());
+    assert.equal(docEl.classList.contains('st-root-scroll-clip'), true);
 
     // Respects v9CompatMode
     prefs.v9CompatMode = true;
+    guard.sync();
+    assert.equal(docEl.classList.contains('st-root-scroll-clip'), false);
     docEl.scrollTop = 80;
     listeners.get('scroll').fn();
     assert.equal(docEl.scrollTop, 80);
 
     guard.destroy();
     assert.equal(listeners.has('scroll'), false);
+    assert.equal(bodyObsDisconnected, true);
+    assert.equal(docEl.classList.contains('st-root-scroll-clip'), false);
 
     // Line-count invariants
     const indexLines = fs.readFileSync(path.join(ROOT_DIR, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;

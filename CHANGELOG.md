@@ -4,6 +4,25 @@
 
 ---
 
+## v14.0.4 (2026-12-25) — Khử Bão Tính Lại CSS Trên `<html>` & Chạy Mượt Chung Với `SillyTavern-MoonlitEchoesTheme`
+
+> Bản vá nóng triệt tiêu hiện tượng tụt khung hình cuộn (`141 FPS → 12–18 FPS`, khung chậm `100–145 ms`) khi dùng `v14` cùng các theme/extension ghi biến CSS lên thẻ gốc `<html>` (như `SillyTavern-MoonlitEchoesTheme` trên thẻ có gần `20.000` node DOM). Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Loại bỏ toàn bộ selector `[style*=...]` và `:has()` trên thẻ gốc `<html>` ([extensions/ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Thay 16 dòng `html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *` (`*::before`, `*::after`) bằng 4 dòng class tĩnh `html.st-smooth-gpu.st-no-shadow` — loại bỏ hoàn toàn việc Blink đánh dấu bẩn style toàn bộ `#chat *` mỗi khi bất kỳ theme/script nào sửa `document.documentElement.style`.
+  - Thay `html:not(.st-v9-compat):not(:has(> body.scrollY))` bằng class tĩnh `html.st-root-scroll-clip:not(.st-v9-compat)` để không gắn cờ theo dõi `:has()` lên `<html>`.
+  - Bổ sung `html.st-smooth-gpu #sheld::before` vào danh sách tắt `backdrop-filter` khi bật Smooth GPU (tránh lớp mờ toàn màn hình của `MoonlitEchoesTheme` kéo nặng khi cuộn).
+- **Chốt chặn ghi trùng biến CSS (`--*`) & hoãn ghi `--formSheldHeight` lúc đang cuộn/stream ([extensions/ST-SpeedBoost/runtime-guards.js](extensions/ST-SpeedBoost/runtime-guards.js)):**
+  - `installStyleNoopGuard()` chặn ghi trùng cho mọi CSS custom property (`--*`) trên `CSSStyleDeclaration.prototype.setProperty` khi giá trị & priority không đổi, đồng bộ tức thì class `html.st-no-shadow` khi `--shadowWidth` / `body.noShadows` thay đổi, và gom hoãn ghi `--formSheldHeight` lên `<html>` trong lúc đang cuộn/stream (tự xả 1 lần khi dừng cuộn, tôn trọng `v9CompatMode`).
+  - `installRootScrollLockGuard()` đồng bộ `html.st-root-scroll-clip` và `html.st-no-shadow` qua observer đơn node trên `document.body` (không `subtree: true`).
+- **Đo kiểm chứng A/B trên Chrome `159.0.8154.113` thật (`19.599` node DOM, nạp nguyên `public/style.css` + `MoonlitEchoesTheme` CSS):**
+  - Thao tác `updateFormSheldHeight()` lúc đang cuộn: **`51.9 ms` (P95 `56.6 ms`) → `0.0 ms` (P95 `0.0 ms`)**.
+  - Ghi lặp cùng chiều cao: **`0.0 ms`**; khi chiều cao thật sự đổi lúc đứng yên: **`51.9 ms` → `34.9 ms` (`-32.8%`)** (và trên CSS ST thuần: **`34.1 ms` → `7.4 ms`**, nhanh hơn **`4.6×`**).
+- **Kiểm thử hồi quy ([tests/v14-font-gpu-imgproxy.test.mjs](tests/v14-font-gpu-imgproxy.test.mjs), [tests/v14-inp-and-tokencache.test.mjs](tests/v14-inp-and-tokencache.test.mjs)):**
+  - Khóa cứng cấm mọi selector `html[style*=...]` và `html:has(...)` trong `style.css`, kiểm chứng `setProperty` no-op guard, đồng bộ `st-no-shadow` / `st-root-scroll-clip`, và hoãn ghi `--formSheldHeight` lúc đang cuộn.
+
+---
+
 ## v14.0.3 (2026-12-25) — Sửa Lỗi Lệch Neo `patch_v9_wave2_boot_dom` Khi Cài Mới / `Cài Lại Sạch`
 
 > Bản vá nóng khắc phục lỗi **`patch_v9_wave2_boot_dom: hook public/scripts/world-info.js không khớp anchor`** khi cài mới từ đầu hoặc bấm **`Cài lại sạch`** trên `v14.0.1` / `v14.0.2`. Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.

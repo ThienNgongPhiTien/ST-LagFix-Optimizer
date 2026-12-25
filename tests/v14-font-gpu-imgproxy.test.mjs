@@ -157,7 +157,7 @@ test('V14-5a upgrade: already-patched v13.1.1 public/index.html upgrades cleanly
     }
 });
 
-test('V14-5a GPU CSS: clears root translateZ(0)/perspective under st-smooth-gpu without stripping #chat text-shadow outside #st_sb_gpu_lite', () => {
+test('V14-5a GPU CSS & style no-op guard: clears root translateZ(0), uses class-only st-no-shadow without html[style*=] invalidation, disables #sheld::before blur & skips redundant --* setProperty', async () => {
     const css = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
 
     const rootResetMatch = css.match(/html\.st-smooth-gpu\s*\{([^}]*)\}/);
@@ -167,34 +167,137 @@ test('V14-5a GPU CSS: clears root translateZ(0)/perspective under st-smooth-gpu 
     assert.match(rootBlock, /-webkit-backface-visibility:\s*visible\s*(!important)?\s*;/);
     assert.match(rootBlock, /-webkit-perspective:\s*none\s*(!important)?\s*;/);
 
-    // Ensure no unconditional html.st-smooth-gpu rule strips #chat text-shadow
+    // Must NEVER attach [style*=...] / [style$=...] selectors directly to html (causes full-DOM Blink style recalc on root CSS var updates like MoonlitEchoesTheme --formSheldHeight)
+    assert.equal(/html[^\s,{]*\[style[\*\$\^]?=/.test(css), false, 'style.css must not attach [style*=] attribute selectors to html');
+
+    // Smooth GPU disables backdrop-filter on #sheld::before as well (MoonlitEchoesTheme)
+    assert.match(css, /html\.st-smooth-gpu\s+#sheld::before\s*\{[^}]*backdrop-filter:\s*none\s*!important/);
+
+    // Ensure no unconditional html.st-smooth-gpu rule strips #chat text-shadow (must require .st-no-shadow)
     const smoothGpuRules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
         .filter((m) => m[1].includes('html.st-smooth-gpu') && /text-shadow:\s*none/i.test(m[2]));
     for (const [, selector] of smoothGpuRules) {
-        const touchesChat = /#chat\b/.test(selector);
-        if (touchesChat) {
+        if (/#chat\b/.test(selector)) {
             assert.match(
                 selector,
-                /--shadowWidth:\s*0/,
-                `html.st-smooth-gpu must NOT force-strip #chat text-shadow without --shadowWidth: 0 (found: ${selector.trim()})`,
-            );
-            assert.equal(
-                /\[style\*=["']--shadowWidth:\s*0["']\]/.test(selector),
-                false,
-                'Attribute selector must guard against matching --shadowWidth: 0.5',
+                /html\.st-smooth-gpu\.st-no-shadow\b/,
+                `html.st-smooth-gpu must NOT force-strip #chat text-shadow without .st-no-shadow (found: ${selector.trim()})`,
             );
         }
     }
-
-    // Must still have at least one --shadowWidth: 0 rule for #chat
     assert.equal(
-        smoothGpuRules.some(([selector]) => /#chat\b/.test(selector) && /--shadowWidth:\s*0/.test(selector)),
+        smoothGpuRules.some(([, selector]) => /#chat\b/.test(selector) && /html\.st-smooth-gpu\.st-no-shadow\b/.test(selector)),
         true,
-        'style.css must suppress #chat text-shadow when --shadowWidth is 0',
+        'style.css must suppress #chat text-shadow when html.st-smooth-gpu.st-no-shadow is active',
     );
 
     // #st_sb_gpu_lite (html.st-mobile-lite) retains opt-in #chat text-shadow suppression
     assert.match(css, /html\.st-mobile-lite\s+#chat\s+\.mes\s*\*[\s\S]*?text-shadow:\s*none\s*!important/);
+
+    // Runtime guard: CSSStyleDeclaration.setProperty no-op guard for --* & st-no-shadow class sync
+    const { installStyleNoopGuard, syncRootShadowClass } = await import('../extensions/ST-SpeedBoost/runtime-guards.js');
+    const makeClassList = (init = []) => {
+        const s = new Set(init);
+        return {
+            add: (c) => s.add(c),
+            remove: (c) => s.delete(c),
+            contains: (c) => s.has(c),
+            toggle: (c, force) => {
+                const next = force === undefined ? !s.has(c) : Boolean(force);
+                if (next) s.add(c);
+                else s.delete(c);
+                return next;
+            },
+        };
+    };
+    let nativeSetCalls = 0;
+    class FakeCSSStyleDeclaration {
+        constructor() {
+            this._vals = new Map();
+            this._prios = new Map();
+        }
+        setProperty(prop, val, prio = '') {
+            nativeSetCalls++;
+            const v = val === null || val === undefined ? '' : String(val);
+            if (!v) {
+                this._vals.delete(prop);
+                this._prios.delete(prop);
+            } else {
+                this._vals.set(prop, v);
+                this._prios.set(prop, prio || '');
+            }
+        }
+        getPropertyValue(prop) { return this._vals.get(prop) || ''; }
+        getPropertyPriority(prop) { return this._prios.get(prop) || ''; }
+        removeProperty(prop) {
+            const prev = this._vals.get(prop) || '';
+            this._vals.delete(prop);
+            this._prios.delete(prop);
+            return prev;
+        }
+    }
+    const rootStyle = new FakeCSSStyleDeclaration();
+    const docEl = { classList: makeClassList(['st-smooth-gpu']), style: rootStyle };
+    const body = { classList: makeClassList([]) };
+    const fakeDoc = { documentElement: docEl, body };
+    const fakeWin = { CSSStyleDeclaration: FakeCSSStyleDeclaration };
+
+    installStyleNoopGuard({ targetWindow: /** @type {any} */ (fakeWin), targetDocument: /** @type {any} */ (fakeDoc) });
+
+    // Redundant --formSheldHeight writes are skipped after the first write
+    rootStyle.setProperty('--formSheldHeight', '82px');
+    rootStyle.setProperty('--formSheldHeight', '82px');
+    rootStyle.setProperty('--formSheldHeight', '82px');
+    assert.equal(nativeSetCalls, 1, 'identical --formSheldHeight writes must no-op');
+
+    // Value or priority change passes through
+    rootStyle.setProperty('--formSheldHeight', '84px');
+    assert.equal(nativeSetCalls, 2);
+    rootStyle.setProperty('--formSheldHeight', '84px', 'important');
+    assert.equal(nativeSetCalls, 3);
+    rootStyle.setProperty('--formSheldHeight', '84px', 'important');
+    assert.equal(nativeSetCalls, 3);
+
+    // Non-custom properties always pass through
+    rootStyle.setProperty('height', '84px');
+    rootStyle.setProperty('height', '84px');
+    assert.equal(nativeSetCalls, 5);
+
+    // --shadowWidth syncs st-no-shadow accurately (0/0px => ON, 0.5/2 => OFF, body.noShadows => ON)
+    assert.equal(docEl.classList.contains('st-no-shadow'), false);
+    rootStyle.setProperty('--shadowWidth', '0');
+    assert.equal(docEl.classList.contains('st-no-shadow'), true);
+    rootStyle.setProperty('--shadowWidth', '0.5');
+    assert.equal(docEl.classList.contains('st-no-shadow'), false);
+    rootStyle.setProperty('--shadowWidth', '0px');
+    assert.equal(docEl.classList.contains('st-no-shadow'), true);
+    rootStyle.removeProperty('--shadowWidth');
+    assert.equal(docEl.classList.contains('st-no-shadow'), false);
+    body.classList.add('noShadows');
+    assert.equal(syncRootShadowClass(/** @type {any} */ (fakeDoc)), true);
+    assert.equal(docEl.classList.contains('st-no-shadow'), true);
+
+    // Defer --formSheldHeight root writes during active scroll/stream and flush once settled
+    const pendingTimers = [];
+    let timerId = 1;
+    const scrollWin = {
+        CSSStyleDeclaration: class extends FakeCSSStyleDeclaration {},
+        __ST_IS_SCROLLING__: true,
+        setTimeout: (fn) => { const id = timerId++; pendingTimers.push({ id, fn, cancelled: false }); return id; },
+        clearTimeout: (id) => { const t = pendingTimers.find((x) => x.id === id); if (t) t.cancelled = true; },
+    };
+    const scrollStyle = new scrollWin.CSSStyleDeclaration();
+    const scrollDoc = { documentElement: { classList: makeClassList(['st-smooth-gpu']), style: scrollStyle }, body: { classList: makeClassList([]) } };
+    installStyleNoopGuard({ targetWindow: /** @type {any} */ (scrollWin), targetDocument: /** @type {any} */ (scrollDoc) });
+    const callsBeforeScroll = nativeSetCalls;
+    scrollStyle.setProperty('--formSheldHeight', '88px');
+    scrollStyle.setProperty('--formSheldHeight', '72px');
+    scrollStyle.setProperty('--formSheldHeight', '90px');
+    assert.equal(nativeSetCalls, callsBeforeScroll, 'scroll-time --formSheldHeight writes must defer instead of forcing root recalc');
+    scrollWin.__ST_IS_SCROLLING__ = false;
+    pendingTimers.filter((t) => !t.cancelled).forEach((t) => t.fn());
+    assert.equal(nativeSetCalls, callsBeforeScroll + 1, 'only latest --formSheldHeight value flushes once scroll settles');
+    assert.equal(scrollStyle.getPropertyValue('--formSheldHeight'), '90px');
 
     // Line-count guardrails remain respected
     const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
