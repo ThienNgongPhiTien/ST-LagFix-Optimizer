@@ -2779,12 +2779,14 @@ async function patchRossAscendsModsJs(stPath, backup, incompatibleFiles, applied
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyFrontendRenderPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (!selected.has('patch_frontend_render_perf')) return;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
 
     const appliedParts = [];
     const failedParts = [];
@@ -2793,8 +2795,9 @@ export async function applyFrontendRenderPatch(ctx) {
         stPath,
         createSafeBackupAdapter(backup),
         getRuntimeSidecarSpecs('patch_frontend_render_perf'),
+        { forceOverwrite },
     );
-    if (sidecarRes.appliedLabels?.length) appliedParts.push(...sidecarRes.appliedLabels);
+    const sidecarLabels = sidecarRes.appliedLabels?.length ? [...sidecarRes.appliedLabels] : [];
     if (!sidecarRes.ok && sidecarRes.failedReasons?.length) failedParts.push(...sidecarRes.failedReasons);
 
     await patchTemplatesJs(stPath, backup, incompatibleFiles, appliedParts, failedParts);
@@ -2819,9 +2822,11 @@ export async function applyFrontendRenderPatch(ctx) {
     if (failedParts.length > 0) {
         results.push({ id: 'patch_frontend_render_perf', status: 'failed', message: failedParts.join('; ') });
     } else if (appliedParts.length > 0) {
-        results.push({ id: 'patch_frontend_render_perf', status: 'applied', message: `Đã tăng tốc Full-UI 60/120Hz Render, Windowing Regex, Lazy Sortable, Popper Guard & Safe Character Sync v7.0.0: ${appliedParts.join(' + ')}.` });
+        results.push({ id: 'patch_frontend_render_perf', status: 'applied', message: `Đã tăng tốc Full-UI 60/120Hz Render, Windowing Regex, Lazy Sortable, Popper Guard & Safe Character Sync v7.0.0: ${[...sidecarLabels, ...appliedParts].join(' + ')}.` });
     } else if (incompFe.length > 0) {
         results.push({ id: 'patch_frontend_render_perf', status: 'incompatible', message: `Lệch cấu trúc ở ${incompFe.map((f) => f.rel).join(', ')} — cần đưa về bản gốc ST hoặc Cài lại sạch.` });
+    } else if (sidecarLabels.length > 0) {
+        results.push({ id: 'patch_frontend_render_perf', status: 'applied', message: `Đã đồng bộ sidecar Full-UI Render: ${sidecarLabels.join(' + ')}.` });
     } else {
         results.push({ id: 'patch_frontend_render_perf', status: 'skipped', message: 'Render Chat & Khởi động trình duyệt đã được tối ưu sẵn.' });
     }

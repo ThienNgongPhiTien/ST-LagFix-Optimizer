@@ -100,6 +100,7 @@ function collectCoreTargetsForPatch(id) {
 /**
  * @typedef {object} ApplyOptimizationsOptions
  * @property {boolean} [forceCleanReinstall]
+ * @property {boolean} [forceOverwrite]
  * @property {boolean} [cleanBaseUpgrade]
  * @property {string} [sourceStPath]
  * @property {boolean} [isAndroid]
@@ -164,6 +165,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
 
     let orderedRequested = resolvePatchOrder(selectedIds);
     const forceCleanReinstall = options.forceCleanReinstall === true;
+    const forceOverwrite = options.forceOverwrite === true || forceCleanReinstall;
     const useCleanBase = options.cleanBaseUpgrade !== false;
     const sourceStPath = options.sourceStPath ? path.resolve(String(options.sourceStPath)) : stPath;
     const isAndroid = Boolean(options.isAndroid);
@@ -258,8 +260,8 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
             const failed = [rSrv, rCli].find((r) => r.status === 'failed');
             if (rCli.status === 'incompatible') runCtx.incompatibleFiles.push({ checkId: 'patch_worldinfo_perf', rel: 'public/scripts/world-info.js', needle: 'worldInfoCache / displayWorldEntries' });
             if (failed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'failed', message: failed.reason });
-            else if (('changed' in rSrv && rSrv.changed) || rCli.changed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'applied', message: 'Đã vá World Info v6.3.0: Aho-Corasick O(Haystack) + Chống tải trùng song song loadWorldInfo() + Fast Clone & Cache Hash getSortedEntries() + Tách warmup + Quiet Hot-Loop Log + Virtualizer v4.7.' });
             else if (rSrv.status === 'incompatible' || rCli.status === 'incompatible') runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'incompatible', message: 'Phiên bản World Info khác chuẩn — cần đưa về bản gốc ST hoặc dùng nút Cài lại sạch.' });
+            else if (('changed' in rSrv && rSrv.changed) || rCli.changed) runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'applied', message: 'Đã vá World Info v6.3.0: Aho-Corasick O(Haystack) + Chống tải trùng song song loadWorldInfo() + Fast Clone & Cache Hash getSortedEntries() + Tách warmup + Quiet Hot-Loop Log + Virtualizer v4.7.' });
             else runCtx.results.push({ id: 'patch_worldinfo_perf', status: 'skipped', message: 'World Info đã được cập nhật lên bản tối ưu mới nhất sẵn rồi.' });
         }
         if (runCtx.selected.has('patch_chats_buffer')) {
@@ -370,7 +372,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         backup.beginJsBatch();
         const aborted = await runGroups({
             stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
-            selected: new Set(orderedEffective), backup, results, incompatibleFiles, options, recordHookOutcome,
+            selected: new Set(orderedEffective), backup, results, incompatibleFiles, options: { ...options, forceOverwrite }, recordHookOutcome,
         });
         const cleanCommit = await backup.commitJsBatch();
         markBatchSyntaxFailures(cleanCommit.failedFiles, results);
@@ -415,7 +417,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
         backup.beginJsBatch(preFileCache);
         const aborted = await runGroups({
             stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
-            selected: new Set(orderedRequested), backup, results, incompatibleFiles, options, recordHookOutcome,
+            selected: new Set(orderedRequested), backup, results, incompatibleFiles, options: { ...options, forceOverwrite }, recordHookOutcome,
         });
         const firstCommit = await backup.commitJsBatch();
         markBatchSyntaxFailures(firstCommit.failedFiles, results);
@@ -433,12 +435,12 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                 }
             }
             const resultStatusById = new Map(results.map((r) => [r.id, r.status]));
-            const skippedWithStatus = orderedRequested.filter((id) => PATCH_INSPECTOR_STATUS_KEY[id] && resultStatusById.get(id) === 'skipped');
+            const skippedWithStatus = orderedRequested.filter((id) => PATCH_INSPECTOR_STATUS_KEY[id] && (resultStatusById.get(id) === 'skipped' || (forceOverwrite && resultStatusById.get(id) === 'already_applied')));
             if (skippedWithStatus.length > 0) {
                 const midInspect = inspectCorePatches(stPath, isAndroid, platform);
                 for (const id of skippedWithStatus) {
                     const statusKey = PATCH_INSPECTOR_STATUS_KEY[id];
-                    if (midInspect[statusKey] === 'needs_patch' || midInspect[statusKey] === 'incompatible') {
+                    if (midInspect[statusKey] === 'needs_patch' || midInspect[statusKey] === 'incompatible' || (forceOverwrite && midInspect[statusKey] === 'already_applied')) {
                         for (const rel of collectCoreTargetsForPatch(id)) {
                             if (preModifiedFiles.has(rel)) candidateFiles.add(rel);
                         }
@@ -487,7 +489,7 @@ export async function applyOptimizations(rawStPath, userHandle, selectedIds = []
                 backup.beginJsBatch();
                 const recAborted = await runGroups({
                     stPath, configPath, config, dataRootAbs, targetUser, userDir, settingsPath, presetsDir, charsDir, worldsDir,
-                    selected: new Set(orderedEffective), backup, results: recResults, incompatibleFiles: recIncomp, options, recordHookOutcome: recHookOutcome,
+                    selected: new Set(orderedEffective), backup, results: recResults, incompatibleFiles: recIncomp, options: { ...options, forceOverwrite }, recordHookOutcome: recHookOutcome,
                 });
                 const recCommit = await backup.commitJsBatch();
                 markBatchSyntaxFailures(recCommit.failedFiles, recResults);

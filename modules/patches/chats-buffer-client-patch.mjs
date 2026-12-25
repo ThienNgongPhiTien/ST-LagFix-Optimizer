@@ -867,11 +867,13 @@ function patchPreSendSpeedups(src) {
  *   stPath: string,
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
  */
 export async function patchChatsBufferClient(ctx) {
     const { stPath, backup, incompatibleFiles } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     const chatScriptPath = path.join(stPath, 'public/script.js');
     if (!fs.existsSync(chatScriptPath)) {
         return { status: 'skipped', changed: false };
@@ -881,6 +883,7 @@ export async function patchChatsBufferClient(ctx) {
         stPath,
         createSafeBackupAdapter(backup),
         getRuntimeSidecarSpecs('patch_chats_buffer'),
+        { forceOverwrite },
     );
     if (!sidecarRes.ok) {
         return { status: 'failed', changed: false, reason: sidecarRes.failedReasons.join('; ') };
@@ -921,6 +924,9 @@ export async function patchChatsBufferClient(ctx) {
 
     if (rChatClient.status === 'incompatible' && incompatibleFiles) {
         incompatibleFiles.push({ checkId: 'patch_chats_buffer', rel: 'public/script.js', needle: 'export async function getChat' });
+    }
+    if (rChatClient.status !== 'failed' && rChatClient.status !== 'incompatible' && sidecarRes.changedCount > 0 && !rChatClient.changed) {
+        return { ...rChatClient, changed: true, status: 'applied' };
     }
     return rChatClient;
 }

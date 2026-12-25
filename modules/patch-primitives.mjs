@@ -104,7 +104,7 @@ async function runBoundedSyntaxChecks(items, getPath, concurrency = SYNTAX_CHECK
 }
 
 /**
- * @typedef {{ usesCrlf: boolean, original: string, current: string, dirty: boolean }} StagedJsEntry
+ * @typedef {{ usesCrlf: boolean, original: string, current: string, dirty: boolean, forceWrite?: boolean }} StagedJsEntry
  */
 
 export class BackupSession {
@@ -192,7 +192,7 @@ export class BackupSession {
         /** @type {Array<{ absPath: string, relPath: string }>} */
         const dirtyEntries = [];
         for (const [absPath, entry] of batch.entries()) {
-            if (!entry.dirty || entry.current === entry.original) continue;
+            if (!entry.dirty || (!entry.forceWrite && entry.current === entry.original)) continue;
             this.backupFile(absPath);
             const out = entry.usesCrlf ? entry.current.replace(/\n/g, '\r\n') : entry.current;
             writeFileAtomic(absPath, out);
@@ -331,9 +331,10 @@ export class BackupSession {
  * @param {BackupSession | null} backup
  * @param {string} absPath
  * @param {(content: string) => ({ status: 'applied', content: string } | { status: 'already_applied' } | { status: 'incompatible', reason?: string } | null | undefined)} transformFn
+ * @param {{ forceWrite?: boolean }} [options]
  * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
  */
-export async function patchJsFile(backup, absPath, transformFn) {
+export async function patchJsFile(backup, absPath, transformFn, { forceWrite = false } = {}) {
     const resolved = path.resolve(absPath);
     if (backup && backup._jsBatch) {
         let entry = backup._jsBatch.get(resolved);
@@ -358,12 +359,13 @@ export async function patchJsFile(backup, absPath, transformFn) {
         if (res.status === 'incompatible') {
             return { changed: false, status: 'incompatible', reason: res.reason || 'Cấu trúc code khác phiên bản chuẩn' };
         }
-        if (res.content === entry.current) {
+        if (!forceWrite && res.content === entry.current) {
             return { changed: false, status: 'already_applied' };
         }
 
         entry.current = res.content;
         entry.dirty = true;
+        if (forceWrite) entry.forceWrite = true;
         return { changed: true, status: 'applied' };
     }
 
@@ -381,7 +383,7 @@ export async function patchJsFile(backup, absPath, transformFn) {
     if (res.status === 'incompatible') {
         return { changed: false, status: 'incompatible', reason: res.reason || 'Cấu trúc code khác phiên bản chuẩn' };
     }
-    if (res.content === normalized) {
+    if (!forceWrite && res.content === normalized) {
         return { changed: false, status: 'already_applied' };
     }
 
@@ -514,10 +516,10 @@ export function restoreBackup(rawStPath, backupId) {
 /**
  * @param {string} srcDir
  * @param {string} destDir
- * @param {{ backup?: BackupSession | null, requireAll?: boolean }} [options]
+ * @param {{ backup?: BackupSession | null, requireAll?: boolean, forceOverwrite?: boolean }} [options]
  * @returns {Promise<{ ok: boolean, error?: string, copied: number }>}
  */
-export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, requireAll = false } = {}) {
+export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, requireAll = false, forceOverwrite = false } = {}) {
     if (requireAll) {
         for (const f of ST_SPEEDBOOST_FILES) {
             if (!fs.existsSync(path.join(srcDir, f))) {
@@ -548,8 +550,8 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             const dst = path.join(destDir, f);
             if (!fs.existsSync(src)) continue;
             const existed = fs.existsSync(dst);
-            const srcBuf = fs.readFileSync(src);
-            if (existed) {
+            if (existed && !forceOverwrite) {
+                const srcBuf = fs.readFileSync(src);
                 const dstBuf = fs.readFileSync(dst);
                 const isText = /\.(?:js|mjs|css|json|md|html|txt)$/i.test(f);
                 const same = isText
@@ -583,10 +585,10 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
  * @param {string} stPath
  * @param {BackupSession | null} backup
  * @param {Array<readonly [string, string, string?]>} sidecarSpecs
- * @param {{ optRootDir?: string }} [options]
+ * @param {{ optRootDir?: string, forceOverwrite?: boolean }} [options]
  * @returns {Promise<{ ok: boolean, appliedLabels: string[], failedReasons: string[], changedCount: number }>}
  */
-export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { optRootDir = OPT_ROOT_DIR } = {}) {
+export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { optRootDir = OPT_ROOT_DIR, forceOverwrite = false } = {}) {
     const appliedLabels = [];
     const failedReasons = [];
     const touched = [];
@@ -621,7 +623,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
                 const desiredBuf = fs.readFileSync(srcAbs);
                 const exists = fs.existsSync(dstAbs);
                 const curBuf = exists ? fs.readFileSync(dstAbs) : null;
-                if (!exists || !curBuf || !curBuf.equals(desiredBuf)) {
+                if (forceOverwrite || !exists || !curBuf || !curBuf.equals(desiredBuf)) {
                     const prevBuf = (exists && !backup) ? curBuf : null;
                     if (backup) {
                         if (exists) backup.backupFile(dstAbs);
@@ -637,7 +639,7 @@ export async function deployTemplateSidecars(stPath, backup, sidecarSpecs, { opt
             const desired = fs.readFileSync(srcAbs, 'utf8');
             const exists = fs.existsSync(dstAbs);
             const cur = exists ? fs.readFileSync(dstAbs, 'utf8') : '';
-            if (!exists || cur.replace(/\r\n/g, '\n') !== desired.replace(/\r\n/g, '\n')) {
+            if (forceOverwrite || !exists || cur.replace(/\r\n/g, '\n') !== desired.replace(/\r\n/g, '\n')) {
                 const prevBuf = (exists && !backup) ? fs.readFileSync(dstAbs) : null;
                 if (backup) {
                     if (exists) backup.backupFile(dstAbs);

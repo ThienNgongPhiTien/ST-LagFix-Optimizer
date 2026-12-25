@@ -4,6 +4,27 @@
 
 ---
 
+## v14.0.5 (2026-12-25) — Chẩn Đoán Trình Duyệt Tổng Thể 1-Click & Ghi Đè Sạch Không Bỏ Qua
+
+> Bổ sung nút **🩺 Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)** chạy ngay trong bảng `⚡ ST-SpeedBoost` của SillyTavern (không cần mở F12 hay gõ lệnh) và sửa triệt để tình trạng các mục báo đỏ `Cần tối ưu` bị hiện **`Bỏ qua`** khi nâng cấp hoặc bấm **`Cài lại sạch`**. Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **🩺 Chẩn Đoán Tổng Thể Trình Duyệt 1-Click ngay trong SillyTavern ([extensions/ST-SpeedBoost/browser-doctor.js](extensions/ST-SpeedBoost/browser-doctor.js), [extensions/ST-SpeedBoost/drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [extensions/ST-SpeedBoost/diagnostics-telemetry.js](extensions/ST-SpeedBoost/diagnostics-telemetry.js), [modules/st-workspace.mjs](modules/st-workspace.mjs)):**
+  - Đặt nổi bật ngay đầu bảng `⚡ ST-SpeedBoost`: bấm 1 nút, tự chạy 4 bước (~3 giây) không cần F12 hay gõ lệnh:
+    1. Kiểm tra phiên bản `ST-SpeedBoost` đang chạy trong tab so với ổ cứng (bắt ngay lỗi quên `Ctrl + F5`), kiểm tra `Smooth GPU`, `Chế độ tương thích v9`, `Rust WASM`, `Worker`, `Service Worker`, tốc độ phản hồi máy chủ ST cục bộ (RTT) & `Server Plugin v10`.
+    2. Soi GPU WebGL (bắt ngay trường hợp bị tụt về vẽ bằng CPU `SwiftShader` / `Microsoft Basic Render Driver`), RAM Heap tab, bộ nhớ web và các hiệu ứng CSS nặng GPU (`backdrop-filter: blur`, `mask-image`, `background-attachment: fixed`).
+    3. Tự đo FPS đứng yên và tự động cuộn mượt `#chat` (~1.8 giây rồi tự trả về đúng vị trí `scrollTop` ban đầu), bắt trực tiếp khung hình chậm **LoAF (Long Animation Frames)** để chỉ đích danh script/extension gây khựng (ví dụ `MoonlitEchoesTheme`, `RossAscends-mods.js`).
+    4. Soi X-Quang DOM/thẻ đang mở (tổng nút DOM, số tin nhắn, số tin đã ẩn ngoài màn hình, số `<iframe>` đang chạy sống vs trì hoãn, ảnh Base64, danh sách extension thứ 3 đang nạp).
+  - Xuất bảng kết quả tiếng Việt kèm điểm sức khỏe `0–100`, danh sách thủ phạm xếp theo mức độ nặng, nút **`📋 Sao chép báo cáo`** (có fallback khi trình duyệt chặn Clipboard API) và nút **`⬇️ Tải file .log`** (`ST-FullDiagnosis-*.log`).
+  - Bảo mật quyền riêng tư 100%: tuyệt đối không đọc/lưu nội dung chat, prompt, Worldbook hay API key; tự che dấu mọi chuỗi nhạy cảm (`sk-...`, token) và thoát HTML chống XSS.
+- **Ghi đè sạch không bỏ qua khi bấm `Áp Dụng Tối Ưu` & `Cài lại sạch` ([modules/patch-primitives.mjs](modules/patch-primitives.mjs), [modules/patcher.mjs](modules/patcher.mjs), [public/js/main.mjs](public/js/main.mjs), `modules/patches/*.mjs`):**
+  - Sửa lỗi làm rơi mất cờ thay đổi (`sidecarRes.changedCount > 0`) ở `patchWorldInfoClient`, `patchWorldInfoServer`, `patchChatsBufferClient`, `patchChatsBufferServer` và `ram-caches-and-tokens-patch` khiến cập nhật file dùng chung (`st-lagfix-core.wasm`) lại hiện nhầm **`Bỏ qua`**.
+  - Thêm cờ `forceOverwrite` (mặc định `false` khi gọi trực tiếp ở unit test để giữ nguyên tính idempotent; tự bật `true` trên cả nút **`Áp Dụng Tối Ưu`** lẫn **`Cài lại sạch`** của giao diện Web): luôn ghi đè sạch toàn bộ sidecar, `ST-SpeedBoost`, `Plugin Server v10.0.0`, file khởi chạy (`Start-Fast-Node`, `Update-ST-Safe`, `Start-Bun`) và làm mới file lõi qua nền sạch nếu cần — vẫn giữ sao lưu đúng 1 lần trước khi ghi đè để **Khôi phục Backup** trả về nguyên trạng ban đầu, và giữ nguyên khóa bất biến `opt_prune_backups` + `data/`.
+  - Kiểm chứng `runDryRunPreflight` trên bộ cài SillyTavern `1.20.1` thực tế: **`6/6` sẵn sàng (`0` bỏ qua)** khi nâng cấp 6 mục và **`24/24` sẵn sàng (`0` bỏ qua)** khi `Cài lại sạch`.
+- **Kiểm thử hồi quy ([tests/v14-browser-doctor.test.mjs](tests/v14-browser-doctor.test.mjs), [tests/patcher-upgrades.test.mjs](tests/patcher-upgrades.test.mjs)):**
+  - Bổ sung 10 bài test mới (6 test cho `browser-doctor.js` + `drawer-ui.js` & 4 test `P74a–P74d` cho `forceOverwrite` + `restoreBackup`), đạt **389/389** unit test, kiểm tra thực tế trên Chrome `159` thật (`restoredScrollTop` chuẩn từng pixel, `0` rò rỉ dữ liệu).
+
+---
+
 ## v14.0.4 (2026-12-25) — Khử Bão Tính Lại CSS Trên `<html>` & Chạy Mượt Chung Với `SillyTavern-MoonlitEchoesTheme`
 
 > Bản vá nóng triệt tiêu hiện tượng tụt khung hình cuộn (`141 FPS → 12–18 FPS`, khung chậm `100–145 ms`) khi dùng `v14` cùng các theme/extension ghi biến CSS lên thẻ gốc `<html>` (như `SillyTavern-MoonlitEchoesTheme` trên thẻ có gần `20.000` node DOM). Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.

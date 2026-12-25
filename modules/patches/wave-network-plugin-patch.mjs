@@ -325,12 +325,14 @@ export function applyTypingPrewarmPatch(src) {
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyWave9And10Patches(ctx) {
     const { stPath, configPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     // =========================================================================
     // 15g. Core Patch v9.0.0 Wave 9.1 (P0.1 + S1-v9 + S2-v9 + A2-v9 + B1-v9)
     // =========================================================================
@@ -338,7 +340,7 @@ export async function applyWave9And10Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave1_foundation);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave1_foundation, { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -465,7 +467,7 @@ export async function applyWave9And10Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave2_boot_dom);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave2_boot_dom, { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -677,7 +679,7 @@ installV9SelectionGuard();`);
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave3_final);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v9_wave3_final, { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -1058,7 +1060,7 @@ function unblockGeneration(type) {
         const appliedParts = [];
         const failedParts = [];
 
-        const pluginDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v10_server_plugin);
+        const pluginDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v10_server_plugin, { forceOverwrite });
         if (pluginDeploy.appliedLabels.length > 0) appliedParts.push(...pluginDeploy.appliedLabels);
         if (pluginDeploy.failedReasons.length > 0) failedParts.push(...pluginDeploy.failedReasons);
 

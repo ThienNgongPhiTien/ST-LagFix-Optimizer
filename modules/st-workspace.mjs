@@ -141,6 +141,7 @@ export const ST_SPEEDBOOST_FILES = [
     'large-import.js',
     'drawer-ui.js',
     'lag-doctor.js',
+    'browser-doctor.js',
     'server-ram-panel.js',
 ];
 
