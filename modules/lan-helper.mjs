@@ -466,7 +466,12 @@ export async function applyWindowsFirewallRule(port, action, opts = {}) {
     const runExecFile = opts.execFileFn || execFileAsync;
     // UTF-16LE Base64 avoids nested quoting issues when passing commands through Start-Process -Verb RunAs.
     const encoded = Buffer.from(built.psCommand, 'utf16le').toString('base64');
-    const elevatedLauncher = `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'); exit $p.ExitCode`;
+    const elevatedLauncher = [
+        "$ErrorActionPreference = 'Stop';",
+        `try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}') }`,
+        'catch { $ex = $_.Exception; while ($null -ne $ex) { if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 1223) { exit 1223 }; $ex = $ex.InnerException }; throw };',
+        'if ($null -eq $p) { exit 1223 }; exit $p.ExitCode',
+    ].join(' ');
 
     try {
         await runExecFile(
@@ -483,6 +488,8 @@ export async function applyWindowsFirewallRule(port, action, opts = {}) {
     } catch (err) {
         const combined = [err?.stderr, err?.stdout, err?.message].filter(Boolean).join('\n').trim();
         const isCancelled = err?.code === 1223
+            || err?.code === '1223'
+            || err?.status === 1223
             || /cancel(?:l)?ed by the user|operation was cancel|ERROR_CANCELLED|\b1223\b|hủy bỏ bởi người dùng/i.test(combined);
         if (isCancelled) {
             return {

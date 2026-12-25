@@ -372,7 +372,7 @@ test('Windows Firewall helpers validate ports strictly, scope to Private+LocalSu
     assert.equal(winPriv.hasManagedRule, true);
     assert.equal(winPriv.hasPortRule, true);
 
-    // applyWindowsFirewallRule UAC cancel detection
+    // applyWindowsFirewallRule UAC cancel detection (message & exit code 1223)
     const uacCancel = await applyWindowsFirewallRule(8000, 'add', {
         platform: 'win32',
         execFileFn: async () => {
@@ -386,7 +386,20 @@ test('Windows Firewall helpers validate ports strictly, scope to Private+LocalSu
     assert.equal(uacCancel.cancelled, true);
     assert.ok(uacCancel.manualCommand.includes('-Profile Private'));
 
-    // applyWindowsFirewallRule success passes Start-Process -Verb RunAs
+    const uacCancel1223 = await applyWindowsFirewallRule(8000, 'add', {
+        platform: 'win32',
+        execFileFn: async () => {
+            const err = Object.assign(new Error('Command failed with exit code 1223'), {
+                code: 1223,
+                stderr: '',
+            });
+            throw err;
+        },
+    });
+    assert.equal(uacCancel1223.ok, false);
+    assert.equal(uacCancel1223.cancelled, true);
+
+    // applyWindowsFirewallRule success passes Start-Process -Verb RunAs with PS 5.1 terminating error & null guard
     let capturedArgs = [];
     const uacOk = await applyWindowsFirewallRule(8000, 'add', {
         platform: 'win32',
@@ -397,7 +410,10 @@ test('Windows Firewall helpers validate ports strictly, scope to Private+LocalSu
     });
     assert.equal(uacOk.ok, true);
     assert.equal(capturedArgs[0], 'powershell.exe');
-    assert.match(String(capturedArgs.at(-1)), /Start-Process powershell\.exe -Verb RunAs -Wait/);
+    const launcherCmd = String(capturedArgs.at(-1));
+    assert.match(launcherCmd, /^\$ErrorActionPreference = 'Stop';/);
+    assert.match(launcherCmd, /Start-Process powershell\.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop/);
+    assert.match(launcherCmd, /if \(\$null -eq \$p\) \{ exit 1223 \}; exit \$p\.ExitCode$/);
 });
 
 test('inspectLanSetup & applyLanSetup report warnings/HTTPS URLs and perform atomic backup-protected writes', async () => {
