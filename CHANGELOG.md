@@ -4,6 +4,20 @@
 
 ---
 
+## v14.0.2 (2026-12-25) — Sửa Lỗi Hậu Kiểm `patch_quickreply_list` Khi Nâng Cấp Từ Bản Cũ
+
+> Bản vá nhỏ xử lý lỗi `patch_quickreply_list: Hậu kiểm thất bại (chưa đủ neo vá trên: public/scripts/extensions/quick-reply/index.js)` khi người dùng nâng cấp từ ST-LagFix `v11.x` / `v10.x` lên `v14`, giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Hỗ trợ nâng cấp thẳng từ bản `v11.x` / `v10.x` & khớp cấu trúc an toàn cho `loadSets` ([modules/patches/png-and-chars.mjs](modules/patches/png-and-chars.mjs)):**
+  - Bổ sung mẫu nâng cấp `oldV11Block` (`fetch('/api/quick-replies/st-list', ...)` + fallback `/api/settings/get`) còn thiếu từ thời `v11.4.9`.
+  - Bổ sung nhánh dự phòng khớp cấu trúc bằng `findFunctionBlock` + `tokenizeJs` trong hàm `async loadSets` (giới hạn phạm vi `< 1500` ký tự, khớp đúng endpoint Quick Reply đã biết và kiểm tra chặt độ sâu ngoặc `{}` bằng `1` để tránh làm hỏng file khi gặp cấu trúc `return` sớm hoặc file bị chỉnh sửa khác chuẩn).
+- **Nhận diện đầy đủ dấu vết Quick Reply cũ trong cơ chế tự khôi phục nền sạch ([modules/vanilla-baseline.mjs](modules/vanilla-baseline.mjs)):**
+  - Bổ sung `/api/quick-replies/st-list`, `/api/plugins/st-lagfix-server/` và `let response = await fetch('/api/quick-replies/list'` vào `ST_LAGFIX_CORE_MARKER_RE` để Clean-Base Recovery & Safe ST Updater nhận diện đúng file đã vá và không chụp nhầm vào `_st_vanilla_baseline/` (không gây nhận diện nhầm trên bản SillyTavern gốc).
+- **Bổ sung kiểm thử hồi quy ([tests/v14-multitab-and-preflight.test.mjs](tests/v14-multitab-and-preflight.test.mjs)):**
+  - Thêm bài kiểm thử `V14-6b` bao phủ nâng cấp `v11.x`, `v10.x`, `loadSets` đổi định dạng, chạy thử `loadSets` cả nhánh plugin `200` lẫn fallback `404`, khóa bảo vệ độ sâu ngoặc âm tính và kiểm tra `isLikelyStLagFixModified`.
+
+---
+
 ## v14.0.1 (2026-12-25) — Chuyển Giấy Phép `PolyForm Strict License 1.0.0` & Gia Cố Chứng Cứ Nguồn Gốc Lớp 1
 
 > Bản vá pháp lý & minh bạch nguồn gốc: giữ nguyên **`0 npm install`**, `100%` hành vi tối ưu SillyTavern, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`. Không chỉnh sửa lịch sử commit hoặc các mục lịch sử bản cũ trong `CHANGELOG.md`.

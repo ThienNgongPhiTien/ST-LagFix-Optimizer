@@ -538,6 +538,190 @@ test('V14-6: drop src/endpoints/quick-replies.js core patch cleanly, keep 404 pl
     }
 });
 
+test('V14-6b: patch_quickreply_list upgrades v11.x, v10, reformatted loadSets & guards brace depth; vanilla-baseline recognizes client markers', async () => {
+    const { applyPngAndCharsPatches } = await import('../modules/patches/png-and-chars.mjs');
+    const { BackupSession, syntaxCheckJs } = await import('../modules/patch-primitives.mjs');
+    const { isCoreHookApplied } = await import('../modules/core-patch-specs.mjs');
+    const { isLikelyStLagFixModified } = await import('../modules/vanilla-baseline.mjs');
+
+    const v11Cli = [
+        'const loadSets = async () => {',
+        "    let response = await fetch('/api/quick-replies/st-list', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({}),',
+        '    });',
+        '    let payload = response.ok ? await response.json().catch(() => null) : null;',
+        '',
+        '    if (!payload || !Array.isArray(payload.quickReplyPresets)) {',
+        "        response = await fetch('/api/settings/get', {",
+        "            method: 'POST',",
+        '            headers: getRequestHeaders(),',
+        '            body: JSON.stringify({}),',
+        '        });',
+        '        payload = response.ok ? await response.json().catch(() => null) : null;',
+        '    }',
+        '',
+        '    if (response.ok && payload) {',
+        '        const setList = payload.quickReplyPresets ?? [];',
+        '        return setList;',
+        '    }',
+        '    return [];',
+        '};',
+    ].join('\n');
+
+    const v10Cli = [
+        'const loadSets = async () => {',
+        "    let response = await fetch('/api/quick-replies/list', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({}),',
+        '    });',
+        '',
+        '    if (!response.ok) {',
+        "        response = await fetch('/api/settings/get', {",
+        "            method: 'POST',",
+        '            headers: getRequestHeaders(),',
+        '            body: JSON.stringify({}),',
+        '        });',
+        '    }',
+        '',
+        '    if (response.ok) {',
+        '        const setList = (await response.json()).quickReplyPresets ?? [];',
+        '        return setList;',
+        '    }',
+        '    return [];',
+        '};',
+    ].join('\n');
+
+    const reformattedCli = [
+        'const loadSets = async () => {',
+        '  // custom formatting variant',
+        '  let response = await fetch("/api/quick-replies/st-list", {',
+        '    method: "POST",',
+        '    headers: getRequestHeaders(),',
+        '    body: JSON.stringify({}),',
+        '  });',
+        '',
+        '  let payload = response.ok ? await response.json() : null;',
+        '  if (response.ok && payload) {',
+        '    const setList = payload.quickReplyPresets ?? [];',
+        '    return setList;',
+        '  }',
+        '  return [];',
+        '};',
+    ].join('\n');
+
+    const earlyReturnCli = [
+        'const loadSets = async () => {',
+        "    const response = await fetch('/api/settings/get', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({}),',
+        '    });',
+        '    if (!response.ok) return [];',
+        '    const setList = (await response.json()).quickReplyPresets ?? [];',
+        '    return setList;',
+        '};',
+    ].join('\n');
+
+    const vanillaCli = [
+        'const loadSets = async () => {',
+        "    const response = await fetch('/api/settings/get', {",
+        "        method: 'POST',",
+        '        headers: getRequestHeaders(),',
+        '        body: JSON.stringify({}),',
+        '    });',
+        '    if (response.ok) {',
+        '        const setList = (await response.json()).quickReplyPresets ?? [];',
+        '        return setList;',
+        '    }',
+        '    return [];',
+        '};',
+    ].join('\n');
+
+    const futureVanillaCli = vanillaCli.replace('/api/settings/get', '/api/quick-replies/list');
+
+    // Marker detection checks
+    assert.equal(isLikelyStLagFixModified(v11Cli), true);
+    assert.equal(isLikelyStLagFixModified(v10Cli), true);
+    assert.equal(
+        isLikelyStLagFixModified("for (const ep of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/settings/get']) {}"),
+        true,
+    );
+    assert.equal(isLikelyStLagFixModified(vanillaCli), false);
+    assert.equal(isLikelyStLagFixModified(futureVanillaCli), false);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v14-qr-legacy-'));
+    try {
+        const qrCliRel = 'public/scripts/extensions/quick-reply/index.js';
+        const qrCliAbs = path.join(tmpRoot, qrCliRel);
+        fs.mkdirSync(path.dirname(qrCliAbs), { recursive: true });
+
+        for (const [label, input] of [
+            ['v11', v11Cli],
+            ['v10', v10Cli],
+            ['reformatted', reformattedCli],
+        ]) {
+            fs.writeFileSync(qrCliAbs, input, 'utf8');
+            const results = [];
+            const incompatibleFiles = [];
+            await applyPngAndCharsPatches({
+                stPath: tmpRoot,
+                selected: new Set(['patch_quickreply_list']),
+                backup: new BackupSession(tmpRoot, 'default-user', ['patch_quickreply_list']),
+                results,
+                incompatibleFiles,
+            });
+            assert.equal(results[0]?.status, 'applied', `${label} should apply cleanly`);
+            assert.deepEqual(incompatibleFiles, [], `${label} should have no incompatibleFiles`);
+            assert.equal((await syntaxCheckJs(qrCliAbs)).ok, true, `${label} output must pass syntax check`);
+            const out = fs.readFileSync(qrCliAbs, 'utf8');
+            assert.equal(isCoreHookApplied('patch_quickreply_list', qrCliRel, out), true, `${label} output must satisfy post-check`);
+            assert.equal(out.includes('/api/quick-replies/st-list'), false, `${label} output must remove /api/quick-replies/st-list`);
+
+            if (label === 'v11') {
+                const runLoadSets = new Function('fetch', 'getRequestHeaders', `${out}\nreturn loadSets;`);
+                const called200 = [];
+                const fastSets = await runLoadSets(async (url) => {
+                    called200.push(url);
+                    return { ok: true, status: 200, json: async () => ({ quickReplyPresets: [{ name: 'Fast' }] }) };
+                }, () => ({}))();
+                assert.deepEqual(called200, ['/api/plugins/st-lagfix-server/quick-replies-list']);
+                assert.deepEqual(fastSets, [{ name: 'Fast' }]);
+
+                const called404 = [];
+                const fallbackSets = await runLoadSets(async (url) => {
+                    called404.push(url);
+                    if (url === '/api/plugins/st-lagfix-server/quick-replies-list') {
+                        return { ok: false, status: 404, json: async () => ({}) };
+                    }
+                    return { ok: true, status: 200, json: async () => ({ quickReplyPresets: [{ name: 'Fallback' }] }) };
+                }, () => ({}))();
+                assert.deepEqual(called404, ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/settings/get']);
+                assert.deepEqual(fallbackSets, [{ name: 'Fallback' }]);
+            }
+        }
+
+        // Negative brace-depth guard
+        fs.writeFileSync(qrCliAbs, earlyReturnCli, 'utf8');
+        const negResults = [];
+        const negIncompatible = [];
+        await applyPngAndCharsPatches({
+            stPath: tmpRoot,
+            selected: new Set(['patch_quickreply_list']),
+            backup: new BackupSession(tmpRoot, 'default-user', ['patch_quickreply_list']),
+            results: negResults,
+            incompatibleFiles: negIncompatible,
+        });
+        assert.equal(negIncompatible.length, 1);
+        assert.equal(negIncompatible[0]?.checkId, 'patch_quickreply_list');
+        assert.equal(fs.readFileSync(qrCliAbs, 'utf8'), earlyReturnCli, 'early-return loadSets must remain untouched');
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
 test('V14-6: weekly ST staging preflight CI workflow exists and has safe read-only structure', () => {
     const wfPath = path.join(REPO_ROOT, '.github/workflows/st-staging-preflight.yml');
     assert.equal(fs.existsSync(wfPath), true, '.github/workflows/st-staging-preflight.yml must exist');
