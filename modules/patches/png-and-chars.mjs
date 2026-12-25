@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile, readTemplateText } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
+import { findFunctionBlock, tokenizeJs } from '../structural-patcher.mjs';
 
 /**
  * Applies PNG SIMD encoder/parser, Quick Replies st-list, character caches, and multi-core PNG card worker patches.
@@ -66,9 +67,12 @@ export async function applyPngAndCharsPatches(ctx) {
         const rCli = await patchJsFile(backup, qrCliPath, (src) => {
             if (isCoreHookApplied('patch_quickreply_list', 'public/scripts/extensions/quick-reply/index.js', src)) return { status: 'already_applied' };
 
-            const newBlock = `const loadSets = async () => {\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
+            const newBodyPrefix = `\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
+            const newBlock = `const loadSets = async () => {${newBodyPrefix}`;
 
             const oldV13Block = `const loadSets = async () => {\n    let response = null;\n    let payload = null;\n    for (const _stQrEp of ['/api/plugins/st-lagfix-server/quick-replies-list', '/api/quick-replies/st-list', '/api/settings/get']) {\n        try {\n            response = await fetch(_stQrEp, {\n                method: 'POST',\n                headers: getRequestHeaders(),\n                body: JSON.stringify({}),\n            });\n            payload = response && response.ok ? await response.json().catch(() => null) : null;\n            if (payload && Array.isArray(payload.quickReplyPresets)) break;\n        } catch {}\n    }\n\n    if (response && response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
+
+            const oldV11Block = `const loadSets = async () => {\n    let response = await fetch('/api/quick-replies/st-list', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n    let payload = response.ok ? await response.json().catch(() => null) : null;\n\n    if (!payload || !Array.isArray(payload.quickReplyPresets)) {\n        response = await fetch('/api/settings/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            body: JSON.stringify({}),\n        });\n        payload = response.ok ? await response.json().catch(() => null) : null;\n    }\n\n    if (response.ok && payload) {\n        const setList = payload.quickReplyPresets ?? [];`;
 
             const oldStockBlock = `const loadSets = async () => {\n    const response = await fetch('/api/settings/get', {\n        method: 'POST',\n        headers: getRequestHeaders(),\n        body: JSON.stringify({}),\n    });\n\n    if (response.ok) {\n        const setList = (await response.json()).quickReplyPresets ?? [];`;
 
@@ -77,11 +81,45 @@ export async function applyPngAndCharsPatches(ctx) {
             if (src.includes(oldV13Block)) {
                 return { status: 'applied', content: src.replace(oldV13Block, newBlock) };
             }
+            if (src.includes(oldV11Block)) {
+                return { status: 'applied', content: src.replace(oldV11Block, newBlock) };
+            }
             if (src.includes(oldPatchedBlock)) {
                 return { status: 'applied', content: src.replace(oldPatchedBlock, newBlock) };
             }
             if (src.includes(oldStockBlock)) {
                 return { status: 'applied', content: src.replace(oldStockBlock, newBlock) };
+            }
+
+            const fn = findFunctionBlock(src, 'loadSets');
+            if (fn && fn.isAsync) {
+                const setListMatch = /const\s+setList\s*=\s*(?:payload|\(\s*await\s+response\.json\(\s*\)\s*\))\.quickReplyPresets\s*\?\?\s*\[\]\s*;/.exec(fn.bodyText);
+                if (setListMatch && setListMatch.index < 1500) {
+                    const prefixInBody = fn.bodyText.slice(0, setListMatch.index + setListMatch[0].length);
+                    if (/['"]\/api\/(?:settings\/get|quick-replies\/(?:st-)?list|plugins\/st-lagfix-server\/quick-replies-list)['"]/.test(prefixInBody)) {
+                        const tokens = tokenizeJs(prefixInBody);
+                        let depth = 0;
+                        let balanced = true;
+                        for (const tok of tokens) {
+                            if (tok.type === 'punct') {
+                                if (tok.value === '{') depth++;
+                                else if (tok.value === '}') {
+                                    depth--;
+                                    if (depth < 0) {
+                                        balanced = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (balanced && depth === 1) {
+                            return {
+                                status: 'applied',
+                                content: src.slice(0, fn.bodyStart) + newBodyPrefix + src.slice(fn.bodyStart + prefixInBody.length),
+                            };
+                        }
+                    }
+                }
             }
             return { status: 'incompatible' };
         });
