@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "st-lagfix-core"
-version = "14.0.3"
+version = "14.0.4"

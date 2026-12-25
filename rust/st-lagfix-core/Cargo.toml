@@ -1,6 +1,6 @@
 [package]
 name = "st-lagfix-core"
-version = "14.0.3"
+version = "14.0.4"
 edition = "2021"
 license-file = "../../LICENSE"
 

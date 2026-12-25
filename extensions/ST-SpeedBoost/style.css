@@ -46,7 +46,8 @@ html.st-smooth-gpu #send_form,
 html.st-smooth-gpu #sheld,
 html.st-smooth-gpu #chat,
 html.st-smooth-gpu .drawer-content,
-html.st-smooth-gpu .popup {
+html.st-smooth-gpu .popup,
+html.st-smooth-gpu #sheld::before {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
@@ -58,22 +59,10 @@ html.st-smooth-gpu {
     -webkit-perspective: none;
 }
 
-html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat,
-html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *,
-html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::before,
-html.st-smooth-gpu[style*="--shadowWidth: 0;"] #chat *::after,
-html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat,
-html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *,
-html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::before,
-html.st-smooth-gpu[style*="--shadowWidth:0;"] #chat *::after,
-html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat,
-html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *,
-html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::before,
-html.st-smooth-gpu[style$="--shadowWidth: 0"] #chat *::after,
-html.st-smooth-gpu[style$="--shadowWidth:0"] #chat,
-html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *,
-html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::before,
-html.st-smooth-gpu[style$="--shadowWidth:0"] #chat *::after {
+html.st-smooth-gpu.st-no-shadow #chat,
+html.st-smooth-gpu.st-no-shadow #chat *,
+html.st-smooth-gpu.st-no-shadow #chat *::before,
+html.st-smooth-gpu.st-no-shadow #chat *::after {
     text-shadow: none !important;
 }
 
@@ -1232,8 +1221,8 @@ body[data-generating="true"] #rightSendForm > :is(#send_but, #mes_continue, #mes
     contain: layout style;
 }
 
-html:not(.st-v9-compat):not(:has(> body.scrollY)),
-html:not(.st-v9-compat) body:not(.scrollY) {
+html.st-root-scroll-clip:not(.st-v9-compat),
+html.st-root-scroll-clip:not(.st-v9-compat) > body:not(.scrollY) {
     overflow: clip;
 }
 
