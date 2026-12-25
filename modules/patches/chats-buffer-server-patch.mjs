@@ -1601,24 +1601,30 @@ function inspectChatsServerFlags(src) {
 
 /**
  * Patches `src/endpoints/chats.js` with streaming reads/writes, hot RAM cache, and save safety guards.
- * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
+ * }} ctx
  * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
  */
 export async function patchChatsBufferServer(ctx) {
     const { stPath, backup } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     const serverSidecars = getRuntimeSidecarSpecs('patch_chats_buffer')
         .filter(([, dst]) => dst.startsWith('src/'));
     const sidecarRes = await deployTemplateSidecars(
         stPath,
         createSafeBackupAdapter(backup),
         serverSidecars,
+        { forceOverwrite },
     );
     if (!sidecarRes.ok) {
         return { status: 'failed', changed: false, reason: sidecarRes.failedReasons.join('; ') };
     }
 
     const chatsPath = path.join(stPath, 'src/endpoints/chats.js');
-    return await patchJsFile(backup, chatsPath, (src) => {
+    const rSrv = await patchJsFile(backup, chatsPath, (src) => {
         const flags = inspectChatsServerFlags(src);
         if (
             flags.hasQueueSafeV101
@@ -1642,4 +1648,8 @@ export async function patchChatsBufferServer(ctx) {
         out = ensureStorageEngineImport(out);
         return { status: 'applied', content: out };
     });
+    if (rSrv.status !== 'failed' && rSrv.status !== 'incompatible' && sidecarRes.changedCount > 0 && !rSrv.changed) {
+        return { ...rSrv, changed: true, status: 'applied' };
+    }
+    return rSrv;
 }

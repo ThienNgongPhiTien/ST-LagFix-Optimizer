@@ -289,7 +289,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '14.0.4',
+    toolVersion = '14.0.5',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
@@ -297,6 +297,7 @@ export function createTelemetryReporter({
     maxInitialRetries = 4,
     v9CompatMode = false,
 } = {}) {
+    try { globalThis.__ST_SB_LOADED_VERSION__ = toolVersion; } catch {}
     let disabled = false;
     let started = false;
     /** @type {any} */

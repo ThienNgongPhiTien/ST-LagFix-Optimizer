@@ -11,6 +11,7 @@ import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs'
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
  * }} ctx
  * @returns {Promise<void>}
@@ -18,11 +19,12 @@ import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs'
 export async function applySqliteIndexPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
     if (selected.has('patch_sqlite_index')) {
+        const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
         const appliedParts = [];
         const failedParts = [];
 
         // A. Install / update src/st-sqlite-store.js from templates/st-sqlite-store.js
-        const sqlDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_sqlite_index);
+        const sqlDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_sqlite_index, { forceOverwrite });
         const storeReady = sqlDeploy.ok;
         if (sqlDeploy.appliedLabels.length > 0) appliedParts.push(...sqlDeploy.appliedLabels);
         if (sqlDeploy.failedReasons.length > 0) failedParts.push(...sqlDeploy.failedReasons);

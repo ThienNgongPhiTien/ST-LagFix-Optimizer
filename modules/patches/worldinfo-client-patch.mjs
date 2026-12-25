@@ -843,17 +843,25 @@ function _stGetWiAutomaton(sortedEntries) {
 
 /**
  * Patches `public/scripts/world-info.js` with Aho-Corasick scan, virtualizer, LRU, and runtime hooks.
- * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
+ * }} ctx
  * @param {boolean} wiServerReady
  * @returns {Promise<{ changed: boolean, status: string, reason?: string }>}
  */
 export async function patchWorldInfoClient(ctx, wiServerReady) {
     const { stPath, backup } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     const safeBackup = createSafeBackupAdapter(backup);
-    await deployTemplateSidecars(stPath, safeBackup, getRuntimeSidecarSpecs('patch_worldinfo_perf'));
+    const sidecarRes = await deployTemplateSidecars(stPath, safeBackup, getRuntimeSidecarSpecs('patch_worldinfo_perf'), { forceOverwrite });
+    if (!sidecarRes.ok) {
+        return { status: 'failed', changed: false, reason: sidecarRes.failedReasons.join('; ') };
+    }
 
     const wiCliPath = path.join(stPath, 'public/scripts/world-info.js');
-    return await patchJsFile(backup, wiCliPath, (src) => {
+    const rCli = await patchJsFile(backup, wiCliPath, (src) => {
         const rNames = patchWorldInfoNamesList(src, wiServerReady);
         let out = rNames.content;
         let didChange = rNames.didChange;
@@ -894,4 +902,8 @@ export async function patchWorldInfoClient(ctx, wiServerReady) {
         if (isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', src)) return { status: 'already_applied' };
         return { status: 'incompatible' };
     });
+    if (rCli.status !== 'failed' && rCli.status !== 'incompatible' && sidecarRes.changedCount > 0 && !rCli.changed) {
+        return { ...rCli, changed: true, status: 'applied' };
+    }
+    return rCli;
 }

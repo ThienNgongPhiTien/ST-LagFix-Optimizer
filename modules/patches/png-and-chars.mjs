@@ -12,11 +12,13 @@ import { findFunctionBlock, tokenizeJs } from '../structural-patcher.mjs';
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyPngAndCharsPatches(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     // =========================================================================
     // 9. Core Patch: PNG SIMD zlib.crc32 + Zero-Copy Buffer
     // =========================================================================
@@ -31,19 +33,19 @@ export async function applyPngAndCharsPatches(ctx) {
             const encNorm = encTpl.replace(/\r\n/g, '\n');
             const prsNorm = prsTpl.replace(/\r\n/g, '\n');
             const r1 = await patchJsFile(backup, encPath, (src) => {
-                if (isCoreHookApplied('patch_png_simd', 'src/png/encode.js', src) && src.replace(/\r\n/g, '\n') === encNorm) {
+                if (!forceOverwrite && isCoreHookApplied('patch_png_simd', 'src/png/encode.js', src) && src.replace(/\r\n/g, '\n') === encNorm) {
                     return { status: 'already_applied' };
                 }
                 if (!src.includes('export default function encode')) return { status: 'incompatible' };
                 return { status: 'applied', content: encTpl };
-            });
+            }, { forceWrite: forceOverwrite });
             const r2 = await patchJsFile(backup, prsPath, (src) => {
-                if (isCoreHookApplied('patch_png_simd', 'src/character-card-parser.js', src) && src.replace(/\r\n/g, '\n') === prsNorm) {
+                if (!forceOverwrite && isCoreHookApplied('patch_png_simd', 'src/character-card-parser.js', src) && src.replace(/\r\n/g, '\n') === prsNorm) {
                     return { status: 'already_applied' };
                 }
                 if (!src.includes('export const read') || !src.includes('export const write')) return { status: 'incompatible' };
                 return { status: 'applied', content: prsTpl };
-            });
+            }, { forceWrite: forceOverwrite });
             const failed = [r1, r2].find(r => r.status === 'failed');
             if (r1.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_png_simd', rel: 'src/png/encode.js', needle: 'export default function encode' });
             if (r2.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_png_simd', rel: 'src/character-card-parser.js', needle: 'export const read / write' });
@@ -530,7 +532,7 @@ export async function applyPngAndCharsPatches(ctx) {
     if (selected.has('patch_png_workers')) {
         try {
             const charsPath = path.join(stPath, 'src/endpoints/characters.js');
-            const workerDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_png_workers);
+            const workerDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_png_workers, { forceOverwrite });
             const workerChanged = workerDeploy.changedCount > 0;
             const workerFailed = !workerDeploy.ok ? workerDeploy.failedReasons.join('; ') : null;
 
@@ -577,6 +579,8 @@ export async function applyPngAndCharsPatches(ctx) {
                 }
                 if (rChars.status === 'failed') {
                     results.push({ id: 'patch_png_workers', status: 'failed', message: rChars.reason || 'Patch failed' });
+                } else if (rChars.status === 'incompatible') {
+                    results.push({ id: 'patch_png_workers', status: 'incompatible', message: 'src/endpoints/characters.js khác phiên bản — cần đưa về bản gốc ST hoặc Cài lại sạch.' });
                 } else if (workerChanged || rChars.changed) {
                     results.push({
                         id: 'patch_png_workers',

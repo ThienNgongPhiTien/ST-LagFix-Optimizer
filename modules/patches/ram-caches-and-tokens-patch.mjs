@@ -75,17 +75,20 @@ function ensureNodeBuiltinImport(src, modName, varName) {
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyTokenizerCachePatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (!selected.has('patch_tokenizer_cache')) return;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
 
     const sidecarRes = await deployTemplateSidecars(
         stPath,
         createSafeBackupAdapter(backup),
         getRuntimeSidecarSpecs('patch_tokenizer_cache'),
+        { forceOverwrite },
     );
     if (!sidecarRes.ok) {
         results.push({ id: 'patch_tokenizer_cache', status: 'failed', message: sidecarRes.failedReasons.join('; ') });
@@ -427,12 +430,13 @@ function countWebTextChunked(tokenizer, wtId, str) {
     });
 
     if (r.status === 'incompatible') incompatibleFiles.push({ checkId: 'patch_tokenizer_cache', rel: 'src/endpoints/tokenizers.js', needle: '/openai/count' });
+    const didApply = r.changed || (r.status !== 'failed' && r.status !== 'incompatible' && sidecarRes.changedCount > 0);
     results.push({
         id: 'patch_tokenizer_cache',
-        status: r.status === 'failed' ? 'failed' : (r.changed ? 'applied' : 'skipped'),
+        status: r.status === 'failed' ? 'failed' : (didApply ? 'applied' : 'skipped'),
         message: r.status === 'failed'
             ? (r.reason || 'Patch failed')
-            : (r.changed ? 'Đã nâng cấp Cache LRU SHA-256 + gộp request song song + cache theo đoạn \\n\\n cho /api/tokenizers/openai/count (cắt mạnh đơ đếm token 3–15x).' : 'tokenizers.js đã có bản cache v2 mới nhất hoặc khác chuẩn.'),
+            : (didApply ? 'Đã nâng cấp Cache LRU SHA-256 + gộp request song song + cache theo đoạn \\n\\n cho /api/tokenizers/openai/count (cắt mạnh đơ đếm token 3–15x).' : 'tokenizers.js đã có bản cache v2 mới nhất hoặc khác chuẩn.'),
     });
 }
 
@@ -473,17 +477,20 @@ const {
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyRamCachesPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (!selected.has('patch_ram_caches')) return;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
 
     const sidecarRes = await deployTemplateSidecars(
         stPath,
         createSafeBackupAdapter(backup),
         getRuntimeSidecarSpecs('patch_ram_caches'),
+        { forceOverwrite },
     );
     if (!sidecarRes.ok) {
         results.push({ id: 'patch_ram_caches', status: 'failed', message: sidecarRes.failedReasons.join('; ') });
@@ -492,6 +499,7 @@ export async function applyRamCachesPatch(ctx) {
 
     const appliedParts = [];
     const failedParts = [];
+    const sidecarLabels = sidecarRes.appliedLabels?.length ? [...sidecarRes.appliedLabels] : [];
 
     const wiPath = path.join(stPath, 'src/endpoints/worldinfo.js');
     const rWi = await patchJsFile(backup, wiPath, (src) => {
@@ -1101,9 +1109,11 @@ async function _stStringifyObjSliced(obj, sliceSubKey, budgetMs = 4, _depth = 0)
     if (failedParts.length > 0) {
         results.push({ id: 'patch_ram_caches', status: 'failed', message: failedParts.join('; ') });
     } else if (appliedParts.length > 0) {
-        results.push({ id: 'patch_ram_caches', status: 'applied', message: `Đã bật: ${appliedParts.join('; ')}.` });
+        results.push({ id: 'patch_ram_caches', status: 'applied', message: `Đã bật: ${[...sidecarLabels, ...appliedParts].join('; ')}.` });
     } else if (incompRam.length > 0) {
         results.push({ id: 'patch_ram_caches', status: 'incompatible', message: `Lệch cấu trúc ở ${incompRam.map((f) => f.rel).join(', ')} — cần đưa về bản gốc ST hoặc Cài lại sạch.` });
+    } else if (sidecarLabels.length > 0) {
+        results.push({ id: 'patch_ram_caches', status: 'applied', message: `Đã đồng bộ sidecar RAM cache: ${sidecarLabels.join('; ')}.` });
     } else {
         results.push({ id: 'patch_ram_caches', status: 'skipped', message: 'RAM cache World Info & Preset đã được bật trước đó.' });
     }
@@ -1117,17 +1127,20 @@ async function _stStringifyObjSliced(obj, sliceSubKey, budgetMs = 4, _depth = 0)
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyOpenAiPresetsLazyPatch(ctx) {
     const { stPath, selected, backup, results, incompatibleFiles } = ctx;
     if (!selected.has('patch_openai_presets_lazy')) return;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
 
     const sidecarRes = await deployTemplateSidecars(
         stPath,
         createSafeBackupAdapter(backup),
         getRuntimeSidecarSpecs('patch_openai_presets_lazy'),
+        { forceOverwrite },
     );
     if (!sidecarRes.ok) {
         results.push({ id: 'patch_openai_presets_lazy', status: 'failed', message: sidecarRes.failedReasons.join('; ') });
@@ -1136,6 +1149,7 @@ export async function applyOpenAiPresetsLazyPatch(ctx) {
 
     const appliedParts = [];
     const failedParts = [];
+    const sidecarLabels = sidecarRes.appliedLabels?.length ? [...sidecarRes.appliedLabels] : [];
 
     const presetsEpPath = path.join(stPath, 'src/endpoints/presets.js');
     const rPre = await patchJsFile(backup, presetsEpPath, (src) => {
@@ -1462,10 +1476,15 @@ router.post('/save', async function (request, response) {
         if (rOai.status === 'failed') failedParts.push(rOai.reason || 'Patch failed');
     }
 
+    const incompOai = incompatibleFiles.filter((f) => f.checkId === 'patch_openai_presets_lazy');
     if (failedParts.length > 0) {
         results.push({ id: 'patch_openai_presets_lazy', status: 'failed', message: failedParts.join('; ') });
     } else if (appliedParts.length > 0) {
-        results.push({ id: 'patch_openai_presets_lazy', status: 'applied', message: `Đã bật Lazy-Load OpenAI Presets: ${appliedParts.join(', ')}.` });
+        results.push({ id: 'patch_openai_presets_lazy', status: 'applied', message: `Đã bật Lazy-Load OpenAI Presets: ${[...sidecarLabels, ...appliedParts].join(', ')}.` });
+    } else if (incompOai.length > 0) {
+        results.push({ id: 'patch_openai_presets_lazy', status: 'incompatible', message: `Lệch cấu trúc ở ${incompOai.map((f) => f.rel).join(', ')} — cần đưa về bản gốc ST hoặc Cài lại sạch.` });
+    } else if (sidecarLabels.length > 0) {
+        results.push({ id: 'patch_openai_presets_lazy', status: 'applied', message: `Đã đồng bộ sidecar Lazy-Load OpenAI Presets: ${sidecarLabels.join(', ')}.` });
     } else {
         results.push({ id: 'patch_openai_presets_lazy', status: 'skipped', message: 'Lazy-Load OpenAI Presets đã được bật trước đó.' });
     }

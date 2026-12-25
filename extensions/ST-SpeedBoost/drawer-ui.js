@@ -2,7 +2,53 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import { createServerRamPanelController } from './server-ram-panel.js';
 import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
+import { runFullBrowserDiagnosis, renderBrowserDoctorHtml } from './browser-doctor.js';
 import { applyLazyChatMedia, shouldEnableDisplayImageProxy } from './chat-viewport.js';
+
+/**
+ * @param {string} text
+ * @returns {Promise<boolean>}
+ */
+async function copyDiagText(text) {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch {}
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);
+    try {
+        ta.select();
+        return document.execCommand('copy');
+    } catch {
+        return false;
+    } finally {
+        ta.remove();
+    }
+}
+
+/** @param {string} text */
+function downloadDiagLog(text) {
+    const now = new Date();
+    const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ST-FullDiagnosis-${stamp}.log`;
+    document.body.appendChild(a);
+    try {
+        a.click();
+    } finally {
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 1000);
+    }
+}
 
 /**
  * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
@@ -60,6 +106,18 @@ export function createDrawerUi(handle = {}) {
                     <button type="button" class="menu_button st-sb-ul-toggle" id="st_sb_ul_toggle">${prefs.ultraLiteMode ? '🔌 Tắt Chế Độ Siêu Đơn Giản' : '🥔 Bật Chế Độ Siêu Đơn Giản'}</button>
                   </div>
                   <div class="st-sb-ul-msg" id="st_sb_ul_msg" style="display:none;"></div>
+                </div>
+
+                <div class="st-sb-fulldiag" id="st_sb_full_diag_wrap" style="margin:6px 0; padding:8px 10px; border-radius:8px; border:1px solid rgba(56,189,248,0.42); background:rgba(14,116,144,0.14); display:flex; flex-direction:column; gap:6px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <b>🩺 Chẩn Đoán Tổng Thể Trình Duyệt</b>
+                    <button type="button" class="menu_button" id="st_sb_full_diag_btn" style="width:auto; margin:0; padding:5px 12px; font-size:0.86em; font-weight:600; border:1px solid rgba(56,189,248,0.65); background:rgba(56,189,248,0.2); color:#e0f2fe;">🩺 Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)</button>
+                  </div>
+                  <span class="st-speedboost-hint" style="margin-top:0;">
+                    Đo nhanh ~2.5 giây: GPU, hiệu ứng CSS mờ/mask, FPS đứng yên &amp; cuộn thực tế, script LoAF gây khựng, DOM/iframe, RAM &amp; kiểm tra tab cũ. 100% không đọc hay lưu nội dung chat, prompt hoặc API key.
+                  </span>
+                  <div id="st_sb_full_diag_status" style="display:none; font-size:12px; color:#bae6fd;"></div>
+                  <div id="st_sb_full_diag_box" style="display:none; padding:8px 9px; border-radius:6px; background:rgba(15,23,42,0.58); border:1px solid rgba(148,163,184,0.3); font-size:11.5px; line-height:1.45;"></div>
                 </div>
 
                 <div class="st-sb-scroll-warn" id="st_sb_scroll_warn_box" style="display:none;">
@@ -720,6 +778,61 @@ export function createDrawerUi(handle = {}) {
             box.innerHTML = renderLagDoctorHtml(diag);
         };
         document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', runLagDoctorUi);
+
+        /** @type {Record<string, any> | null} */
+        let lastFullDiagReport = null;
+        let fullDiagRunning = false;
+
+        const fullDiagBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('st_sb_full_diag_btn'));
+        fullDiagBtn?.addEventListener('click', async () => {
+            if (fullDiagRunning) return;
+            const statusEl = document.getElementById('st_sb_full_diag_status');
+            const boxEl = document.getElementById('st_sb_full_diag_box');
+            fullDiagRunning = true;
+            fullDiagBtn.disabled = true;
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.textContent = '⏳ 1/4 Đang bắt đầu chẩn đoán trình duyệt...';
+            }
+            try {
+                const report = await runFullBrowserDiagnosis({
+                    win: window,
+                    doc: document,
+                    prefs,
+                    onProgress: (step) => {
+                        if (statusEl) statusEl.textContent = `⏳ ${step}`;
+                    },
+                });
+                lastFullDiagReport = report;
+                if (statusEl) {
+                    statusEl.textContent = `✅ Hoàn tất chẩn đoán — Điểm sức khỏe: ${report.score}/100`;
+                }
+                if (boxEl) {
+                    boxEl.style.display = 'block';
+                    boxEl.innerHTML = renderBrowserDoctorHtml(report);
+                    const copyBtn = document.getElementById('st_sb_full_diag_copy');
+                    copyBtn?.addEventListener('click', async () => {
+                        if (!lastFullDiagReport?.plainText) return;
+                        const ok = await copyDiagText(lastFullDiagReport.plainText);
+                        if (copyBtn) {
+                            copyBtn.textContent = ok ? '✅ Đã sao chép!' : '⚠️ Không thể sao chép';
+                            setTimeout(() => { copyBtn.textContent = '📋 Sao chép báo cáo'; }, 1800);
+                        }
+                    });
+                    document.getElementById('st_sb_full_diag_dl')?.addEventListener('click', () => {
+                        if (!lastFullDiagReport?.plainText) return;
+                        downloadDiagLog(lastFullDiagReport.plainText);
+                    });
+                }
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.textContent = `❌ Chẩn đoán thất bại: ${String(err?.message || err || 'Lỗi không rõ')}`;
+                }
+            } finally {
+                fullDiagRunning = false;
+                fullDiagBtn.disabled = false;
+            }
+        });
 
         let activeWiWarnMsg = '';
         let lastWiClampAt = 0;

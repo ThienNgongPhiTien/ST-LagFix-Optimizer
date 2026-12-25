@@ -798,6 +798,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
             const isAndroid = Boolean(options.isAndroid);
             const isMac = !isAndroid && platform === 'darwin';
             const useUnix = isAndroid || platform !== 'win32';
+            const forceLauncher = Boolean(options.forceUpdateLauncher || options.forceOverwrite || options.forceCleanReinstall);
             const uvThreads = Math.max(4, Math.min(16, Number(options.uvThreadpoolSize) || (isAndroid ? 4 : 8)));
             const ramMB = Math.max(512, Math.min(24576, Math.round(Number(options.v8MaxOldSpaceMB) || (isAndroid ? 1024 : 4096))));
             const semiSpaceMB = getSemiSpaceSizeMB({ totalRamGB: options.totalRamGB, maxRamMB: ramMB, isAndroid });
@@ -815,12 +816,12 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const cmdFresh = !isMac || (existsCmd && curCmd.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curCmd.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curCmd.includes('NODE_COMPILE_CACHE=') && curCmd.includes('/opt/homebrew/bin') && curCmd.includes('BASH_SOURCE[0]') && hasExpectedSemiSpace(curCmd));
                 const safeShPath = path.join(stPath, 'update-st-safe.sh');
                 const safeShExisted = fs.existsSync(safeShPath);
-                if (!safeShExisted) {
-                    backup.recordCreated(safeShPath);
-                    writeFileAtomic(safeShPath, buildUpdateStSafeSh());
-                    try { fs.chmodSync(safeShPath, 0o755); } catch {}
-                }
-                if (!options.forceUpdateLauncher && shFresh && cmdFresh) {
+                if (!forceLauncher && shFresh && cmdFresh) {
+                    if (!safeShExisted) {
+                        backup.recordCreated(safeShPath);
+                        writeFileAtomic(safeShPath, buildUpdateStSafeSh());
+                        try { fs.chmodSync(safeShPath, 0o755); } catch {}
+                    }
                     results.push({
                         id: 'create_start_fast',
                         status: safeShExisted ? 'skipped' : 'applied',
@@ -835,8 +836,8 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     else backup.recordCreated(shPath);
                     writeFileAtomic(shPath, buildStartFastSh(ramMB, uvThreads, { isMac, isAndroid, isCommand: false, totalRamGB: options.totalRamGB }));
                     try { fs.chmodSync(shPath, 0o755); } catch {}
-                    const safeShPath = path.join(stPath, 'update-st-safe.sh');
-                    if (!fs.existsSync(safeShPath)) backup.recordCreated(safeShPath);
+                    if (safeShExisted) backup.backupFile(safeShPath);
+                    else backup.recordCreated(safeShPath);
                     writeFileAtomic(safeShPath, buildUpdateStSafeSh());
                     try { fs.chmodSync(safeShPath, 0o755); } catch {}
                     if (isMac) {
@@ -861,11 +862,11 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const cur = exists ? fs.readFileSync(batPath, 'utf8') : '';
                 const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
                 const safeBatExisted = fs.existsSync(safeBatPath);
-                if (!safeBatExisted) {
-                    backup.recordCreated(safeBatPath);
-                    writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
-                }
-                if (exists && !options.forceUpdateLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=') && hasExpectedSemiSpace(cur)) {
+                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=') && hasExpectedSemiSpace(cur)) {
+                    if (!safeBatExisted) {
+                        backup.recordCreated(safeBatPath);
+                        writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
+                    }
                     results.push({
                         id: 'create_start_fast',
                         status: safeBatExisted ? 'skipped' : 'applied',
@@ -877,8 +878,8 @@ export async function applyConfigAndSettingsPatches(ctx) {
                     if (exists) backup.backupFile(batPath);
                     else backup.recordCreated(batPath);
                     writeFileAtomic(batPath, buildStartFastNodeBat(uvThreads, ramMB, { totalRamGB: options.totalRamGB }));
-                    const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
-                    if (!fs.existsSync(safeBatPath)) backup.recordCreated(safeBatPath);
+                    if (safeBatExisted) backup.backupFile(safeBatPath);
+                    else backup.recordCreated(safeBatPath);
                     writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
                     results.push({
                         id: 'create_start_fast',
@@ -896,11 +897,12 @@ export async function applyConfigAndSettingsPatches(ctx) {
 
     if (selected.has('opt_mobile_boost_ext')) {
         try {
+            const forceOverwrite = Boolean(options.forceOverwrite || options.forceCleanReinstall);
             const srcDir = fileURLToPath(new URL('../../extensions/ST-SpeedBoost', import.meta.url));
             const extBase = path.join(stPath, 'public', 'scripts', 'extensions', 'third-party');
             const destDir = path.join(extBase, 'ST-SpeedBoost');
             assertInsideRoot(stPath, destDir);
-            const deployRes = await deploySpeedBoostFiles(srcDir, destDir, { backup });
+            const deployRes = await deploySpeedBoostFiles(srcDir, destDir, { backup, forceOverwrite });
 
             // Automatically migrate/clean legacy separate folders (ST-MobileBoost & ST-LagProfiler) into backup!
             const migrated = [];
@@ -934,6 +936,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
             const isAndroid = Boolean(options.isAndroid);
             const isMac = !isAndroid && platform === 'darwin';
             const useUnix = isAndroid || platform !== 'win32';
+            const forceLauncher = Boolean(options.forceUpdateLauncher || options.forceOverwrite || options.forceCleanReinstall);
             const uvThreads = Math.max(4, Math.min(16, Number(options.uvThreadpoolSize) || 8));
             const ramMB = Math.max(1024, Math.min(24576, Math.round(Number(options.v8MaxOldSpaceMB) || 4096)));
             const ramBytes = ramMB * 1048576;
@@ -949,7 +952,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const curCmd = existsCmd ? fs.readFileSync(cmdPath, 'utf8') : '';
                 const shFresh = existsSh && curSh.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curSh.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curSh.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`) && curSh.includes('BASH_SOURCE[0]');
                 const cmdFresh = !isMac || (existsCmd && curCmd.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && curCmd.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && curCmd.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`) && curCmd.includes('BASH_SOURCE[0]'));
-                if (!options.forceUpdateLauncher && shFresh && cmdFresh) {
+                if (!forceLauncher && shFresh && cmdFresh) {
                     results.push({
                         id: 'opt_create_start_bun',
                         status: 'skipped',
@@ -980,7 +983,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const batPath = path.join(stPath, 'Start-Bun.bat');
                 const exists = fs.existsSync(batPath);
                 const cur = exists ? fs.readFileSync(batPath, 'utf8') : '';
-                if (exists && !options.forceUpdateLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`)) {
+                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`)) {
                     results.push({ id: 'opt_create_start_bun', status: 'skipped', message: `Start-Bun.bat đã là bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB).` });
                 } else {
                     if (exists) backup.backupFile(batPath);

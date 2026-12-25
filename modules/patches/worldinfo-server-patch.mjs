@@ -5,12 +5,17 @@ import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs'
 
 /**
  * Patches `src/endpoints/worldinfo.js` with `/names`, server-ram endpoints, and atomic delta saves.
- * @param {{ stPath: string, backup: import('../patch-primitives.mjs').BackupSession }} ctx
+ * @param {{
+ *   stPath: string,
+ *   backup: import('../patch-primitives.mjs').BackupSession,
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
+ * }} ctx
  * @returns {Promise<{ changed?: boolean, status: string, reason?: string }>}
  */
 export async function patchWorldInfoServer(ctx) {
     const { stPath, backup } = ctx;
-    const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_worldinfo_perf);
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
+    const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_worldinfo_perf, { forceOverwrite });
     if (!sidecarRes.ok) {
         return { status: 'failed', reason: sidecarRes.failedReasons.join('; ') || 'Failed to deploy st-server-ram-core.js' };
     }
@@ -538,5 +543,8 @@ router.post('/edit', async (request, response) => {
             if (isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', src)) return { status: 'already_applied' };
             return { status: 'incompatible' };
         });
+    if (rSrv.status !== 'failed' && rSrv.status !== 'incompatible' && sidecarRes.changedCount > 0 && !rSrv.changed) {
+        return { ...rSrv, changed: true, status: 'applied' };
+    }
     return rSrv;
 }

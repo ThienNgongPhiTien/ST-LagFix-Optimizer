@@ -236,12 +236,14 @@ function findSaveSettingsTryBlock(src) {
  *   backup: import('../patch-primitives.mjs').BackupSession,
  *   results: import('../patcher.mjs').PatchOutcome[],
  *   incompatibleFiles?: import('../patcher.mjs').IncompatibleHookInfo[],
+ *   options?: import('../patcher.mjs').ApplyOptimizationsOptions,
  *   recordHookOutcome: (checkId: string, relPath: string, resObj: { changed: boolean, status: string, reason?: string }, label: string, appliedParts: string[], failedParts: string[]) => void,
  * }} ctx
  * @returns {Promise<void>}
  */
 export async function applyWave8Patches(ctx) {
     const { stPath, configPath, selected, backup, results, incompatibleFiles, recordHookOutcome } = ctx;
+    const forceOverwrite = Boolean(ctx.options?.forceOverwrite || ctx.options?.forceCleanReinstall);
     // =========================================================================
     // 15c. Core Patch v8.0.0 Wave 1 (Sidecar Modules: S1 + S2 + A2)
     // =========================================================================
@@ -249,7 +251,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave1_pipeline, { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -565,7 +567,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave2_storage'));
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave2_storage'), { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -745,7 +747,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave3_boot_ui'));
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, getRuntimeSidecarSpecs('patch_v8_wave3_boot_ui'), { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);
@@ -973,7 +975,7 @@ export async function applyWave8Patches(ctx) {
         const appliedParts = [];
         const failedParts = [];
 
-        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave4_final);
+        const sidecarRes = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v8_wave4_final, { forceOverwrite });
         const sidecarsOk = sidecarRes.ok;
         if (sidecarRes.appliedLabels.length > 0) appliedParts.push(...sidecarRes.appliedLabels);
         if (sidecarRes.failedReasons.length > 0) failedParts.push(...sidecarRes.failedReasons);

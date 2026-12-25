@@ -80,6 +80,20 @@ interface StLagFixGlobals {
     __ST_V8_TRIM_MEDIA_LRU__?: () => void;
     __ST_V9_PRESET_MIRROR__?: Record<string, any>;
     __ST_MULTITAB_SYNC__?: Record<string, any>;
+    __ST_SB_LOADED_VERSION__?: string;
+    __ST_OBSERVER_COALESCER_V14__?: {
+        installed?: boolean;
+        flushNow?: () => void;
+        getStats?: () => Record<string, any>;
+        destroy?: () => void;
+        [key: string]: any;
+    };
+    __ST_TAB_RESET_FORENSICS__?: {
+        installed?: boolean;
+        getReport?: () => Record<string, any>;
+        [key: string]: any;
+    };
+    __ST_PIPELINE_PROFILER__?: Record<string, any>;
 }
 
 interface Window extends StLagFixGlobals {
@@ -159,6 +173,10 @@ declare var __ST_V8_SWEEP_MEDIA_BLOBS__: ((rootEl?: Element | Document | null, o
 declare var __ST_V8_TRIM_MEDIA_LRU__: (() => void) | undefined;
 declare var __ST_V9_PRESET_MIRROR__: Record<string, any> | undefined;
 declare var __ST_MULTITAB_SYNC__: Record<string, any> | undefined;
+declare var __ST_SB_LOADED_VERSION__: string | undefined;
+declare var __ST_OBSERVER_COALESCER_V14__: ({ installed?: boolean; flushNow?: () => void; getStats?: () => Record<string, any>; destroy?: () => void; [key: string]: any }) | undefined;
+declare var __ST_TAB_RESET_FORENSICS__: ({ installed?: boolean; getReport?: () => Record<string, any>; [key: string]: any }) | undefined;
+declare var __ST_PIPELINE_PROFILER__: Record<string, any> | undefined;
 
 declare var SillyTavern: any;
 declare var $: any;

@@ -2145,3 +2145,267 @@ test('P73 [v9.1.1 Patcher & Primitives]: BackupSession ms uniqueness, SpeedBoost
         assert.equal(inspectCorePatches(sb.root).chatsStatus, 'already_applied');
     });
 });
+
+// ---------------------------------------------------------------------------
+// Property 74 (v14.0.5): Force-Overwrite, Sidecar-Changed Propagation & UI Contract
+// ---------------------------------------------------------------------------
+test('P74a [v14.0.5 Sidecar Propagation]: patch_worldinfo_perf preserves idempotent skipped on identical files, but returns applied when st-lagfix-core.wasm is outdated', async () => {
+    const { applyOptimizations } = await import('../modules/patcher.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p74a-wasm-' }, async (sb) => {
+        sb.write('server.js', '// st\n');
+        sb.write('package.json', JSON.stringify({ version: '1.20.0' }));
+        sb.write('data/default-user/settings.json', '{}');
+        sb.write('src/endpoints/worldinfo.js', [
+            "import fs from 'node:fs';",
+            "import { buildServerRamPayload } from '../st-server-ram-core.js';",
+            'export const router = { post() {} };',
+            "router.post('/names', () => {});",
+            "router.post('/server-ram', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
+            'const _stWiParsedCache = new Map();',
+            'void globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__;',
+            'void buildServerRamPayload;',
+        ].join('\n'));
+        sb.write('public/scripts/world-info.js', [
+            'const worldEntryKeyOptionsMap = new Map();',
+            'const worldEntryKeyCollator = new Intl.Collator();',
+            "const wiNamesEp = '/api/worldinfo/names';",
+            'window.__ST_WI_REGEX_CACHE__ = { async scanActiveKeywords() {} };',
+            'const _stCreateWiVirtualCtrlV12 = () => ({});',
+            'function _stMarkWiDirty() {}',
+            'const data = {}; _stMarkWiDirty(data, 0, true);',
+            'window.__ST_WI_LRU_STATS__ = () => ({});',
+            'function checkTtl(cached, now, ts) { return Boolean(cached && (now - ts) < 300000); }',
+            'function _stParseDecoratorsRaw() {}',
+            'const _stWiHyperEngineV6 = true;',
+            'const _stWiInFlightV61 = new Map();',
+            'const _stWiFastSortedV62 = true;',
+            'const _stWiQuietLogV63 = true;',
+            'void [worldEntryKeyOptionsMap, worldEntryKeyCollator, wiNamesEp, _stCreateWiVirtualCtrlV12, checkTtl, _stParseDecoratorsRaw, _stWiHyperEngineV6, _stWiInFlightV61, _stWiFastSortedV62, _stWiQuietLogV63];',
+        ].join('\n'));
+
+        const r1 = await applyOptimizations(sb.root, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(r1.ok, true);
+        assert.equal(r1.summary?.failed, 0, JSON.stringify(r1.results));
+        assert.equal(r1.results?.find((r) => r.id === 'patch_worldinfo_perf')?.status, 'applied');
+
+        const r2 = await applyOptimizations(sb.root, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(r2.ok, true);
+        assert.equal(r2.results?.find((r) => r.id === 'patch_worldinfo_perf')?.status, 'skipped');
+
+        const wasmDst = path.join(sb.root, 'public/scripts/st-lagfix-core.wasm');
+        const outdatedWasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xde, 0xad]);
+        fs.writeFileSync(wasmDst, outdatedWasm);
+
+        const r3 = await applyOptimizations(sb.root, 'default-user', ['patch_worldinfo_perf'], {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(r3.ok, true);
+        assert.equal(r3.summary?.failed, 0, JSON.stringify(r3.results));
+        assert.equal(r3.results?.find((r) => r.id === 'patch_worldinfo_perf')?.status, 'applied');
+        const expectedWasm = fs.readFileSync(path.join(ROOT_DIR, 'templates/st-lagfix-core.wasm'));
+        assert.equal(fs.readFileSync(wasmDst).equals(expectedWasm), true);
+    });
+});
+
+test('P74b [v14.0.5 Force-Overwrite 6-Patch Suite]: forceOverwrite overwrites SpeedBoost/sidecars/plugin as applied (skipped: 0) and preserves restoreBackup', async () => {
+    const { applyOptimizations, restoreBackup } = await import('../modules/patcher.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p74b-force-' }, async (sb) => {
+        sb.write('server.js', '// st\n');
+        sb.write('package.json', JSON.stringify({ version: '1.20.0' }));
+        sb.write('config.yaml', 'enableServerPlugins: true\n');
+        sb.write('data/default-user/settings.json', '{}');
+        sb.write('public/index.html', '<html><head><!-- [ST-LagFix v13] modulepreload --><!-- [ST-LagFix v14] font-preload --></head><body></body></html>');
+        sb.write('src/endpoints/worldinfo.js', [
+            "import fs from 'node:fs';",
+            "import { buildServerRamPayload } from '../st-server-ram-core.js';",
+            'export const router = { post() {} };',
+            "router.post('/names', () => {});",
+            "router.post('/server-ram', () => {});",
+            "router.post('/edit-entry', () => {}); // characterFilter_schema_migration",
+            'const _stWiParsedCache = new Map();',
+            'void globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__;',
+            'void buildServerRamPayload;',
+        ].join('\n'));
+        sb.write('public/scripts/world-info.js', [
+            "import { getOrBuildWiIndex, computeEntryScoreFast } from './st-v8-wi-engine.js';",
+            "import { batchPopulateWorldInfoSelects, fastBackfillWorldInfoFields } from './st-v9-wi-client.js';",
+            'const worldEntryKeyOptionsMap = new Map();',
+            'const worldEntryKeyCollator = new Intl.Collator();',
+            "const wiNamesEp = '/api/worldinfo/names';",
+            'window.__ST_WI_REGEX_CACHE__ = { async scanActiveKeywords() {} };',
+            'const _stCreateWiVirtualCtrlV12 = () => ({});',
+            'function _stMarkWiDirty() {}',
+            'const data = {}; _stMarkWiDirty(data, 0, true);',
+            'window.__ST_WI_LRU_STATS__ = () => ({});',
+            'function checkTtl(cached, now, ts) { return Boolean(cached && (now - ts) < 300000); }',
+            'function _stParseDecoratorsRaw() {}',
+            'const _stWiHyperEngineV6 = true;',
+            'const _stWiInFlightV61 = new Map();',
+            'const _stWiFastSortedV62 = true;',
+            'const _stWiQuietLogV63 = true;',
+            'void [getOrBuildWiIndex, computeEntryScoreFast(), batchPopulateWorldInfoSelects(), fastBackfillWorldInfoFields(), worldEntryKeyOptionsMap, worldEntryKeyCollator, wiNamesEp, _stCreateWiVirtualCtrlV12, checkTtl, _stParseDecoratorsRaw, _stWiHyperEngineV6, _stWiInFlightV61, _stWiFastSortedV62, _stWiQuietLogV63];',
+        ].join('\n'));
+        sb.write('src/endpoints/tokenizers.js', 'function registerV8TokenBatchRoute() {}\nregisterV8TokenBatchRoute();\n');
+        sb.write('public/scripts/tokenizers.js', 'function batchCountOpenAIMessages() {} function installTokenPrewarmer() {}\nbatchCountOpenAIMessages(); installTokenPrewarmer(); // _stShardedTokCacheV14\n');
+        sb.write('src/endpoints/chats.js', 'function registerV8ChatDeltaRoute() {}\nregisterV8ChatDeltaRoute({ enqueueFileOp: null });\n');
+        sb.write('src/endpoints/settings.js', 'function registerV8SettingsPatchRoute() {}\nregisterV8SettingsPatchRoute();\n');
+        sb.write('src/endpoints/extensions.js', 'function registerV8BootRoutes() {}\nregisterV8BootRoutes();\n');
+        sb.write('src/server-main.js', 'function registerV8HttpOptimizer() {}\nregisterV8HttpOptimizer();\n');
+        sb.write('public/scripts/extensions.js', "const ep = '/api/extensions/st-v8-manifests'; void ep;\n");
+        sb.write('public/scripts/filters.js', 'function fastSearchWorldInfoUI() {}\nfastSearchWorldInfoUI();\n');
+        sb.write('public/script.js', [
+            'function renderStreamIncremental() {}',
+            'function tryDeltaSaveChat() {}',
+            'function saveSettingsWithDelta() {}',
+            'function primeSettingsBaseline() {}',
+            'function installChatMediaBlobLru() {}',
+            'renderStreamIncremental({ syncFlush: false });',
+            'tryDeltaSaveChat(); saveSettingsWithDelta(); primeSettingsBaseline(); installChatMediaBlobLru();',
+        ].join('\n'));
+        sb.write('public/scripts/util/stream-fadein.js', '// _stFadeInSafeHtmlV121\n');
+
+        const sixIds = [
+            'opt_mobile_boost_ext',
+            'patch_worldinfo_perf',
+            'patch_v8_wave1_pipeline',
+            'patch_v8_wave2_storage',
+            'patch_v8_wave3_boot_ui',
+            'patch_v10_server_plugin',
+        ];
+
+        const initRun = await applyOptimizations(sb.root, 'default-user', sixIds, {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(initRun.ok, true);
+        assert.equal(initRun.summary?.applied, 6, JSON.stringify(initRun.results));
+
+        const idempotentRun = await applyOptimizations(sb.root, 'default-user', sixIds, {
+            isAndroid: false,
+            platform: 'win32',
+            skipPermanentBackup: true,
+        });
+        assert.equal(idempotentRun.ok, true);
+        assert.equal(idempotentRun.summary?.applied, 0, JSON.stringify(idempotentRun.results));
+        assert.equal(idempotentRun.summary?.skipped, 6, JSON.stringify(idempotentRun.results));
+
+        // Force-overwrite on already-identical files must overwrite cleanly & back up pre-run state
+        const forceIdenticalRun = await applyOptimizations(sb.root, 'default-user', sixIds, {
+            isAndroid: false,
+            platform: 'win32',
+            forceOverwrite: true,
+            skipPermanentBackup: true,
+        });
+        assert.equal(forceIdenticalRun.ok, true);
+        assert.equal(forceIdenticalRun.summary?.applied, 6, JSON.stringify(forceIdenticalRun.results));
+        assert.equal(forceIdenticalRun.summary?.skipped, 0, JSON.stringify(forceIdenticalRun.results));
+        assert.equal(forceIdenticalRun.summary?.failed, 0, JSON.stringify(forceIdenticalRun.results));
+        assert.ok(forceIdenticalRun.backupId);
+
+        // Mutate files to sentinel contents, run forceOverwrite: true, then verify restoreBackup restores originals
+        const cssPath = path.join(sb.root, 'public/scripts/extensions/third-party/ST-SpeedBoost/style.css');
+        const pluginPath = path.join(sb.root, 'plugins/st-lagfix-server/index.mjs');
+        const wasmPath = path.join(sb.root, 'public/scripts/st-lagfix-core.wasm');
+        const sentinelCss = '/* pre-run-sentinel-css */\n';
+        const sentinelPlugin = '// pre-run-sentinel-plugin\nexport const sentinel = 1;\n';
+        const sentinelWasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xca, 0xfe]);
+        fs.writeFileSync(cssPath, sentinelCss, 'utf8');
+        fs.writeFileSync(pluginPath, sentinelPlugin, 'utf8');
+        fs.writeFileSync(wasmPath, sentinelWasm);
+
+        const forceSentinelRun = await applyOptimizations(sb.root, 'default-user', sixIds, {
+            isAndroid: false,
+            platform: 'win32',
+            forceOverwrite: true,
+            skipPermanentBackup: true,
+        });
+        assert.equal(forceSentinelRun.ok, true);
+        assert.equal(forceSentinelRun.summary?.applied, 6, JSON.stringify(forceSentinelRun.results));
+        assert.equal(forceSentinelRun.summary?.skipped, 0, JSON.stringify(forceSentinelRun.results));
+        assert.notEqual(fs.readFileSync(cssPath, 'utf8'), sentinelCss);
+        assert.notEqual(fs.readFileSync(pluginPath, 'utf8'), sentinelPlugin);
+        assert.equal(fs.readFileSync(wasmPath).equals(sentinelWasm), false);
+        assert.ok(forceSentinelRun.backupId);
+
+        const restored = restoreBackup(sb.root, forceSentinelRun.backupId);
+        assert.equal(restored.ok, true, JSON.stringify(restored));
+        assert.equal(fs.readFileSync(cssPath, 'utf8'), sentinelCss);
+        assert.equal(fs.readFileSync(pluginPath, 'utf8'), sentinelPlugin);
+        assert.equal(fs.readFileSync(wasmPath).equals(sentinelWasm), true);
+    });
+});
+
+test('P74c [v14.0.5 Primitives]: deploySpeedBoostFiles & deployTemplateSidecars respect forceOverwrite and run syntax checks', async () => {
+    const {
+        BackupSession,
+        deploySpeedBoostFiles,
+        deployTemplateSidecars,
+    } = await import('../modules/patch-primitives.mjs');
+
+    await withMockStSandbox({ prefix: 'st-p74c-prim-' }, async (sb) => {
+        const srcSb = path.join(ROOT_DIR, 'extensions/ST-SpeedBoost');
+        const dstSb = path.join(sb.root, 'public/scripts/extensions/third-party/ST-SpeedBoost');
+
+        const bk1 = new BackupSession(sb.root, 'default-user', ['sb']);
+        const firstSb = await deploySpeedBoostFiles(srcSb, dstSb, { backup: bk1 });
+        assert.equal(firstSb.ok, true);
+        assert.ok(firstSb.copied > 0);
+
+        const bk2 = new BackupSession(sb.root, 'default-user', ['sb']);
+        const secondSb = await deploySpeedBoostFiles(srcSb, dstSb, { backup: bk2, forceOverwrite: false });
+        assert.equal(secondSb.ok, true);
+        assert.equal(secondSb.copied, 0);
+
+        const bk3 = new BackupSession(sb.root, 'default-user', ['sb']);
+        const forcedSb = await deploySpeedBoostFiles(srcSb, dstSb, { backup: bk3, forceOverwrite: true });
+        assert.equal(forcedSb.ok, true);
+        assert.equal(forcedSb.copied, firstSb.copied);
+        assert.equal(bk3.entries.some((e) => e.action === 'modified' && e.relPath.endsWith('index.js')), true);
+
+        const sidecarSpecs = [
+            ['templates/st-v12-wasm-bridge.js', 'public/scripts/st-v12-wasm-bridge.js', 'WASM Bridge'],
+            ['templates/st-lagfix-core.wasm', 'public/scripts/st-lagfix-core.wasm', 'WASM Core'],
+        ];
+
+        const sbk1 = new BackupSession(sb.root, 'default-user', ['sc']);
+        const firstSc = await deployTemplateSidecars(sb.root, sbk1, sidecarSpecs);
+        assert.equal(firstSc.ok, true);
+        assert.equal(firstSc.changedCount, 2);
+
+        const sbk2 = new BackupSession(sb.root, 'default-user', ['sc']);
+        const secondSc = await deployTemplateSidecars(sb.root, sbk2, sidecarSpecs, { forceOverwrite: false });
+        assert.equal(secondSc.ok, true);
+        assert.equal(secondSc.changedCount, 0);
+
+        const sbk3 = new BackupSession(sb.root, 'default-user', ['sc']);
+        const forcedSc = await deployTemplateSidecars(sb.root, sbk3, sidecarSpecs, { forceOverwrite: true });
+        assert.equal(forcedSc.ok, true);
+        assert.equal(forcedSc.changedCount, 2);
+        assert.deepEqual(forcedSc.appliedLabels, ['WASM Bridge', 'WASM Core']);
+        assert.equal(sbk3.entries.filter((e) => e.action === 'modified').length, 2);
+    });
+});
+
+test('P74d [v14.0.5 Web UI Contract]: public/js/main.mjs sends forceOverwrite: true for both /api/apply and /api/clean-reinstall', () => {
+    const mainSrc = fs.readFileSync(path.join(ROOT_DIR, 'public/js/main.mjs'), 'utf8');
+    const applyMatch = mainSrc.match(/postMutation\('\/api\/apply',\s*\{[\s\S]*?options:\s*\{([\s\S]*?)\},/);
+    const cleanMatch = mainSrc.match(/postMutation\('\/api\/clean-reinstall',\s*\{[\s\S]*?options:\s*\{([\s\S]*?)\},/);
+    assert.ok(applyMatch, 'Expected /api/apply postMutation options block in public/js/main.mjs');
+    assert.ok(cleanMatch, 'Expected /api/clean-reinstall postMutation options block in public/js/main.mjs');
+    assert.match(applyMatch[1], /\bforceOverwrite:\s*true\b/);
+    assert.match(cleanMatch[1], /\bforceOverwrite:\s*true\b/);
+});
