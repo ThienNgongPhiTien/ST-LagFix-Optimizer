@@ -4,6 +4,21 @@
 
 ---
 
+## v14.0.6 (2026-12-26) — Sửa Lỗi Giật Ngược Danh Sách Card Khi Có Card Gắn Nhiều Tag
+
+> Bản vá nóng khắc phục dứt điểm lỗi danh sách nhân vật (`#rm_print_characters_block`) bị giật ngược về giữa, không kéo xuống đáy được khi kho thẻ có hơn 24 card và xen lẫn các card gắn nhiều tag (cao gấp 4–5 lần card thường). Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.
+
+- **Ảo hóa danh sách Card hỗ trợ chiều cao biến thiên theo từng hàng ([templates/st-v9-charlist-virtual.js](templates/st-v9-charlist-virtual.js)):**
+  - Nâng cấp `computeCharVirtualWindow()` hỗ trợ bảng cộng dồn chiều cao thật từng hàng (`rowHeights`, tìm kiếm nhị phân theo tọa độ cuộn) thay vì mặc định mọi card cao bằng card đầu tiên, giữ nguyên công thức O(1) khi bỏ trống `rowHeights`.
+  - Bổ sung `measureMountedRows()` tự đo chiều cao thật từng hàng đã gắn trên DOM, trừ đúng `row-gap` của CSS trên `topSpacer` / `botSpacer` để không cộng đúp, và ước lượng hàng chưa cuộn tới bằng phân vị thấp (`quantile 0.4`) để tránh tụt `scrollHeight` đột ngột ở cả chế độ danh sách lẫn chế độ lưới (`charListGrid`).
+  - Bổ sung neo hình ảnh (`findVisibleAnchor` + `compensateAnchorShift`) kèm `overflow-anchor: none` trên spacer để bù lệch `scrollTop` trong cùng 1 khung hình (`0 px` giật hình khi cuộn xuống lẫn cuộn ngược lên), trừ đúng chiều cao `leadNodes` và căn chính xác vị trí đích cho `scrollToChid` / `scrollToAvatar` / `scrollToGroupId`.
+  - Khóa vòng lặp `ResizeObserver`: chỉ reset bảng chiều cao khi bề rộng thực sự đổi (`> 2px`), tách riêng theo dõi chiều cao khung cuộn ngoài (`#right-nav-panel`, kể cả khi drawer đóng lúc khởi động), chặn đo nhầm hàng lệch cột khi chuyển chế độ lưới (`mountedCols`), và chống kẹt `requestAnimationFrame` qua `rafGen` khi `teardown()` + `mount()` liên tiếp.
+- **Kiểm chứng thực tế trên Chrome `159` & kiểm thử hồi quy ([tests/frontend-sidecars.test.mjs](tests/frontend-sidecars.test.mjs)):**
+  - Đối chứng trên Chrome `159` thật (33 card xen lẫn 7 card 42 tag, khung cuộn tự thân, `#right-nav-panel` có header 150px, 80 card và lưới 3 cột 60 card): giảm từ **72 lần giật ngược (`143 px`, không xuống được card cuối, lệch hình `207–999 px`, tụt chiều cao `212–338 px`)** xuống **`0` lần giật ngược, `0 px` lệch hình, `0 px` tụt chiều cao** ở cả 4 kịch bản.
+  - Bổ sung 3 bài test hồi quy mới (`P49b`, `P49c`, `P49d`), nâng tổng bộ kiểm thử lên **392/392 đạt (`0` lỗi, `0` bỏ qua)**.
+
+---
+
 ## v14.0.5 (2026-12-25) — Chẩn Đoán Trình Duyệt Tổng Thể 1-Click & Ghi Đè Sạch Không Bỏ Qua
 
 > Bổ sung nút **🩺 Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)** chạy ngay trong bảng `⚡ ST-SpeedBoost` của SillyTavern (không cần mở F12 hay gõ lệnh) và sửa triệt để tình trạng các mục báo đỏ `Cần tối ưu` bị hiện **`Bỏ qua`** khi nâng cấp hoặc bấm **`Cài lại sạch`**. Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI và `SAVE-SAFETY-INVARIANTS.md`.

@@ -1413,6 +1413,468 @@ test('P49 [v9.0.2 Card Import Auto-Scroll & Highlight Pin]: scrollToAvatar and s
 });
 
 // ---------------------------------------------------------------------------
+// Property 49b (v14.0.6 Regression): Variable-Height Row Prefix Sums (List & Grid)
+// ---------------------------------------------------------------------------
+test('P49b [v14.0.6 Variable-Height CharList Window]: computeCharVirtualWindow tracks exact prefix/suffix heights without shrinking', async () => {
+    const { computeCharVirtualWindow } = await import('../templates/st-v9-charlist-virtual.js');
+    const tallSet = new Set([1, 2, 4, 7, 11, 16, 23]);
+    const heights = Array.from({ length: 33 }, (_, i) => (tallSet.has(i) ? 380 : 76));
+    const exactTotal = heights.reduce((a, b) => a + b, 0);
+
+    let prevStart = -1;
+    let prevEnd = -1;
+    let reachedLast = false;
+    for (let st = 0; st <= exactTotal; st += 120) {
+        const win = computeCharVirtualWindow({
+            totalItems: 33,
+            scrollTop: st,
+            viewportHeight: 520,
+            itemHeight: 76,
+            cols: 1,
+            overscanRows: 4,
+            rowHeights: heights,
+        });
+        assert.equal(win.totalHeightPx, exactTotal);
+        assert.ok(win.startIdx >= prevStart, `startIdx regressed ${win.startIdx} < ${prevStart} at scrollTop=${st}`);
+        assert.ok(win.endIdx >= prevEnd, `endIdx regressed ${win.endIdx} < ${prevEnd} at scrollTop=${st}`);
+        const expectedTop = heights.slice(0, win.startIdx).reduce((a, b) => a + b, 0);
+        const expectedMounted = heights.slice(win.startIdx, win.endIdx + 1).reduce((a, b) => a + b, 0);
+        const expectedBot = heights.slice(win.endIdx + 1).reduce((a, b) => a + b, 0);
+        assert.equal(win.topPadPx, expectedTop);
+        assert.equal(win.botPadPx, expectedBot);
+        assert.equal(win.topPadPx + expectedMounted + win.botPadPx, exactTotal);
+        if (win.endIdx === 32) reachedLast = true;
+        prevStart = win.startIdx;
+        prevEnd = win.endIdx;
+    }
+    assert.equal(reachedLast, true);
+
+    const gridRowHeights = [410, 410, 84, 410, 84, 84, 410, 84, 84, 84];
+    const gridWin = computeCharVirtualWindow({
+        totalItems: 60,
+        scrollTop: 1500,
+        viewportHeight: 520,
+        itemHeight: 84,
+        cols: 3,
+        overscanRows: 2,
+        rowHeights: gridRowHeights,
+    });
+    assert.equal(gridWin.totalHeightPx, gridRowHeights.reduce((a, b) => a + b, 0) + 10 * 84);
+    assert.ok(gridWin.startIdx % 3 === 0);
+    assert.ok(gridWin.topPadPx > 0 && gridWin.botPadPx > 0);
+});
+
+function createMockClassList(init = []) {
+    const set = new Set(init);
+    return {
+        add: (...cls) => cls.forEach((c) => set.add(c)),
+        remove: (...cls) => cls.forEach((c) => set.delete(c)),
+        contains: (c) => set.has(c),
+    };
+}
+
+function createMockFrag() {
+    return {
+        nodeType: 11,
+        childNodes: [],
+        appendChild(n) {
+            if (n && n.nodeType === 11) {
+                for (const c of n.childNodes) this.childNodes.push(c);
+            } else if (n) {
+                this.childNodes.push(n);
+            }
+            return n;
+        },
+    };
+}
+
+function parseMockPx(v) {
+    const n = Number.parseFloat(String(v || '0'));
+    return Number.isFinite(n) ? n : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Property 49c (v14.0.6 Regression): Stacked Multi-Tag Cards Scroll & Resize Guard
+// ---------------------------------------------------------------------------
+test('P49c [v14.0.6 Variable-Height CharList Controller]: tall multi-tag cards keep exact topSpacer & ignore height-only ResizeObserver', async () => {
+    const { createCharListVirtualController } = await import('../templates/st-v9-charlist-virtual.js');
+    const origRO = globalThis.ResizeObserver;
+    const origGetCS = globalThis.getComputedStyle;
+    const origDoc = globalThis.document;
+    const roCallbacks = [];
+
+    class MockResizeObserver {
+        constructor(cb) {
+            this.cb = cb;
+            this.targets = new Set();
+            roCallbacks.push(this);
+        }
+        observe(el) { this.targets.add(el); }
+        disconnect() { this.targets.clear(); }
+        trigger() { this.cb([]); }
+    }
+
+    const tallSet = new Set([1, 2, 4, 7, 11, 16, 23]);
+    const cardHeight = (id) => (tallSet.has(id) ? 380 : 76);
+
+    const listEl = {
+        nodeType: 1,
+        isConnected: true,
+        style: {},
+        classList: createMockClassList([]),
+        children: [],
+        childNodes: [],
+        scrollTop: 0,
+        clientHeight: 520,
+        clientWidth: 320,
+        _listeners: new Map(),
+        getBoundingClientRect() {
+            return { top: 0, bottom: this.clientHeight, height: this.clientHeight, width: this.clientWidth };
+        },
+        appendChild(n) {
+            if (n && n.nodeType === 11) {
+                for (const c of n.childNodes) {
+                    this.children.push(c);
+                    this.childNodes.push(c);
+                }
+            } else if (n) {
+                this.children.push(n);
+                this.childNodes.push(n);
+            }
+            return n;
+        },
+        replaceChildren(node) {
+            this.children = [];
+            this.childNodes = [];
+            this.appendChild(node);
+        },
+        addEventListener(ev, fn) {
+            if (!this._listeners.has(ev)) this._listeners.set(ev, new Set());
+            this._listeners.get(ev).add(fn);
+        },
+        removeEventListener(ev, fn) {
+            this._listeners.get(ev)?.delete(fn);
+        },
+        dispatchEvent(ev) {
+            for (const fn of this._listeners.get(ev) || []) fn();
+        },
+        querySelector(sel) {
+            for (const c of this.children) {
+                if (sel.includes('.character_select') && c.classList.contains('character_select')) return c;
+                const m = sel.match(/\[data-chid="([^"]+)"\]/);
+                if (m && String(c.attrs?.['data-chid']) === m[1]) return c;
+            }
+            return null;
+        },
+    };
+
+    const childOffsetTop = (target) => {
+        let y = 0;
+        for (const c of listEl.children) {
+            if (c === target) return y;
+            if (c.style.display === 'none') continue;
+            y += c._boxH > 0 ? c._boxH : parseMockPx(c.style.height);
+        }
+        return y;
+    };
+
+    const makeEl = (cls = [], attrs = {}, boxH = 0) => {
+        const el = {
+            nodeType: 1,
+            isConnected: true,
+            style: {},
+            className: cls.join(' '),
+            classList: createMockClassList(cls),
+            attrs: { ...attrs },
+            _boxH: boxH,
+            getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
+            getBoundingClientRect() {
+                const top = childOffsetTop(el) - listEl.scrollTop;
+                const h = el._boxH > 0 ? el._boxH : parseMockPx(el.style.height);
+                return { top, bottom: top + h, height: h, width: listEl.clientWidth - 20 };
+            },
+        };
+        return el;
+    };
+
+    const doc = {
+        body: { classList: createMockClassList([]) },
+        createElement: () => makeEl(),
+        createDocumentFragment: () => createMockFrag(),
+        getElementById: () => null,
+    };
+    listEl.ownerDocument = doc;
+
+    globalThis.ResizeObserver = MockResizeObserver;
+    globalThis.document = doc;
+    globalThis.getComputedStyle = (el) => ({
+        flexDirection: 'column',
+        rowGap: '0px',
+        overflowY: el === listEl ? 'auto' : 'visible',
+    });
+
+    try {
+        const items = Array.from({ length: 33 }, (_, i) => ({
+            id: i,
+            type: 'character',
+            item: { avatar: `card_${i}.png`, name: tallSet.has(i) ? `Heavy Card ${i}` : `Card ${i}` },
+        }));
+
+        let renderCalls = 0;
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        const initStats = ctrl.mount(
+            listEl,
+            items,
+            (it) => {
+                renderCalls++;
+                return makeEl(['character_select'], { 'data-chid': String(it.id) }, cardHeight(it.id));
+            },
+            { displayCount: items.length },
+        );
+
+        assert.equal(initStats.active, true);
+        assert.equal(initStats.measuredRows >= 28, true, 'Initial mount should measure tall and normal rows');
+
+        const targetScroll = 2800;
+        listEl.scrollTop = targetScroll;
+        listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 40));
+
+        const midStats = ctrl.getStats();
+        assert.ok(midStats.winStart >= 8, `Expected winStart >= 8 at scrollTop=2800, got ${midStats.winStart}`);
+        const topSpacerEl = listEl.children.find((c) => c.className === 'st-v9-char-spacer-top');
+        assert.ok(topSpacerEl, 'topSpacer must be mounted');
+        const expectedExactTop = items.slice(0, midStats.winStart).reduce((sum, it) => sum + cardHeight(it.id), 0);
+        const naiveUniformTop = midStats.winStart * 76;
+        assert.ok(expectedExactTop - naiveUniformTop > 900, 'Fixture must have >900px gap vs naive uniform height');
+        assert.equal(parseMockPx(topSpacerEl.style.height), expectedExactTop);
+        assert.equal(topSpacerEl.style.overflowAnchor, 'none');
+
+        const exactTotal = items.reduce((sum, it) => sum + cardHeight(it.id), 0);
+        listEl.scrollTop = exactTotal - listEl.clientHeight;
+        listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 40));
+        assert.ok(listEl.querySelector('[data-chid="32"]'), 'Final card #32 must be mounted at bottom');
+        assert.ok(listEl.scrollTop >= exactTotal - listEl.clientHeight - 2, 'scrollTop must not bounce backward');
+
+        const beforeRoRenders = renderCalls;
+        const beforeRoMeasured = ctrl.getStats().measuredRows;
+        for (const ro of roCallbacks) ro.trigger();
+        assert.equal(ctrl.getStats().measuredRows, beforeRoMeasured);
+        assert.equal(renderCalls, beforeRoRenders);
+
+        const el25 = ctrl.scrollToChid(25);
+        assert.ok(el25);
+        const expectedOffset25 = items.slice(0, 25).reduce((sum, it) => sum + cardHeight(it.id), 0);
+        assert.ok(Math.abs(listEl.scrollTop - expectedOffset25) <= 2, `Expected scrollTop ~${expectedOffset25}, got ${listEl.scrollTop}`);
+
+        listEl.clientWidth = 420;
+        for (const ro of roCallbacks) ro.trigger();
+        assert.ok(renderCalls > beforeRoRenders, 'Width change should trigger fresh geometry pass');
+
+        ctrl.teardown();
+    } finally {
+        globalThis.ResizeObserver = origRO;
+        globalThis.getComputedStyle = origGetCS;
+        globalThis.document = origDoc;
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Property 49d (v14.0.6 Regression): Hidden-Mount External Scroller & RowGap Spacer
+// ---------------------------------------------------------------------------
+test('P49d [v14.0.6 External Scroller & RowGap]: hidden-on-mount #right-nav-panel observes host on open, subtracts rowGap & survives sync teardown+mount', async () => {
+    const { createCharListVirtualController } = await import('../templates/st-v9-charlist-virtual.js');
+    const origRO = globalThis.ResizeObserver;
+    const origGetCS = globalThis.getComputedStyle;
+    const origDoc = globalThis.document;
+    const roList = [];
+
+    class MockResizeObserver {
+        constructor(cb) {
+            this.cb = cb;
+            this.targets = new Set();
+            roList.push(this);
+        }
+        observe(el) { this.targets.add(el); }
+        disconnect() { this.targets.clear(); }
+        trigger() { this.cb([]); }
+    }
+
+    const rowGap = 8;
+    const tallSet = new Set([1, 4, 9]);
+    const cardH = (id) => (tallSet.has(id) ? 320 : 72);
+    let visible = false;
+
+    const panelEl = {
+        nodeType: 1,
+        isConnected: true,
+        id: 'right-nav-panel',
+        style: {},
+        classList: createMockClassList(['closedDrawer']),
+        scrollTop: 0,
+        get clientHeight() { return visible ? 480 : 0; },
+        get clientWidth() { return visible ? 320 : 0; },
+        _listeners: new Map(),
+        getBoundingClientRect() {
+            return { top: 0, bottom: this.clientHeight, height: this.clientHeight, width: this.clientWidth };
+        },
+        addEventListener(ev, fn) {
+            if (!this._listeners.has(ev)) this._listeners.set(ev, new Set());
+            this._listeners.get(ev).add(fn);
+        },
+        removeEventListener(ev, fn) { this._listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { for (const fn of this._listeners.get(ev) || []) fn(); },
+    };
+
+    let dynamicListContentH = 0;
+    const listEl = {
+        nodeType: 1,
+        isConnected: true,
+        id: 'rm_print_characters_block',
+        parentElement: panelEl,
+        style: {},
+        classList: createMockClassList([]),
+        children: [],
+        childNodes: [],
+        scrollTop: 0,
+        get clientHeight() { return visible ? Math.max(480, dynamicListContentH) : 0; },
+        get clientWidth() { return visible ? 320 : 0; },
+        _listeners: new Map(),
+        getBoundingClientRect() {
+            return { top: -panelEl.scrollTop, bottom: this.clientHeight - panelEl.scrollTop, height: this.clientHeight, width: this.clientWidth };
+        },
+        appendChild(n) {
+            if (n && n.nodeType === 11) {
+                for (const c of n.childNodes) { this.children.push(c); this.childNodes.push(c); }
+            } else if (n) {
+                this.children.push(n); this.childNodes.push(n);
+            }
+            return n;
+        },
+        replaceChildren(node) { this.children = []; this.childNodes = []; this.appendChild(node); },
+        addEventListener(ev, fn) {
+            if (!this._listeners.has(ev)) this._listeners.set(ev, new Set());
+            this._listeners.get(ev).add(fn);
+        },
+        removeEventListener(ev, fn) { this._listeners.get(ev)?.delete(fn); },
+        dispatchEvent(ev) { for (const fn of this._listeners.get(ev) || []) fn(); },
+        querySelector(sel) {
+            for (const c of this.children) {
+                if (sel.includes('.character_select') && c.classList.contains('character_select')) return c;
+            }
+            return null;
+        },
+    };
+
+    const childOffsetTop = (target) => {
+        let y = 0;
+        let visibleCount = 0;
+        for (const c of listEl.children) {
+            if (c === target) return y + (visibleCount > 0 ? rowGap : 0);
+            if (c.style.display === 'none') continue;
+            if (visibleCount > 0) y += rowGap;
+            y += c._boxH > 0 ? c._boxH : parseMockPx(c.style.height);
+            visibleCount++;
+        }
+        return y;
+    };
+
+    const makeEl = (cls = [], attrs = {}, boxH = 0) => {
+        const el = {
+            nodeType: 1,
+            isConnected: true,
+            style: {},
+            className: cls.join(' '),
+            classList: createMockClassList(cls),
+            attrs: { ...attrs },
+            _boxH: boxH,
+            getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
+            getBoundingClientRect() {
+                if (!visible) return { top: 0, bottom: 0, height: 0, width: 0 };
+                const top = childOffsetTop(el) - panelEl.scrollTop;
+                const h = el._boxH > 0 ? el._boxH : parseMockPx(el.style.height);
+                return { top, bottom: top + h, height: h, width: 300 };
+            },
+        };
+        return el;
+    };
+
+    const doc = {
+        body: { classList: createMockClassList([]) },
+        createElement: () => makeEl(),
+        createDocumentFragment: () => createMockFrag(),
+        getElementById: (id) => (id === 'right-nav-panel' ? panelEl : id === 'rm_print_characters_block' ? listEl : null),
+    };
+    listEl.ownerDocument = doc;
+
+    globalThis.ResizeObserver = MockResizeObserver;
+    globalThis.document = doc;
+    globalThis.getComputedStyle = (el) => ({
+        flexDirection: 'column',
+        rowGap: el === listEl ? `${rowGap}px` : '0px',
+        overflowY: el === panelEl ? 'auto' : 'visible',
+    });
+
+    try {
+        const items = Array.from({ length: 30 }, (_, i) => ({
+            id: i,
+            type: 'character',
+            item: { avatar: `p_${i}.png`, name: `P ${i}` },
+        }));
+        let renderCalls = 0;
+        const renderItem = (it) => {
+            renderCalls++;
+            return makeEl(['character_select'], { 'data-chid': String(it.id) }, cardH(it.id));
+        };
+
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(listEl, items, renderItem, { displayCount: items.length });
+        assert.equal(roList[0].targets.has(panelEl), true, 'Hidden-on-mount must still observe #right-nav-panel');
+
+        // Open drawer
+        visible = true;
+        dynamicListContentH = 2600;
+        panelEl.classList.remove('closedDrawer');
+        roList[0].trigger();
+        assert.ok(ctrl.getStats().measuredRows > 0, 'Opening hidden drawer must measure rows');
+
+        // Scroll past tall cards [1, 4, 9] and verify rowGap subtraction on topSpacer
+        panelEl.scrollTop = 1800;
+        panelEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 40));
+        const st = ctrl.getStats();
+        assert.ok(st.winStart > 0);
+        const topSpacerEl = listEl.children.find((c) => c.className === 'st-v9-char-spacer-top');
+        const expectedStrideSum = items.slice(0, st.winStart).reduce((s, it) => s + cardH(it.id) + rowGap, 0);
+        assert.equal(parseMockPx(topSpacerEl.style.height), expectedStrideSum - rowGap);
+
+        // Content-height-only mutation on listEl must NOT trigger feedback re-render or wipe rowHeights
+        const rendersBefore = renderCalls;
+        const measuredBefore = ctrl.getStats().measuredRows;
+        dynamicListContentH = 3400;
+        roList[0].trigger();
+        assert.equal(renderCalls, rendersBefore);
+        assert.equal(ctrl.getStats().measuredRows, measuredBefore);
+
+        // Synchronous teardown + re-mount while a scroll rAF is pending must still respond to scroll
+        panelEl.dispatchEvent('scroll');
+        ctrl.teardown();
+        ctrl.mount(listEl, items, renderItem, { displayCount: items.length });
+        panelEl.scrollTop = 2100;
+        panelEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 40));
+        assert.ok(ctrl.getStats().winStart > 0, 'Fresh mount after pending-rAF teardown must still schedule renders');
+
+        ctrl.teardown();
+    } finally {
+        globalThis.ResizeObserver = origRO;
+        globalThis.getComputedStyle = origGetCS;
+        globalThis.document = origDoc;
+    }
+});
+
+// ---------------------------------------------------------------------------
 // Property 54 (v9.0.6): MVU / TavernHelper parallel generation keeps #mes_stop active
 // ---------------------------------------------------------------------------
 test('P54 [v9.0.6 Regression]: #mes_stop stays visible during TavernHelper/MVU and quiet overlap across resolve, stop & error paths', () => {
