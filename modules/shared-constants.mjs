@@ -62,6 +62,8 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     OBSERVER_COALESCER_V14: '__ST_OBSERVER_COALESCER_V14__',
     TAB_RESET_FORENSICS: '__ST_TAB_RESET_FORENSICS__',
     PIPELINE_PROFILER: '__ST_PIPELINE_PROFILER__',
+    IOS_THIN_CLIENT: '__ST_IOS_THIN_CLIENT__',
+    LOCAL_CHAT_TRUNCATION: '__ST_LOCAL_CHAT_TRUNCATION__',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
@@ -139,11 +141,15 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     SAVE_INTEGRITY_GUARD_V1131: '_stSaveIntegrityGuardV1131',
     SAVE_INTEGRITY_GUARD_V1132: '_stSaveIntegrityGuardV1132',
     PRE_SEND_SAVE_OPT_V119: '_stPreSendSaveOptV119',
+    IOS_THIN_NDJSON_V141: '_stIosThinNdjsonV141',
+    THIN_CHARS_FETCH_V141: '_stThinCharsFetchV141',
+    LOCAL_PRINT_CAP_V141: '_stLocalPrintCapV141',
 
     CHAR_CHAT_CACHE_V52: '_stCharChatCacheV52',
     CHAR_ALL_BUF_CACHE_V6: '_stCharAllBufCacheV6',
     CHAR_DIR_STATS_V13: '_stChatDirStatsV13',
     CHAR_ALL_BULK_V13: '_stCharAllBulkV13',
+    CHAR_ALL_THIN_V141: '_stCharAllThinV141',
     SKIP_DISK_CACHE_SQL_V13: '_stSkipDiskCacheWhenSqlV13',
     WRITE_CHAR_ALL_INV_V1122: '_stWriteCharAllInvV1122',
     WRITE_CHAR_ALL_INV_V113: '_stWriteCharAllInvV113',

@@ -402,7 +402,9 @@ export async function applyWave9And10Patches(ctx) {
                 }
                 const impAnchor = "import { installHoverPrewarmer } from './scripts/st-v8-hover-prewarm.js';";
                 const getChatDecl = 'let _stIsChatLoading = false;\nexport async function getChat() {\n    _stIsChatLoading = true;\n    try {';
-                const getChatFetchAnchor = "        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },\n            cache: 'no-cache',";
+                const getChatFetchAnchorV141 = "        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', ...(globalThis.__ST_IOS_THIN_CLIENT__ === true ? { 'X-ST-Thin': '1' } : {}) },\n            cache: 'no-cache',";
+                const getChatFetchAnchorV140 = "        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },\n            cache: 'no-cache',";
+                const getChatFetchAnchor = src.includes(getChatFetchAnchorV141) ? getChatFetchAnchorV141 : getChatFetchAnchorV140;
                 const getChatDataCheckAnchor = '        if (Array.isArray(data) && data.length > 0) {';
                 const getChatCatchAnchor = '    } catch (error) {\n        // [ST-LagFix v5.1.0] _stSafeGetChatGuard:';
                 const getChatFinallyAnchor = '    } finally {\n        _stIsChatLoading = false;\n    }';

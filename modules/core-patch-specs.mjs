@@ -197,6 +197,7 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BUF_CACHE_V6)
         && (!src.includes('const _stChatDirStatsCache = new Map();') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_DIR_STATS_V13))
         && (!src.includes('const files = fs.readdirSync(_stCharDir);') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_BULK_V13))
+        && (!src.includes('const _stAllCacheKey =') || src.includes(PATCH_ANCHOR_MARKERS.CHAR_ALL_THIN_V141))
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V1122)
         && src.includes(PATCH_ANCHOR_MARKERS.WRITE_CHAR_ALL_INV_V113)
         && src.includes(PATCH_ANCHOR_MARKERS.INVALIDATE_CHAR_CACHES_V114)
@@ -357,7 +358,8 @@ export const CORE_HOOK_PREDICATES = {
             && hasSafeIntegrityWrapperV1151
             && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
             && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
-            && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr');
+            && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr')
+            && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141));
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -399,7 +401,10 @@ export const CORE_HOOK_PREDICATES = {
             && !src.includes('(trimmedChat.length === 0 && !metadata?.integrity)')
             && !hasLegacySaveDispatchCli
             && !hasBrokenSaveCondV1310
-            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119));
+            && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119))
+            && !src.includes("headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },")
+            && (!src.includes('export async function getCharacters()') || src.includes(PATCH_ANCHOR_MARKERS.THIN_CHARS_FETCH_V141))
+            && (!src.includes('export async function printMessages()') || src.includes(PATCH_ANCHOR_MARKERS.LOCAL_PRINT_CAP_V141));
     },
     'patch_tokenizer_cache::src/endpoints/tokenizers.js': (src) =>
         src.includes('const tokenCountInFlight = new Map()')

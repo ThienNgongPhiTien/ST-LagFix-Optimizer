@@ -94,6 +94,8 @@ interface StLagFixGlobals {
         [key: string]: any;
     };
     __ST_PIPELINE_PROFILER__?: Record<string, any>;
+    __ST_IOS_THIN_CLIENT__?: boolean;
+    __ST_LOCAL_CHAT_TRUNCATION__?: number;
 }
 
 interface Window extends StLagFixGlobals {
@@ -177,6 +179,8 @@ declare var __ST_SB_LOADED_VERSION__: string | undefined;
 declare var __ST_OBSERVER_COALESCER_V14__: ({ installed?: boolean; flushNow?: () => void; getStats?: () => Record<string, any>; destroy?: () => void; [key: string]: any }) | undefined;
 declare var __ST_TAB_RESET_FORENSICS__: ({ installed?: boolean; getReport?: () => Record<string, any>; [key: string]: any }) | undefined;
 declare var __ST_PIPELINE_PROFILER__: Record<string, any> | undefined;
+declare var __ST_IOS_THIN_CLIENT__: boolean | undefined;
+declare var __ST_LOCAL_CHAT_TRUNCATION__: number | undefined;
 
 declare var SillyTavern: any;
 declare var $: any;
