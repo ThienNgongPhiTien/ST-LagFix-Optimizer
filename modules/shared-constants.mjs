@@ -87,6 +87,7 @@ export const PLUGIN_ROUTES = Object.freeze({
     TELEMETRY: '/api/plugins/st-lagfix-server/telemetry',
     PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
     IMG_PROXY: '/api/plugins/st-lagfix-server/img-proxy',
+    LAN_INFO: '/api/plugins/st-lagfix-server/lan-info',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

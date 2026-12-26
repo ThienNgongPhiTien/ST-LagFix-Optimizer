@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -861,6 +862,451 @@ function resolveTelemetryPath(serverDirectory, deps = {}) {
     return path.join(path.resolve(baseData), '_cache', 'st-v10-telemetry.json');
 }
 
+const LAN_VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
+
+/**
+ * @param {unknown} rawAddr
+ * @returns {boolean}
+ */
+function isLoopbackAddress(rawAddr) {
+    const clean = String(rawAddr ?? '').trim().toLowerCase();
+    return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
+}
+
+/**
+ * @param {Record<string, unknown> | null | undefined} headers
+ * @returns {boolean}
+ */
+function hasProxyForwardHeaders(headers) {
+    if (!headers || typeof headers !== 'object') return false;
+    for (const [key, val] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (lower !== 'x-forwarded-for' && lower !== 'x-real-ip') continue;
+        if (Array.isArray(val)) {
+            if (val.some((item) => String(item ?? '').trim().length > 0)) return true;
+        } else if (String(val ?? '').trim().length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Verifies that an incoming HTTP request originated directly from loopback with no proxy forwarding headers.
+ * @param {any} req
+ * @returns {boolean}
+ */
+export function isLoopbackRequest(req) {
+    if (!req || typeof req !== 'object') return false;
+    if (hasProxyForwardHeaders(req.headers)) return false;
+    const socketAddr = String(req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
+    const reqIp = String(req.ip || '').trim();
+    if (!socketAddr && !reqIp) return false;
+    if (socketAddr && !isLoopbackAddress(socketAddr)) return false;
+    if (reqIp && !isLoopbackAddress(reqIp)) return false;
+    return true;
+}
+
+/**
+ * @param {string} ip
+ * @returns {number[] | null}
+ */
+function parseLanIpv4Octets(ip) {
+    const parts = ip.split('.');
+    if (parts.length !== 4) return null;
+    /** @type {number[]} */
+    const octets = [];
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const n = Number(part);
+        if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+        octets.push(n);
+    }
+    return octets;
+}
+
+/**
+ * @param {number[]} octets
+ * @returns {number}
+ */
+function lanIpv4OctetsToUint32(octets) {
+    return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+}
+
+/**
+ * @param {number} num
+ * @returns {string}
+ */
+function lanUint32ToIpv4(num) {
+    const u = num >>> 0;
+    return `${(u >>> 24) & 255}.${(u >>> 16) & 255}.${(u >>> 8) & 255}.${u & 255}`;
+}
+
+/**
+ * @param {string} netmask
+ * @param {string} [cidr]
+ * @returns {number}
+ */
+function computeLanPrefixLength(netmask, cidr) {
+    const maskOctets = netmask ? parseLanIpv4Octets(netmask) : null;
+    if (maskOctets) {
+        let maskInt = lanIpv4OctetsToUint32(maskOctets);
+        let bits = 0;
+        let sawZero = false;
+        for (let i = 0; i < 32; i++) {
+            const highBit = (maskInt & 0x80000000) !== 0;
+            maskInt = (maskInt << 1) >>> 0;
+            if (highBit) {
+                if (sawZero) return 24;
+                bits++;
+            } else {
+                sawZero = true;
+            }
+        }
+        return bits;
+    }
+    if (typeof cidr === 'string') {
+        const m = cidr.match(/\/(\d{1,2})$/);
+        if (m) {
+            const p = Number(m[1]);
+            if (Number.isInteger(p) && p >= 0 && p <= 32) return p;
+        }
+    }
+    return 24;
+}
+
+/**
+ * @param {number[]} octets
+ * @param {number} prefixLen
+ * @returns {string}
+ */
+function computeLanSafeSubnetCidr(octets, prefixLen) {
+    const safePrefix = Math.max(24, Math.min(32, prefixLen));
+    const safeMask = (0xffffffff << (32 - safePrefix)) >>> 0;
+    const netInt = (lanIpv4OctetsToUint32(octets) & safeMask) >>> 0;
+    return `${lanUint32ToIpv4(netInt)}/${safePrefix}`;
+}
+
+/**
+ * @param {string} name
+ * @param {number[]} octets
+ * @returns {{ isVirtual: boolean, tag: string, score: number }}
+ */
+function classifyPluginLanAdapter(name, octets) {
+    const [a, b] = octets;
+    const isCgnat = a === 100 && b >= 64 && b <= 127;
+    const isRadminIp = a === 26;
+    const isDockerBridge = a === 172 && b === 17;
+    const isVirtual = LAN_VIRTUAL_ADAPTER_RE.test(name) || isCgnat || isRadminIp || isDockerBridge;
+
+    if (isVirtual) {
+        let tag = 'VPN / Ảo';
+        let score = 15;
+        if (/Tailscale/i.test(name) || isCgnat) {
+            tag = 'Tailscale / CGNAT';
+            score = 25;
+        } else if (/Radmin/i.test(name) || isRadminIp) {
+            tag = 'Radmin VPN';
+            score = 24;
+        } else if (/ZeroTier/i.test(name)) {
+            tag = 'ZeroTier VPN';
+            score = 23;
+        } else if (/WireGuard/i.test(name)) {
+            tag = 'WireGuard VPN';
+            score = 22;
+        } else if (/Hamachi/i.test(name)) {
+            tag = 'Hamachi VPN';
+            score = 21;
+        } else if (/WSL/i.test(name)) {
+            tag = 'WSL (Ảo)';
+            score = 10;
+        } else if (/Hyper-V|vEthernet/i.test(name)) {
+            tag = 'Hyper-V (Ảo)';
+            score = 10;
+        } else if (/VMware/i.test(name)) {
+            tag = 'VMware (Ảo)';
+            score = 10;
+        } else if (/VirtualBox/i.test(name)) {
+            tag = 'VirtualBox (Ảo)';
+            score = 10;
+        } else if (/Docker/i.test(name) || isDockerBridge) {
+            tag = 'Docker (Ảo)';
+            score = 10;
+        }
+        return { isVirtual: true, tag, score };
+    }
+
+    const is192 = a === 192 && b === 168;
+    const is10 = a === 10;
+    const is172Priv = a === 172 && b >= 16 && b <= 31;
+
+    let score = 50;
+    if (is192) score = 100;
+    else if (is10) score = 90;
+    else if (is172Priv) score = 85;
+
+    let tag = (is192 || is10 || is172Priv) ? 'LAN' : 'Mạng khác';
+    if (/wi-?fi|wlan|wireless|airport/i.test(name)) {
+        tag = 'Wi-Fi';
+        score += 8;
+    } else if (/ethernet|eth\d|lan|en\d|local area/i.test(name)) {
+        tag = 'Ethernet';
+        score += 10;
+    }
+
+    return { isVirtual: false, tag, score };
+}
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   address: string,
+ *   netmask: string,
+ *   cidr: string,
+ *   subnetCidr: string,
+ *   isVirtual: boolean,
+ *   tag: string,
+ *   score: number,
+ * }} PluginLanInterface
+ */
+
+/**
+ * @param {Record<string, any> | (() => Record<string, any>)} [rawIfaces]
+ * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[] }}
+ */
+function collectLanInterfaces(rawIfaces) {
+    try {
+        /** @type {Record<string, any>} */
+        const ifaceMap = typeof rawIfaces === 'function'
+            ? rawIfaces()
+            : (rawIfaces !== undefined ? rawIfaces : /** @type {any} */ (os).networkInterfaces());
+        /** @type {PluginLanInterface[]} */
+        const found = [];
+        /** @type {Set<string>} */
+        const seen = new Set();
+
+        for (const [name, entries] of Object.entries(ifaceMap || {})) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+                if (!entry || entry.internal === true) continue;
+                const family = entry.family;
+                if (family !== 'IPv4' && family !== 4) continue;
+                const address = String(entry.address || '').trim();
+                const octets = parseLanIpv4Octets(address);
+                if (!octets) continue;
+                if (octets[0] === 0 || octets[0] === 127) continue;
+                if (octets[0] === 169 && octets[1] === 254) continue;
+
+                const dedupKey = `${name}::${address}`;
+                if (seen.has(dedupKey)) continue;
+                seen.add(dedupKey);
+
+                const netmask = String(entry.netmask || '255.255.255.0').trim() || '255.255.255.0';
+                const prefixLen = computeLanPrefixLength(netmask, typeof entry.cidr === 'string' ? entry.cidr : undefined);
+                const cidr = (typeof entry.cidr === 'string' && entry.cidr.trim())
+                    ? entry.cidr.trim()
+                    : `${address}/${prefixLen}`;
+                const subnetCidr = computeLanSafeSubnetCidr(octets, prefixLen);
+                const cls = classifyPluginLanAdapter(name, octets);
+
+                found.push({
+                    name,
+                    address,
+                    netmask,
+                    cidr,
+                    subnetCidr,
+                    isVirtual: cls.isVirtual,
+                    tag: cls.tag,
+                    score: cls.score,
+                });
+            }
+        }
+
+        found.sort((a, b) => {
+            if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
+            if (b.score !== a.score) return b.score - a.score;
+            return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
+        });
+
+        const primary = found.find((item) => !item.isVirtual) || found[0] || null;
+        return { primary, interfaces: found };
+    } catch {
+        return { primary: null, interfaces: [] };
+    }
+}
+
+/**
+ * @param {string} line
+ * @returns {string}
+ */
+function stripLanYamlComment(line) {
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle && line[i - 1] !== '\\') {
+            inDouble = !inDouble;
+        } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function unquoteLanYamlScalar(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2) {
+        if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+            return trimmed.slice(1, -1).replace(/\\(["\\])/g, '$1');
+        }
+        if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+            return trimmed.slice(1, -1).replace(/''/g, "'");
+        }
+    }
+    return trimmed;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string[] | null}
+ */
+function parseLanYamlFlowArray(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return [];
+    /** @type {string[]} */
+    const out = [];
+    let buf = '';
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            buf += ch;
+        } else if (ch === '"' && !inSingle && inner[i - 1] !== '\\') {
+            inDouble = !inDouble;
+            buf += ch;
+        } else if (ch === ',' && !inSingle && !inDouble) {
+            const item = unquoteLanYamlScalar(buf);
+            if (item) out.push(item);
+            buf = '';
+        } else {
+            buf += ch;
+        }
+    }
+    const last = unquoteLanYamlScalar(buf);
+    if (last) out.push(last);
+    return out;
+}
+
+/**
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isLoopbackWhitelistEntry(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return true;
+    return s === '::1'
+        || s === '127.0.0.1'
+        || s === '::ffff:127.0.0.1'
+        || s === 'localhost'
+        || s === '127.0.0.0/8'
+        || s === '127.0.0.1/32'
+        || s === '::1/128';
+}
+
+/**
+ * Reads only non-sensitive LAN flags from config.yaml without touching secrets or credentials.
+ * @param {string} serverDirectory
+ * @param {number} fallbackPort
+ * @returns {{ listen: boolean, port: number, sslEnabled: boolean, whitelistMode: boolean, hasLanWhitelist: boolean, hasLegacyWhitelistTxt: boolean }}
+ */
+function readLanConfigSummary(serverDirectory, fallbackPort) {
+    let listen = false;
+    let port = fallbackPort;
+    let sslEnabled = false;
+    let whitelistMode = true;
+    /** @type {string[]} */
+    let whitelist = [];
+    let hasLegacyWhitelistTxt = false;
+
+    try {
+        hasLegacyWhitelistTxt = fs.existsSync(path.join(serverDirectory, 'whitelist.txt'));
+    } catch {}
+
+    try {
+        const cfgPath = path.join(serverDirectory, 'config.yaml');
+        if (fs.existsSync(cfgPath)) {
+            const lines = fs.readFileSync(cfgPath, 'utf8').split(/\r?\n/);
+            let topSection = '';
+            let subSection = '';
+            for (const rawLine of lines) {
+                const stripped = stripLanYamlComment(rawLine);
+                if (!stripped.trim()) continue;
+                const indentMatch = rawLine.match(/^(\s*)/);
+                const indent = indentMatch ? indentMatch[1].length : 0;
+                const listMatch = stripped.trim().match(/^-\s+(.+)$/);
+                if (listMatch) {
+                    const item = unquoteLanYamlScalar(listMatch[1]);
+                    if (topSection === 'whitelist' && !subSection && item) {
+                        whitelist.push(item);
+                    }
+                    continue;
+                }
+                const m = stripped.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+                if (!m) continue;
+                const key = m[1];
+                const rawVal = m[2].trim();
+                const val = unquoteLanYamlScalar(rawVal);
+                const valLower = val.toLowerCase();
+
+                if (indent === 0) {
+                    topSection = key;
+                    subSection = '';
+                    if (key === 'port' && val) {
+                        const parsedPort = Number(val);
+                        if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+                            port = parsedPort;
+                        }
+                    }
+                    if (key === 'listen' && val) listen = valLower === 'true';
+                    if (key === 'whitelistMode' && val) whitelistMode = valLower === 'true';
+                    if (key === 'whitelist' && rawVal) {
+                        const flowItems = parseLanYamlFlowArray(rawVal);
+                        if (flowItems) whitelist = flowItems;
+                    }
+                } else if (indent <= 2) {
+                    if (!rawVal) {
+                        subSection = key;
+                    } else if (topSection === 'ssl' && key === 'enabled') {
+                        sslEnabled = valLower === 'true';
+                    }
+                } else if (!subSection && topSection === 'ssl' && key === 'enabled' && rawVal) {
+                    sslEnabled = valLower === 'true';
+                }
+            }
+        }
+    } catch {}
+
+    const hasLanWhitelist = whitelist.some((entry) => !isLoopbackWhitelistEntry(entry));
+    return {
+        listen,
+        port,
+        sslEnabled,
+        whitelistMode,
+        hasLanWhitelist,
+        hasLegacyWhitelistTxt,
+    };
+}
+
 /**
  * Initializes the zero-core-edit SillyTavern server plugin routes under /api/plugins/st-lagfix-server.
  * @param {{ get: Function, post: Function }} router
@@ -1030,6 +1476,7 @@ export async function init(router, deps = {}) {
                 '/telemetry',
                 '/preconnect-llm',
                 '/img-proxy',
+                '/lan-info',
             ],
         });
     });
@@ -1639,6 +2086,45 @@ export async function init(router, deps = {}) {
         } catch (err) {
             imgProxyStats.errors++;
             return res.status(500).json({ ok: false, error: err?.message || 'Image proxy failed' });
+        }
+    });
+
+    router.get('/lan-info', (req, res) => {
+        res.setHeader?.('Cache-Control', 'no-store');
+        res.setHeader?.('X-Content-Type-Options', 'nosniff');
+        if (!isLoopbackRequest(req)) {
+            return res.status(403).json({ ok: false, error: 'Loopback only' });
+        }
+        try {
+            const rawLocalPort = Number(req?.socket?.localPort);
+            const fallbackPort = (Number.isInteger(rawLocalPort) && rawLocalPort >= 1 && rawLocalPort <= 65535)
+                ? rawLocalPort
+                : 8000;
+            const cfg = readLanConfigSummary(serverDirectory, fallbackPort);
+            const ifaceRes = collectLanInterfaces(deps.rawIfaces);
+            const scheme = cfg.sslEnabled ? 'https' : 'http';
+            const urls = ifaceRes.interfaces.map((iface) => ({
+                name: iface.name,
+                address: iface.address,
+                subnetCidr: iface.subnetCidr,
+                url: `${scheme}://${iface.address}:${cfg.port}`,
+                isVirtual: iface.isVirtual,
+                tag: iface.tag,
+            }));
+            return res.json({
+                ok: true,
+                listen: cfg.listen,
+                port: cfg.port,
+                sslEnabled: cfg.sslEnabled,
+                whitelistMode: cfg.whitelistMode,
+                hasLanWhitelist: cfg.hasLanWhitelist,
+                hasLegacyWhitelistTxt: cfg.hasLegacyWhitelistTxt,
+                primary: ifaceRes.primary,
+                interfaces: ifaceRes.interfaces,
+                urls,
+            });
+        } catch {
+            return res.status(500).json({ ok: false, error: 'Unable to read LAN info' });
         }
     });
 

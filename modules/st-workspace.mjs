@@ -276,6 +276,7 @@ export const ST_SPEEDBOOST_FILES = [
     'drawer-ui.js',
     'lag-doctor.js',
     'browser-doctor.js',
+    'qr-lan-widget.js',
     'server-ram-panel.js',
 ];
 

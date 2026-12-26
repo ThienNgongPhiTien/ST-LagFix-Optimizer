@@ -4,6 +4,7 @@ import { createServerRamPanelController } from './server-ram-panel.js';
 import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 import { runFullBrowserDiagnosis, renderBrowserDoctorHtml } from './browser-doctor.js';
 import { applyLazyChatMedia, shouldEnableDisplayImageProxy } from './chat-viewport.js';
+import { mountInStLanQrWidget } from './qr-lan-widget.js';
 
 /**
  * @param {string} text
@@ -119,6 +120,8 @@ export function createDrawerUi(handle = {}) {
                   <div id="st_sb_full_diag_status" style="display:none; font-size:12px; color:#bae6fd;"></div>
                   <div id="st_sb_full_diag_box" style="display:none; padding:8px 9px; border-radius:6px; background:rgba(15,23,42,0.58); border:1px solid rgba(148,163,184,0.3); font-size:11.5px; line-height:1.45;"></div>
                 </div>
+
+                <div id="st_sb_lan_qr_mount" style="display:none;"></div>
 
                 <div class="st-sb-scroll-warn" id="st_sb_scroll_warn_box" style="display:none;">
                   <div class="st-sb-scroll-warn-text" id="st_sb_scroll_warn_text"></div>
@@ -461,6 +464,11 @@ export function createDrawerUi(handle = {}) {
           </div>
         `;
         container.appendChild(wrap);
+
+        const lanQrMount = document.getElementById('st_sb_lan_qr_mount');
+        if (lanQrMount) {
+            mountInStLanQrWidget(lanQrMount);
+        }
 
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
         let hdrBadge = null;
