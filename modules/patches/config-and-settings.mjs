@@ -862,17 +862,22 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const cur = exists ? fs.readFileSync(batPath, 'utf8') : '';
                 const safeBatPath = path.join(stPath, 'Update-ST-Safe.bat');
                 const safeBatExisted = fs.existsSync(safeBatPath);
-                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=') && hasExpectedSemiSpace(cur)) {
-                    if (!safeBatExisted) {
-                        backup.recordCreated(safeBatPath);
+                const curSafeBat = safeBatExisted ? fs.readFileSync(safeBatPath, 'utf8') : '';
+                const safeBatFresh = safeBatExisted && curSafeBat.includes('ST_LAGFIX_KEEP_QUICKEDIT');
+                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`--max-old-space-size=${ramMB}`) && cur.includes('NODE_COMPILE_CACHE=') && cur.includes('ST_LAGFIX_KEEP_QUICKEDIT') && hasExpectedSemiSpace(cur)) {
+                    if (!safeBatFresh) {
+                        if (safeBatExisted) backup.backupFile(safeBatPath);
+                        else backup.recordCreated(safeBatPath);
                         writeFileAtomic(safeBatPath, buildUpdateStSafeBat());
                     }
                     results.push({
                         id: 'create_start_fast',
-                        status: safeBatExisted ? 'skipped' : 'applied',
-                        message: safeBatExisted
+                        status: safeBatFresh ? 'skipped' : 'applied',
+                        message: safeBatFresh
                             ? `Start-Fast-Node.bat đã có bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB + V8 Compile Cache).`
-                            : 'Đã tạo Update-ST-Safe.bat (cập nhật SillyTavern an toàn bằng git pull --ff-only).',
+                            : (safeBatExisted
+                                ? 'Đã nâng cấp Update-ST-Safe.bat (tự động tắt QuickEdit CMD/PowerShell chống treo cửa sổ đen).'
+                                : 'Đã tạo Update-ST-Safe.bat (cập nhật SillyTavern an toàn bằng git pull --ff-only).'),
                     });
                 } else {
                     if (exists) backup.backupFile(batPath);
@@ -983,7 +988,7 @@ export async function applyConfigAndSettingsPatches(ctx) {
                 const batPath = path.join(stPath, 'Start-Bun.bat');
                 const exists = fs.existsSync(batPath);
                 const cur = exists ? fs.readFileSync(batPath, 'utf8') : '';
-                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`)) {
+                if (exists && !forceLauncher && cur.includes(`UV_THREADPOOL_SIZE=${uvThreads}`) && cur.includes(`ST_SERVER_RAM_BUDGET_MB=${ramMB}`) && cur.includes(`BUN_JSC_gcMaxHeapSize=${ramBytes}`) && cur.includes('ST_LAGFIX_KEEP_QUICKEDIT')) {
                     results.push({ id: 'opt_create_start_bun', status: 'skipped', message: `Start-Bun.bat đã là bản mới nhất (UV_THREADPOOL_SIZE=${uvThreads}, Trần RAM ${ramMB} MB).` });
                 } else {
                     if (exists) backup.backupFile(batPath);

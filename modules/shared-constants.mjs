@@ -260,4 +260,5 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     LAUNCHER_MAX_OLD_SPACE_FLAG: '--max-old-space-size=',
     LAUNCHER_MAX_SEMI_SPACE_FLAG: '--max-semi-space-size=',
     LAUNCHER_BUN_HEAP_ENV: 'BUN_JSC_gcMaxHeapSize=',
+    LAUNCHER_QUICKEDIT_GUARD: 'ST_LAGFIX_KEEP_QUICKEDIT',
 });

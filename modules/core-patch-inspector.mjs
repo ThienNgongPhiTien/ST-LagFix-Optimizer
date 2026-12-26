@@ -88,7 +88,9 @@ function inspectLaunchers(stPath, isAndroid, platform) {
         const semiSpaceOk = isAndroid || fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_SEMI_SPACE_FLAG);
         const primaryOk = fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_COMPILE_CACHE_ENV) &&
             semiSpaceOk &&
-            (useUnixLauncher ? (fastSrc.includes('/opt/homebrew/bin') && fastSrc.includes('BASH_SOURCE[0]')) : (fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_OLD_SPACE_FLAG)));
+            (useUnixLauncher
+                ? (fastSrc.includes('/opt/homebrew/bin') && fastSrc.includes('BASH_SOURCE[0]'))
+                : (fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_MAX_OLD_SPACE_FLAG) && fastSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_QUICKEDIT_GUARD)));
         let cmdOk = true;
         if (isMac) {
             const cmdSrc = readTextSafe(startFastCmdFull) || '';
@@ -108,7 +110,7 @@ function inspectLaunchers(stPath, isAndroid, platform) {
             if (bunRamMatch) currentServerRamMB = Number(bunRamMatch[1]) || null;
         }
         const bunPrimaryOk = bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_UV_THREADPOOL_ENV) && bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_RAM_BUDGET_ENV) && bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_BUN_HEAP_ENV) &&
-            (!useUnixLauncher || bunSrc.includes('BASH_SOURCE[0]'));
+            (useUnixLauncher ? bunSrc.includes('BASH_SOURCE[0]') : bunSrc.includes(PATCH_ANCHOR_MARKERS.LAUNCHER_QUICKEDIT_GUARD));
         let bunCmdOk = true;
         if (isMac) {
             const bunCmdSrc = readTextSafe(startBunCmdPath) || '';
