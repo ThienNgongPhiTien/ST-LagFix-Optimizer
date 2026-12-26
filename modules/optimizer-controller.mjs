@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     getSystemInfo,
+    isAndroidEnv,
     evaluateNodeRuntimePolicy,
     computeRecommendations,
     browseWindowsFolder,
@@ -254,6 +255,18 @@ export function createOptimizerController(deps = {}) {
             }
         })();
         return systemInfoInflight;
+    }
+
+    async function resolveLanHostOpts() {
+        let sys = null;
+        try {
+            sys = await ensureSystemInfo();
+        } catch {}
+        const isAndroid = Boolean(sys?.isAndroid ?? isAndroidEnv());
+        const platform = typeof sys?.platform === 'string' && sys.platform
+            ? sys.platform
+            : (isAndroid ? 'android' : process.platform);
+        return { isAndroid, platform };
     }
 
     async function finalizeMutationScan(stPath, sys, userHandle) {
@@ -1009,7 +1022,8 @@ export function createOptimizerController(deps = {}) {
             '/api/lan/status',
             { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
             async ({ res, body }) => {
-                const status = await svc.inspectLanSetup(body.stPath);
+                const hostOpts = await resolveLanHostOpts();
+                const status = await svc.inspectLanSetup(body.stPath, hostOpts);
                 if (!status?.ok) {
                     return sendJson(res, 400, { ok: false, error: status?.error || 'Không tìm thấy thư mục SillyTavern.' });
                 }
@@ -1021,6 +1035,7 @@ export function createOptimizerController(deps = {}) {
             '/api/lan/apply',
             { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
             async ({ res, body }) => withMutationLock(res, 'cập nhật cấu hình LAN', async () => {
+                const hostOpts = await resolveLanHostOpts();
                 const applyRes = await svc.applyLanSetup(body.stPath, body.userHandle || 'default-user', {
                     listen: body.listen,
                     whitelistMode: body.whitelistMode,
@@ -1029,6 +1044,7 @@ export function createOptimizerController(deps = {}) {
                     basicAuthMode: body.basicAuthMode,
                     basicAuthUsername: body.basicAuthUsername,
                     basicAuthPassword: body.basicAuthPassword,
+                    ...hostOpts,
                 });
                 logger.info(
                     'LAN_APPLY',

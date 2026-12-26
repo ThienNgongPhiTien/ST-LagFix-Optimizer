@@ -781,6 +781,34 @@
     word-break: break-all;
     display: block;
   }
+  .lan-nic-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .lan-manual-toggle {
+    font-size: 11.8px;
+    padding: 4px 10px;
+  }
+  .lan-manual-ip-wrap {
+    background: var(--bg-card-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .lan-manual-ip-wrap .lan-note,
+  .lan-manual-ip-wrap .alert {
+    margin-bottom: 0;
+  }
+  .lan-platform-guide {
+    background: var(--bg-card-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: var(--text);
+  }
   @media (forced-colors: active) {
     .toast-item, details.tool-group, .lan-qr-panel, .lan-auth-box, .lan-url-code, .lan-fw-cmd { border: 1px solid CanvasText; }
   }

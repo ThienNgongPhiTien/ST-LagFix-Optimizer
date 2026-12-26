@@ -1,5 +1,6 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
@@ -1088,10 +1089,202 @@ function classifyPluginLanAdapter(name, octets) {
  */
 
 /**
- * @param {Record<string, any> | (() => Record<string, any>)} [rawIfaces]
- * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[] }}
+ * @param {string} str
+ * @returns {boolean}
  */
-export function collectLanInterfaces(rawIfaces) {
+function hasPluginControlOrSpace(str) {
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f) return true;
+    }
+    return /\s/.test(str);
+}
+
+/**
+ * @param {unknown} rawIp
+ * @returns {{ ok: true, address: string, octets: number[] } | { ok: false }}
+ */
+function validatePluginLanIpv4(rawIp) {
+    if (typeof rawIp !== 'string' || !rawIp || hasPluginControlOrSpace(rawIp) || rawIp.includes('*') || rawIp.includes('/')) {
+        return { ok: false };
+    }
+    const parts = rawIp.split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^(?:0|[1-9]\d{0,2})$/.test(p))) {
+        return { ok: false };
+    }
+    const octets = parts.map(Number);
+    if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return { ok: false };
+    }
+    const [a, b, c, d] = octets;
+    if (a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224) {
+        return { ok: false };
+    }
+    return { ok: true, address: `${a}.${b}.${c}.${d}`, octets };
+}
+
+/**
+ * @param {number} prefixLen
+ * @returns {string}
+ */
+function lanPrefixLenToNetmask(prefixLen) {
+    const clamped = Number.isInteger(prefixLen) ? Math.max(0, Math.min(32, prefixLen)) : 24;
+    const maskInt = clamped === 0 ? 0 : ((0xffffffff << (32 - clamped)) >>> 0);
+    return lanUint32ToIpv4(maskInt);
+}
+
+/**
+ * @param {Record<string, any>} [opts]
+ * @returns {boolean}
+ */
+function shouldRunPluginAndroidFallback(opts = {}) {
+    if (opts.force === true || opts.androidFallback === true) return true;
+    if (opts.isAndroid === true) return true;
+    if (opts.isAndroid === false) return false;
+    if (opts.platform === 'android') return true;
+    if (opts.platform && opts.platform !== 'linux') return false;
+    const envObj = opts.env || process.env;
+    return process.platform === 'android' || Boolean(envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT);
+}
+
+/**
+ * @param {PluginLanInterface[]} list
+ */
+function sortPluginLanInterfaces(list) {
+    list.sort((a, b) => {
+        if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
+    });
+}
+
+/**
+ * @param {string} name
+ * @param {string} rawAddress
+ * @param {number} prefixLen
+ * @param {Set<string>} seen
+ * @param {PluginLanInterface[]} out
+ */
+function pushPluginFallbackInterface(name, rawAddress, prefixLen, seen, out) {
+    const cleanName = String(name || '').trim() || 'wlan0';
+    if (cleanName === 'lo') return;
+    const checked = validatePluginLanIpv4(String(rawAddress || '').trim());
+    if (!checked.ok) return;
+    const dedupKey = `${cleanName}::${checked.address}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    const safePrefix = Number.isInteger(prefixLen) && prefixLen >= 1 && prefixLen <= 32 ? prefixLen : 24;
+    const netmask = lanPrefixLenToNetmask(safePrefix);
+    const cidr = `${checked.address}/${safePrefix}`;
+    const subnetCidr = computeLanSafeSubnetCidr(checked.octets, safePrefix);
+    const cls = classifyPluginLanAdapter(cleanName, checked.octets);
+    out.push({
+        name: cleanName,
+        address: checked.address,
+        netmask,
+        cidr,
+        subnetCidr,
+        isVirtual: cls.isVirtual,
+        tag: cls.tag,
+        score: cls.score,
+    });
+}
+
+/**
+ * @param {string | Buffer | null | undefined} raw
+ * @returns {string}
+ */
+function toPluginUtf8Text(raw) {
+    return Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw || '');
+}
+
+/**
+ * @param {{
+ *   force?: boolean,
+ *   androidFallback?: boolean,
+ *   platform?: string,
+ *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
+ * }} [opts]
+ * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[], detectionSource: 'termux-fallback' | 'none' }}
+ */
+function detectPluginAndroidLanFallback(opts = {}) {
+    if (!shouldRunPluginAndroidFallback(opts)) {
+        return { primary: null, interfaces: [], detectionSource: 'none' };
+    }
+    const runSync = opts.execFileSyncFn || execFileSync;
+    /** @type {PluginLanInterface[]} */
+    const found = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+
+    try {
+        const routeOut = toPluginUtf8Text(runSync('ip', ['route', 'get', '1.1.1.1'], {
+            encoding: 'utf8',
+            timeout: 800,
+            windowsHide: true,
+        }));
+        const devMatch = routeOut.match(/\bdev\s+(\S+)/);
+        const srcMatch = routeOut.match(/\bsrc\s+(\d+\.\d+\.\d+\.\d+)/);
+        if (srcMatch) {
+            pushPluginFallbackInterface(devMatch ? devMatch[1] : 'wlan0', srcMatch[1], 24, seen, found);
+        }
+    } catch {}
+
+    if (found.length === 0) {
+        try {
+            const addrOut = toPluginUtf8Text(runSync('ip', ['-4', '-o', 'addr', 'show'], {
+                encoding: 'utf8',
+                timeout: 800,
+                windowsHide: true,
+            }));
+            for (const line of addrOut.split(/\r?\n/)) {
+                const m = line.trim().match(/^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
+                if (!m) continue;
+                pushPluginFallbackInterface(m[1], m[2], Number(m[3]), seen, found);
+            }
+        } catch {}
+    }
+
+    if (found.length === 0) {
+        try {
+            const wifiOut = toPluginUtf8Text(runSync('termux-wifi-connectioninfo', [], {
+                encoding: 'utf8',
+                timeout: 1000,
+                windowsHide: true,
+            })).trim();
+            if (wifiOut) {
+                const parsed = JSON.parse(wifiOut);
+                if (parsed && typeof parsed.ip === 'string') {
+                    pushPluginFallbackInterface('wlan0', parsed.ip, 24, seen, found);
+                }
+            }
+        } catch {}
+    }
+
+    sortPluginLanInterfaces(found);
+    const primary = found.find((item) => !item.isVirtual) || found[0] || null;
+    return {
+        primary,
+        interfaces: found,
+        detectionSource: found.length > 0 ? 'termux-fallback' : 'none',
+    };
+}
+
+/**
+ * @param {Record<string, any> | (() => Record<string, any>)} [rawIfaces]
+ * @param {{
+ *   force?: boolean,
+ *   androidFallback?: boolean,
+ *   platform?: string,
+ *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
+ * }} [opts]
+ * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[], detectionSource: 'os' | 'termux-fallback' | 'none' }}
+ */
+export function collectLanInterfaces(rawIfaces, opts = {}) {
     try {
         /** @type {Record<string, any>} */
         const ifaceMap = typeof rawIfaces === 'function'
@@ -1139,16 +1332,22 @@ export function collectLanInterfaces(rawIfaces) {
             }
         }
 
-        found.sort((a, b) => {
-            if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
-            if (b.score !== a.score) return b.score - a.score;
-            return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
-        });
+        if (found.length === 0 && shouldRunPluginAndroidFallback(opts)) {
+            return detectPluginAndroidLanFallback({ ...opts, force: true });
+        }
 
+        sortPluginLanInterfaces(found);
         const primary = found.find((item) => !item.isVirtual) || found[0] || null;
-        return { primary, interfaces: found };
+        return {
+            primary,
+            interfaces: found,
+            detectionSource: found.length > 0 ? 'os' : 'none',
+        };
     } catch {
-        return { primary: null, interfaces: [] };
+        if (shouldRunPluginAndroidFallback(opts)) {
+            return detectPluginAndroidLanFallback({ ...opts, force: true });
+        }
+        return { primary: null, interfaces: [], detectionSource: 'none' };
     }
 }
 
@@ -2213,13 +2412,18 @@ export async function init(router, deps = {}) {
             const fallbackPort = (Number.isInteger(rawLocalPort) && rawLocalPort >= 1 && rawLocalPort <= 65535)
                 ? rawLocalPort
                 : 8000;
-            const ifaceRes = collectLanInterfaces(deps.rawIfaces);
-            const cfg = readLanConfigSummary(serverDirectory, fallbackPort, ifaceRes.primary?.subnetCidr || '');
-            const scheme = cfg.sslEnabled ? 'https' : 'http';
             const envObj = deps.env || process.env;
             const hostPlatRaw = typeof deps.platform === 'string' && deps.platform ? deps.platform : process.platform;
             const isAndroidHost = hostPlatRaw === 'android' || Boolean(envObj.TERMUX_VERSION || envObj.ANDROID_ROOT);
             const hostPlatform = isAndroidHost ? 'android' : hostPlatRaw;
+            const ifaceRes = collectLanInterfaces(deps.rawIfaces, {
+                platform: hostPlatRaw,
+                isAndroid: isAndroidHost,
+                env: envObj,
+                execFileSyncFn: deps.execFileSyncFn,
+            });
+            const cfg = readLanConfigSummary(serverDirectory, fallbackPort, ifaceRes.primary?.subnetCidr || '');
+            const scheme = cfg.sslEnabled ? 'https' : 'http';
             const urls = ifaceRes.interfaces.map((iface) => ({
                 name: iface.name,
                 address: iface.address,

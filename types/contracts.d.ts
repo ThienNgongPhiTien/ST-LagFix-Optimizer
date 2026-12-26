@@ -298,11 +298,18 @@ interface LanInterfaceInfo {
     score: number;
 }
 
+type LanDetectionSource = 'os' | 'termux-fallback' | 'none';
+
 interface LanInterfacesResult {
     primary: LanInterfaceInfo | null;
     interfaces: LanInterfaceInfo[];
+    detectionSource?: LanDetectionSource;
     error?: string;
 }
+
+type ManualLanIpv4Result =
+    | { ok: true; address: string; subnetCidr: string }
+    | { ok: false; error: string };
 
 interface WindowsFirewallPublicInterface {
     name: string;
@@ -376,15 +383,17 @@ interface LanWarningItem {
 interface LanSetupStatus {
     ok: boolean;
     error?: string;
+    isAndroid?: boolean;
     stPath?: string;
     configPath?: string;
     configExists?: boolean;
-    config?: ParsedStConfig;
+    config?: ParsedStConfig & { hasLanWhitelist?: boolean };
     port?: number;
     scheme?: 'http' | 'https';
     stRunning?: boolean;
     interfaces?: LanInterfaceInfo[];
     primaryInterface?: LanInterfaceInfo | null;
+    detectionSource?: LanDetectionSource;
     interfacesError?: string;
     firewall?: WindowsFirewallStatus;
     hasLegacyWhitelistTxt?: boolean;
@@ -397,6 +406,7 @@ interface LanSetupStatus {
 
 interface LanApplyResult {
     ok: boolean;
+    code?: string;
     changed: boolean;
     backupId: string | null;
     needsStRestart: boolean;

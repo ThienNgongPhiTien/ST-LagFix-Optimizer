@@ -235,10 +235,20 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
         <div class="lan-grid">
           <div class="lan-controls">
             <div class="lan-field">
-              <label for="lanNicSelect">Card mạng LAN của máy tính (ưu tiên Wi-Fi / dây mạng thật)</label>
+              <div class="lan-nic-header">
+                <label for="lanNicSelect">Card mạng LAN của máy tính (ưu tiên Wi-Fi / dây mạng thật)</label>
+                <button id="btnLanManualIpToggle" type="button" class="btn-ghost lan-manual-toggle">Nhập IPv4 thủ công</button>
+              </div>
               <select id="lanNicSelect" disabled>
                 <option value="">Đang chờ quét thư mục SillyTavern...</option>
               </select>
+            </div>
+
+            <div id="lanManualIpWrap" class="lan-field lan-manual-ip-wrap hidden">
+              <label for="lanManualIpInput">Nhập địa chỉ IPv4 LAN thủ công (Android 11+ / Termux hoặc khi không hiện card mạng)</label>
+              <input id="lanManualIpInput" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="Ví dụ: 192.168.1.44 (xem trong Cài đặt Wi-Fi)" />
+              <div id="lanManualIpHint" class="lan-note">Nhập IPv4 LAN để tạo mã QR ngay và tự thêm dải <code>/24</code> an toàn vào whitelist.</div>
+              <div id="lanManualIpError" class="alert alert-red hidden" role="alert"></div>
             </div>
 
             <div class="lan-field">
@@ -286,10 +296,10 @@ Bộ ghi chẩn đoán lag trực tiếp đã được <strong>gộp chung vào 
         <div id="lanWarnings" class="lan-warning-list" aria-live="polite"></div>
 
         <div class="lan-firewall-box">
-          <div class="ui-s10">Tường Lửa (Firewall) Cho Cổng SillyTavern</div>
-          <div class="lan-note">Tường lửa Windows có thể chặn điện thoại kết nối vào cổng SillyTavern. Nút bên dưới chỉ mở riêng cho mạng gia đình (<code>Private</code> / <code>LocalSubnet</code>), không mở ra mạng công cộng.</div>
+          <div id="lanFirewallTitle" class="ui-s10">Tường Lửa (Firewall) Cho Cổng SillyTavern</div>
+          <div id="lanFwWinDesc" class="lan-note">Tường lửa Windows có thể chặn điện thoại kết nối vào cổng SillyTavern. Nút bên dưới chỉ mở riêng cho mạng gia đình (<code>Private</code> / <code>LocalSubnet</code>), không mở ra mạng công cộng.</div>
           <div id="lanFirewallStatus" class="lan-note">Đang chờ kiểm tra trạng thái Firewall...</div>
-          <div class="lan-actions-row">
+          <div id="lanFwWinActions" class="lan-actions-row">
             <button id="btnLanFirewallAdd" type="button" class="btn-ghost">Mở cổng Firewall (Private LAN)</button>
             <button id="btnLanFirewallRemove" type="button" class="btn-danger-ghost">Gỡ rule Firewall</button>
           </div>
