@@ -1,6 +1,7 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 const LANE1_RX = /wordcount|vibrant|coloriz|pipeline.?profiler|userStats|chatStats/i;
+const WELCOME_SCREEN_RX = /\b(?:openWelcomeScreen|sendWelcomePanel)\b/;
 
 /**
  * @returns {Promise<void>}
@@ -59,6 +60,20 @@ export function classifyChatChangedListener(fn) {
 }
 
 /**
+ * @param {unknown} fn
+ * @returns {boolean}
+ */
+export function isWelcomeScreenListener(fn) {
+    if (typeof fn !== 'function') return false;
+    try {
+        if (String(fn.name || '') === 'openWelcomeScreen') return true;
+        const snippet = String(fn).slice(0, 600);
+        if (WELCOME_SCREEN_RX.test(snippet)) return true;
+    } catch {}
+    return false;
+}
+
+/**
  * @param {() => void} fn
  */
 function scheduleDeferred(fn) {
@@ -86,24 +101,70 @@ export function installEventLaneScheduler(eventSource, eventTypes) {
         return false;
     }
     const targetEvent = eventTypes?.CHAT_CHANGED || 'chat_id_changed';
+    const appReadyEvent = eventTypes?.APP_READY || 'app_ready';
     const origEmit = eventSource.emit.bind(eventSource);
     eventSource.__stV8LaneInstalled = true;
 
     eventSource.emit = async function stV8LanedEmit(event, ...args) {
-        if (event !== targetEvent || globalThis.__ST_V8_DISABLE_EVENT_LANES__ === true) {
+        if (globalThis.__ST_V8_DISABLE_EVENT_LANES__ === true) {
+            return await origEmit(event, ...args);
+        }
+
+        if (event === appReadyEvent) {
+            const rawList = eventSource.events?.[event];
+            const listeners = Array.isArray(rawList) ? rawList.slice() : [];
+            const readyCore = [];
+            const welcomeListeners = [];
+
+            for (let i = 0; i < listeners.length; i++) {
+                const fn = listeners[i];
+                if (isWelcomeScreenListener(fn)) welcomeListeners.push(fn);
+                else readyCore.push(fn);
+            }
+
+            if (welcomeListeners.length === 0) {
+                return await origEmit(event, ...args);
+            }
+
+            for (let i = 0; i < readyCore.length; i++) {
+                try {
+                    await readyCore[i].apply(eventSource, args);
+                } catch (err) {
+                    console.error(err);
+                }
+            }
+
+            if (eventSource.autoFireAfterEmit?.has?.(event)) {
+                eventSource.autoFireLastArgs?.set?.(event, args);
+            }
+
+            for (let i = 0; i < welcomeListeners.length; i++) {
+                try {
+                    await welcomeListeners[i].apply(eventSource, args);
+                } catch (err) {
+                    console.error(err);
+                }
+            }
+            return;
+        }
+
+        if (event !== targetEvent) {
             return await origEmit(event, ...args);
         }
 
         const rawList = eventSource.events?.[event];
         const listeners = Array.isArray(rawList) ? rawList.slice() : [];
-        const lane0 = [];
+        const lane0Core = [];
+        const lane0Welcome = [];
         const lane1 = [];
 
         for (let i = 0; i < listeners.length; i++) {
             const fn = listeners[i];
             if (classifyChatChangedListener(fn) === 1) lane1.push(fn);
-            else lane0.push(fn);
+            else if (isWelcomeScreenListener(fn)) lane0Welcome.push(fn);
+            else lane0Core.push(fn);
         }
+        const lane0 = lane0Welcome.length > 0 ? lane0Core.concat(lane0Welcome) : lane0Core;
 
         let budgetStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
         for (let i = 0; i < lane0.length; i++) {
