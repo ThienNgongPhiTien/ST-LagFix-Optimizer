@@ -11,9 +11,29 @@ export const UI_SCROLL_LOCK_MS = 140;
 export const HEAVY_IDLE_SETTLE_MS = 950;
 export const IMG_PROXY_ENDPOINT = '/api/plugins/st-lagfix-server/img-proxy';
 
-const IMG_PROXY_SKIP_EXT_RE = /\.(?:gif|apng|mp4|webm|svg)$/i;
+const IOS_RECENT_UNVIRTUALIZED_MES_COUNT = 1;
+const IOS_DEHYD_MIN_DOM_NODES = 3000;
+const IOS_DEHYD_MIN_MES_COUNT = 14;
+const IOS_DEHYD_KEEP_RECENT = 6;
+const IOS_DEHYD_MIN_DISTANCE_PX = 1200;
+const IOS_DEHYD_REHYDRATE_MARGIN_PX = 900;
+const IOS_EMERGENCY_KEEP_RECENT = 4;
+const IOS_IFRAME_MAX_ACTIVE = 2;
+const IOS_IFRAME_UNLOAD_DISTANCE_PX = 1200;
+const IOS_IFRAME_LIFE_MARGIN_PX = 150;
+const IOS_PROXY_MAX_WIDTH = 960;
+
+const IMG_PROXY_SKIP_EXT_RE = /\.(?:gif|apng|mp4|webm|svg|svgz)$/i;
+const BG_CSS_URL_RE = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)$/i;
 const _imgProxyFallbackBound = new WeakSet();
 const _imgProxyOrigSrcMap = new WeakMap();
+
+/**
+ * @returns {boolean}
+ */
+export function isIosThinActive() {
+    return typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true;
+}
 
 /**
  * Resolves the active page origin for URL validation.
@@ -82,6 +102,7 @@ export function shouldEnableDisplayImageProxy(mode = 'auto', env = {}) {
     const normalized = String(mode ?? 'auto').trim().toLowerCase();
     if (normalized === 'off') return false;
     if (normalized === 'on') return true;
+    if (isIosThinActive()) return true;
     const ua = env.userAgent !== undefined
         ? String(env.userAgent || '')
         : (typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '');
@@ -120,9 +141,17 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
     if (pathname.split('/').some((seg) => seg === '..')) return null;
     if (IMG_PROXY_SKIP_EXT_RE.test(pathname)) return null;
 
+    const iosThin = isIosThinActive();
     let targetW;
     if (Number.isFinite(Number(opts.width)) && Number(opts.width) > 0) {
-        targetW = Math.max(128, Math.min(2048, Math.round(Number(opts.width))));
+        const maxW = iosThin ? IOS_PROXY_MAX_WIDTH : 2048;
+        targetW = Math.max(128, Math.min(maxW, Math.round(Number(opts.width))));
+    } else if (iosThin) {
+        const colW = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
+            ? Number(opts.columnWidthPx)
+            : 430;
+        const rawPx = Math.ceil(((colW || 430) * 1.5) / 64) * 64;
+        targetW = Math.max(128, Math.min(IOS_PROXY_MAX_WIDTH, rawPx));
     } else {
         const colW = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
             ? Number(opts.columnWidthPx)
@@ -135,6 +164,163 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
         targetW = Math.max(128, Math.min(2048, rawPx));
     }
     return `${IMG_PROXY_ENDPOINT}?src=${encodeURIComponent(pathname)}&w=${targetW}`;
+}
+
+/**
+ * Rewrites ONLY `#bg1.style.backgroundImage` in DOM to the server Display-Proxy with one-shot probe error fallback.
+ * Never mutates SillyTavern settings or metadata objects.
+ * @param {any} bgEl
+ * @param {{
+ *   active?: boolean,
+ *   maxWidth?: number,
+ *   probeImageFn?: ((url: string, callbacks: { onLoad: () => void, onError: () => void }) => any) | null,
+ * }} [opts]
+ * @returns {{ rewritten: boolean, restored: boolean, proxyUrl: string | null, reason?: string }}
+ */
+export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth = IOS_PROXY_MAX_WIDTH, probeImageFn = null } = {}) {
+    if (!bgEl || !bgEl.style) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'no_element' };
+    }
+    const rawBg = String(bgEl.style.backgroundImage || '').trim();
+    if (active !== true) {
+        const origBg = bgEl.dataset?.stOrigBgImage || '';
+        if (origBg && rawBg.includes(IMG_PROXY_ENDPOINT)) {
+            bgEl.style.backgroundImage = origBg;
+            if (bgEl.dataset) {
+                delete bgEl.dataset.stOrigBgImage;
+                delete bgEl.dataset.stBgProxyFailed;
+                delete bgEl.dataset.stBgProxyFailedFor;
+            }
+            return { rewritten: false, restored: true, proxyUrl: null };
+        }
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'inactive' };
+    }
+
+    if (typeof globalThis !== 'undefined' && globalThis.__ST_V10_PLUGIN_AVAIL__ === false) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'plugin_unavailable' };
+    }
+    if (!rawBg || rawBg.toLowerCase() === 'none') {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'empty' };
+    }
+    const match = rawBg.match(BG_CSS_URL_RE);
+    if (!match) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'unsupported_css' };
+    }
+    const rawUrl = String(match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!rawUrl || rawUrl.includes(IMG_PROXY_ENDPOINT)) {
+        return { rewritten: false, restored: false, proxyUrl: rawUrl || null, reason: 'already_proxied' };
+    }
+    if (rawUrl.includes('\\') || /[<>"'`]/.test(rawUrl)) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'unsafe_chars' };
+    }
+    for (let i = 0; i < rawUrl.length; i++) {
+        const code = rawUrl.charCodeAt(i);
+        if (code <= 0x1F || code === 0x7F) {
+            return { rewritten: false, restored: false, proxyUrl: null, reason: 'control_chars' };
+        }
+    }
+    if (/^(?:data|blob|javascript|vbscript|https?):/i.test(rawUrl) || rawUrl.startsWith('//')) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'non_local' };
+    }
+
+    let localPath = '';
+    if (rawUrl.startsWith('/backgrounds/')) localPath = rawUrl;
+    else if (rawUrl.startsWith('backgrounds/')) localPath = `/${rawUrl}`;
+    else if (rawUrl.startsWith('./backgrounds/')) localPath = `/${rawUrl.slice(2)}`;
+    else return { rewritten: false, restored: false, proxyUrl: null, reason: 'not_backgrounds' };
+
+    if (localPath.split('/').some((seg) => seg === '..')) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'traversal' };
+    }
+    /** @type {URL} */
+    let parsed;
+    try {
+        parsed = new URL(localPath, 'http://localhost.invalid');
+    } catch {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'malformed_url' };
+    }
+    const pathname = parsed.pathname || '';
+    if (!pathname.startsWith('/backgrounds/') || pathname === '/backgrounds/' || pathname.split('/').some((seg) => seg === '..')) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'invalid_path' };
+    }
+    if (IMG_PROXY_SKIP_EXT_RE.test(pathname)) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'skipped_ext' };
+    }
+    if (bgEl.dataset?.stBgProxyFailedFor === rawBg) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'previous_probe_failed' };
+    }
+
+    const upperW = isIosThinActive() ? IOS_PROXY_MAX_WIDTH : 2048;
+    const reqW = Number.isFinite(Number(maxWidth)) && Number(maxWidth) > 0 ? Math.round(Number(maxWidth)) : IOS_PROXY_MAX_WIDTH;
+    const clampedW = Math.max(128, Math.min(upperW, reqW));
+    const proxyUrl = `${IMG_PROXY_ENDPOINT}?src=${encodeURIComponent(pathname)}&w=${clampedW}`;
+
+    if (bgEl.dataset) {
+        if (bgEl.dataset.stOrigBgImage !== rawBg) {
+            bgEl.dataset.stOrigBgImage = rawBg;
+        }
+        delete bgEl.dataset.stBgProxyFailed;
+        delete bgEl.dataset.stBgProxyFailedFor;
+    }
+    bgEl.style.backgroundImage = `url("${proxyUrl}")`;
+
+    let settled = false;
+    const onProbeError = () => {
+        if (settled) return;
+        settled = true;
+        if (bgEl.dataset) {
+            bgEl.dataset.stBgProxyFailed = '1';
+            bgEl.dataset.stBgProxyFailedFor = rawBg;
+        }
+        const curBg = String(bgEl.style?.backgroundImage || '');
+        if (curBg.includes(proxyUrl) && bgEl.dataset?.stOrigBgImage) {
+            bgEl.style.backgroundImage = bgEl.dataset.stOrigBgImage;
+        }
+    };
+    const onProbeLoad = () => {
+        if (settled) return;
+        settled = true;
+        if (bgEl.dataset) {
+            delete bgEl.dataset.stBgProxyFailed;
+            delete bgEl.dataset.stBgProxyFailedFor;
+        }
+    };
+
+    if (typeof probeImageFn === 'function') {
+        try {
+            const res = probeImageFn(proxyUrl, { onLoad: onProbeLoad, onError: onProbeError });
+            if (res === false) {
+                onProbeError();
+            } else if (res && typeof res.then === 'function') {
+                Promise.resolve(res).then(
+                    (ok) => {
+                        if (ok === false) onProbeError();
+                        else onProbeLoad();
+                        return undefined;
+                    },
+                    () => {
+                        onProbeError();
+                        return undefined;
+                    },
+                );
+            }
+        } catch {
+            onProbeError();
+        }
+    } else if (typeof Image === 'function') {
+        const probe = new Image();
+        const cleanupProbe = () => {
+            probe.removeEventListener('load', handleLoad);
+            probe.removeEventListener('error', handleError);
+        };
+        const handleLoad = () => { cleanupProbe(); onProbeLoad(); };
+        const handleError = () => { cleanupProbe(); onProbeError(); };
+        probe.addEventListener('load', handleLoad, { once: true });
+        probe.addEventListener('error', handleError, { once: true });
+        probe.src = proxyUrl;
+    }
+
+    return { rewritten: true, restored: false, proxyUrl };
 }
 
 /**
@@ -804,9 +990,30 @@ export function dehydrateOffscreenMessage(mesEl, state, options = {}) {
 }
 
 /**
+ * @param {Element | null | undefined} [chatEl]
+ * @param {number | undefined} [domNodeCountOverride]
  * @returns {boolean}
  */
-function isHeapPressureHigh() {
+function isHeapPressureHigh(chatEl = null, domNodeCountOverride = undefined) {
+    if (isIosThinActive()) {
+        const doc = chatEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+        const domNodes = typeof domNodeCountOverride === 'number'
+            ? domNodeCountOverride
+            : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
+        if (domNodes > IOS_DEHYD_MIN_DOM_NODES) return true;
+        const targetChat = chatEl || (typeof doc?.getElementById === 'function' ? doc.getElementById('chat') : null);
+        const rows = targetChat?.children;
+        if (rows) {
+            let mesCount = 0;
+            for (let i = 0; i < rows.length; i++) {
+                if (rows[i]?.classList?.contains?.('mes')) {
+                    mesCount++;
+                    if (mesCount > IOS_DEHYD_MIN_MES_COUNT) return true;
+                }
+            }
+        }
+        return false;
+    }
     try {
         const mem = typeof performance !== 'undefined' ? performance.memory : null;
         if (!mem || !mem.usedJSHeapSize || !mem.jsHeapSizeLimit || mem.jsHeapSizeLimit <= 0) return false;
@@ -972,26 +1179,36 @@ export function rehydrateMessage(mesEl, state) {
  *   minDomNodes?: number,
  *   viewportHeight?: number,
  *   activeElement?: Element | null,
+ *   ignoreDistance?: boolean,
+ *   skipMediaLruTrim?: boolean,
  * }} [options]
  * @returns {number}
  */
 export function dehydrateOffscreenMessages(chatEl, state, options = {}) {
     if (!chatEl || !state?.snapshots || options.enabled === false) return 0;
-    const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    const minDomNodes = typeof options.minDomNodes === 'number' ? options.minDomNodes : OFFSCREEN_DEHYD_MIN_DOM_NODES;
-    const domNodes = typeof options.domNodeCount === 'number'
-        ? options.domNodeCount
-        : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
-    if (!options.forceForHeapPressure && !(domNodes > minDomNodes)) return 0;
-
     const rows = chatEl.children;
     if (!rows) return 0;
     const mesList = [];
     for (let i = 0; i < rows.length; i++) {
         if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
     }
-    const keepRecent = typeof options.keepRecent === 'number' ? options.keepRecent : OFFSCREEN_DEHYD_KEEP_RECENT;
-    const minDistancePx = typeof options.minDistancePx === 'number' ? options.minDistancePx : OFFSCREEN_DEHYD_MIN_DISTANCE_PX;
+    const iosThin = isIosThinActive();
+    const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const minDomNodes = typeof options.minDomNodes === 'number'
+        ? options.minDomNodes
+        : (iosThin ? IOS_DEHYD_MIN_DOM_NODES : OFFSCREEN_DEHYD_MIN_DOM_NODES);
+    const domNodes = typeof options.domNodeCount === 'number'
+        ? options.domNodeCount
+        : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
+    const iosDeterministicTrigger = iosThin && (domNodes > minDomNodes || mesList.length > IOS_DEHYD_MIN_MES_COUNT);
+    if (!options.forceForHeapPressure && !iosDeterministicTrigger && !(domNodes > minDomNodes)) return 0;
+
+    const keepRecent = typeof options.keepRecent === 'number'
+        ? options.keepRecent
+        : (iosThin ? IOS_DEHYD_KEEP_RECENT : OFFSCREEN_DEHYD_KEEP_RECENT);
+    const minDistancePx = typeof options.minDistancePx === 'number'
+        ? options.minDistancePx
+        : (iosThin ? IOS_DEHYD_MIN_DISTANCE_PX : OFFSCREEN_DEHYD_MIN_DISTANCE_PX);
     const eligibleEnd = Math.max(0, mesList.length - Math.max(0, keepRecent));
     if (eligibleEnd <= 0) return 0;
 
@@ -1006,17 +1223,256 @@ export function dehydrateOffscreenMessages(chatEl, state, options = {}) {
     let count = 0;
     for (let i = 0; i < eligibleEnd; i++) {
         const mes = /** @type {any} */ (mesList[i]);
-        if (!mes || typeof mes.getBoundingClientRect !== 'function') continue;
-        const rect = mes.getBoundingClientRect();
-        let distancePx = 0;
-        if (rect.bottom < vpTop) distancePx = vpTop - rect.bottom;
-        else if (rect.top > vpBottom) distancePx = rect.top - vpBottom;
-        if (!(distancePx > minDistancePx)) continue;
-        if (dehydrateOffscreenMessage(mes, state, { distancePx, minDistancePx, activeElement: activeEl })) {
+        if (!mes) continue;
+        let dehydOpts;
+        if (options.ignoreDistance === true) {
+            dehydOpts = { activeElement: activeEl };
+        } else {
+            if (typeof mes.getBoundingClientRect !== 'function') continue;
+            const rect = mes.getBoundingClientRect();
+            let distancePx = 0;
+            if (rect.bottom < vpTop) distancePx = vpTop - rect.bottom;
+            else if (rect.top > vpBottom) distancePx = rect.top - vpBottom;
+            if (!(distancePx > minDistancePx)) continue;
+            dehydOpts = { distancePx, minDistancePx, activeElement: activeEl };
+        }
+        if (dehydrateOffscreenMessage(mes, state, dehydOpts)) {
             count++;
         }
     }
+    if (count > 0 && iosThin && !options.skipMediaLruTrim) {
+        try { globalThis.__ST_V8_TRIM_MEDIA_LRU__?.(); } catch {}
+    }
     return count;
+}
+
+/**
+ * Restores a lazy-deferred or WebKit-torn-down iframe back to its saved `srcdoc` or `src`.
+ * @param {any} iframe
+ * @returns {boolean}
+ */
+export function restoreIframe(iframe) {
+    if (!iframe || iframe.dataset?.stLazyDeferred !== '1') return false;
+    const hibWrap = iframe.closest?.('.st-iframe-hibernated-wrap');
+    if (hibWrap?.classList) hibWrap.classList.remove('st-iframe-hibernated-wrap');
+    const srcdoc = iframe.dataset.stLazySrcdoc;
+    const src = iframe.dataset.stLazySrc;
+    delete iframe.dataset.stLazyDeferred;
+    delete iframe.dataset.stLazySrcdoc;
+    delete iframe.dataset.stLazySrc;
+    if (typeof iframe.removeAttribute === 'function') {
+        iframe.removeAttribute('data-st-lazy-deferred');
+        iframe.removeAttribute('data-st-lazy-srcdoc');
+        iframe.removeAttribute('data-st-lazy-src');
+    }
+    if (srcdoc !== undefined) {
+        if (typeof iframe.getAttribute === 'function' && iframe.getAttribute('src') === 'about:blank') {
+            iframe.removeAttribute?.('src');
+        }
+        if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_V9_WRITE_TH_IFRAME_NOW__ === 'function') {
+            globalThis.__ST_V9_WRITE_TH_IFRAME_NOW__(iframe, srcdoc);
+        } else if (typeof iframe.setAttribute === 'function') {
+            iframe.setAttribute('srcdoc', srcdoc);
+        } else {
+            iframe.srcdoc = srcdoc;
+        }
+        return true;
+    }
+    if (src !== undefined) {
+        if (typeof iframe.setAttribute === 'function') iframe.setAttribute('src', src);
+        else iframe.src = src;
+        return true;
+    }
+    return true;
+}
+
+/**
+ * Enforces a hard active iframe cap strictly inside `#chat .mes`, tearing down excess/distant iframes via `about:blank`
+ * while always protecting the newest message's live iframe and never touching out-of-`#chat` `TH-script--*` iframes.
+ * @param {Element | null | undefined} chatEl
+ * @param {{
+ *   maxActive?: number,
+ *   unloadDistancePx?: number,
+ *   viewportTop?: number,
+ *   viewportHeight?: number,
+ *   onUnload?: ((iframe: any) => void) | null,
+ * }} [options]
+ * @returns {{ activeCount: number, unloadedCount: number }}
+ */
+export function enforceIosIframeCap(
+    chatEl,
+    {
+        maxActive = IOS_IFRAME_MAX_ACTIVE,
+        unloadDistancePx = IOS_IFRAME_UNLOAD_DISTANCE_PX,
+        viewportTop = undefined,
+        viewportHeight = undefined,
+        onUnload = null,
+    } = {},
+) {
+    if (!chatEl) return { activeCount: 0, unloadedCount: 0 };
+
+    /** @type {any[]} */
+    const mesList = [];
+    const rows = chatEl.children;
+    if (rows && rows.length > 0) {
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
+        }
+    } else if (typeof chatEl.querySelectorAll === 'function') {
+        const queried = chatEl.querySelectorAll('.mes');
+        for (let i = 0; i < queried.length; i++) mesList.push(queried[i]);
+    }
+    if (mesList.length === 0) return { activeCount: 0, unloadedCount: 0 };
+
+    const chatRect = typeof chatEl.getBoundingClientRect === 'function' ? chatEl.getBoundingClientRect() : null;
+    const vpTop = typeof viewportTop === 'number' && Number.isFinite(viewportTop)
+        ? viewportTop
+        : (chatRect && chatRect.height > 0 ? chatRect.top : 0);
+    const vpH = typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+        ? viewportHeight
+        : (chatRect && chatRect.height > 0
+            ? chatRect.height
+            : ((typeof globalThis !== 'undefined' && Number(globalThis.innerHeight) > 0) ? Number(globalThis.innerHeight) : 900));
+    const vpBottom = vpTop + vpH;
+    const vpCenter = vpTop + (vpH * 0.5);
+
+    /** @type {Array<{ iframe: any, mesIndex: number, domIndex: number, distancePx: number, centerDist: number }>} */
+    const liveFrames = [];
+    let domOrder = 0;
+    for (let mi = 0; mi < mesList.length; mi++) {
+        const mes = mesList[mi];
+        if (!mes || typeof mes.querySelectorAll !== 'function') continue;
+        const frames = mes.querySelectorAll('iframe');
+        for (let fi = 0; fi < frames.length; fi++) {
+            const iframe = frames[fi];
+            if (!iframe) continue;
+            const idOrName = String(iframe.id || iframe.name || '');
+            if (idOrName.startsWith('TH-script--')) continue;
+            const isDeferred = iframe.dataset?.stLazyDeferred === '1'
+                || (typeof iframe.getAttribute === 'function' && iframe.getAttribute('data-st-lazy-deferred') === '1');
+            if (isDeferred) continue;
+
+            let rect = typeof iframe.getBoundingClientRect === 'function' ? iframe.getBoundingClientRect() : null;
+            if (rect && rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0 && typeof mes.getBoundingClientRect === 'function') {
+                rect = mes.getBoundingClientRect();
+            }
+            let distancePx = 0;
+            let centerDist = 0;
+            if (rect) {
+                const top = Number(rect.top) || 0;
+                const bottom = Number.isFinite(rect.bottom) ? Number(rect.bottom) : (top + (Number(rect.height) || 0));
+                if (bottom < vpTop) distancePx = vpTop - bottom;
+                else if (top > vpBottom) distancePx = top - vpBottom;
+                centerDist = Math.abs(((top + bottom) * 0.5) - vpCenter);
+            }
+            liveFrames.push({ iframe, mesIndex: mi, domIndex: domOrder++, distancePx, centerDist });
+        }
+    }
+
+    if (liveFrames.length === 0) return { activeCount: 0, unloadedCount: 0 };
+
+    const cap = Math.max(1, Number.isFinite(Number(maxActive)) ? Math.floor(Number(maxActive)) : IOS_IFRAME_MAX_ACTIVE);
+    const maxDist = Number.isFinite(Number(unloadDistancePx)) ? Math.max(0, Number(unloadDistancePx)) : IOS_IFRAME_UNLOAD_DISTANCE_PX;
+
+    let newestEntry = liveFrames[0];
+    for (let i = 1; i < liveFrames.length; i++) {
+        const cur = liveFrames[i];
+        if (cur.mesIndex > newestEntry.mesIndex || (cur.mesIndex === newestEntry.mesIndex && cur.domIndex > newestEntry.domIndex)) {
+            newestEntry = cur;
+        }
+    }
+
+    /** @type {Set<any>} */
+    const keepSet = new Set([newestEntry.iframe]);
+    if (cap > 1) {
+        const others = liveFrames
+            .filter((entry) => entry !== newestEntry && entry.distancePx <= maxDist)
+            .toSorted((a, b) => (a.distancePx - b.distancePx) || (a.centerDist - b.centerDist) || (b.mesIndex - a.mesIndex));
+        for (let i = 0; i < others.length && keepSet.size < cap; i++) {
+            keepSet.add(others[i].iframe);
+        }
+    }
+
+    let unloadedCount = 0;
+    for (let i = 0; i < liveFrames.length; i++) {
+        const iframe = liveFrames[i].iframe;
+        if (keepSet.has(iframe)) continue;
+        const ds = iframe.dataset || (iframe.dataset = {});
+        const hasSrcdocAttr = typeof iframe.hasAttribute === 'function' ? iframe.hasAttribute('srcdoc') : false;
+        const curSrcdoc = typeof iframe.getAttribute === 'function' ? iframe.getAttribute('srcdoc') : (iframe.srcdoc || null);
+        if (curSrcdoc !== null && curSrcdoc !== undefined && (hasSrcdocAttr || String(curSrcdoc).length > 0)) {
+            if (ds.stLazySrcdoc === undefined) ds.stLazySrcdoc = String(curSrcdoc);
+        } else {
+            const curSrc = typeof iframe.getAttribute === 'function' ? iframe.getAttribute('src') : (iframe.src || null);
+            if (ds.stLazySrcdoc === undefined && ds.stLazySrc === undefined && curSrc && curSrc !== 'about:blank' && !/^(?:javascript|vbscript):/i.test(String(curSrc).trim())) {
+                ds.stLazySrc = String(curSrc);
+            }
+        }
+        if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_V9_CANCEL_TH_IFRAME__ === 'function') {
+            try { globalThis.__ST_V9_CANCEL_TH_IFRAME__(iframe); } catch {}
+        }
+        if (typeof iframe.removeAttribute === 'function') iframe.removeAttribute('srcdoc');
+        else iframe.srcdoc = '';
+        if (typeof iframe.setAttribute === 'function') iframe.setAttribute('src', 'about:blank');
+        else iframe.src = 'about:blank';
+        ds.stLazyDeferred = '1';
+        try { onUnload?.(iframe); } catch {}
+        unloadedCount++;
+    }
+
+    return {
+        activeCount: keepSet.size,
+        unloadedCount,
+    };
+}
+
+/** @type {{ dehydrationState: OffscreenDehydrationState, observeDehydrated: (chatEl: any) => void, onIframeUnloaded: (iframe: any) => void } | null} */
+let _activeViewportHooks = null;
+const _fallbackEmergencyDehydState = createOffscreenDehydrationState();
+
+/**
+ * Emergency background trim for iOS WebKit Jetsam defense: dehydrates turns beyond newest 4,
+ * tears down all non-newest in-chat iframes (`maxActive: 1`), and trims unreferenced media blobs.
+ * @param {Element | null | undefined} [chatEl]
+ * @param {{ state?: OffscreenDehydrationState | null }} [options]
+ * @returns {{ dehydratedCount: number, activeCount: number, unloadedCount: number }}
+ */
+export function emergencyTrimForBackground(
+    chatEl = (typeof document !== 'undefined' ? document.getElementById('chat') : null),
+    options = {},
+) {
+    const state = options.state || _activeViewportHooks?.dehydrationState || _fallbackEmergencyDehydState;
+    const dehydratedCount = chatEl
+        ? dehydrateOffscreenMessages(chatEl, state, {
+            enabled: true,
+            forceForHeapPressure: true,
+            keepRecent: IOS_EMERGENCY_KEEP_RECENT,
+            ignoreDistance: true,
+            skipMediaLruTrim: true,
+        })
+        : 0;
+    if (chatEl && dehydratedCount > 0 && !options.state) {
+        try { _activeViewportHooks?.observeDehydrated?.(chatEl); } catch {}
+    }
+    const iframeRes = chatEl
+        ? enforceIosIframeCap(chatEl, {
+            maxActive: 1,
+            unloadDistancePx: 0,
+            onUnload: options.state ? null : (_activeViewportHooks?.onIframeUnloaded ?? null),
+        })
+        : { activeCount: 0, unloadedCount: 0 };
+    try { globalThis.__ST_V8_TRIM_MEDIA_LRU__?.(); } catch {}
+    return {
+        dehydratedCount,
+        activeCount: iframeRes.activeCount,
+        unloadedCount: iframeRes.unloadedCount,
+    };
+}
+
+if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_IOS_EMERGENCY_TRIM__ !== 'function') {
+    globalThis.__ST_IOS_EMERGENCY_TRIM__ = () => {
+        emergencyTrimForBackground();
+    };
 }
 
 /**
@@ -1576,6 +2032,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     let dehydObs = null;
     /** @type {Element | null} */
     let dehydObsRoot = null;
+    /** @type {number | null} */
+    let dehydObsMargin = null;
+    /** @type {MutationObserver | null} */
+    let bgStyleObs = null;
+    /** @type {Element | null} */
+    let observedBgEl = null;
+    let bgProxySyncing = false;
     let dehydListenersInstalled = false;
     let chatHoverLockInstalled = false;
     let panelHoverLockInstalled = false;
@@ -1612,11 +2075,80 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         }
     }
 
+    const getRecentKeepCount = () => (
+        isIosThinActive()
+            ? IOS_RECENT_UNVIRTUALIZED_MES_COUNT
+            : (prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT)
+    );
+    const getIframeLifeMargin = () => (
+        isIosThinActive()
+            ? IOS_IFRAME_LIFE_MARGIN_PX
+            : (prefs.ultraLiteMode ? 120 : 450)
+    );
+    const getNearMargin = () => (
+        isIosThinActive()
+            ? IOS_IFRAME_LIFE_MARGIN_PX
+            : (prefs.ultraLiteMode ? 120 : 300)
+    );
+    const isBgProxyActive = () => {
+        if (typeof globalThis !== 'undefined' && globalThis.__ST_V10_PLUGIN_AVAIL__ === false) return false;
+        const mode = prefs?.displayImageProxy ?? 'auto';
+        if (String(mode).trim().toLowerCase() === 'off') return false;
+        return isIosThinActive() || shouldEnableDisplayImageProxy(mode);
+    };
+
+    function ensureBgStyleObserver(bgEl) {
+        if (!bgEl || typeof MutationObserver === 'undefined') return;
+        if (bgStyleObs && observedBgEl === bgEl) return;
+        if (bgStyleObs) {
+            try { bgStyleObs.disconnect(); } catch {}
+            bgStyleObs = null;
+        }
+        observedBgEl = bgEl;
+        bgStyleObs = new MutationObserver(() => {
+            if (bgProxySyncing) return;
+            syncBackgroundProxy();
+        });
+        bgStyleObs.observe(bgEl, { attributes: true, attributeFilter: ['style'] });
+    }
+
+    function syncBackgroundProxy() {
+        const bgEl = typeof document !== 'undefined' ? document.getElementById('bg1') : null;
+        if (!bgEl) return;
+        ensureBgStyleObserver(bgEl);
+        bgProxySyncing = true;
+        try {
+            rewriteBackgroundElementProxy(bgEl, { active: isBgProxyActive(), maxWidth: IOS_PROXY_MAX_WIDTH });
+        } finally {
+            bgProxySyncing = false;
+        }
+    }
+
+    function handleUnloadedIosIframe(iframe) {
+        if (!iframe) return;
+        tagIframeBlockAncestor(iframe);
+        clearHibernationOnDeferredWrap(iframe);
+        const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
+        if (chatEl) {
+            ensureIframeLifecycleObserver(chatEl);
+            observeWithLifecycle(iframe);
+        }
+    }
+
+    function enforceIosCapIfActive(chatEl = (typeof document !== 'undefined' ? document.getElementById('chat') : null)) {
+        if (!isIosThinActive() || !chatEl) return;
+        enforceIosIframeCap(chatEl, {
+            maxActive: IOS_IFRAME_MAX_ACTIVE,
+            unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+            onUnload: handleUnloadedIosIframe,
+        });
+    }
+
     function drainRestoreQueue() {
-        if (!prefs.lazyIframes || scheduler.isHeavyScrolling()) return;
+        if ((!prefs.lazyIframes && !isIosThinActive()) || scheduler.isHeavyScrolling()) return;
         const chatEl = document.getElementById('chat');
-        const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
-        const margin = iframeLifeMargin ?? (prefs.ultraLiteMode ? 120 : 450);
+        const keepCount = getRecentKeepCount();
+        const margin = iframeLifeMargin ?? getIframeLifeMargin();
         const chatRect = chatEl && typeof chatEl.getBoundingClientRect === 'function'
             ? chatEl.getBoundingClientRect()
             : null;
@@ -1639,7 +2171,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 }
             }
             unobserveWithLifecycle(target);
-            restoreIframe(target);
+            restoreControllerIframe(target);
+            enforceIosCapIfActive(chatEl);
             break;
         }
         if (pendingRestoreSet.size > 0 && !scheduler.isHeavyScrolling()) {
@@ -1815,24 +2348,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         }
     }
 
-    function restoreIframe(iframe) {
-        if (!iframe || iframe.dataset.stLazyDeferred !== '1') return;
-        const hibWrap = iframe.closest?.('.st-iframe-hibernated-wrap');
-        if (hibWrap?.classList) hibWrap.classList.remove('st-iframe-hibernated-wrap');
-        const srcdoc = iframe.dataset.stLazySrcdoc;
-        const src = iframe.dataset.stLazySrc;
-        delete iframe.dataset.stLazyDeferred;
-        delete iframe.dataset.stLazySrcdoc;
-        delete iframe.dataset.stLazySrc;
-        if (srcdoc !== undefined) {
-            if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_V9_WRITE_TH_IFRAME_NOW__ === 'function') {
-                globalThis.__ST_V9_WRITE_TH_IFRAME_NOW__(iframe, srcdoc);
-            } else {
-                iframe.setAttribute('srcdoc', srcdoc);
-            }
-        } else if (src !== undefined) {
-            iframe.setAttribute('src', src);
-        }
+    function restoreControllerIframe(iframe) {
+        if (!restoreIframe(iframe)) return;
         stats.restoredIframes++;
         updateStatsUi?.();
     }
@@ -1841,7 +2358,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduler.cancelJob('restore-drain');
         pendingRestoreSet.clear();
         document.querySelectorAll('iframe[data-st-lazy-deferred="1"]').forEach((f) => {
-            restoreIframe(/** @type {HTMLIFrameElement} */ (f));
+            restoreControllerIframe(/** @type {HTMLIFrameElement} */ (f));
         });
     }
 
@@ -1895,7 +2412,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!chatEl) return false;
         const hostMes = findHostMesForThIframe(chatEl, iframe, meta);
         if (!hostMes) return false;
-        const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
+        const keepCount = getRecentKeepCount();
         if (isInNewestMessages(hostMes, keepCount)) return false;
         const isInitialLoadWindow = Boolean(
             (typeof globalThis !== 'undefined' && globalThis.__ST_V9_CHAT_SWITCHING__ === true) ||
@@ -1903,7 +2420,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         );
         if (!isInitialLoadWindow && typeof hostMes.getBoundingClientRect === 'function') {
             const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
-            const nearMargin = prefs.ultraLiteMode ? 120 : 300;
+            const nearMargin = getNearMargin();
             const rect = hostMes.getBoundingClientRect();
             const nearViewport = rect && rect.width > 0 && rect.height > 0 && rect.bottom >= -nearMargin && rect.top <= vh + nearMargin;
             if (nearViewport) return false;
@@ -1929,14 +2446,15 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     }
 
     function deferIframesBatch(iframes) {
-        if (!prefs.lazyIframes || !iframes || iframes.length === 0) return;
+        if ((!prefs.lazyIframes && !isIosThinActive()) || !iframes || iframes.length === 0) return;
         if (scheduler.isHeavyScrolling()) {
             scheduleChatRescan();
             return;
         }
+        const iosThin = isIosThinActive();
         const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
-        const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
-        const nearMargin = prefs.ultraLiteMode ? 120 : 300;
+        const keepCount = getRecentKeepCount();
+        const nearMargin = getNearMargin();
         const isInitialLoadWindow = Boolean(
             (typeof globalThis !== 'undefined' && globalThis.__ST_V9_CHAT_SWITCHING__ === true) ||
             (Date.now() - lastChatLoadAt < 4500),
@@ -1958,7 +2476,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             if (keep) {
                 if (isDeferred) {
                     unobserveWithLifecycle(iframe);
-                    restoreIframe(iframe);
+                    restoreControllerIframe(iframe);
                 }
                 continue;
             }
@@ -1966,7 +2484,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             if (isDeferred) {
                 if (nearViewport) {
                     unobserveWithLifecycle(iframe);
-                    restoreIframe(iframe);
+                    restoreControllerIframe(iframe);
                 } else {
                     observeWithLifecycle(iframe);
                 }
@@ -1980,6 +2498,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                     globalThis.__ST_V9_CANCEL_TH_IFRAME__(iframe);
                 }
                 iframe.removeAttribute('srcdoc');
+                if (iosThin) iframe.setAttribute('src', 'about:blank');
                 clearHibernationOnDeferredWrap(iframe);
                 observeWithLifecycle(iframe);
                 stats.deferredIframes++;
@@ -1994,12 +2513,15 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 updateStatsUi?.();
             }
         }
+        if (iosThin) {
+            enforceIosCapIfActive(document.getElementById('chat'));
+        }
     }
 
     function scheduleChatRescan() {
-        if (!prefs.lazyIframes) return;
+        if (!prefs.lazyIframes && !isIosThinActive()) return;
         scheduler.scheduleWhenIdle('iframe-rescan', () => {
-            if (!prefs.lazyIframes) return;
+            if (!prefs.lazyIframes && !isIosThinActive()) return;
             const chatEl = document.getElementById('chat');
             if (chatEl) deferIframesBatch(chatEl.querySelectorAll('iframe'));
         }, { settleMs: 120, cancelOnScroll: true });
@@ -2014,7 +2536,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     function syncRecentChatMessages() {
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
-        const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
+        const keepCount = getRecentKeepCount();
         /** @type {MesHtmlElement[]} */
         const mesList = [];
         const rows = chatEl.children;
@@ -2304,7 +2826,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function ensureIframeLifecycleObserver(chatEl) {
         if (!chatEl || typeof IntersectionObserver === 'undefined') return null;
-        const desiredMargin = prefs.ultraLiteMode ? 120 : 450;
+        const desiredMargin = getIframeLifeMargin();
         if (iframeLifeObs && iframeLifeRoot === chatEl && iframeLifeMargin === desiredMargin) {
             return iframeLifeObs;
         }
@@ -2317,7 +2839,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         iframeLifeMargin = desiredMargin;
         iframeLifeObs = new IntersectionObserver((entries) => {
             if (typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true) return;
-            const keepCount = prefs.ultraLiteMode ? 2 : RECENT_UNVIRTUALIZED_MES_COUNT;
+            const keepCount = getRecentKeepCount();
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];
                 const target = /** @type {MesHtmlElement} */ (e.target);
@@ -2327,7 +2849,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 }
                 if (target.tagName === 'IFRAME') {
                     const iframeTarget = /** @type {HTMLIFrameElement} */ (e.target);
-                    if (!prefs.lazyIframes || iframeTarget.dataset.stLazyDeferred !== '1') {
+                    if ((!prefs.lazyIframes && !isIosThinActive()) || iframeTarget.dataset.stLazyDeferred !== '1') {
                         pendingRestoreSet.delete(iframeTarget);
                         unobserveWithLifecycle(iframeTarget);
                         continue;
@@ -2336,7 +2858,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                         if (isInNewestMessages(iframeTarget, keepCount)) {
                             pendingRestoreSet.delete(iframeTarget);
                             unobserveWithLifecycle(iframeTarget);
-                            restoreIframe(iframeTarget);
+                            restoreControllerIframe(iframeTarget);
+                            enforceIosCapIfActive(chatEl);
                             continue;
                         }
                         pendingRestoreSet.add(iframeTarget);
@@ -2370,12 +2893,14 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function ensureDehydrationObserver(chatEl) {
         if (!chatEl || typeof IntersectionObserver === 'undefined') return null;
-        if (dehydObs && dehydObsRoot === chatEl) return dehydObs;
+        const desiredMargin = isIosThinActive() ? IOS_DEHYD_REHYDRATE_MARGIN_PX : OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX;
+        if (dehydObs && dehydObsRoot === chatEl && dehydObsMargin === desiredMargin) return dehydObs;
         if (dehydObs) {
             try { dehydObs.disconnect(); } catch {}
             dehydObs = null;
         }
         dehydObsRoot = chatEl;
+        dehydObsMargin = desiredMargin;
         dehydObs = new IntersectionObserver((entries) => {
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];
@@ -2388,7 +2913,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 rehydrateMessage(target, dehydrationState);
                 try { dehydObs?.unobserve(target); } catch {}
             }
-        }, { root: chatEl, rootMargin: `${OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX}px 0px` });
+        }, { root: chatEl, rootMargin: `${desiredMargin}px 0px` });
         return dehydObs;
     }
 
@@ -2420,7 +2945,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         installDehydrationRehydrateListeners();
         const count = dehydrateOffscreenMessages(chatEl, dehydrationState, {
             enabled: true,
-            forceForHeapPressure: Boolean(opts.forceForHeapPressure) || isHeapPressureHigh(),
+            forceForHeapPressure: Boolean(opts.forceForHeapPressure) || isHeapPressureHigh(chatEl, opts.domNodeCount),
             domNodeCount: opts.domNodeCount,
         });
         if (count > 0 || dehydrationState.snapshots.size > 0) {
@@ -2618,7 +3143,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             if (sawTopLevelChatMsg || sawMediaNode) {
                 scheduleLazyChatMedia();
             }
-            if (needRescan && prefs.lazyIframes) scheduleChatRescan();
+            if (needRescan && (prefs.lazyIframes || isIosThinActive())) scheduleChatRescan();
         });
         mo.observe(chatEl, { childList: true, subtree: true });
     }
@@ -2626,6 +3151,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     function installChatMediaLazyObserver() {
         syncThRenderActiveClass();
         claimChatDomOwnership();
+        syncBackgroundProxy();
         const chatEl = document.getElementById('chat');
         if (!chatEl) return;
         scheduleLazyChatMedia();
@@ -2637,7 +3163,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         syncThRenderActiveClass();
         claimChatDomOwnership();
         const chatEl = document.getElementById('chat');
-        if (!prefs.lazyIframes) {
+        if (!prefs.lazyIframes && !isIosThinActive()) {
             scheduler.cancelJob('iframe-rescan');
             scheduler.cancelJob('restore-drain');
             pendingRestoreSet.clear();
@@ -2648,6 +3174,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (chatEl) {
             ensureIframeLifecycleObserver(chatEl);
             deferIframesBatch(chatEl.querySelectorAll('iframe'));
+            enforceIosCapIfActive(chatEl);
             ensureSingleChatObserver(chatEl);
         }
     }
@@ -2656,6 +3183,10 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!snap.heavyScrolling) {
             if (pendingHibernationMap.size > 0) scheduleHibernationDrain(0);
             if (pendingRestoreSet.size > 0) scheduleRestoreDrain(0);
+            if (isIosThinActive()) {
+                enforceIosCapIfActive();
+                if (prefs.offscreenDehydration !== false) scheduleOffscreenDehydration();
+            }
         }
     });
 
@@ -2673,6 +3204,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             try { dehydObs.disconnect(); } catch {}
             dehydObs = null;
             dehydObsRoot = null;
+            dehydObsMargin = null;
         }
         restoreChatMessageStyles(document.getElementById('chat'), chatStyleState);
         if (_chatMediaTimer) {
@@ -2684,6 +3216,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         syncRecentChatMessages();
         scheduleMessageVirtualization();
         scheduleLazyChatMedia();
+        syncBackgroundProxy();
         if (iframeLifeObs) {
             try { iframeLifeObs.disconnect(); } catch {}
             iframeLifeObs = null;
@@ -2698,11 +3231,11 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             }
             scheduleChatChangeTimer(syncChatMesViewportObserver, 60);
             scheduleChatChangeTimer(syncChatMesViewportObserver, 450);
-            if (prefs.lazyIframes) syncLazyIframeObservers();
+            if (prefs.lazyIframes || isIosThinActive()) syncLazyIframeObservers();
         }
-        if (prefs.lazyIframes) {
+        if (prefs.lazyIframes || isIosThinActive()) {
             scheduleChatChangeTimer(() => {
-                if (prefs.lazyIframes) scheduleChatRescan();
+                if (prefs.lazyIframes || isIosThinActive()) scheduleChatRescan();
             }, 650);
         }
     }
@@ -2717,7 +3250,27 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduleChatRescan();
     }
 
+    function handleLayoutThemeChanged() {
+        scheduleVirtRefreshDebounced();
+        syncBackgroundProxy();
+    }
+
+    _activeViewportHooks = {
+        dehydrationState,
+        observeDehydrated(chatEl) {
+            const obs = ensureDehydrationObserver(chatEl);
+            if (!obs) return;
+            for (const mes of dehydrationState.snapshots.keys()) {
+                obs.observe(mes);
+            }
+        },
+        onIframeUnloaded: handleUnloadedIosIframe,
+    };
+
     if (typeof globalThis !== 'undefined') {
+        globalThis.__ST_IOS_EMERGENCY_TRIM__ = () => {
+            emergencyTrimForBackground();
+        };
         const hooks = (globalThis.__ST_STREAM_SETTLED_HOOKS__ ||= new Set());
         hooks.add(onStreamSettled);
     }
@@ -2741,7 +3294,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         getScrollScheduler: () => scheduler,
         onStreamSettled,
         handleChatChanged,
-        handleLayoutThemeChanged: scheduleVirtRefreshDebounced,
+        handleLayoutThemeChanged,
+        syncBackgroundProxy,
         syncScrollAnimPause: () => {
             if (!prefs?.pauseAnimOnScroll) scheduler.resumePausedAnimations();
         },

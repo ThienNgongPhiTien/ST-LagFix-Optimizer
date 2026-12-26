@@ -433,6 +433,36 @@ export function probeCssGpuEffects(
 }
 
 /**
+ * Estimates decoded RGBA bitmap memory in MB across connected `<img>` elements.
+ * @param {any} [rootEl]
+ * @returns {number}
+ */
+export function computeDecodedImgMB(rootEl = (typeof document !== 'undefined' ? document : null)) {
+    if (!rootEl) return 0;
+    /** @type {ArrayLike<any>} */
+    let imgs = [];
+    try {
+        imgs = (typeof rootEl.getElementsByTagName === 'function' ? rootEl.getElementsByTagName('img') : null)
+            || (typeof rootEl.querySelectorAll === 'function' ? rootEl.querySelectorAll('img') : null)
+            || [];
+    } catch {
+        return 0;
+    }
+    let totalBytes = 0;
+    for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (!img || img.isConnected === false) continue;
+        const w = Number(img.naturalWidth) || 0;
+        const h = Number(img.naturalHeight) || 0;
+        if (w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h)) {
+            totalBytes += w * h * 4;
+        }
+    }
+    if (totalBytes <= 0) return 0;
+    return round2(totalBytes / (1024 * 1024));
+}
+
+/**
  * Counts DOM nodes, rendered messages, iframes, SVGs, and inline base64 image sizes without storing content.
  * @param {any} [doc]
  * @param {any} [win]
@@ -471,6 +501,21 @@ export function probeDomAndCardStats(
     } catch {}
 
     const cvVirtMes = safeLen(() => doc?.querySelectorAll?.('.st-mes-cv-virt'));
+    let dehydratedMesCount = safeLen(() => doc?.querySelectorAll?.('#chat .mes[data-st-dehydrated="1"]'));
+    if (dehydratedMesCount === 0 && chatEl) {
+        dehydratedMesCount = safeLen(() => chatEl.querySelectorAll?.('[data-st-dehydrated="1"]'));
+        if (dehydratedMesCount === 0 && chatEl.children) {
+            try {
+                let count = 0;
+                for (let i = 0; i < chatEl.children.length; i++) {
+                    const c = chatEl.children[i];
+                    if (c?.dataset?.stDehydrated === '1' || c?.getAttribute?.('data-st-dehydrated') === '1') count++;
+                }
+                dehydratedMesCount = count;
+            } catch {}
+        }
+    }
+    const decodedImgMB = computeDecodedImgMB(doc);
     const iframeTotal = safeLen(() => doc?.getElementsByTagName?.('iframe') || doc?.querySelectorAll?.('iframe'));
     const iframeDeferred = safeLen(() => doc?.querySelectorAll?.('iframe[data-st-lazy-deferred="1"]'));
     const iframeActive = Math.max(0, iframeTotal - iframeDeferred);
@@ -513,6 +558,8 @@ export function probeDomAndCardStats(
         feTurbulenceCount,
         base64ImgCount,
         base64ImgKB: round1(base64ImgBytes / 1024),
+        decodedImgMB,
+        dehydratedMesCount,
         cardLabel,
     };
 }
@@ -753,6 +800,10 @@ export async function probeRuntimeFeatures(
     } catch {}
 
     const docHidden = Boolean(doc?.hidden);
+    const iosThinActive = Boolean(
+        win?.__ST_IOS_THIN_CLIENT__ === true
+        || (win?.__ST_IOS_THIN_CLIENT__ === undefined && globalThis.__ST_IOS_THIN_CLIENT__ === true),
+    );
 
     return {
         ...uaInfo,
@@ -776,6 +827,7 @@ export async function probeRuntimeFeatures(
         storageUsageMB: storage.storageUsageMB,
         storageQuotaMB: storage.storageQuotaMB,
         docHidden,
+        iosThinActive,
         prefsSummary: prefs && typeof prefs === 'object' ? {
             v9CompatMode: Boolean(prefs.v9CompatMode),
             smoothGpuBoost: prefs.smoothGpuBoost !== false,
@@ -783,6 +835,7 @@ export async function probeRuntimeFeatures(
             lazyIframes: Boolean(prefs.lazyIframes),
             ultraLiteMode: Boolean(prefs.ultraLiteMode),
             gpuLiteMode: Boolean(prefs.gpuLiteMode),
+            iosThinClient: String(prefs.iosThinClient ?? 'auto'),
         } : null,
     };
 }
@@ -1039,13 +1092,17 @@ export async function measureLivePerformance({
 export function evaluateBrowserDoctorReport(raw = {}) {
     const gpu = raw?.gpu || { supported: false, renderer: 'unknown', vendor: 'unknown', isSoftwareRenderer: false };
     const css = raw?.css || { activeBlurTargets: [], chatMaskImage: false, fixedBgTargets: [], mesTextShadow: false, rootFlags: {} };
-    const dom = raw?.dom || {
+    const dom = {
         domCount: 0, chatDomCount: 0, renderedMes: 0, chatTotal: 0, cvVirtMes: 0,
         iframeTotal: 0, iframeDeferred: 0, iframeActive: 0, svgCount: 0, feTurbulenceCount: 0,
-        base64ImgCount: 0, base64ImgKB: 0, cardLabel: '(chưa mở thẻ)',
+        base64ImgCount: 0, base64ImgKB: 0, decodedImgMB: 0, dehydratedMesCount: 0, cardLabel: '(chưa mở thẻ)',
+        ...raw?.dom,
     };
     const exts = raw?.exts || { extensions: [], totalCount: 0, hasPipelineProfiler: false, hasMoonlitTheme: false };
-    const runtime = raw?.runtime || {};
+    const runtime = {
+        iosThinActive: Boolean(globalThis.__ST_IOS_THIN_CLIENT__),
+        ...raw?.runtime,
+    };
     const perf = raw?.perf || { idle: {}, scroll: {}, layoutReadMs: 0, loafEntries: [], observerMode: 'none' };
     const prefs = raw?.prefs || runtime?.prefsSummary || null;
 
@@ -1379,7 +1436,7 @@ export function formatBrowserDoctorText(report) {
         `- Trình duyệt: ${rt.browserLabel || 'Không rõ'} | CPU: ${rt.cpuCores ?? 'n/a'} nhân | Device RAM: ${rt.deviceMemoryGB ? `${rt.deviceMemoryGB} GB` : 'n/a'}`,
         `- Phiên bản ST-SpeedBoost: tab=${rt.loadedVersion || 'n/a'} | ổ đĩa=${rt.diskVersion || 'n/a'} | lệch bản=${rt.versionStale ? 'CÓ' : 'không'}`,
         `- Máy chủ ST cục bộ: ${rt.serverOnline ? 'trực tuyến' : 'không phản hồi'} | Plugin ST-LagFix: ${rt.serverPluginOnline ? 'BẬT' : 'tắt'} | RTT: ${rt.serverRttMs !== null && rt.serverRttMs !== undefined ? `${rt.serverRttMs} ms` : 'n/a'}`,
-        `- Service Worker: ${rt.serviceWorkerControlled ? 'đang kiểm soát' : 'không'} | Bộ nhớ web: ${rt.storageUsageMB !== null && rt.storageUsageMB !== undefined ? `${rt.storageUsageMB} / ${rt.storageQuotaMB ?? '?'} MB` : 'n/a'}`,
+        `- Service Worker: ${rt.serviceWorkerControlled ? 'đang kiểm soát' : 'không'} | Bộ nhớ web: ${rt.storageUsageMB !== null && rt.storageUsageMB !== undefined ? `${rt.storageUsageMB} / ${rt.storageQuotaMB ?? '?'} MB` : 'n/a'} | iOS / LAN Thin Client: ${rt.iosThinActive ? 'BẬT' : 'tắt'}`,
         '',
         '[2] GPU & HIỆU ỨNG CSS',
         `- WebGL: ${gpu.supported ? 'hỗ trợ' : 'không'} | Renderer: ${gpu.renderer || 'unknown'} | Vendor: ${gpu.vendor || 'unknown'} | Software GPU: ${gpu.isSoftwareRenderer ? 'CÓ' : 'không'}`,
@@ -1418,9 +1475,9 @@ export function formatBrowserDoctorText(report) {
         '',
         '[4] DOM, THẺ & BỘ NHỚ',
         `- Thẻ đang mở: ${dom.cardLabel || '(chưa mở thẻ)'}`,
-        `- DOM tổng: ${dom.domCount ?? 0} | DOM #chat: ${dom.chatDomCount ?? 0} | Tin hiển thị/tổng: ${dom.renderedMes ?? 0}/${dom.chatTotal ?? 0} | CV-virt: ${dom.cvVirtMes ?? 0}`,
+        `- DOM tổng: ${dom.domCount ?? 0} | DOM #chat: ${dom.chatDomCount ?? 0} | Tin hiển thị/tổng: ${dom.renderedMes ?? 0}/${dom.chatTotal ?? 0} | CV-virt: ${dom.cvVirtMes ?? 0} | Rút DOM tin cũ: ${dom.dehydratedMesCount ?? 0}`,
         `- Iframe: đang chạy ${dom.iframeActive ?? 0} / tổng ${dom.iframeTotal ?? 0} (trì hoãn ${dom.iframeDeferred ?? 0}) | SVG: ${dom.svgCount ?? 0} (feTurbulence: ${dom.feTurbulenceCount ?? 0})`,
-        `- Ảnh Base64 nhúng: ${dom.base64ImgCount ?? 0} ảnh (~${dom.base64ImgKB ?? 0} KB)`,
+        `- Ảnh Base64 nhúng: ${dom.base64ImgCount ?? 0} ảnh (~${dom.base64ImgKB ?? 0} KB) | Ảnh giải mã (RGBA): ${dom.decodedImgMB ?? 0} MB`,
         `- RAM Tab (JS Heap): ${rt.heapUsedMB !== null && rt.heapUsedMB !== undefined ? `${rt.heapUsedMB} / ${rt.heapLimitMB ?? '?'} MB (${rt.heapPct ?? '?'}%)` : 'n/a'} | SQLite WAL: ${rt.sqliteWalMB ?? 0} MB`,
         `- Tính năng nền: WASM=${wasmTxt} | TokenWorker=(${tokTxt}) | ObserverCoalescer=(${obsTxt}) | TabForensics=${rt.tabForensicsCount ?? 0}`,
         '',
@@ -1483,14 +1540,15 @@ export function renderBrowserDoctorHtml(report) {
     const scrollChip = scroll.skippedReason
         ? `Idle ${idle.fps ?? '?'} FPS • Cuộn: bỏ qua`
         : `Idle ${idle.fps ?? '?'} • Cuộn ${scroll.fps ?? '?'} FPS (P95 ${scroll.p95Ms ?? '?'}ms)`;
-    const domChip = `DOM ${(Number(dom.domCount) || 0).toLocaleString('vi-VN')} • Tin ${dom.renderedMes ?? 0}/${dom.chatTotal ?? 0} • iframe ${dom.iframeActive ?? 0}/${dom.iframeTotal ?? 0}`;
+    const domChip = `DOM ${(Number(dom.domCount) || 0).toLocaleString('vi-VN')} • Tin ${dom.renderedMes ?? 0}/${dom.chatTotal ?? 0} • Rút DOM ${dom.dehydratedMesCount ?? 0} • iframe ${dom.iframeActive ?? 0}/${dom.iframeTotal ?? 0}`;
+    const imgChip = `Ảnh RGBA ${dom.decodedImgMB ?? 0} MB • Thin Client: ${rt.iosThinActive ? 'BẬT' : 'TẮT'}`;
     const ramChip = rt.heapUsedMB !== null && rt.heapUsedMB !== undefined
         ? `RAM ${Math.round(rt.heapUsedMB)}/${Math.round(rt.heapLimitMB || 0)} MB`
         : 'RAM: n/a';
     const verChip = `${rt.versionStale ? '⚠️ Lệch bản ' : 'v'}${rt.loadedVersion || '?'}${rt.diskVersion ? `/${rt.diskVersion}` : ''} • RTT ${rt.serverRttMs ?? '?'}ms`;
 
     const chipStyle = 'display:inline-block;padding:2px 7px;border-radius:999px;background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.3);font-size:11px;color:#e2e8f0;';
-    const chipsHtml = [gpuChip, scrollChip, domChip, ramChip, verChip]
+    const chipsHtml = [gpuChip, scrollChip, domChip, imgChip, ramChip, verChip]
         .map((c) => `<span style="${chipStyle}">${escHtml(redactSecrets(c))}</span>`)
         .join('');
 

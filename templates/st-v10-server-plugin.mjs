@@ -649,6 +649,8 @@ const NUMERIC_FIELDS = [
     'maxLongTaskMs',
     'domNodes',
     'jsHeapMB',
+    'decodedImgMB',
+    'dehydratedMesCount',
     'avgSaveMs',
     'cdnHits',
     'cdnDedups',
@@ -684,13 +686,18 @@ export function sanitizeTelemetrySnapshot(raw = {}) {
         stVersion: typeof src.stVersion === 'string'
             ? src.stVersion.replace(/[^0-9a-zA-Z._-]/g, '').slice(0, 24)
             : '',
+        iosThinActive: Boolean(src.iosThinActive),
     };
     for (const key of NUMERIC_FIELDS) {
         const val = toNonNegFinite(src[key]);
         if (val !== null) {
-            out[key] = (key === 'avgFps' || key === 'p95FrameMs' || key === 'jsHeapMB' || key === 'avgSaveMs')
-                ? +val.toFixed(1)
-                : Math.round(val);
+            if (key === 'decodedImgMB') {
+                out[key] = +val.toFixed(2);
+            } else if (key === 'avgFps' || key === 'p95FrameMs' || key === 'jsHeapMB' || key === 'avgSaveMs') {
+                out[key] = +val.toFixed(1);
+            } else {
+                out[key] = Math.round(val);
+            }
         } else {
             out[key] = null;
         }

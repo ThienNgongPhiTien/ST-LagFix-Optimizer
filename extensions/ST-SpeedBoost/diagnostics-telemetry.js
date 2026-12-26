@@ -1,5 +1,6 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+import { computeDecodedImgMB } from './browser-doctor.js';
 /**
  * Installs periodic JS Heap monitoring and warns the user before tab OOM resets.
  * @param {{
@@ -448,6 +449,11 @@ export function createTelemetryReporter({
             const jsHeapMB = performance?.memory?.usedJSHeapSize
                 ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1)
                 : null;
+            const decodedImgMB = typeof document !== 'undefined' ? computeDecodedImgMB(document) : 0;
+            const dehydratedMesCount = typeof document?.querySelectorAll === 'function'
+                ? document.querySelectorAll('#chat .mes[data-st-dehydrated="1"]').length
+                : 0;
+            const iosThinActive = Boolean(globalThis.__ST_IOS_THIN_CLIENT__);
             /** @type {(Window & typeof globalThis & Record<string, any>) | null} */
             const winObj = typeof window !== 'undefined' ? window : null;
             const tel = winObj?.__ST_V9_TELEMETRY__ || {};
@@ -464,6 +470,9 @@ export function createTelemetryReporter({
                 maxLongTaskMs: maxLtSinceLast,
                 domNodes,
                 jsHeapMB,
+                decodedImgMB,
+                dehydratedMesCount,
+                iosThinActive,
                 cdnHits: Number(tel.cdnHits) || 0,
                 cdnDedups: Number(tel.cdnDedups) || 0,
                 abortedSwitches: Number(tel.abortedSwitches) || 0,
