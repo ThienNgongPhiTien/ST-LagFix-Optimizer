@@ -438,16 +438,28 @@ test('V14-4: streamNdjsonChatResponse negotiates zstd strictly on non-loopback w
         assert.equal(resLegacy.getHeader('content-encoding'), undefined);
         assert.equal(sha256(resLegacy.getBody()), expectedHash);
 
-        for (const ae of ['gzip, br', 'zstd;q=0, gzip']) {
-            const resNoZ = createMockResponse();
-            await streamNdjsonChatResponse(resNoZ, chatPath, fileSize, {
+        for (const ae of ['br, deflate', 'zstd;q=0, gzip;q=0']) {
+            const resNoComp = createMockResponse();
+            await streamNdjsonChatResponse(resNoComp, chatPath, fileSize, {
                 request: {
                     headers: { host: '192.168.1.10:8000', 'accept-encoding': ae },
                     socket: { remoteAddress: '192.168.1.25' },
                 },
             });
-            assert.equal(resNoZ.getHeader('content-encoding'), undefined, `must skip zstd for Accept-Encoding: ${ae}`);
-            assert.equal(sha256(resNoZ.getBody()), expectedHash);
+            assert.equal(resNoComp.getHeader('content-encoding'), undefined, `must skip zstd/gzip for Accept-Encoding: ${ae}`);
+            assert.equal(sha256(resNoComp.getBody()), expectedHash);
+        }
+
+        for (const ae of ['gzip, br', 'zstd;q=0, gzip']) {
+            const resGzipFallback = createMockResponse();
+            await streamNdjsonChatResponse(resGzipFallback, chatPath, fileSize, {
+                request: {
+                    headers: { host: '192.168.1.10:8000', 'accept-encoding': ae },
+                    socket: { remoteAddress: '192.168.1.25' },
+                },
+            });
+            assert.equal(resGzipFallback.getHeader('content-encoding'), 'gzip', `must fall back to gzip for Accept-Encoding: ${ae}`);
+            assert.equal(sha256(zlib.gunzipSync(resGzipFallback.getBody())), expectedHash);
         }
 
         process.env.ST_LAGFIX_DISABLE_LAN_ZSTD = '1';
