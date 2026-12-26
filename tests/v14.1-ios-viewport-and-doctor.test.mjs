@@ -112,6 +112,8 @@ function makeMockIframe({ id = '', name = '', srcdoc = null, src = null, top = 0
         isConnected: true,
         dataset,
         _hostMes: null,
+        _top: top,
+        _height: height,
         get src() { return attrs.get('src') || ''; },
         set src(v) { attrs.set('src', String(v)); },
         get srcdoc() { return attrs.get('srcdoc') || ''; },
@@ -139,7 +141,7 @@ function makeMockIframe({ id = '', name = '', srcdoc = null, src = null, top = 0
             return null;
         },
         getBoundingClientRect() {
-            return { top, bottom: top + height, height, width: 390 };
+            return { top: this._top, bottom: this._top + this._height, height: this._height, width: 390 };
         },
     };
     return iframe;
@@ -803,4 +805,255 @@ test('V14.1-8 Browser Doctor decodedImgMB/dehydratedMesCount/iosThinActive, /tel
     const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
     assert.ok(indexLines < 650, `extensions/ST-SpeedBoost/index.js must stay < 650 lines, got ${indexLines}`);
     assert.ok(patcherLines < 600, `modules/patcher.mjs must stay < 600 lines, got ${patcherLines}`);
+
+    // 6. drawer-ui.js delegates iOS iframe capping to syncLazyIframeObservers (no bare unhooked enforceIosIframeCap)
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.equal(drawerSrc.includes('enforceIosIframeCap'), false, 'drawer-ui.js must not call bare unhooked enforceIosIframeCap');
+});
+
+test('V14.1-8 fix-round-1: enforceIosIframeCap skips non-restorable iframes without blanking or consuming maxActive slots', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    const blankFrame = makeMockIframe({ id: 'blank-write', srcdoc: null, src: null, top: 200, height: 180 });
+    const emptySrcdocFrame = makeMockIframe({ id: 'empty-srcdoc', srcdoc: '', src: null, top: 240, height: 180 });
+    const aboutBlankFrame = makeMockIframe({ id: 'about-blank', srcdoc: null, src: 'about:blank', top: 280, height: 180 });
+    const dataFrame = makeMockIframe({ id: 'data-src', srcdoc: null, src: 'data:text/html,<p>inline</p>', top: 320, height: 180 });
+    const blobFrame = makeMockIframe({ id: 'blob-src', srcdoc: null, src: 'blob:http://192.168.1.42:8000/abc-123', top: 360, height: 180 });
+    const jsFrame = makeMockIframe({ id: 'js-src', srcdoc: null, src: 'javascript:void(0)', top: 400, height: 180 });
+    const vbFrame = makeMockIframe({ id: 'vb-src', srcdoc: null, src: 'vbscript:msgbox(1)', top: 440, height: 180 });
+
+    const restorableFar = makeMockIframe({ id: 'restorable-far', src: '/widgets/old.html', top: -2400, height: 220 });
+    const restorableNear = makeMockIframe({ id: 'restorable-near', srcdoc: `<section>Near ${'A'.repeat(220)}</section>`, top: 300, height: 220 });
+    const restorableNewest = makeMockIframe({ id: 'restorable-newest', srcdoc: `<section>Newest ${'B'.repeat(220)}</section>`, top: 1500, height: 220 });
+
+    const mesList = [
+        makeDehydMes({ mesid: 0, top: -2400, height: 240, iframes: [restorableFar] }),
+        makeDehydMes({ mesid: 1, top: 200, height: 240, iframes: [blankFrame, emptySrcdocFrame, aboutBlankFrame] }),
+        makeDehydMes({ mesid: 2, top: 300, height: 240, iframes: [restorableNear, dataFrame, blobFrame] }),
+        makeDehydMes({ mesid: 3, top: 400, height: 240, iframes: [jsFrame, vbFrame] }),
+        makeDehydMes({ mesid: 4, top: 1500, height: 240, iframes: [restorableNewest] }),
+    ];
+    linkSiblings(mesList);
+    const allFrames = [
+        restorableFar, blankFrame, emptySrcdocFrame, aboutBlankFrame,
+        restorableNear, dataFrame, blobFrame, jsFrame, vbFrame, restorableNewest,
+    ];
+    const chatEl = {
+        id: 'chat',
+        children: mesList,
+        getBoundingClientRect: () => ({ top: 0, bottom: 844, height: 844, width: 390 }),
+        querySelectorAll: (sel) => (sel === 'iframe' ? allFrames : (sel === '.mes' ? mesList : [])),
+    };
+
+    const res = vp.enforceIosIframeCap(/** @type {any} */ (chatEl), {
+        maxActive: 2,
+        unloadDistancePx: 1200,
+        viewportTop: 0,
+        viewportHeight: 844,
+    });
+
+    assert.equal(res.activeCount, 2, 'only restorable iframes count toward maxActive (restorableNewest + restorableNear)');
+    assert.equal(res.unloadedCount, 1, 'only restorableFar should be unloaded');
+    assert.equal(restorableNewest.dataset.stLazyDeferred, undefined);
+    assert.equal(restorableNear.dataset.stLazyDeferred, undefined, 'non-restorable iframes must not steal maxActive slot from restorableNear');
+    assert.equal(restorableFar.dataset.stLazyDeferred, '1');
+    assert.equal(restorableFar.dataset.stLazySrc, '/widgets/old.html');
+    assert.equal(restorableFar.getAttribute('src'), 'about:blank');
+
+    for (const [label, frame, expectedSrc] of /** @type {const} */ ([
+        ['blank', blankFrame, null],
+        ['emptySrcdoc', emptySrcdocFrame, null],
+        ['aboutBlank', aboutBlankFrame, 'about:blank'],
+        ['data', dataFrame, 'data:text/html,<p>inline</p>'],
+        ['blob', blobFrame, 'blob:http://192.168.1.42:8000/abc-123'],
+        ['javascript', jsFrame, 'javascript:void(0)'],
+        ['vbscript', vbFrame, 'vbscript:msgbox(1)'],
+    ])) {
+        assert.equal(frame.dataset.stLazyDeferred, undefined, `${label} iframe must NEVER be marked deferred`);
+        assert.equal(frame.getAttribute('src'), expectedSrc, `${label} iframe src must remain untouched`);
+    }
+    assert.equal(emptySrcdocFrame.getAttribute('srcdoc'), '');
+});
+
+test('V14.1-8 fix-round-1: zero iframe restore/teardown thrash loop on stationary iOS viewport & clean restore on scroll-back', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    const prevIos = globalThis.__ST_IOS_THIN_CLIENT__;
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevIO = globalThis.IntersectionObserver;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
+
+    try {
+        globalThis.__ST_IOS_THIN_CLIENT__ = true;
+
+        /** @type {Array<{ cb: Function, margin: number, observed: Set<any>, deliver: (els?: any[]) => void }>} */
+        const ioList = [];
+        globalThis.IntersectionObserver = /** @type {any} */ (class RealisticMockIO {
+            constructor(cb, opts = {}) {
+                const m = Number.parseInt(String(opts.rootMargin || '0'), 10) || 0;
+                this.cb = cb;
+                this.margin = m;
+                this.observed = new Set();
+                this.deliver = (els = Array.from(this.observed)) => {
+                    const entries = els
+                        .filter((el) => this.observed.has(el))
+                        .map((el) => {
+                            const r = el.getBoundingClientRect();
+                            const isIntersecting = r.bottom >= -this.margin && r.top <= 844 + this.margin;
+                            return { target: el, isIntersecting };
+                        });
+                    if (entries.length > 0) this.cb(entries);
+                };
+                ioList.push(this);
+            }
+            observe(el) {
+                this.observed.add(el);
+                // Real browsers immediately deliver an initial intersection entry upon observe()
+                queueMicrotask(() => {
+                    if (this.observed.has(el)) this.deliver([el]);
+                });
+            }
+            unobserve(el) { this.observed.delete(el); }
+            disconnect() { this.observed.clear(); }
+        });
+
+        globalThis.requestAnimationFrame = (cb) => /** @type {any} */ (setTimeout(() => cb(Date.now()), 1));
+        globalThis.cancelAnimationFrame = (id) => { clearTimeout(id); };
+
+        // Scenario A: 2 older iframes simultaneously inside viewport (fA at top=80, fB at top=340) + newest fNewest at top=1500
+        const fA = makeMockIframe({ id: 'older-A', srcdoc: `<div data-k="A">${'A'.repeat(240)}</div>`, top: 80, height: 220 });
+        const fB = makeMockIframe({ id: 'older-B', srcdoc: `<div data-k="B">${'B'.repeat(240)}</div>`, top: 340, height: 220 });
+        const fNewest = makeMockIframe({ id: 'newest', srcdoc: `<div data-k="N">${'N'.repeat(240)}</div>`, top: 1500, height: 220 });
+
+        const mesList = [
+            makeDehydMes({ mesid: 0, top: 80, height: 240, iframes: [fA] }),
+            makeDehydMes({ mesid: 1, top: 340, height: 240, iframes: [fB] }),
+            makeDehydMes({ mesid: 2, top: 1500, height: 240, iframes: [fNewest] }),
+        ];
+        linkSiblings(mesList);
+        const allFrames = [fA, fB, fNewest];
+        /** @type {Map<string, Set<Function>>} */
+        const chatListeners = new Map();
+        const chatEl = {
+            id: 'chat',
+            children: mesList,
+            clientWidth: 390,
+            getBoundingClientRect: () => ({ top: 0, bottom: 844, height: 844, width: 390 }),
+            querySelectorAll: (sel) => (sel === 'iframe' ? allFrames : (sel === '.mes' ? mesList : [])),
+            addEventListener(type, fn) {
+                if (!chatListeners.has(type)) chatListeners.set(type, new Set());
+                chatListeners.get(type)?.add(fn);
+            },
+        };
+
+        globalThis.document = /** @type {any} */ ({
+            documentElement: { classList: makeClassList([]) },
+            getElementById: (id) => (id === 'chat' ? chatEl : null),
+            getElementsByTagName: (tag) => (tag === '*' ? { length: 900 } : []),
+            addEventListener() {},
+            querySelectorAll: () => [],
+        });
+        globalThis.window = /** @type {any} */ ({ innerHeight: 844, innerWidth: 390, addEventListener() {} });
+
+        const stats = { deferredIframes: 0, restoredIframes: 0 };
+        const ctrl = vp.createChatViewportController({
+            prefs: { lazyIframes: true, offscreenDehydration: false, contentVisibility: false },
+            stats,
+        });
+        ctrl.installChatScrollHoverLock();
+
+        let fARestoreWrites = 0;
+        const origSetAttrA = fA.setAttribute.bind(fA);
+        fA.setAttribute = (k, v) => {
+            if (k === 'srcdoc') fARestoreWrites++;
+            return origSetAttrA(k, v);
+        };
+
+        // Initial cap: fNewest (newest) + fB (center=450, closer to 422 than fA center=190) stay live; fA is torn down
+        ctrl.syncLazyIframeObservers();
+        assert.equal(fNewest.dataset.stLazyDeferred, undefined);
+        assert.equal(fB.dataset.stLazyDeferred, undefined);
+        assert.equal(fA.dataset.stLazyDeferred, '1');
+        assert.equal(fA.getAttribute('src'), 'about:blank');
+
+        // Wait past the 220ms restore delay & pump repeated IO + deferIframesBatch ticks while stationary -> ZERO thrash!
+        await new Promise((r) => setTimeout(r, 320));
+        for (let tick = 0; tick < 3; tick++) {
+            for (const io of ioList) io.deliver();
+            ctrl.syncLazyIframeObservers();
+            await new Promise((r) => setTimeout(r, 260));
+        }
+
+        assert.equal(stats.restoredIframes, 0, 'stationary intersecting evicted iframe must NEVER thrash restore/teardown');
+        assert.equal(fARestoreWrites, 0, 'evicted fA must have 0 srcdoc restore writes while stationary');
+        assert.equal(fA.dataset.stLazyDeferred, '1');
+        assert.equal(fB.dataset.stLazyDeferred, undefined);
+        assert.equal(fNewest.dataset.stLazyDeferred, undefined);
+
+        // Now user scrolls toward fA so fA becomes centered (top=310, center=420) and fB moves near bottom edge (top=700, center=810)
+        fA._top = 310;
+        fB._top = 700;
+        for (const fn of (chatListeners.get('scroll') || [])) fn();
+        // Wait for scroll settle (HEAVY_IDLE_SETTLE_MS = 950ms) + IO delivery check
+        await new Promise((r) => setTimeout(r, 1150));
+
+        assert.equal(fA.dataset.stLazyDeferred, undefined, 'fA must be restored once scroll makes it the closest candidate');
+        assert.ok(fA.getAttribute('srcdoc')?.includes('data-k="A"'));
+        assert.equal(fA.getAttribute('src'), null);
+        assert.equal(fB.dataset.stLazyDeferred, '1', 'fB must be torn down when fA takes the 2nd active slot');
+        assert.equal(fB.getAttribute('src'), 'about:blank');
+        assert.equal(fNewest.dataset.stLazyDeferred, undefined, 'newest iframe must stay live');
+        const restoredAfterScroll = stats.restoredIframes;
+        assert.equal(restoredAfterScroll, 1, 'exact 1 restore on scroll-back');
+
+        // Confirm ZERO thrash after swap when IO fires for newly-evicted fB while stationary
+        for (const io of ioList) io.deliver();
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(stats.restoredIframes, restoredAfterScroll, 'newly-evicted fB must NOT thrash back while stationary');
+        assert.equal(fB.dataset.stLazyDeferred, '1');
+        assert.equal(fA.dataset.stLazyDeferred, undefined);
+
+        // Scenario B: newest message holds TWO iframes (fN1 at top=620, fN2 at top=860) + older fOld at top=300
+        const fOld = makeMockIframe({ id: 'older-centered', srcdoc: `<div data-k="OLD">${'O'.repeat(240)}</div>`, top: 300, height: 220 });
+        const fN1 = makeMockIframe({ id: 'newest-1', srcdoc: `<div data-k="N1">${'1'.repeat(240)}</div>`, top: 620, height: 220 });
+        const fN2 = makeMockIframe({ id: 'newest-2', srcdoc: `<div data-k="N2">${'2'.repeat(240)}</div>`, top: 860, height: 220 });
+        const mesB = [
+            makeDehydMes({ mesid: 10, top: 300, height: 240, iframes: [fOld] }),
+            makeDehydMes({ mesid: 11, top: 620, height: 480, iframes: [fN1, fN2] }),
+        ];
+        linkSiblings(mesB);
+        const framesB = [fOld, fN1, fN2];
+        chatEl.children = mesB;
+        chatEl.querySelectorAll = (sel) => (sel === 'iframe' ? framesB : (sel === '.mes' ? mesB : []));
+
+        const statsB = { deferredIframes: 0, restoredIframes: 0 };
+        const ctrlB = vp.createChatViewportController({
+            prefs: { lazyIframes: true, offscreenDehydration: false, contentVisibility: false },
+            stats: statsB,
+        });
+        ctrlB.syncLazyIframeObservers();
+        // fN2 is newest (slot 1); fOld (center=410, dist=12) beats fN1 (center=730, dist=308) -> fN1 evicted!
+        assert.equal(fN2.dataset.stLazyDeferred, undefined);
+        assert.equal(fOld.dataset.stLazyDeferred, undefined);
+        assert.equal(fN1.dataset.stLazyDeferred, '1');
+
+        await new Promise((r) => setTimeout(r, 320));
+        for (const io of ioList) io.deliver();
+        ctrlB.syncLazyIframeObservers();
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(statsB.restoredIframes, 0, 'evicted 2nd iframe inside newest message must NOT thrash loop');
+        assert.equal(fN1.dataset.stLazyDeferred, '1');
+        assert.equal(fOld.dataset.stLazyDeferred, undefined);
+        assert.equal(fN2.dataset.stLazyDeferred, undefined);
+    } finally {
+        if (prevIos === undefined) delete globalThis.__ST_IOS_THIN_CLIENT__;
+        else globalThis.__ST_IOS_THIN_CLIENT__ = prevIos;
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+        globalThis.IntersectionObserver = prevIO;
+        globalThis.requestAnimationFrame = prevRaf;
+        globalThis.cancelAnimationFrame = prevCaf;
+    }
 });

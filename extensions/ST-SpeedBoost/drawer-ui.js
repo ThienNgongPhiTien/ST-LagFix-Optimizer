@@ -5,7 +5,6 @@ import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 import { runFullBrowserDiagnosis, renderBrowserDoctorHtml } from './browser-doctor.js';
 import {
     applyLazyChatMedia,
-    enforceIosIframeCap,
     isIosThinActive,
     rewriteBackgroundElementProxy,
     shouldEnableDisplayImageProxy,
@@ -601,9 +600,6 @@ export function createDrawerUi(handle = {}) {
             const chatEl = document.getElementById('chat');
             applyLazyChatMedia(chatEl, { prefs });
             syncLazyIframeObservers?.();
-            if (isIosThinActive() && chatEl) {
-                enforceIosIframeCap(chatEl);
-            }
             syncOffscreenDehydration?.();
         });
         const refreshImgProxyUi = () => {

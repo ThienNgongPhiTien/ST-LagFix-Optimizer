@@ -1286,9 +1286,270 @@ export function restoreIframe(iframe) {
     return true;
 }
 
+const UNRESTORABLE_IFRAME_SRC_RE = /^(?:javascript|vbscript|data|blob):/i;
+
 /**
- * Enforces a hard active iframe cap strictly inside `#chat .mes`, tearing down excess/distant iframes via `about:blank`
- * while always protecting the newest message's live iframe and never touching out-of-`#chat` `TH-script--*` iframes.
+ * Inspects whether a live iframe carries restorable `srcdoc` or a safe non-blank URL `src`.
+ * @param {any} iframe
+ * @returns {{ restorable: boolean, srcdoc: string | null, src: string | null }}
+ */
+function inspectRestorableLiveIframe(iframe) {
+    if (!iframe) return { restorable: false, srcdoc: null, src: null };
+    const rawSrcdoc = typeof iframe.getAttribute === 'function'
+        ? iframe.getAttribute('srcdoc')
+        : (typeof iframe.srcdoc === 'string' ? iframe.srcdoc : null);
+    if (typeof rawSrcdoc === 'string' && rawSrcdoc.trim().length > 0) {
+        return { restorable: true, srcdoc: rawSrcdoc, src: null };
+    }
+    const rawSrc = typeof iframe.getAttribute === 'function'
+        ? iframe.getAttribute('src')
+        : (typeof iframe.src === 'string' ? iframe.src : null);
+    if (typeof rawSrc === 'string') {
+        const trimmed = rawSrc.trim();
+        if (trimmed && trimmed.toLowerCase() !== 'about:blank' && !UNRESTORABLE_IFRAME_SRC_RE.test(trimmed)) {
+            return { restorable: true, srcdoc: null, src: rawSrc };
+        }
+    }
+    return { restorable: false, srcdoc: null, src: null };
+}
+
+/**
+ * @param {any} iframe
+ * @returns {boolean}
+ */
+export function isRestorableLiveIframe(iframe) {
+    return inspectRestorableLiveIframe(iframe).restorable;
+}
+
+/**
+ * @param {any} iframe
+ * @returns {boolean}
+ */
+function isDeferredRestorableIframe(iframe) {
+    if (!iframe) return false;
+    const ds = iframe.dataset;
+    const deferred = ds?.stLazyDeferred === '1'
+        || (typeof iframe.getAttribute === 'function' && iframe.getAttribute('data-st-lazy-deferred') === '1');
+    if (!deferred) return false;
+    const savedSrcdoc = ds?.stLazySrcdoc
+        ?? (typeof iframe.getAttribute === 'function' ? iframe.getAttribute('data-st-lazy-srcdoc') : null);
+    if (typeof savedSrcdoc === 'string' && savedSrcdoc.trim().length > 0) return true;
+    const savedSrc = ds?.stLazySrc
+        ?? (typeof iframe.getAttribute === 'function' ? iframe.getAttribute('data-st-lazy-src') : null);
+    if (typeof savedSrc === 'string') {
+        const trimmed = savedSrc.trim();
+        if (trimmed && trimmed.toLowerCase() !== 'about:blank' && !UNRESTORABLE_IFRAME_SRC_RE.test(trimmed)) return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} iframe
+ * @returns {number | null}
+ */
+function readIframeTop(iframe) {
+    if (!iframe || typeof iframe.getBoundingClientRect !== 'function') return null;
+    try {
+        const r = iframe.getBoundingClientRect();
+        if (r && r.width === 0 && r.height === 0 && r.top === 0 && r.bottom === 0) {
+            const mes = iframe.closest?.('.mes');
+            if (mes && typeof mes.getBoundingClientRect === 'function') {
+                const mr = mes.getBoundingClientRect();
+                return Number.isFinite(mr?.top) ? Math.round(mr.top) : null;
+            }
+        }
+        return Number.isFinite(r?.top) ? Math.round(r.top) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Performs true WebKit teardown (`about:blank`) on a verified restorable live iframe.
+ * @param {any} iframe
+ * @param {{ srcdoc: string | null, src: string | null }} info
+ * @param {((iframe: any) => void) | null} [onUnload]
+ * @returns {boolean}
+ */
+function teardownLiveIframe(iframe, info, onUnload = null) {
+    if (!iframe) return false;
+    const ds = iframe.dataset || (iframe.dataset = {});
+    if (info.srcdoc !== null && info.srcdoc.trim().length > 0) {
+        if (ds.stLazySrcdoc === undefined) ds.stLazySrcdoc = info.srcdoc;
+    } else if (info.src !== null && info.src.trim().length > 0) {
+        if (ds.stLazySrcdoc === undefined && ds.stLazySrc === undefined) ds.stLazySrc = info.src;
+    } else {
+        return false;
+    }
+    if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_V9_CANCEL_TH_IFRAME__ === 'function') {
+        try { globalThis.__ST_V9_CANCEL_TH_IFRAME__(iframe); } catch {}
+    }
+    if (typeof iframe.removeAttribute === 'function') iframe.removeAttribute('srcdoc');
+    else iframe.srcdoc = '';
+    if (typeof iframe.setAttribute === 'function') iframe.setAttribute('src', 'about:blank');
+    else iframe.src = 'about:blank';
+    ds.stLazyDeferred = '1';
+    try { onUnload?.(iframe); } catch {}
+    return true;
+}
+
+/**
+ * Computes the deterministic top-`maxActive` winner set across restorable in-chat `.mes iframe` nodes.
+ * @param {Element | null | undefined} chatEl
+ * @param {{
+ *   maxActive?: number,
+ *   unloadDistancePx?: number,
+ *   deferredMaxDistancePx?: number,
+ *   viewportTop?: number,
+ *   viewportHeight?: number,
+ *   includeDeferred?: boolean,
+ * }} [options]
+ */
+function selectIosIframeWinners(
+    chatEl,
+    {
+        maxActive = IOS_IFRAME_MAX_ACTIVE,
+        unloadDistancePx = IOS_IFRAME_UNLOAD_DISTANCE_PX,
+        deferredMaxDistancePx = IOS_IFRAME_LIFE_MARGIN_PX,
+        viewportTop = undefined,
+        viewportHeight = undefined,
+        includeDeferred = false,
+    } = {},
+) {
+    /** @type {Set<any>} */
+    const winners = new Set();
+    /** @type {Array<{ iframe: any, mesIndex: number, domIndex: number, distancePx: number, centerDist: number, isDeferred: false, srcdoc: string | null, src: string | null }>} */
+    const liveEntries = [];
+    /** @type {Array<{ iframe: any, mesIndex: number, domIndex: number, distancePx: number, centerDist: number, isDeferred: true }>} */
+    const deferredEntries = [];
+    if (!chatEl) return { winners, liveEntries, deferredEntries, newestIframe: null };
+
+    /** @type {any[]} */
+    const mesList = [];
+    const rows = chatEl.children;
+    if (rows && rows.length > 0) {
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
+        }
+    } else if (typeof chatEl.querySelectorAll === 'function') {
+        const queried = chatEl.querySelectorAll('.mes');
+        for (let i = 0; i < queried.length; i++) mesList.push(queried[i]);
+    }
+    if (mesList.length === 0) return { winners, liveEntries, deferredEntries, newestIframe: null };
+
+    const chatRect = typeof chatEl.getBoundingClientRect === 'function' ? chatEl.getBoundingClientRect() : null;
+    const vpTop = typeof viewportTop === 'number' && Number.isFinite(viewportTop)
+        ? viewportTop
+        : (chatRect && chatRect.height > 0 ? chatRect.top : 0);
+    const vpH = typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+        ? viewportHeight
+        : (chatRect && chatRect.height > 0
+            ? chatRect.height
+            : ((typeof globalThis !== 'undefined' && Number(globalThis.innerHeight) > 0) ? Number(globalThis.innerHeight) : 900));
+    const vpBottom = vpTop + vpH;
+    const vpCenter = vpTop + (vpH * 0.5);
+
+    /** @type {Array<{ iframe: any, mesIndex: number, domIndex: number, distancePx: number, centerDist: number, isDeferred: boolean }>} */
+    const allCandidates = [];
+    let domOrder = 0;
+    for (let mi = 0; mi < mesList.length; mi++) {
+        const mes = mesList[mi];
+        if (!mes || typeof mes.querySelectorAll !== 'function') continue;
+        const frames = mes.querySelectorAll('iframe');
+        for (let fi = 0; fi < frames.length; fi++) {
+            const iframe = frames[fi];
+            if (!iframe) continue;
+            const idOrName = String(iframe.id || iframe.name || '');
+            if (idOrName.startsWith('TH-script--')) continue;
+            const isDeferred = iframe.dataset?.stLazyDeferred === '1'
+                || (typeof iframe.getAttribute === 'function' && iframe.getAttribute('data-st-lazy-deferred') === '1');
+
+            /** @type {{ restorable: boolean, srcdoc: string | null, src: string | null } | null} */
+            let liveInfo = null;
+            if (isDeferred) {
+                if (!includeDeferred || !isDeferredRestorableIframe(iframe)) continue;
+            } else {
+                liveInfo = inspectRestorableLiveIframe(iframe);
+                if (!liveInfo.restorable) continue;
+            }
+
+            let rect = typeof iframe.getBoundingClientRect === 'function' ? iframe.getBoundingClientRect() : null;
+            if (rect && rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0 && typeof mes.getBoundingClientRect === 'function') {
+                rect = mes.getBoundingClientRect();
+            }
+            let distancePx = 0;
+            let centerDist = 0;
+            if (rect) {
+                const top = Number(rect.top) || 0;
+                const bottom = Number.isFinite(rect.bottom) ? Number(rect.bottom) : (top + (Number(rect.height) || 0));
+                if (bottom < vpTop) distancePx = vpTop - bottom;
+                else if (top > vpBottom) distancePx = top - vpBottom;
+                centerDist = Math.abs(((top + bottom) * 0.5) - vpCenter);
+            }
+            const domIndex = domOrder++;
+            if (isDeferred) {
+                const entry = { iframe, mesIndex: mi, domIndex, distancePx, centerDist, isDeferred: /** @type {const} */ (true) };
+                deferredEntries.push(entry);
+                allCandidates.push(entry);
+            } else if (liveInfo) {
+                const entry = {
+                    iframe,
+                    mesIndex: mi,
+                    domIndex,
+                    distancePx,
+                    centerDist,
+                    isDeferred: /** @type {const} */ (false),
+                    srcdoc: liveInfo.srcdoc,
+                    src: liveInfo.src,
+                };
+                liveEntries.push(entry);
+                allCandidates.push(entry);
+            }
+        }
+    }
+
+    if (allCandidates.length === 0) return { winners, liveEntries, deferredEntries, newestIframe: null };
+
+    const cap = Math.max(1, Number.isFinite(Number(maxActive)) ? Math.floor(Number(maxActive)) : IOS_IFRAME_MAX_ACTIVE);
+    const maxDist = Number.isFinite(Number(unloadDistancePx)) ? Math.max(0, Number(unloadDistancePx)) : IOS_IFRAME_UNLOAD_DISTANCE_PX;
+    const defDist = Number.isFinite(Number(deferredMaxDistancePx)) ? Number(deferredMaxDistancePx) : IOS_IFRAME_LIFE_MARGIN_PX;
+
+    let newestEntry = allCandidates[0];
+    for (let i = 1; i < allCandidates.length; i++) {
+        const cur = allCandidates[i];
+        if (cur.mesIndex > newestEntry.mesIndex || (cur.mesIndex === newestEntry.mesIndex && cur.domIndex > newestEntry.domIndex)) {
+            newestEntry = cur;
+        }
+    }
+
+    winners.add(newestEntry.iframe);
+    if (cap > 1) {
+        const others = allCandidates
+            .filter((entry) => {
+                if (entry === newestEntry) return false;
+                if (entry.isDeferred) return defDist >= 0 && entry.distancePx <= defDist;
+                return entry.distancePx <= maxDist;
+            })
+            .toSorted((a, b) => (a.distancePx - b.distancePx)
+                || (a.centerDist - b.centerDist)
+                || (b.mesIndex - a.mesIndex)
+                || (b.domIndex - a.domIndex));
+        for (let i = 0; i < others.length && winners.size < cap; i++) {
+            winners.add(others[i].iframe);
+        }
+    }
+
+    return {
+        winners,
+        liveEntries,
+        deferredEntries,
+        newestIframe: newestEntry.iframe,
+    };
+}
+
+/**
+ * Enforces a hard active iframe cap strictly inside `#chat .mes`, tearing down excess/distant restorable iframes via `about:blank`
+ * while always protecting the newest message's live iframe and never touching out-of-`#chat` `TH-script--*` or non-restorable iframes.
  * @param {Element | null | undefined} chatEl
  * @param {{
  *   maxActive?: number,
@@ -1309,119 +1570,26 @@ export function enforceIosIframeCap(
         onUnload = null,
     } = {},
 ) {
-    if (!chatEl) return { activeCount: 0, unloadedCount: 0 };
-
-    /** @type {any[]} */
-    const mesList = [];
-    const rows = chatEl.children;
-    if (rows && rows.length > 0) {
-        for (let i = 0; i < rows.length; i++) {
-            if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
-        }
-    } else if (typeof chatEl.querySelectorAll === 'function') {
-        const queried = chatEl.querySelectorAll('.mes');
-        for (let i = 0; i < queried.length; i++) mesList.push(queried[i]);
-    }
-    if (mesList.length === 0) return { activeCount: 0, unloadedCount: 0 };
-
-    const chatRect = typeof chatEl.getBoundingClientRect === 'function' ? chatEl.getBoundingClientRect() : null;
-    const vpTop = typeof viewportTop === 'number' && Number.isFinite(viewportTop)
-        ? viewportTop
-        : (chatRect && chatRect.height > 0 ? chatRect.top : 0);
-    const vpH = typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
-        ? viewportHeight
-        : (chatRect && chatRect.height > 0
-            ? chatRect.height
-            : ((typeof globalThis !== 'undefined' && Number(globalThis.innerHeight) > 0) ? Number(globalThis.innerHeight) : 900));
-    const vpBottom = vpTop + vpH;
-    const vpCenter = vpTop + (vpH * 0.5);
-
-    /** @type {Array<{ iframe: any, mesIndex: number, domIndex: number, distancePx: number, centerDist: number }>} */
-    const liveFrames = [];
-    let domOrder = 0;
-    for (let mi = 0; mi < mesList.length; mi++) {
-        const mes = mesList[mi];
-        if (!mes || typeof mes.querySelectorAll !== 'function') continue;
-        const frames = mes.querySelectorAll('iframe');
-        for (let fi = 0; fi < frames.length; fi++) {
-            const iframe = frames[fi];
-            if (!iframe) continue;
-            const idOrName = String(iframe.id || iframe.name || '');
-            if (idOrName.startsWith('TH-script--')) continue;
-            const isDeferred = iframe.dataset?.stLazyDeferred === '1'
-                || (typeof iframe.getAttribute === 'function' && iframe.getAttribute('data-st-lazy-deferred') === '1');
-            if (isDeferred) continue;
-
-            let rect = typeof iframe.getBoundingClientRect === 'function' ? iframe.getBoundingClientRect() : null;
-            if (rect && rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0 && typeof mes.getBoundingClientRect === 'function') {
-                rect = mes.getBoundingClientRect();
-            }
-            let distancePx = 0;
-            let centerDist = 0;
-            if (rect) {
-                const top = Number(rect.top) || 0;
-                const bottom = Number.isFinite(rect.bottom) ? Number(rect.bottom) : (top + (Number(rect.height) || 0));
-                if (bottom < vpTop) distancePx = vpTop - bottom;
-                else if (top > vpBottom) distancePx = top - vpBottom;
-                centerDist = Math.abs(((top + bottom) * 0.5) - vpCenter);
-            }
-            liveFrames.push({ iframe, mesIndex: mi, domIndex: domOrder++, distancePx, centerDist });
-        }
-    }
-
-    if (liveFrames.length === 0) return { activeCount: 0, unloadedCount: 0 };
-
-    const cap = Math.max(1, Number.isFinite(Number(maxActive)) ? Math.floor(Number(maxActive)) : IOS_IFRAME_MAX_ACTIVE);
-    const maxDist = Number.isFinite(Number(unloadDistancePx)) ? Math.max(0, Number(unloadDistancePx)) : IOS_IFRAME_UNLOAD_DISTANCE_PX;
-
-    let newestEntry = liveFrames[0];
-    for (let i = 1; i < liveFrames.length; i++) {
-        const cur = liveFrames[i];
-        if (cur.mesIndex > newestEntry.mesIndex || (cur.mesIndex === newestEntry.mesIndex && cur.domIndex > newestEntry.domIndex)) {
-            newestEntry = cur;
-        }
-    }
-
-    /** @type {Set<any>} */
-    const keepSet = new Set([newestEntry.iframe]);
-    if (cap > 1) {
-        const others = liveFrames
-            .filter((entry) => entry !== newestEntry && entry.distancePx <= maxDist)
-            .toSorted((a, b) => (a.distancePx - b.distancePx) || (a.centerDist - b.centerDist) || (b.mesIndex - a.mesIndex));
-        for (let i = 0; i < others.length && keepSet.size < cap; i++) {
-            keepSet.add(others[i].iframe);
-        }
-    }
+    const plan = selectIosIframeWinners(chatEl, {
+        maxActive,
+        unloadDistancePx,
+        viewportTop,
+        viewportHeight,
+        includeDeferred: false,
+    });
+    if (plan.liveEntries.length === 0) return { activeCount: 0, unloadedCount: 0 };
 
     let unloadedCount = 0;
-    for (let i = 0; i < liveFrames.length; i++) {
-        const iframe = liveFrames[i].iframe;
-        if (keepSet.has(iframe)) continue;
-        const ds = iframe.dataset || (iframe.dataset = {});
-        const hasSrcdocAttr = typeof iframe.hasAttribute === 'function' ? iframe.hasAttribute('srcdoc') : false;
-        const curSrcdoc = typeof iframe.getAttribute === 'function' ? iframe.getAttribute('srcdoc') : (iframe.srcdoc || null);
-        if (curSrcdoc !== null && curSrcdoc !== undefined && (hasSrcdocAttr || String(curSrcdoc).length > 0)) {
-            if (ds.stLazySrcdoc === undefined) ds.stLazySrcdoc = String(curSrcdoc);
-        } else {
-            const curSrc = typeof iframe.getAttribute === 'function' ? iframe.getAttribute('src') : (iframe.src || null);
-            if (ds.stLazySrcdoc === undefined && ds.stLazySrc === undefined && curSrc && curSrc !== 'about:blank' && !/^(?:javascript|vbscript):/i.test(String(curSrc).trim())) {
-                ds.stLazySrc = String(curSrc);
-            }
+    for (let i = 0; i < plan.liveEntries.length; i++) {
+        const entry = plan.liveEntries[i];
+        if (plan.winners.has(entry.iframe)) continue;
+        if (teardownLiveIframe(entry.iframe, entry, onUnload)) {
+            unloadedCount++;
         }
-        if (typeof globalThis !== 'undefined' && typeof globalThis.__ST_V9_CANCEL_TH_IFRAME__ === 'function') {
-            try { globalThis.__ST_V9_CANCEL_TH_IFRAME__(iframe); } catch {}
-        }
-        if (typeof iframe.removeAttribute === 'function') iframe.removeAttribute('srcdoc');
-        else iframe.srcdoc = '';
-        if (typeof iframe.setAttribute === 'function') iframe.setAttribute('src', 'about:blank');
-        else iframe.src = 'about:blank';
-        ds.stLazyDeferred = '1';
-        try { onUnload?.(iframe); } catch {}
-        unloadedCount++;
     }
 
     return {
-        activeCount: keepSet.size,
+        activeCount: plan.winners.size,
         unloadedCount,
     };
 }
@@ -2015,6 +2183,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     /** @type {Element | null} */
     let observedMoChatEl = null;
     let observedByLife = new WeakSet();
+    /** @type {WeakMap<Element, { gen: number, top: number | null }>} */
+    let capEvictedIframes = new WeakMap();
     /** @type {Set<HTMLIFrameElement>} */
     const pendingRestoreSet = new Set();
     /** @type {Map<MesHtmlElement, boolean>} */
@@ -2126,6 +2296,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function handleUnloadedIosIframe(iframe) {
         if (!iframe) return;
+        capEvictedIframes.set(iframe, { gen: scheduler.getGen(), top: readIframeTop(iframe) });
+        pendingRestoreSet.delete(iframe);
         tagIframeBlockAncestor(iframe);
         clearHibernationOnDeferredWrap(iframe);
         const chatEl = typeof document !== 'undefined' ? document.getElementById('chat') : null;
@@ -2133,6 +2305,20 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             ensureIframeLifecycleObserver(chatEl);
             observeWithLifecycle(iframe);
         }
+    }
+
+    function evictNonWinnerLiveIframes(plan) {
+        if (!plan) return 0;
+        let unloaded = 0;
+        for (let i = 0; i < plan.liveEntries.length; i++) {
+            const entry = plan.liveEntries[i];
+            if (plan.winners.has(entry.iframe)) continue;
+            if (entry.iframe.dataset?.stLazyDeferred === '1') continue;
+            if (teardownLiveIframe(entry.iframe, entry, handleUnloadedIosIframe)) {
+                unloaded++;
+            }
+        }
+        return unloaded;
     }
 
     function enforceIosCapIfActive(chatEl = (typeof document !== 'undefined' ? document.getElementById('chat') : null)) {
@@ -2144,9 +2330,34 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         });
     }
 
+    function reconcileIosIframes(
+        chatEl = (typeof document !== 'undefined' ? document.getElementById('chat') : null),
+        { allowDeferredRestore = true, deferredMaxDistancePx = undefined } = {},
+    ) {
+        if (!isIosThinActive() || !chatEl) return;
+        const margin = deferredMaxDistancePx !== undefined ? deferredMaxDistancePx : getIframeLifeMargin();
+        const plan = selectIosIframeWinners(chatEl, {
+            maxActive: IOS_IFRAME_MAX_ACTIVE,
+            unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+            deferredMaxDistancePx: allowDeferredRestore ? margin : -1,
+            includeDeferred: allowDeferredRestore,
+        });
+        evictNonWinnerLiveIframes(plan);
+        if (!allowDeferredRestore) return;
+        for (let i = 0; i < plan.deferredEntries.length; i++) {
+            const target = plan.deferredEntries[i].iframe;
+            if (!plan.winners.has(target)) continue;
+            pendingRestoreSet.delete(target);
+            capEvictedIframes.delete(target);
+            unobserveWithLifecycle(target);
+            restoreControllerIframe(target);
+        }
+    }
+
     function drainRestoreQueue() {
         if ((!prefs.lazyIframes && !isIosThinActive()) || scheduler.isHeavyScrolling()) return;
         const chatEl = document.getElementById('chat');
+        const iosThin = isIosThinActive();
         const keepCount = getRecentKeepCount();
         const margin = iframeLifeMargin ?? getIframeLifeMargin();
         const chatRect = chatEl && typeof chatEl.getBoundingClientRect === 'function'
@@ -2155,12 +2366,32 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         const vpH = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
         const topLimit = (chatRect && chatRect.height > 0 ? chatRect.top : 0) - margin;
         const botLimit = (chatRect && chatRect.height > 0 ? chatRect.bottom : vpH) + margin;
+        const iosPlan = iosThin && chatEl
+            ? selectIosIframeWinners(chatEl, {
+                maxActive: IOS_IFRAME_MAX_ACTIVE,
+                unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                deferredMaxDistancePx: margin,
+                includeDeferred: true,
+            })
+            : null;
         while (pendingRestoreSet.size > 0) {
             const target = pendingRestoreSet.values().next().value;
             pendingRestoreSet.delete(target);
             if (!target || !target.isConnected || target.dataset.stLazyDeferred !== '1') {
                 unobserveWithLifecycle(target);
                 continue;
+            }
+            if (iosPlan) {
+                if (!iosPlan.winners.has(target)) {
+                    capEvictedIframes.set(target, { gen: scheduler.getGen(), top: readIframeTop(target) });
+                    observeWithLifecycle(target);
+                    continue;
+                }
+                evictNonWinnerLiveIframes(iosPlan);
+                capEvictedIframes.delete(target);
+                unobserveWithLifecycle(target);
+                restoreControllerIframe(target);
+                break;
             }
             if (!isInNewestMessages(target, keepCount) && typeof target.getBoundingClientRect === 'function') {
                 const tRect = target.getBoundingClientRect();
@@ -2172,7 +2403,6 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             }
             unobserveWithLifecycle(target);
             restoreControllerIframe(target);
-            enforceIosCapIfActive(chatEl);
             break;
         }
         if (pendingRestoreSet.size > 0 && !scheduler.isHeavyScrolling()) {
@@ -2291,6 +2521,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!chatEl) return false;
         chatHoverLockInstalled = true;
         chatEl.addEventListener('scroll', () => {
+            capEvictedIframes = new WeakMap();
             scheduler.markChatScroll();
         }, { passive: true });
         if (!imgLoadWatchInstalled) {
@@ -2452,6 +2683,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             return;
         }
         const iosThin = isIosThinActive();
+        const chatEl = document.getElementById('chat');
         const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
         const keepCount = getRecentKeepCount();
         const nearMargin = getNearMargin();
@@ -2459,11 +2691,22 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             (typeof globalThis !== 'undefined' && globalThis.__ST_V9_CHAT_SWITCHING__ === true) ||
             (Date.now() - lastChatLoadAt < 4500),
         );
+        const iosPlan = iosThin && chatEl
+            ? selectIosIframeWinners(chatEl, {
+                maxActive: IOS_IFRAME_MAX_ACTIVE,
+                unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                deferredMaxDistancePx: isInitialLoadWindow ? -1 : nearMargin,
+                includeDeferred: true,
+            })
+            : null;
+        if (iosPlan) {
+            evictNonWinnerLiveIframes(iosPlan);
+        }
         const reads = [];
         for (let i = 0; i < iframes.length; i++) {
             const iframe = iframes[i];
             if (!iframe || String(iframe.id || iframe.name || '').startsWith('TH-script--')) continue;
-            const keep = isInNewestMessages(iframe, keepCount);
+            const keep = iosPlan ? iosPlan.winners.has(iframe) : isInNewestMessages(iframe, keepCount);
             const rect = keep ? null : iframe.getBoundingClientRect();
             const isDeferred = iframe.dataset.stLazyDeferred === '1';
             const srcdoc = (!keep && !isDeferred) ? iframe.getAttribute('srcdoc') : null;
@@ -2475,6 +2718,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             tagIframeBlockAncestor(iframe);
             if (keep) {
                 if (isDeferred) {
+                    capEvictedIframes.delete(iframe);
                     unobserveWithLifecycle(iframe);
                     restoreControllerIframe(iframe);
                 }
@@ -2482,6 +2726,13 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             }
             const nearViewport = !isInitialLoadWindow && rect && rect.width > 0 && rect.height > 0 && rect.bottom >= -nearMargin && rect.top <= vh + nearMargin;
             if (isDeferred) {
+                if (iosPlan) {
+                    if (nearViewport) {
+                        capEvictedIframes.set(iframe, { gen: scheduler.getGen(), top: readIframeTop(iframe) });
+                    }
+                    observeWithLifecycle(iframe);
+                    continue;
+                }
                 if (nearViewport) {
                     unobserveWithLifecycle(iframe);
                     restoreControllerIframe(iframe);
@@ -2514,7 +2765,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
             }
         }
         if (iosThin) {
-            enforceIosCapIfActive(document.getElementById('chat'));
+            enforceIosCapIfActive(chatEl);
         }
     }
 
@@ -2840,6 +3091,9 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         iframeLifeObs = new IntersectionObserver((entries) => {
             if (typeof window !== 'undefined' && window.__ST_STREAM_ACTIVE__ === true) return;
             const keepCount = getRecentKeepCount();
+            const iosThin = isIosThinActive();
+            /** @type {ReturnType<typeof selectIosIframeWinners> | null} */
+            let iosPlan = null;
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];
                 const target = /** @type {MesHtmlElement} */ (e.target);
@@ -2849,23 +3103,56 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                 }
                 if (target.tagName === 'IFRAME') {
                     const iframeTarget = /** @type {HTMLIFrameElement} */ (e.target);
-                    if ((!prefs.lazyIframes && !isIosThinActive()) || iframeTarget.dataset.stLazyDeferred !== '1') {
+                    if ((!prefs.lazyIframes && !iosThin) || iframeTarget.dataset.stLazyDeferred !== '1') {
                         pendingRestoreSet.delete(iframeTarget);
                         unobserveWithLifecycle(iframeTarget);
                         continue;
                     }
                     if (e.isIntersecting) {
+                        if (iosThin) {
+                            const evictInfo = capEvictedIframes.get(iframeTarget);
+                            const curTop = readIframeTop(iframeTarget);
+                            if (evictInfo && evictInfo.gen === scheduler.getGen() && evictInfo.top === curTop) {
+                                pendingRestoreSet.delete(iframeTarget);
+                                continue;
+                            }
+                            if (!iosPlan) {
+                                iosPlan = selectIosIframeWinners(chatEl, {
+                                    maxActive: IOS_IFRAME_MAX_ACTIVE,
+                                    unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                                    deferredMaxDistancePx: desiredMargin,
+                                    includeDeferred: true,
+                                });
+                            }
+                            if (!iosPlan.winners.has(iframeTarget)) {
+                                capEvictedIframes.set(iframeTarget, { gen: scheduler.getGen(), top: curTop });
+                                pendingRestoreSet.delete(iframeTarget);
+                                continue;
+                            }
+                            capEvictedIframes.delete(iframeTarget);
+                            if (iframeTarget === iosPlan.newestIframe) {
+                                pendingRestoreSet.delete(iframeTarget);
+                                evictNonWinnerLiveIframes(iosPlan);
+                                unobserveWithLifecycle(iframeTarget);
+                                restoreControllerIframe(iframeTarget);
+                                continue;
+                            }
+                            pendingRestoreSet.add(iframeTarget);
+                            const restoreDelay = scheduler.isHeavyScrolling() ? 0 : ((Date.now() - lastChatLoadAt < 900) ? 650 : 220);
+                            scheduleRestoreDrain(restoreDelay);
+                            continue;
+                        }
                         if (isInNewestMessages(iframeTarget, keepCount)) {
                             pendingRestoreSet.delete(iframeTarget);
                             unobserveWithLifecycle(iframeTarget);
                             restoreControllerIframe(iframeTarget);
-                            enforceIosCapIfActive(chatEl);
                             continue;
                         }
                         pendingRestoreSet.add(iframeTarget);
                         const restoreDelay = scheduler.isHeavyScrolling() ? 0 : ((Date.now() - lastChatLoadAt < 900) ? 650 : 220);
                         scheduleRestoreDrain(restoreDelay);
                     } else {
+                        capEvictedIframes.delete(iframeTarget);
                         pendingRestoreSet.delete(iframeTarget);
                     }
                     continue;
@@ -3174,20 +3461,23 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (chatEl) {
             ensureIframeLifecycleObserver(chatEl);
             deferIframesBatch(chatEl.querySelectorAll('iframe'));
-            enforceIosCapIfActive(chatEl);
+            if (!scheduler.isHeavyScrolling()) enforceIosCapIfActive(chatEl);
             ensureSingleChatObserver(chatEl);
         }
     }
 
     scheduler.onStateChange((snap) => {
-        if (!snap.heavyScrolling) {
-            if (pendingHibernationMap.size > 0) scheduleHibernationDrain(0);
-            if (pendingRestoreSet.size > 0) scheduleRestoreDrain(0);
-            if (isIosThinActive()) {
-                enforceIosCapIfActive();
-                if (prefs.offscreenDehydration !== false) scheduleOffscreenDehydration();
-            }
+        if (snap.heavyScrolling) {
+            capEvictedIframes = new WeakMap();
+            return;
         }
+        if (pendingHibernationMap.size > 0) scheduleHibernationDrain(0);
+        if (isIosThinActive()) {
+            capEvictedIframes = new WeakMap();
+            reconcileIosIframes();
+            if (prefs.offscreenDehydration !== false) scheduleOffscreenDehydration();
+        }
+        if (pendingRestoreSet.size > 0) scheduleRestoreDrain(0);
     });
 
     function handleChatChanged() {
@@ -3196,6 +3486,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         lastChatLoadAt = Date.now();
         syncThRenderActiveClass();
         scheduler.resetForChatChange();
+        capEvictedIframes = new WeakMap();
         pendingRestoreSet.clear();
         pendingHibernationMap.clear();
         dirtyVirtSet.clear();
