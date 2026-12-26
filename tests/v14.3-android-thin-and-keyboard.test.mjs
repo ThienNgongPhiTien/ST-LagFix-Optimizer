@@ -702,3 +702,298 @@ test('V14.3-1: style.css invariants, line budgets & standalone isolation', () =>
         assert.equal(/from\s+['"][^'"]*modules\//.test(src), false, `${name} must not import from modules/*`);
     }
 });
+
+const UA_ANDROID_SAMSUNG = 'Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/130.0.0.0 Mobile Safari/537.36';
+const UA_ANDROID_EDGE = 'Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 EdgA/134.0.0.0';
+
+class MockQrElement {
+    /**
+     * @param {string} tagName
+     * @param {any} ownerDocument
+     * @param {string} [id]
+     */
+    constructor(tagName, ownerDocument, id = '') {
+        this.tagName = String(tagName || 'div').toUpperCase();
+        this.ownerDocument = ownerDocument;
+        this.id = id;
+        /** @type {MockQrElement[]} */
+        this.children = [];
+        /** @type {MockQrElement | null} */
+        this.parentNode = null;
+        /** @type {Map<string, string>} */
+        this.attributes = new Map();
+        /** @type {Record<string, string>} */
+        this.style = {};
+        /** @type {Map<string, Function[]>} */
+        this.listeners = new Map();
+        this.disabled = false;
+        this.selected = false;
+        this.className = '';
+        this.type = '';
+        this._value = '';
+        this._textContent = '';
+        this._innerHTML = '';
+    }
+
+    get firstElementChild() { return this.children[0] || null; }
+    get value() {
+        if (this.tagName === 'SELECT') {
+            if (this._value) return this._value;
+            const sel = this.children.find((c) => c.selected) || this.children[0];
+            return sel ? sel.value : '';
+        }
+        return this._value;
+    }
+    set value(v) {
+        this._value = String(v ?? '');
+        if (this.tagName === 'SELECT') {
+            for (const c of this.children) c.selected = c.value === this._value;
+        }
+    }
+    get options() { return this.children.filter((c) => c.tagName === 'OPTION'); }
+    get textContent() {
+        return this.children.length > 0
+            ? this._textContent + this.children.map((c) => c.textContent).join('')
+            : this._textContent;
+    }
+    set textContent(val) { this.children = []; this._innerHTML = ''; this._textContent = String(val ?? ''); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(val) { this.children = []; this._textContent = ''; this._innerHTML = String(val ?? ''); }
+    setAttribute(k, v) {
+        const str = String(v);
+        this.attributes.set(k, str);
+        if (k === 'id') this.id = str;
+        if (k === 'class') this.className = str;
+        if (k === 'type') this.type = str;
+    }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        if (this.tagName === 'SELECT' && child.selected) this._value = child.value;
+        return child;
+    }
+    findById(id) {
+        if (this.id === id) return this;
+        for (const ch of this.children) {
+            const hit = ch.findById(id);
+            if (hit) return hit;
+        }
+        return null;
+    }
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type)?.push(fn);
+    }
+    async dispatchEvent(type, evt = {}) {
+        const list = this.listeners.get(type) || [];
+        const eventObj = { type, target: this, currentTarget: this, preventDefault() {}, ...evt };
+        for (const fn of list) await fn(eventObj);
+    }
+}
+
+function createMockQrDom() {
+    /** @type {any} */
+    const doc = {
+        body: null,
+        createElement(tag) { return new MockQrElement(tag, doc); },
+        getElementById(id) { return doc.body ? doc.body.findById(id) : null; },
+    };
+    doc.body = new MockQrElement('body', doc, 'mock_body');
+    const mount = new MockQrElement('div', doc, 'st_sb_lan_qr_mount');
+    doc.body.appendChild(mount);
+    return { doc, mount };
+}
+
+test('V14.3-3: classifyTabResetEvent distinguishes Android browsers without desktop Chrome label & keeps iOS/PC intact', async () => {
+    const { classifyTabResetEvent } = await import('../extensions/ST-SpeedBoost/diagnostics-telemetry.js');
+    const now = 1_700_000_060_000;
+    const prevRecord = { ts: now - 30_000, hiddenAt: now - 25_000, hadPagehide: false, hadBeforeUnload: false, heapMB: 310 };
+
+    for (const [label, ua, expectedToken] of [
+        ['Firefox Android', UA_ANDROID_FIREFOX, /Firefox/i],
+        ['Samsung Internet', UA_ANDROID_SAMSUNG, /Samsung/i],
+        ['Edge Android', UA_ANDROID_EDGE, /Edge/i],
+    ]) {
+        const bgKill = classifyTabResetEvent({
+            wasDiscarded: false,
+            navType: 'navigate',
+            prevRecord,
+            now,
+            userAgent: ua,
+            platform: 'Linux armv8l',
+            maxTouchPoints: 5,
+        });
+        assert.equal(bgKill.wasReset, true, `${label} must report wasReset=true`);
+        assert.match(bgKill.titleVi, /Trình duyệt di động Android/);
+        assert.match(bgKill.titleVi, expectedToken);
+        assert.equal(/Chrome/i.test(bgKill.titleVi), false, `${label} titleVi must NOT label as Chrome: ${bgKill.titleVi}`);
+        assert.equal(/Chrome/i.test(bgKill.detailVi), false, `${label} detailVi must NOT label as Chrome: ${bgKill.detailVi}`);
+
+        const discarded = classifyTabResetEvent({
+            wasDiscarded: true,
+            navType: 'navigate',
+            prevRecord,
+            now,
+            userAgent: ua,
+            platform: 'Linux armv8l',
+            maxTouchPoints: 5,
+        });
+        assert.equal(discarded.wasReset, true);
+        assert.match(discarded.titleVi, /Trình duyệt di động Android/);
+        assert.match(discarded.titleVi, expectedToken);
+        assert.equal(/Chrome/i.test(discarded.titleVi), false, `${label} discard titleVi must NOT label as Chrome`);
+    }
+
+    const androidChrome = classifyTabResetEvent({
+        wasDiscarded: false,
+        navType: 'navigate',
+        prevRecord,
+        now,
+        userAgent: UA_ANDROID_CHROME,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+    });
+    assert.equal(androidChrome.wasReset, true);
+    assert.match(androidChrome.titleVi, /Chrome Android/);
+
+    const iosReset = classifyTabResetEvent({
+        wasDiscarded: false,
+        navType: 'navigate',
+        prevRecord,
+        now,
+        userAgent: UA_IOS_PHONE,
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+    });
+    assert.equal(iosReset.reasonCode, 'ios_jetsam_discard');
+    assert.match(iosReset.titleVi, /iOS WebKit \(Jetsam\)/);
+
+    const pcDiscard = classifyTabResetEvent({
+        wasDiscarded: true,
+        navType: 'navigate',
+        prevRecord,
+        now,
+        userAgent: UA_WINDOWS_PC,
+        platform: 'Win32',
+        maxTouchPoints: 0,
+    });
+    assert.equal(pcDiscard.reasonCode, 'chrome_discard');
+    assert.equal(pcDiscard.titleVi, 'Chrome tự thu hồi / đóng băng tab khi bạn chuyển cửa sổ');
+
+    const pcCrash = classifyTabResetEvent({
+        wasDiscarded: false,
+        navType: 'navigate',
+        prevRecord,
+        now,
+        userAgent: UA_WINDOWS_PC,
+        platform: 'Win32',
+        maxTouchPoints: 0,
+    });
+    assert.equal(pcCrash.reasonCode, 'renderer_crash');
+    assert.equal(pcCrash.titleVi, 'Tiến trình tab Chrome bị sập đột ngột rồi tự tải lại');
+});
+
+test('V14.3-3: drawer-ui #st_sb_ios_thin_mode copy includes both iOS & Android while keeping 4 options & localStorage', () => {
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.match(drawerSrc, /id="st_sb_ios_thin_mode"/);
+    assert.match(drawerSrc, /Di động \/ LAN \(iOS &amp; Android\)/);
+    assert.match(drawerSrc, /value="auto"/);
+    assert.match(drawerSrc, /value="standard"/);
+    assert.match(drawerSrc, /value="ultra"/);
+    assert.match(drawerSrc, /value="off"/);
+    assert.match(drawerSrc, /localStorage/);
+    assert.equal(/from\s+['"][^'"]*modules\//.test(drawerSrc), false, 'drawer-ui.js must not import from modules/*');
+});
+
+test('V14.3-3: qr-lan-widget shows #st_sb_lan_qr_http_tip on http://, hides on https://, and adapts Android Termux host copy', async () => {
+    const widget = await import('../extensions/ST-SpeedBoost/qr-lan-widget.js');
+
+    const mountPayload = async (payload) => {
+        const { doc, mount } = createMockQrDom();
+        const res = widget.mountInStLanQrWidget(mount, {
+            hostname: '127.0.0.1',
+            doc,
+            fetchFn: async () => /** @type {any} */ ({ ok: true, status: 200, json: async () => payload }),
+        });
+        assert.equal(res.mounted, true);
+        const toggleBtn = doc.getElementById('st_sb_lan_qr_toggle');
+        assert.ok(toggleBtn);
+        await toggleBtn.dispatchEvent('click');
+        return { doc, mount, res };
+    };
+
+    const httpAndHttps = await mountPayload({
+        ok: true,
+        listen: true,
+        port: 8000,
+        sslEnabled: false,
+        whitelistMode: true,
+        hasLanWhitelist: true,
+        hasLegacyWhitelistTxt: false,
+        primary: { name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' },
+        interfaces: [
+            { name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' },
+            { name: 'SSL NIC', address: '192.168.1.11', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' },
+        ],
+        urls: [
+            { name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', url: 'http://192.168.1.10:8000', isVirtual: false, tag: 'Wi-Fi' },
+            { name: 'SSL NIC', address: '192.168.1.11', subnetCidr: '192.168.1.0/24', url: 'https://192.168.1.10:8000', isVirtual: false, tag: 'Wi-Fi' },
+        ],
+    });
+    const httpTip = httpAndHttps.doc.getElementById('st_sb_lan_qr_http_tip');
+    const selectEl = httpAndHttps.doc.getElementById('st_sb_lan_qr_select');
+    assert.ok(httpTip, '#st_sb_lan_qr_http_tip must exist');
+    assert.notEqual(httpTip.style.display, 'none', '#st_sb_lan_qr_http_tip must be visible for http:// URL');
+    assert.equal(httpTip.innerHTML, '', '#st_sb_lan_qr_http_tip must use textContent (no raw innerHTML)');
+    assert.match(httpTip.textContent, /Tiếp tục tới trang web \(HTTP\)/);
+    assert.match(httpTip.textContent, /http:\/\//);
+
+    selectEl.value = selectEl.options[1].value;
+    await selectEl.dispatchEvent('change');
+    assert.equal(httpTip.style.display, 'none', '#st_sb_lan_qr_http_tip must hide for https:// URL');
+
+    selectEl.value = selectEl.options[0].value;
+    await selectEl.dispatchEvent('change');
+    assert.notEqual(httpTip.style.display, 'none', '#st_sb_lan_qr_http_tip must reappear when switching back to http://');
+    httpAndHttps.res.destroy?.();
+
+    const androidHost = await mountPayload({
+        ok: true,
+        listen: false,
+        hostPlatform: 'android',
+        port: 8000,
+        sslEnabled: false,
+        whitelistMode: true,
+        hasLanWhitelist: false,
+        hasLegacyWhitelistTxt: false,
+        primary: { name: 'wlan0', address: '192.168.1.44', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' },
+        interfaces: [{ name: 'wlan0', address: '192.168.1.44', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' }],
+        urls: [{ name: 'wlan0', address: '192.168.1.44', subnetCidr: '192.168.1.0/24', url: 'http://192.168.1.44:8000', isVirtual: false, tag: 'Wi-Fi' }],
+    });
+    const androidListenWarn = androidHost.doc.getElementById('st_sb_lan_qr_listen_warn');
+    assert.ok(androidListenWarn);
+    assert.notEqual(androidListenWarn.style.display, 'none');
+    assert.match(androidListenWarn.textContent, /máy chủ Android \(Termux\)/);
+    assert.match(androidListenWarn.textContent, /listen: false/);
+    assert.equal(/Windows Firewall/i.test(androidListenWarn.textContent), false, 'Android Termux host must NOT mention Windows Firewall');
+    androidHost.res.destroy?.();
+
+    const omittedHost = await mountPayload({
+        ok: true,
+        listen: false,
+        port: 8000,
+        sslEnabled: false,
+        whitelistMode: true,
+        hasLanWhitelist: false,
+        hasLegacyWhitelistTxt: false,
+        primary: { name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' },
+        interfaces: [{ name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', isVirtual: false, tag: 'Wi-Fi' }],
+        urls: [{ name: 'Wi-Fi', address: '192.168.1.10', subnetCidr: '192.168.1.0/24', url: 'http://192.168.1.10:8000', isVirtual: false, tag: 'Wi-Fi' }],
+    });
+    const pcListenWarn = omittedHost.doc.getElementById('st_sb_lan_qr_listen_warn');
+    assert.ok(pcListenWarn);
+    assert.match(pcListenWarn.textContent, /Windows Firewall/);
+    assert.match(pcListenWarn.textContent, /listen: false/);
+    omittedHost.res.destroy?.();
+});

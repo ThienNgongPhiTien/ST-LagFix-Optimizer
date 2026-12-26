@@ -744,6 +744,10 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
     statusRow.appendChild(refreshBtn);
     panel.appendChild(statusRow);
 
+    const LISTEN_WARN_PC_TEXT = 'SillyTavern đang chỉ nghe trên PC (listen: false). Hãy mở ST-LagFix Optimizer bấm 1 nút Bật LAN + mở Windows Firewall và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
+    const LISTEN_WARN_ANDROID_TEXT = 'SillyTavern trên máy chủ Android (Termux) đang chỉ nghe nội bộ (listen: false). Hãy mở ST-LagFix Optimizer bấm Bật LAN + bật giữ máy (termux-wake-lock) và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
+    const LISTEN_WARN_POSIX_TEXT = 'SillyTavern đang chỉ nghe nội bộ (listen: false). Hãy mở ST-LagFix Optimizer bấm Bật LAN và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
+
     const listenWarn = doc.createElement('div');
     listenWarn.id = 'st_sb_lan_qr_listen_warn';
     listenWarn.style.display = 'none';
@@ -753,7 +757,7 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
     listenWarn.style.border = '1px solid rgba(245,158,11,0.45)';
     listenWarn.style.color = '#fde68a';
     listenWarn.style.lineHeight = '1.45';
-    listenWarn.textContent = 'SillyTavern đang chỉ nghe trên PC (listen: false). Hãy mở ST-LagFix Optimizer bấm 1 nút Bật LAN + mở Windows Firewall và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
+    listenWarn.textContent = LISTEN_WARN_PC_TEXT;
     panel.appendChild(listenWarn);
 
     const legacyWarn = doc.createElement('div');
@@ -870,6 +874,19 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
     urlRow.appendChild(copyBtn);
     bodyEl.appendChild(urlRow);
 
+    const httpTip = doc.createElement('div');
+    httpTip.id = 'st_sb_lan_qr_http_tip';
+    httpTip.style.display = 'none';
+    httpTip.style.padding = '5px 8px';
+    httpTip.style.borderRadius = '6px';
+    httpTip.style.background = 'rgba(56,189,248,0.12)';
+    httpTip.style.border = '1px solid rgba(56,189,248,0.35)';
+    httpTip.style.color = '#bae6fd';
+    httpTip.style.fontSize = '11.5px';
+    httpTip.style.lineHeight = '1.4';
+    httpTip.textContent = '💡 Mẹo Wi-Fi LAN (HTTP): Nếu Chrome hoặc trình duyệt di động hiện cảnh báo không bảo mật (HTTPS-First), hãy bấm "Tiếp tục tới trang web (HTTP)" và đảm bảo địa chỉ dùng http:// (không phải https://).';
+    bodyEl.appendChild(httpTip);
+
     panel.appendChild(bodyEl);
     wrap.appendChild(panel);
     containerEl.appendChild(wrap);
@@ -891,10 +908,12 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
             activeUrl = '';
             urlEl.textContent = '';
             qrBox.textContent = '';
+            httpTip.style.display = 'none';
             return;
         }
         activeUrl = String(entry.url);
         urlEl.textContent = activeUrl;
+        httpTip.style.display = /^http:\/\//i.test(activeUrl.trim()) ? 'block' : 'none';
         try {
             const svg = renderCompactQrSvg(activeUrl, {
                 quietZone: 4,
@@ -922,6 +941,7 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
         legacyWarn.style.display = 'none';
         wlWarn.style.display = 'none';
         subnetWarn.style.display = 'none';
+        httpTip.style.display = 'none';
         bodyEl.style.display = 'none';
         errorEl.textContent = msg;
         errorEl.style.display = 'block';
@@ -961,6 +981,8 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
             }
 
             loadedOnce = true;
+            const hostPlatform = typeof data.hostPlatform === 'string' ? data.hostPlatform.trim().toLowerCase() : '';
+            const isAndroidHost = hostPlatform === 'android';
             const isListening = data.listen === true;
             if (isListening) {
                 badgeEl.textContent = '🟢 LAN: ĐANG BẬT';
@@ -969,6 +991,9 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
             } else {
                 badgeEl.textContent = '🟠 LAN: ĐANG TẮT — cần bật 1 lần trong ST-LagFix Optimizer';
                 badgeEl.style.color = '#fcd34d';
+                listenWarn.textContent = isAndroidHost
+                    ? LISTEN_WARN_ANDROID_TEXT
+                    : ((hostPlatform === 'darwin' || hostPlatform === 'linux') ? LISTEN_WARN_POSIX_TEXT : LISTEN_WARN_PC_TEXT);
                 listenWarn.style.display = 'block';
             }
 
@@ -1000,7 +1025,9 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
             selectEl.textContent = '';
             if (urls.length === 0) {
                 bodyEl.style.display = 'none';
-                errorEl.textContent = 'Không phát hiện địa chỉ IPv4 LAN — hãy kiểm tra máy tính đã kết nối Wi-Fi hoặc dây mạng LAN chưa.';
+                errorEl.textContent = isAndroidHost
+                    ? 'Không phát hiện địa chỉ IPv4 LAN trên máy chủ Android (Termux) — hãy kiểm tra thiết bị đã kết nối Wi-Fi hoặc bật Điểm phát sóng chưa.'
+                    : 'Không phát hiện địa chỉ IPv4 LAN — hãy kiểm tra máy tính đã kết nối Wi-Fi hoặc dây mạng LAN chưa.';
                 errorEl.style.display = 'block';
                 renderSelectedEntry(null);
                 return;

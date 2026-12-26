@@ -328,8 +328,8 @@ export function createDrawerUi(handle = {}) {
 
                 <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
                   <label for="st_sb_ios_thin_mode" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
-                    <b>📱 Chế độ siêu nhẹ iOS / LAN (Thin Client)</b>
-                    <select id="st_sb_ios_thin_mode" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
+                    <b>📱 Chế độ siêu nhẹ Di động / LAN (iOS &amp; Android)</b>
+                    <select id="st_sb_ios_thin_mode" title="Chế độ siêu nhẹ iOS / LAN (Thin Client)" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
                       <option value="auto" ${initThinMode === 'auto' ? 'selected' : ''}>Tự động (Khuyên dùng)</option>
                       <option value="standard" ${initThinMode === 'standard' ? 'selected' : ''}>Di động Tiêu chuẩn (Standard)</option>
                       <option value="ultra" ${initThinMode === 'ultra' ? 'selected' : ''}>Di động Siêu nhẹ 2–3 GB RAM (Ultra)</option>
@@ -337,7 +337,7 @@ export function createDrawerUi(handle = {}) {
                     </select>
                   </label>
                   <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
-                    Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng PC.
+                    Tối ưu cho cả iOS &amp; Android qua LAN (tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
                   </span>
                 </div>
 
@@ -708,7 +708,7 @@ export function createDrawerUi(handle = {}) {
                     : (tier === 'standard'
                         ? 'Đang BẬT mức Tiêu chuẩn (Standard) trên máy này'
                         : 'Đang TẮT trên máy này');
-                hint.textContent = `${stateLabel}. Chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng PC.`;
+                hint.textContent = `${stateLabel}. Áp dụng cho iOS & Android qua LAN; chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng máy chủ.`;
             }
         };
         document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
