@@ -134,58 +134,106 @@ function hasUnsafeSrcChars(str) {
     return false;
 }
 
+/** @typedef {'userImages' | 'backgrounds' | 'characters' | 'avatars'} ImgProxyRootKey */
+/** @typedef {{ userImages?: string, backgrounds?: string, characters?: string, avatars?: string, root?: string }} ImgProxyDirs */
+
+/** @type {ReadonlyArray<{ rawPrefix: string, rootKey: ImgProxyRootKey }>} */
+const IMG_PROXY_ROOT_PREFIXES = Object.freeze([
+    { rawPrefix: '/user/images/', rootKey: 'userImages' },
+    { rawPrefix: '/backgrounds/', rootKey: 'backgrounds' },
+    { rawPrefix: '/characters/', rootKey: 'characters' },
+    { rawPrefix: '/User%20Avatars/', rootKey: 'avatars' },
+    { rawPrefix: '/User Avatars/', rootKey: 'avatars' },
+]);
+
+/** @type {Readonly<Record<ImgProxyRootKey, readonly string[]>>} */
+const IMG_PROXY_ROOT_SUBFOLDERS = Object.freeze({
+    userImages: Object.freeze(['user', 'images']),
+    backgrounds: Object.freeze(['backgrounds']),
+    characters: Object.freeze(['characters']),
+    avatars: Object.freeze(['User Avatars']),
+});
+
 /**
- * Resolves and validates a `/user/images/...` path against traversal and symlink escape.
- * @param {unknown} rawSrc
- * @param {string | null | undefined} userImagesDir
- * @returns {{ ok: true, realTarget: string, ext: string, mime: string, stat: import('node:fs').Stats } | { ok: false, status: number, error: string }}
+ * Resolves and validates a local SillyTavern image path across allowed roots against traversal, symlink escapes, and non-raster extensions.
+ * @param {unknown} srcRaw
+ * @param {string | ImgProxyDirs | null | undefined} dirsOrBaseDir
+ * @returns {{ ok: true, filePath: string, realTarget: string, rootKey: ImgProxyRootKey, relPath: string, ext: string, mime: string, stat: import('node:fs').Stats } | { ok: false, status: number, error: string }}
  */
-function resolveImgProxyTarget(rawSrc, userImagesDir) {
-    if (typeof rawSrc !== 'string' || !rawSrc.trim()) {
+export function resolveProxyImagePath(srcRaw, dirsOrBaseDir) {
+    if (typeof srcRaw !== 'string' || !srcRaw.trim()) {
         return { ok: false, status: 400, error: 'Missing src parameter' };
     }
-    if (hasUnsafeSrcChars(rawSrc)) {
+    if (hasUnsafeSrcChars(srcRaw)) {
         return { ok: false, status: 400, error: 'Invalid characters in src' };
     }
-    let decoded;
+    const trimmed = srcRaw.trim();
+    const matched = IMG_PROXY_ROOT_PREFIXES.find((entry) => trimmed.startsWith(entry.rawPrefix));
+    if (!matched) {
+        return { ok: false, status: 400, error: 'src must be under an allowed local image root' };
+    }
+    const rawRel = trimmed.slice(matched.rawPrefix.length);
+    if (!rawRel || rawRel.startsWith('/')) {
+        return { ok: false, status: 400, error: 'Invalid relative image path' };
+    }
+    for (const rawSeg of rawRel.split('/')) {
+        if (!rawSeg || rawSeg === '.' || rawSeg === '..' || rawSeg.includes(':')) {
+            return { ok: false, status: 403, error: 'Path traversal is not allowed' };
+        }
+    }
+    let decodedRel;
     try {
-        decoded = decodeURIComponent(rawSrc.trim());
+        decodedRel = decodeURIComponent(rawRel);
     } catch {
         return { ok: false, status: 400, error: 'Malformed src encoding' };
     }
-    if (hasUnsafeSrcChars(decoded) || !decoded.startsWith('/user/images/')) {
-        return { ok: false, status: 400, error: 'src must be under /user/images/' };
+    if (hasUnsafeSrcChars(decodedRel)) {
+        return { ok: false, status: 400, error: 'Invalid characters in src' };
     }
-    const relPart = decoded.slice('/user/images/'.length);
-    if (!relPart || relPart.startsWith('/')) {
+    if (!decodedRel || decodedRel.startsWith('/')) {
         return { ok: false, status: 400, error: 'Invalid relative image path' };
     }
-    const segments = relPart.split('/');
+    const segments = decodedRel.split('/');
     for (const seg of segments) {
         if (!seg || seg === '.' || seg === '..' || seg.includes(':')) {
             return { ok: false, status: 403, error: 'Path traversal is not allowed' };
         }
     }
     const ext = path.extname(segments[segments.length - 1]).toLowerCase();
-    const mime = IMG_PROXY_MIME_MAP[ext];
+    const mime = Object.hasOwn(IMG_PROXY_MIME_MAP, ext) ? IMG_PROXY_MIME_MAP[ext] : '';
     if (!mime) {
         return { ok: false, status: 400, error: 'Unsupported image format' };
     }
-    if (!userImagesDir || typeof userImagesDir !== 'string') {
-        return { ok: false, status: 404, error: 'userImages directory unavailable' };
+
+    const { rootKey } = matched;
+    /** @type {string | undefined} */
+    let baseDir;
+    if (typeof dirsOrBaseDir === 'string') {
+        baseDir = rootKey === 'userImages' ? dirsOrBaseDir : undefined;
+    } else if (dirsOrBaseDir && typeof dirsOrBaseDir === 'object') {
+        const direct = dirsOrBaseDir[rootKey];
+        if (typeof direct === 'string' && direct.trim()) {
+            baseDir = direct;
+        } else if (typeof dirsOrBaseDir.root === 'string' && dirsOrBaseDir.root.trim()) {
+            baseDir = path.join(dirsOrBaseDir.root, ...IMG_PROXY_ROOT_SUBFOLDERS[rootKey]);
+        }
+    }
+
+    if (!baseDir || typeof baseDir !== 'string') {
+        return { ok: false, status: 404, error: `${rootKey} directory unavailable` };
     }
     let realBase;
     try {
-        realBase = fs.realpathSync(userImagesDir);
+        realBase = fs.realpathSync(baseDir);
     } catch {
-        return { ok: false, status: 404, error: 'userImages directory not found' };
+        return { ok: false, status: 404, error: `${rootKey} directory not found` };
     }
     const basePrefix = realBase.endsWith(path.sep) ? realBase : `${realBase}${path.sep}`;
     const candidate = path.resolve(realBase, ...segments);
     const normBase = process.platform === 'win32' ? basePrefix.toLowerCase() : basePrefix;
     const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
     if (!normCandidate.startsWith(normBase)) {
-        return { ok: false, status: 403, error: 'Path outside userImages is forbidden' };
+        return { ok: false, status: 403, error: `Path outside ${rootKey} is forbidden` };
     }
     let realTarget;
     try {
@@ -195,10 +243,10 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     }
     const normTarget = process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
     if (!normTarget.startsWith(normBase)) {
-        return { ok: false, status: 403, error: 'Symlink escape outside userImages is forbidden' };
+        return { ok: false, status: 403, error: `Symlink escape outside ${rootKey} is forbidden` };
     }
     const realExt = path.extname(realTarget).toLowerCase();
-    const realMime = IMG_PROXY_MIME_MAP[realExt];
+    const realMime = Object.hasOwn(IMG_PROXY_MIME_MAP, realExt) ? IMG_PROXY_MIME_MAP[realExt] : '';
     if (!realMime) {
         return { ok: false, status: 403, error: 'Resolved target has unsupported image format' };
     }
@@ -211,7 +259,42 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     if (!stat.isFile()) {
         return { ok: false, status: 404, error: 'Target is not a file' };
     }
-    return { ok: true, realTarget, ext: realExt, mime: realMime, stat };
+    return {
+        ok: true,
+        filePath: realTarget,
+        realTarget,
+        rootKey,
+        relPath: segments.join('/'),
+        ext: realExt,
+        mime: realMime,
+        stat,
+    };
+}
+
+/**
+ * Sends an image-proxy response with nosniff, ETag 304 support, and proxy status header.
+ * @param {any} req
+ * @param {any} res
+ * @param {Buffer} buf
+ * @param {string} contentType
+ * @param {string} etag
+ * @param {string} proxyStatus
+ * @returns {number}
+ */
+function sendImgProxyResponse(req, res, buf, contentType, etag, proxyStatus) {
+    res.setHeader?.('X-Content-Type-Options', 'nosniff');
+    res.setHeader?.('Cache-Control', 'private, max-age=3600');
+    res.setHeader?.('ETag', etag);
+    res.setHeader?.('X-ST-Img-Proxy', proxyStatus);
+    const inm = req?.headers?.['if-none-match'];
+    if (typeof inm === 'string' && inm === etag) {
+        if (typeof res.sendStatus === 'function') res.sendStatus(304);
+        else res.status(304).end();
+        return 0;
+    }
+    res.setHeader?.('Content-Type', contentType);
+    res.status(200).end(buf);
+    return buf.length;
 }
 
 /**
@@ -905,6 +988,15 @@ export async function init(router, deps = {}) {
         return entry;
     };
 
+    const imgProxyStats = {
+        hits: 0,
+        misses: 0,
+        bypasses: 0,
+        errors: 0,
+        bytesIn: 0,
+        bytesOut: 0,
+    };
+
     router.get('/health', (_req, res) => {
         const ramBudgetMB = Number(process.env.ST_SERVER_RAM_BUDGET_MB) || null;
         return res.json({
@@ -915,6 +1007,7 @@ export async function init(router, deps = {}) {
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
             preloadCacheEnabled: Boolean(globalThis.__ST_V10_PRELOAD_CACHE__?.enabled || process.env.NODE_COMPILE_CACHE),
+            imgProxyStats: { ...imgProxyStats },
             routes: [
                 '/health',
                 '/extensions-bundle',
@@ -1371,37 +1464,52 @@ export async function init(router, deps = {}) {
         imgProxyCacheBytes += buf.length;
     };
 
+    const defaultDataRoot = deps.dataRoot
+        ? path.resolve(deps.dataRoot)
+        : path.dirname(resolveStDataCacheDir(serverDirectory, null));
+
     /**
      * @param {any} req
-     * @param {any} res
-     * @param {Buffer} buf
-     * @param {string} contentType
-     * @param {string} etag
-     * @param {string} proxyStatus
+     * @returns {ImgProxyDirs}
      */
-    const sendImgProxyResponse = (req, res, buf, contentType, etag, proxyStatus) => {
-        res.setHeader?.('X-Content-Type-Options', 'nosniff');
-        res.setHeader?.('Cache-Control', 'private, max-age=3600');
-        res.setHeader?.('ETag', etag);
-        res.setHeader?.('X-ST-Img-Proxy', proxyStatus);
-        const inm = req?.headers?.['if-none-match'];
-        if (typeof inm === 'string' && inm === etag) {
-            return typeof res.sendStatus === 'function' ? res.sendStatus(304) : res.status(304).end();
-        }
-        res.setHeader?.('Content-Type', contentType);
-        return res.status(200).end(buf);
+    const resolveRequestImgDirs = (req) => {
+        const reqDirs = req?.user?.directories && typeof req.user.directories === 'object'
+            ? req.user.directories
+            : null;
+        const depDirs = deps.userDirs && typeof deps.userDirs === 'object'
+            ? deps.userDirs
+            : null;
+        const fallbackRoot = (typeof reqDirs?.root === 'string' && reqDirs.root.trim())
+            ? reqDirs.root
+            : (!isMultiUser
+                ? ((typeof depDirs?.root === 'string' && depDirs.root.trim())
+                    ? depDirs.root
+                    : path.join(defaultDataRoot, 'default-user'))
+                : undefined);
+        return {
+            root: fallbackRoot,
+            userImages: reqDirs?.userImages || depDirs?.userImages || deps.userImagesDir || undefined,
+            backgrounds: reqDirs?.backgrounds || depDirs?.backgrounds || deps.backgroundsDir || undefined,
+            characters: reqDirs?.characters || depDirs?.characters || deps.charactersDir || undefined,
+            avatars: reqDirs?.avatars || depDirs?.avatars || deps.avatarsDir || undefined,
+        };
     };
 
     router.get('/img-proxy', async (req, res) => {
-        if (!requireMultiUserSession(req, res)) return;
+        res.setHeader?.('X-Content-Type-Options', 'nosniff');
+        if (!requireMultiUserSession(req, res)) {
+            imgProxyStats.errors++;
+            return;
+        }
         try {
-            const userImagesDir = req.user?.directories?.userImages || deps.userImagesDir;
-            const resolved = resolveImgProxyTarget(req.query?.src, userImagesDir);
+            const resolved = resolveProxyImagePath(req.query?.src, resolveRequestImgDirs(req));
             if (!resolved.ok) {
+                imgProxyStats.errors++;
                 return res.status(resolved.status).json({ ok: false, error: resolved.error });
             }
-            const { realTarget, ext, mime, stat } = resolved;
+            const { realTarget, rootKey, relPath, ext, mime, stat } = resolved;
             if (stat.size > IMG_PROXY_MAX_INPUT_BYTES) {
+                imgProxyStats.errors++;
                 return res.status(413).json({ ok: false, error: 'Image too large for display proxy' });
             }
             const targetW = clampProxyWidth(req.query?.w, IMG_PROXY_DEFAULT_WIDTH);
@@ -1411,46 +1519,76 @@ export async function init(router, deps = {}) {
 
             if (IMG_PROXY_ANIMATED_EXTS.has(ext)) {
                 const origBuf = await fs.promises.readFile(realTarget);
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
             if (stat.size < imgProxyMinBytes) {
                 const origBuf = await fs.promises.readFile(realTarget);
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-small');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-small');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
-            const cacheKey = `${realTarget}|${mtimeTrunc}|${stat.size}|${targetW}`;
+            const userScope = String(req.user?.profile?.handle || 'default-user');
+            const cacheKey = `${userScope}:${rootKey}:${relPath}:w${targetW}:${stat.mtimeMs}:${stat.size}`;
             const cached = imgProxyCache.get(cacheKey);
             if (cached) {
                 imgProxyCache.delete(cacheKey);
                 imgProxyCache.set(cacheKey, cached);
-                return sendImgProxyResponse(req, res, cached.buf, 'image/webp', cached.etag, 'hit');
+                const sent = sendImgProxyResponse(req, res, cached.buf, 'image/webp', cached.etag, 'hit');
+                imgProxyStats.hits++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const sharedJob = imgProxyInFlight.get(cacheKey);
             if (sharedJob) {
                 const sharedRes = await sharedJob;
                 if ('unavailable' in sharedRes) {
+                    imgProxyStats.errors++;
                     return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
                 }
-                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                const sent = sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                if (sharedRes.status === 'miss') imgProxyStats.hits++;
+                else imgProxyStats.bypasses++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const origBuf = await fs.promises.readFile(realTarget);
             if (isAnimatedImageBuffer(origBuf, ext)) {
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const recheckedInFlight = imgProxyInFlight.get(cacheKey);
             if (recheckedInFlight) {
                 const sharedRes = await recheckedInFlight;
                 if ('unavailable' in sharedRes) {
+                    imgProxyStats.errors++;
                     return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
                 }
-                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                const sent = sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                if (sharedRes.status === 'miss') imgProxyStats.hits++;
+                else imgProxyStats.bypasses++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             if (imgProxyActiveJobs >= imgProxyMaxConcurrent) {
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-busy');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-busy');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             imgProxyActiveJobs++;
@@ -1489,10 +1627,17 @@ export async function init(router, deps = {}) {
 
             const jobRes = await jobPromise;
             if ('unavailable' in jobRes) {
+                imgProxyStats.errors++;
                 return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
             }
-            return sendImgProxyResponse(req, res, jobRes.buf, jobRes.contentType, jobRes.etag, jobRes.status);
+            const sent = sendImgProxyResponse(req, res, jobRes.buf, jobRes.contentType, jobRes.etag, jobRes.status);
+            imgProxyStats.bytesIn += origBuf.length;
+            imgProxyStats.bytesOut += sent;
+            if (jobRes.status === 'miss') imgProxyStats.misses++;
+            else imgProxyStats.bypasses++;
+            return;
         } catch (err) {
+            imgProxyStats.errors++;
             return res.status(500).json({ ok: false, error: err?.message || 'Image proxy failed' });
         }
     });
