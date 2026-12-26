@@ -37,6 +37,60 @@ const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';
 const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefined
     ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
     : undefined;
+const NEVER_CACHE_MANIFEST_RE = /(?:^|\/)(?:asset-manifest(?:\.json)?|manifest\.json)$/i;
+const IMMUTABLE_PREFIX_RE = /^\/(?:webfonts|lib|img)\//i;
+const VERSIONED_QUERY_RE = /(?:^|&)(?:v|ver|t)=[^&]+/i;
+const LAN_SHORT_TTL_ASSET_RE = /^\/(?:scripts|css)\/.*\.(?:m?js|css)$/i;
+const DEFAULT_LAN_STATIC_MAX_AGE = 30;
+const MAX_LAN_STATIC_MAX_AGE = 3600;
+
+/**
+ * @param {string | undefined} reqPath
+ * @param {string | undefined} queryStr
+ * @param {boolean} isLoopback
+ * @param {string | number | undefined} [envMaxAge]
+ * @returns {string}
+ */
+export function computeStaticCacheControl(
+    reqPath,
+    queryStr,
+    isLoopback,
+    envMaxAge = process.env.ST_LAN_STATIC_MAX_AGE,
+) {
+    const rawPath = String(reqPath || '');
+    const qIdx = rawPath.indexOf('?');
+    const normalizedPath = (qIdx >= 0 ? rawPath.slice(0, qIdx) : rawPath).trim().toLowerCase();
+    const rawQuery = (queryStr !== undefined && queryStr !== null && String(queryStr) !== '')
+        ? String(queryStr)
+        : (qIdx >= 0 ? rawPath.slice(qIdx + 1) : '');
+    const effectiveQuery = rawQuery.replace(/^\?/, '');
+
+    if (
+        normalizedPath === '/'
+        || normalizedPath === '/index.html'
+        || NEVER_CACHE_MANIFEST_RE.test(normalizedPath)
+    ) {
+        return 'no-cache';
+    }
+
+    if (IMMUTABLE_PREFIX_RE.test(normalizedPath) || VERSIONED_QUERY_RE.test(effectiveQuery)) {
+        return 'public, max-age=86400';
+    }
+
+    let lanMaxAge = DEFAULT_LAN_STATIC_MAX_AGE;
+    if (envMaxAge !== undefined && envMaxAge !== null && String(envMaxAge).trim() !== '') {
+        const parsed = Number(envMaxAge);
+        if (Number.isFinite(parsed) && parsed >= 0) {
+            lanMaxAge = Math.min(MAX_LAN_STATIC_MAX_AGE, Math.floor(parsed));
+        }
+    }
+
+    if (!isLoopback && lanMaxAge > 0 && LAN_SHORT_TTL_ASSET_RE.test(normalizedPath)) {
+        return `public, max-age=${lanMaxAge}`;
+    }
+
+    return 'no-cache';
+}
 
 /**
  * @param {string | undefined} ip
@@ -426,8 +480,12 @@ export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
         const entry = ramCache.resolveAsset(req.originalUrl || req.url);
         if (!entry) return next();
 
-        const isImmutablePrefix = /^\/(?:webfonts|lib)\//i.test(req.path);
-        res.setHeader('Cache-Control', isImmutablePrefix ? 'public, max-age=86400' : 'no-cache');
+        const rawUrl = String(req.originalUrl || req.url || req.path || '');
+        const qIdx = rawUrl.indexOf('?');
+        const reqPath = req.path || (qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl);
+        const queryStr = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+        const loopback = isLoopbackIp(req.socket?.remoteAddress, req.headers['x-forwarded-for']);
+        res.setHeader('Cache-Control', computeStaticCacheControl(reqPath, queryStr, loopback));
         res.setHeader('ETag', entry.etag);
 
         const inm = String(req.headers['if-none-match'] || '').trim();
@@ -437,7 +495,6 @@ export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
         }
 
         res.setHeader('Content-Type', entry.contentType);
-        const loopback = isLoopbackIp(req.socket?.remoteAddress, req.headers['x-forwarded-for']);
         let body = entry.rawBuf;
 
         if (!loopback) {
