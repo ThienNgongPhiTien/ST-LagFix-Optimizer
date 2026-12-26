@@ -2,6 +2,173 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import { fetchPluginFirst } from './st-v10-plugin-client.js';
 
+export const LOCAL_EXT_FILTER_STORAGE_KEY = 'st_sb_local_ext_filter_v1';
+
+export const PROTECTED_CORE_EXT_SLUGS = new Set([
+    'st-speedboost',
+    'js-slash-runner',
+    'tavernhelper',
+    'st-prompt-template',
+    'littlewhitebox',
+    'st-memory-database',
+    'st-memory-enhancement',
+    'prefillcompatfix',
+    'sillytavern-custommodels',
+]);
+
+/**
+ * @param {unknown} name
+ * @returns {string}
+ */
+export function normalizeExtensionSlug(name) {
+    const trimmed = (name == null ? '' : String(name)).trim().toLowerCase();
+    return trimmed.startsWith('third-party/') ? trimmed.slice('third-party/'.length).trim() : trimmed;
+}
+
+/**
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isBuiltInExtensionName(name) {
+    const trimmed = (name == null ? '' : String(name)).trim().toLowerCase();
+    return trimmed.length > 0 && !trimmed.startsWith('third-party/');
+}
+
+/**
+ * @param {any} candidate
+ * @returns {boolean}
+ */
+export function isProtectedExtensionCandidate(candidate) {
+    if (isBuiltInExtensionName(candidate?.name)) return true;
+    if (PROTECTED_CORE_EXT_SLUGS.has(normalizeExtensionSlug(candidate?.name))) return true;
+    return Boolean(candidate?.manifest?.generate_interceptor);
+}
+
+/**
+ * @param {{ getItem?: (key: string) => string | null } | null} [storage]
+ * @returns {{ version: 1, preset: 'off' | 'mobile_slim' | 'custom', disabled: string[] } | null}
+ */
+export function readLocalExtFilterConfig(storage) {
+    try {
+        const store = storage === undefined ? globalThis.localStorage : storage;
+        if (!store || typeof store.getItem !== 'function') return null;
+        const raw = store.getItem(LOCAL_EXT_FILTER_STORAGE_KEY);
+        if (!raw || typeof raw !== 'string') return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        if (parsed.version !== 1) return null;
+        const preset = parsed.preset;
+        if (preset !== 'off' && preset !== 'mobile_slim' && preset !== 'custom') return null;
+        const disabled = Array.isArray(parsed.disabled)
+            ? parsed.disabled.filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+            : [];
+        return { version: 1, preset, disabled };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * @param {any[]} candidates
+ * @param {{ version?: number, preset?: string, disabled?: string[] } | null | undefined} config
+ * @returns {{ kept: any[], skipped: Array<{ name: string, displayName: string, reason: string, hasInterceptor: boolean }> }}
+ */
+export function filterCandidatesByLocalConfig(candidates, config) {
+    const list = Array.isArray(candidates) ? candidates : [];
+    const preset = config && typeof config === 'object' ? config.preset : 'off';
+    if (preset !== 'mobile_slim' && preset !== 'custom') {
+        return { kept: [...list], skipped: [] };
+    }
+
+    const disabledExact = new Set();
+    const disabledSlugs = new Set();
+    if (preset === 'custom' && Array.isArray(config?.disabled)) {
+        for (const entry of config.disabled) {
+            if (typeof entry !== 'string') continue;
+            const trimmedLower = entry.trim().toLowerCase();
+            if (!trimmedLower) continue;
+            disabledExact.add(trimmedLower);
+            disabledSlugs.add(normalizeExtensionSlug(trimmedLower));
+        }
+    }
+
+    /** @type {Set<number>} */
+    const keptIndices = new Set();
+    /** @type {Map<string, number[]>} */
+    const byExactLower = new Map();
+    /** @type {Map<string, number[]>} */
+    const bySlug = new Map();
+
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const rawLower = (item?.name == null ? '' : String(item.name)).trim().toLowerCase();
+        const slug = normalizeExtensionSlug(rawLower);
+        if (rawLower) {
+            const exactArr = byExactLower.get(rawLower);
+            if (exactArr) exactArr.push(i);
+            else byExactLower.set(rawLower, [i]);
+        }
+        if (slug) {
+            const slugArr = bySlug.get(slug);
+            if (slugArr) slugArr.push(i);
+            else bySlug.set(slug, [i]);
+        }
+
+        const alwaysProtected = isBuiltInExtensionName(item?.name) || slug === 'st-speedboost';
+        if (alwaysProtected) {
+            keptIndices.add(i);
+            continue;
+        }
+        if (preset === 'mobile_slim') {
+            if (isProtectedExtensionCandidate(item)) {
+                keptIndices.add(i);
+            }
+        } else if (!disabledExact.has(rawLower) && !disabledSlugs.has(slug)) {
+            keptIndices.add(i);
+        }
+    }
+
+    const queue = [...keptIndices];
+    while (queue.length > 0) {
+        const idx = /** @type {number} */ (queue.shift());
+        const item = list[idx];
+        const deps = Array.isArray(item?.manifest?.dependencies) ? item.manifest.dependencies : [];
+        for (const dep of deps) {
+            if (typeof dep !== 'string') continue;
+            const depLower = dep.trim().toLowerCase();
+            if (!depLower) continue;
+            const depSlug = normalizeExtensionSlug(depLower);
+            const matched = byExactLower.get(depLower) || bySlug.get(depSlug);
+            if (!matched) continue;
+            for (const depIdx of matched) {
+                if (!keptIndices.has(depIdx)) {
+                    keptIndices.add(depIdx);
+                    queue.push(depIdx);
+                }
+            }
+        }
+    }
+
+    const kept = [];
+    const skipped = [];
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (keptIndices.has(i)) {
+            kept.push(item);
+        } else {
+            const name = (item?.name == null ? '' : String(item.name)).trim();
+            const displayName = (item?.manifest?.display_name == null ? name : String(item.manifest.display_name)).trim() || name;
+            skipped.push({
+                name,
+                displayName,
+                reason: preset,
+                hasInterceptor: Boolean(item?.manifest?.generate_interceptor),
+            });
+        }
+    }
+    return { kept, skipped };
+}
+
 export const SERIAL_SENSITIVE_EXT_RE = /(?:^|\/)(?:JS-Slash-Runner|TavernHelper|LittleWhiteBox|ST-Prompt-template|st-memory-enhancement)$/i;
 
 /**
@@ -106,22 +273,27 @@ export function planExtensionActivationTiers(candidates) {
 /**
  * @param {any[]} candidates
  * @param {(item: any) => Promise<any>} activateOneFn
- * @param {{ concurrency?: number }} [options]
+ * @param {{ concurrency?: number, localFilterConfig?: { version?: number, preset?: string, disabled?: string[] } | null }} [options]
  * @returns {Promise<any[]>}
  */
-export async function activateExtensionsParallel(candidates, activateOneFn, { concurrency = 6 } = {}) {
+export async function activateExtensionsParallel(candidates, activateOneFn, options = {}) {
+    const { concurrency = 6, localFilterConfig } = options || {};
     const list = Array.isArray(candidates) ? candidates : [];
-    if (list.length === 0) return [];
+    globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__ = true;
+    const filterCfg = localFilterConfig !== undefined ? localFilterConfig : readLocalExtFilterConfig();
+    const { kept, skipped } = filterCandidatesByLocalConfig(list, filterCfg);
+    globalThis.__ST_LOCAL_EXT_SKIPPED__ = skipped;
+    if (kept.length === 0) return [];
 
     if (globalThis.__ST_V8_DISABLE_EXT_PARALLEL__ === true) {
         const out = [];
-        for (const item of list) {
+        for (const item of kept) {
             out.push(await activateOneFn(item));
         }
         return out;
     }
 
-    const tiers = planExtensionActivationTiers(list);
+    const tiers = planExtensionActivationTiers(kept);
     const limit = Math.max(1, Math.min(12, Number(concurrency) || 6));
     const allResults = [];
 
