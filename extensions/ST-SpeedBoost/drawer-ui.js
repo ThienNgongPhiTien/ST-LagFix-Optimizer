@@ -66,6 +66,59 @@ function downloadDiagLog(text) {
     }
 }
 
+export const HIDE_FLOATING_WIDGETS_STORAGE_KEY = 'st_sb_hide_floating_widgets_v1';
+
+/**
+ * @returns {Storage | null}
+ */
+function getSafeLocalStorage() {
+    try {
+        return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} prefs
+ * @param {Pick<Storage, 'getItem'> | null | undefined} [storage]
+ * @returns {boolean}
+ */
+export function readHideFloatingWidgetsPref(prefs, storage = getSafeLocalStorage()) {
+    try {
+        const raw = storage?.getItem?.(HIDE_FLOATING_WIDGETS_STORAGE_KEY);
+        if (raw === '1' || raw === 'true') return true;
+        if (raw === '0' || raw === 'false') return false;
+    } catch {}
+    return Boolean(prefs?.hideFloatingWidgets === true);
+}
+
+/**
+ * @param {boolean} enabled
+ * @param {Record<string, any> | null | undefined} [prefs]
+ * @param {Document | null | undefined} [doc]
+ * @param {Pick<Storage, 'setItem'> | null | undefined} [storage]
+ * @returns {boolean}
+ */
+export function applyHideFloatingWidgetsPref(
+    enabled,
+    prefs = null,
+    doc = (typeof document !== 'undefined' ? document : null),
+    storage = getSafeLocalStorage(),
+) {
+    const next = Boolean(enabled);
+    if (prefs && typeof prefs === 'object') {
+        prefs.hideFloatingWidgets = next;
+    }
+    try {
+        storage?.setItem?.(HIDE_FLOATING_WIDGETS_STORAGE_KEY, next ? '1' : '0');
+    } catch {}
+    try {
+        doc?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', next);
+    } catch {}
+    return next;
+}
+
 /**
  * @returns {'off' | 'standard' | 'ultra'}
  */
@@ -112,6 +165,16 @@ export function createDrawerUi(handle = {}) {
     /** @type {((msgText?: string) => void) | null} */
     let refreshFn = null;
 
+    const syncHideFloatingWidgetsFromStorage = () => {
+        const enabled = readHideFloatingWidgetsPref(prefs);
+        if (prefs && typeof prefs === 'object') prefs.hideFloatingWidgets = enabled;
+        try {
+            document?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', enabled);
+        } catch {}
+        return enabled;
+    };
+    syncHideFloatingWidgetsFromStorage();
+
     const getEffectiveWiHw = () => {
         const baseHw = detectWiCacheHardware();
         const thinCap = getActiveThinWiCap();
@@ -129,6 +192,7 @@ export function createDrawerUi(handle = {}) {
         if (!container) return false;
 
         const initThinMode = normalizeIosThinClientMode(prefs.iosThinClient);
+        const initHideFloatingWidgets = syncHideFloatingWidgetsFromStorage();
         const wiCacheHw = getEffectiveWiHw();
         const wrap = document.createElement('div');
         wrap.id = 'st_speedboost_drawer';
@@ -276,6 +340,14 @@ export function createDrawerUi(handle = {}) {
                     Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng PC.
                   </span>
                 </div>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_hide_floating_widgets" ${initHideFloatingWidgets ? 'checked' : ''} />
+                  <span>
+                    <b>Thu gọn nút nổi ngoài khi đọc</b>
+                    <span class="st-speedboost-hint">Ẩn các nút/linh vật nổi trang trí bên ngoài khung chat trên thiết bị này để giảm vẽ lại &amp; tránh che chữ (chỉ lưu <code>localStorage</code>, không sửa <code>settings.json</code>).</span>
+                  </span>
+                </label>
 
                 <div id="st_sb_local_ext_filter_root"></div>
 
@@ -658,6 +730,14 @@ export function createDrawerUi(handle = {}) {
             syncOffscreenDehydration?.();
             refreshWiCacheUi();
         });
+        const hideFloatingCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_hide_floating_widgets'));
+        if (hideFloatingCb) {
+            hideFloatingCb.checked = initHideFloatingWidgets;
+            hideFloatingCb.addEventListener('change', () => {
+                applyHideFloatingWidgetsPref(hideFloatingCb.checked, prefs, document);
+                savePrefs?.();
+            });
+        }
         const refreshImgProxyUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_display_img_proxy'));
             const hint = document.getElementById('st_sb_img_proxy_hint');
@@ -1235,6 +1315,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
             syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
+            syncCb('st_sb_hide_floating_widgets', syncHideFloatingWidgetsFromStorage());
             refreshIosThinUi();
             refreshImgProxyUi();
             refreshScrollWarnUi();

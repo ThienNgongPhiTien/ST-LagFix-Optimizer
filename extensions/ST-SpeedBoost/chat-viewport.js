@@ -463,7 +463,8 @@ export function applyDisplayImageProxy(scope, opts = {}) {
         if (curSrc.includes(IMG_PROXY_ENDPOINT)) {
             if (origSrc) {
                 attachImgProxyErrorFallback(el, baseOrigin);
-                const nextProxyUrl = buildDisplayProxyUrl(origSrc, { ...opts, columnWidthPx, origin: baseOrigin });
+                const safeOrig = sanitizeSafeProxyOrigSrc(origSrc, baseOrigin);
+                const nextProxyUrl = safeOrig ? buildDisplayProxyUrl(safeOrig, { ...opts, columnWidthPx, origin: baseOrigin }) : null;
                 if (nextProxyUrl && curSrc !== nextProxyUrl && !curSrc.endsWith(nextProxyUrl)) el.src = nextProxyUrl;
             }
             continue;
@@ -2314,6 +2315,12 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     let bgProxySyncing = false;
     let dehydListenersInstalled = false;
     let chatHoverLockInstalled = false;
+    /** @type {Element | null} */
+    let chatScrollBoundEl = null;
+    /** @type {(() => void) | null} */
+    let chatScrollHandler = null;
+    /** @type {(() => void) | null} */
+    let chatTouchMoveHandler = null;
     let panelHoverLockInstalled = false;
     /** @type {any} */
     let panelScrollLockTimer = null;
@@ -2619,15 +2626,36 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         return true;
     }
 
+    function uninstallChatScrollHoverLock() {
+        if (chatScrollBoundEl && typeof chatScrollBoundEl.removeEventListener === 'function') {
+            if (chatScrollHandler) chatScrollBoundEl.removeEventListener('scroll', chatScrollHandler);
+            if (chatTouchMoveHandler) chatScrollBoundEl.removeEventListener('touchmove', chatTouchMoveHandler);
+        }
+        chatScrollBoundEl = null;
+        chatScrollHandler = null;
+        chatTouchMoveHandler = null;
+        chatHoverLockInstalled = false;
+    }
+
     function installChatScrollHoverLock() {
-        if (chatHoverLockInstalled) return true;
         const chatEl = document.getElementById('chat');
-        if (!chatEl) return false;
+        if (!chatEl) {
+            uninstallChatScrollHoverLock();
+            return false;
+        }
+        if (chatHoverLockInstalled && chatScrollBoundEl === chatEl) return true;
+        uninstallChatScrollHoverLock();
         chatHoverLockInstalled = true;
-        chatEl.addEventListener('scroll', () => {
+        chatScrollBoundEl = chatEl;
+        chatScrollHandler = () => {
             capEvictedIframes = new WeakMap();
             scheduler.markChatScroll();
-        }, { passive: true });
+        };
+        chatTouchMoveHandler = () => {
+            scheduler.markChatScroll();
+        };
+        chatEl.addEventListener('scroll', chatScrollHandler, { passive: true });
+        chatEl.addEventListener('touchmove', chatTouchMoveHandler, { passive: true });
         if (!imgLoadWatchInstalled) {
             imgLoadWatchInstalled = true;
             chatEl.addEventListener('load', (e) => {
@@ -3678,6 +3706,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         applySmoothTextareaSpellcheck,
         installPanelScrollHoverLocks,
         installChatScrollHoverLock,
+        uninstallChatScrollHoverLock,
         syncLazyIframeObservers,
         restoreAllDeferredIframes,
         installChatMediaLazyObserver,

@@ -2,8 +2,75 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 
 const COALESCE_WINDOW_MS = 100;
+const COALESCE_WINDOW_BUSY_MS = 180;
 const INPUT_BYPASS_MS = 300;
 const DNA_DEBOUNCE_MS = 120;
+const INTERACTIVE_POINTER_SELECTOR = 'button, a, input, textarea, select, label, [role="button"], .menu_button, .mes_button, .drawer-toggle';
+const INTERACTIVE_TAGS = new Set(['BUTTON', 'A', 'INPUT', 'TEXTAREA', 'SELECT', 'LABEL']);
+const INTERACTIVE_CLASSES = ['menu_button', 'mes_button', 'drawer-toggle'];
+
+/**
+ * @param {any} node
+ * @returns {boolean}
+ */
+function matchesInteractiveNode(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.matches === 'function') {
+        try {
+            if (node.matches(INTERACTIVE_POINTER_SELECTOR)) return true;
+        } catch {}
+    }
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+    if (INTERACTIVE_TAGS.has(tag)) return true;
+    const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : node.role;
+    if (typeof role === 'string' && role.toLowerCase() === 'button') return true;
+    if (node.classList && typeof node.classList.contains === 'function') {
+        for (let i = 0; i < INTERACTIVE_CLASSES.length; i++) {
+            if (node.classList.contains(INTERACTIVE_CLASSES[i])) return true;
+        }
+    } else if (typeof node.className === 'string' && node.className) {
+        for (let i = 0; i < INTERACTIVE_CLASSES.length; i++) {
+            if (new RegExp(`(?:^|\\s)${INTERACTIVE_CLASSES[i]}(?:\\s|$)`).test(node.className)) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns true when the pointer target (or an ancestor) is an interactive control rather than a reading/scroll surface.
+ * @param {any} target
+ * @returns {boolean}
+ */
+export function isInteractivePointerTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const el = (target.nodeType === 3 || (target.nodeType !== undefined && target.nodeType !== 1))
+        ? target.parentElement
+        : target;
+    if (!el || typeof el !== 'object') return false;
+    if (typeof el.closest === 'function') {
+        try {
+            if (el.closest(INTERACTIVE_POINTER_SELECTOR)) return true;
+        } catch {}
+    }
+    let cur = el;
+    let depth = 0;
+    while (cur && typeof cur === 'object' && depth++ < 32) {
+        if (matchesInteractiveNode(cur)) return true;
+        cur = cur.parentElement;
+    }
+    return false;
+}
+
+/**
+ * Returns the coalescing delay in ms (180ms during Ultra thin tier or active scroll, 100ms otherwise).
+ * @param {Record<string, any> | null} [win]
+ * @returns {number}
+ */
+export function getCoalesceWindowMs(win = null) {
+    const ultra = globalThis.__ST_IOS_THIN_TIER__ === 'ultra' || win?.__ST_IOS_THIN_TIER__ === 'ultra';
+    const scrolling = globalThis.__ST_IS_SCROLLING__ === true || win?.__ST_IS_SCROLLING__ === true;
+    return (ultra || scrolling) ? COALESCE_WINDOW_BUSY_MS : COALESCE_WINDOW_MS;
+}
 
 /**
  * @returns {{ destroy: () => void, flushNow: () => void, getStats: () => { coalesced: number, flushed: number, droppedDetachedAdded: number, preservedRemoved: number } }}
@@ -231,12 +298,17 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
     };
 
     let destroyed = false;
-    let lastInputAt = -Infinity;
+    let inputBypassUntil = 0;
 
     /** @type {Set<{ flush: () => void }>} */
     const activeObservers = new Set();
     /** @type {Set<() => void>} */
     const dnaCancelTimers = new Set();
+
+    const isScrolling = () => Boolean(
+        win.__ST_IS_SCROLLING__ === true
+        || globalThis.__ST_IS_SCROLLING__ === true,
+    );
 
     const isBusy = () => Boolean(
         win.__ST_STREAM_ACTIVE__
@@ -245,7 +317,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         || globalThis.__ST_IS_SCROLLING__,
     );
 
-    const isInputBypassActive = () => (now() - lastInputAt) < INPUT_BYPASS_MS;
+    const isInputBypassActive = () => !isScrolling() && now() < inputBypassUntil;
 
     const flushAll = () => {
         for (const entry of activeObservers) {
@@ -255,14 +327,26 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         }
     };
 
-    const onUserInput = () => {
-        lastInputAt = now();
+    /** @param {any} [ev] */
+    const onPointerDown = (ev) => {
+        if (isScrolling() || !isInteractivePointerTarget(ev?.target)) return;
+        inputBypassUntil = now() + INPUT_BYPASS_MS;
         flushAll();
     };
 
+    const onKeyDown = () => {
+        inputBypassUntil = now() + INPUT_BYPASS_MS;
+        flushAll();
+    };
+
+    const onTouchMove = () => {
+        inputBypassUntil = 0;
+    };
+
     if (doc && typeof doc.addEventListener === 'function') {
-        doc.addEventListener('pointerdown', onUserInput, { capture: true, passive: true });
-        doc.addEventListener('keydown', onUserInput, { capture: true, passive: true });
+        doc.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+        doc.addEventListener('keydown', onKeyDown, { capture: true, passive: true });
+        doc.addEventListener('touchmove', onTouchMove, { capture: true, passive: true });
     }
 
     /** @type {Set<Set<() => void>>} */
@@ -404,7 +488,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             pendingRecords.push(...mutations);
             stats.coalesced += mutations.length;
             if (batchTimer === null) {
-                batchTimer = scheduleTimeout(flush, COALESCE_WINDOW_MS);
+                batchTimer = scheduleTimeout(flush, getCoalesceWindowMs(win));
             }
         };
 
@@ -466,8 +550,9 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             flushAll();
             activeObservers.clear();
             if (doc && typeof doc.removeEventListener === 'function') {
-                doc.removeEventListener('pointerdown', onUserInput, { capture: true });
-                doc.removeEventListener('keydown', onUserInput, { capture: true });
+                doc.removeEventListener('pointerdown', onPointerDown, { capture: true });
+                doc.removeEventListener('keydown', onKeyDown, { capture: true });
+                doc.removeEventListener('touchmove', onTouchMove, { capture: true });
             }
             for (const hs of hookSets) {
                 hs.delete(flushAll);

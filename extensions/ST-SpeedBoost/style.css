@@ -1271,3 +1271,39 @@ html.st-ios-jetsam-guard feGaussianBlur {
 html.st-ios-jetsam-guard #sheld {
     max-height: var(--st-vv-height, 100dvh);
 }
+
+/* iOS Ultra-Lite Overdraw & VRAM Shield (static root class only; keeps animationend/transitionend intact) */
+html.st-ios-ultra-lite *,
+html.st-ios-ultra-lite *::before,
+html.st-ios-ultra-lite *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    will-change: auto !important;
+}
+
+html.st-ios-ultra-lite #bg1,
+html.st-ios-ultra-lite #bg_custom,
+html.st-ios-ultra-lite #sheld::before,
+html.st-ios-ultra-lite #top-bar,
+html.st-ios-ultra-lite #send_form,
+html.st-ios-ultra-lite .drawer-content,
+html.st-ios-ultra-lite .popup,
+html.st-ios-ultra-lite #chat .mes,
+html.st-ios-ultra-lite #chat .mes *,
+html.st-ios-ultra-lite #chat .mes *::before,
+html.st-ios-ultra-lite #chat .mes *::after,
+html.st-ios-ultra-lite body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(script):not(style):not(link) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+}
+
+/* Opt-in hide decorative floating third-party widgets without affecting SillyTavern/Optimizer core chrome */
+html.st-hide-floating-widgets body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(script):not(style):not(link) {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
