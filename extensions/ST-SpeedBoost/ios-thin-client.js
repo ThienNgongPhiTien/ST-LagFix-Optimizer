@@ -318,11 +318,16 @@ export function initIosThinClient(opts = {}) {
 
     let destroyed = false;
     let vvBound = false;
+    let runtimeListenersBound = false;
     let vvRafId = 0;
     /** @type {any} */
     let draftTimer = null;
     /** @type {any} */
     let boundEventSource = null;
+    /** @type {{ pu: Record<string, any>, origVal: any, localChunk: number, fallbackTimer: any } | null} */
+    let pendingShowMoreRestore = null;
+
+    const shouldAttachRuntime = () => profile.isIOS || active;
 
     const getStContext = () => {
         try {
@@ -445,7 +450,7 @@ export function initIosThinClient(opts = {}) {
         }
 
         const expectedChatKey = chatKeyOverride !== undefined ? String(chatKeyOverride || '') : resolveChatMeta().chatKey;
-        if (String(record.chatKey || '') !== expectedChatKey) {
+        if (!expectedChatKey || String(record.chatKey || '') !== expectedChatKey) {
             return { restoredDraft: false, restoredScroll: false, reason: 'chat_mismatch' };
         }
 
@@ -497,7 +502,7 @@ export function initIosThinClient(opts = {}) {
 
     /** @param {Event} ev */
     const onInput = (ev) => {
-        if (destroyed) return;
+        if (destroyed || !shouldAttachRuntime()) return;
         if (!boundEventSource) bindStEvents();
         const target = /** @type {HTMLTextAreaElement | null} */ (ev?.target || null);
         if (!target || target.id !== 'send_textarea') return;
@@ -505,24 +510,43 @@ export function initIosThinClient(opts = {}) {
         const sched = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
         draftTimer = sched(() => {
             draftTimer = null;
-            if (destroyed) return;
+            if (destroyed || !shouldAttachRuntime()) return;
             if (!target.value) clearDraft();
             else saveRecoveryNow();
         }, DRAFT_DEBOUNCE_MS);
     };
 
     const onVisibilityChange = () => {
-        if (destroyed || doc?.visibilityState !== 'hidden') return;
+        if (destroyed || !shouldAttachRuntime() || doc?.visibilityState !== 'hidden') return;
         clearDraftTimer();
         saveRecoveryNow();
         runEmergencyTrim();
     };
 
     const onPageHide = () => {
-        if (destroyed) return;
+        if (destroyed || !shouldAttachRuntime()) return;
         clearDraftTimer();
         saveRecoveryNow();
         runEmergencyTrim();
+    };
+
+    const onBubbleClick = () => {
+        restorePendingShowMoreTruncation();
+    };
+
+    const restorePendingShowMoreTruncation = () => {
+        const pending = pendingShowMoreRestore;
+        if (!pending) return;
+        pendingShowMoreRestore = null;
+        if (pending.fallbackTimer !== null) {
+            try { (win?.clearTimeout || clearTimeout)(pending.fallbackTimer); } catch {}
+        }
+        try { doc?.removeEventListener?.('click', onBubbleClick, false); } catch {}
+        try {
+            if (pending.pu.chat_truncation === pending.localChunk) {
+                pending.pu.chat_truncation = pending.origVal;
+            }
+        } catch {}
     };
 
     /** @param {Event} ev */
@@ -536,14 +560,14 @@ export function initIosThinClient(opts = {}) {
         try {
             const pu = getStContext()?.powerUserSettings;
             if (!pu || Number(pu.chat_truncation) !== 0) return;
+            restorePendingShowMoreTruncation();
             const origVal = pu.chat_truncation;
             const localChunk = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || DEFAULT_IOS_CHAT_TRUNCATION;
             pu.chat_truncation = localChunk;
-            queueMicrotask(() => {
-                try {
-                    if (pu.chat_truncation === localChunk) pu.chat_truncation = origVal;
-                } catch {}
-            });
+            const sched = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+            const fallbackTimer = sched(() => restorePendingShowMoreTruncation(), 0);
+            pendingShowMoreRestore = { pu, origVal, localChunk, fallbackTimer };
+            doc?.addEventListener?.('click', onBubbleClick, { once: true });
         } catch {}
     };
 
@@ -552,16 +576,16 @@ export function initIosThinClient(opts = {}) {
     };
 
     const onChatLoaded = () => {
-        if (!destroyed) restoreRecoveryForChat();
+        if (!destroyed && shouldAttachRuntime()) restoreRecoveryForChat();
     };
     const onMessageSent = () => {
-        if (!destroyed) clearDraft();
+        if (!destroyed && shouldAttachRuntime()) clearDraft();
     };
 
     /** @type {Array<{ ev: string, fn: Function }>} */
     const stHooks = [];
     const bindStEvents = () => {
-        if (boundEventSource || destroyed) return;
+        if (boundEventSource || destroyed || !shouldAttachRuntime()) return;
         const ctx = getStContext();
         const evSrc = ctx?.eventSource;
         const evTypes = ctx?.eventTypes;
@@ -579,17 +603,60 @@ export function initIosThinClient(opts = {}) {
     };
 
     const onDomReady = () => {
-        if (!destroyed) bindStEvents();
+        if (!destroyed && shouldAttachRuntime()) bindStEvents();
     };
 
-    ensureViewportListeners();
-    bindStEvents();
-    doc?.addEventListener?.('DOMContentLoaded', onDomReady, { once: true });
-    doc?.addEventListener?.('input', onInput, { passive: true });
-    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
-    doc?.addEventListener?.('click', onCaptureClick, true);
-    win?.addEventListener?.('pagehide', onPageHide);
-    win?.addEventListener?.('st-wi-cache-ready', onWiCacheReady);
+    const ensureRuntimeListeners = () => {
+        if (destroyed || runtimeListenersBound || !shouldAttachRuntime()) return;
+        runtimeListenersBound = true;
+        ensureViewportListeners();
+        bindStEvents();
+        doc?.addEventListener?.('DOMContentLoaded', onDomReady, { once: true });
+        doc?.addEventListener?.('input', onInput, { passive: true });
+        doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+        doc?.addEventListener?.('click', onCaptureClick, true);
+        win?.addEventListener?.('click', onBubbleClick, false);
+        win?.addEventListener?.('pagehide', onPageHide);
+        win?.addEventListener?.('st-wi-cache-ready', onWiCacheReady);
+    };
+
+    const detachRuntimeListeners = () => {
+        clearDraftTimer();
+        restorePendingShowMoreTruncation();
+        if (vvRafId) {
+            try { (win?.cancelAnimationFrame || cancelAnimationFrame)(vvRafId); } catch {}
+            vvRafId = 0;
+        }
+        if (vvBound) {
+            vvBound = false;
+            try {
+                win?.visualViewport?.removeEventListener?.('resize', scheduleVvUpdate);
+                win?.visualViewport?.removeEventListener?.('scroll', scheduleVvUpdate);
+            } catch {}
+        }
+        if (runtimeListenersBound) {
+            runtimeListenersBound = false;
+            try {
+                doc?.removeEventListener?.('DOMContentLoaded', onDomReady);
+                doc?.removeEventListener?.('input', onInput);
+                doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+                doc?.removeEventListener?.('click', onCaptureClick, true);
+                doc?.removeEventListener?.('click', onBubbleClick, false);
+                win?.removeEventListener?.('click', onBubbleClick, false);
+                win?.removeEventListener?.('pagehide', onPageHide);
+                win?.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
+            } catch {}
+        }
+        if (boundEventSource && typeof boundEventSource.off === 'function') {
+            for (const h of stHooks) {
+                try { boundEventSource.off(h.ev, h.fn); } catch {}
+            }
+        }
+        stHooks.length = 0;
+        boundEventSource = null;
+    };
+
+    ensureRuntimeListeners();
 
     /**
      * @param {IosThinClientMode | string} nextMode
@@ -604,7 +671,8 @@ export function initIosThinClient(opts = {}) {
             : { iosThinClient: mode };
         try { setPrefs(nextPrefs); } catch {}
         applyIosThinClientGlobals(active, doc);
-        ensureViewportListeners();
+        if (shouldAttachRuntime()) ensureRuntimeListeners();
+        else detachRuntimeListeners();
         return { mode, active };
     };
 
@@ -620,33 +688,7 @@ export function initIosThinClient(opts = {}) {
         destroy() {
             if (destroyed) return;
             destroyed = true;
-            clearDraftTimer();
-            if (vvRafId) {
-                try { (win?.cancelAnimationFrame || cancelAnimationFrame)(vvRafId); } catch {}
-                vvRafId = 0;
-            }
-            if (vvBound) {
-                vvBound = false;
-                try {
-                    win?.visualViewport?.removeEventListener?.('resize', scheduleVvUpdate);
-                    win?.visualViewport?.removeEventListener?.('scroll', scheduleVvUpdate);
-                } catch {}
-            }
-            try {
-                doc?.removeEventListener?.('DOMContentLoaded', onDomReady);
-                doc?.removeEventListener?.('input', onInput);
-                doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
-                doc?.removeEventListener?.('click', onCaptureClick, true);
-                win?.removeEventListener?.('pagehide', onPageHide);
-                win?.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
-            } catch {}
-            if (boundEventSource && typeof boundEventSource.off === 'function') {
-                for (const h of stHooks) {
-                    try { boundEventSource.off(h.ev, h.fn); } catch {}
-                }
-            }
-            stHooks.length = 0;
-            boundEventSource = null;
+            detachRuntimeListeners();
             applyIosThinClientGlobals(false, doc);
             if (globalThis.__ST_IOS_THIN_CONTROLLER__ === controller) {
                 delete globalThis.__ST_IOS_THIN_CONTROLLER__;

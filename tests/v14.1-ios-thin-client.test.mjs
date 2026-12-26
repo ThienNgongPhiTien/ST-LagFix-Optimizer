@@ -12,7 +12,7 @@ const UA_IPHONE_EDGIOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)
 const UA_IPADOS_DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
 const UA_WINDOWS_PC = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 const UA_LINUX_PC = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
-const UA_ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36';
+const UA_ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36';
 
 function createMemoryStorage({ throwQuota = false } = {}) {
     const map = new Map();
@@ -71,26 +71,70 @@ function makePngChunk(t, len) {
     return b;
 }
 
+function isCaptureOpt(opts) {
+    return opts === true || Boolean(opts && typeof opts === 'object' && opts.capture);
+}
+
 function createEventBus() {
-    /** @type {Map<string, Set<Function>>} */
-    const map = new Map();
+    /** @type {Map<string, Set<{ fn: Function, once: boolean }>>} */
+    const captureMap = new Map();
+    /** @type {Map<string, Set<{ fn: Function, once: boolean }>>} */
+    const bubbleMap = new Map();
+    let totalAdded = 0;
+
+    const getBucket = (type, capture) => {
+        const targetMap = capture ? captureMap : bubbleMap;
+        if (!targetMap.has(type)) targetMap.set(type, new Set());
+        return targetMap.get(type);
+    };
+
+    const runBucket = (type, capture, payload) => {
+        const bucket = (capture ? captureMap : bubbleMap).get(type);
+        if (!bucket) return;
+        const snapshot = Array.from(bucket);
+        for (const rec of snapshot) {
+            if (rec.once) bucket.delete(rec);
+            rec.fn(payload);
+        }
+    };
+
     return {
-        addEventListener(type, fn, _opts) {
-            if (!map.has(type)) map.set(type, new Set());
-            map.get(type)?.add(fn);
+        addEventListener(type, fn, opts) {
+            totalAdded++;
+            const capture = isCaptureOpt(opts);
+            const once = Boolean(opts && typeof opts === 'object' && opts.once);
+            getBucket(type, capture)?.add({ fn, once });
         },
-        removeEventListener(type, fn, _opts) {
-            map.get(type)?.delete(fn);
+        removeEventListener(type, fn, opts) {
+            const capture = isCaptureOpt(opts);
+            const bucket = (capture ? captureMap : bubbleMap).get(type);
+            if (!bucket) return;
+            for (const rec of Array.from(bucket)) {
+                if (rec.fn === fn) bucket.delete(rec);
+            }
         },
         dispatchEvent(ev) {
             const type = typeof ev === 'string' ? ev : ev?.type;
             const payload = typeof ev === 'string' ? { type } : ev;
-            const handlers = Array.from(map.get(type) || []);
-            for (const fn of handlers) {
-                fn(payload);
-            }
+            runBucket(type, true, payload);
+            runBucket(type, false, payload);
             return true;
         },
+        async dispatchWithMicrotaskGap(ev) {
+            const type = typeof ev === 'string' ? ev : ev?.type;
+            const payload = typeof ev === 'string' ? { type } : ev;
+            runBucket(type, true, payload);
+            await Promise.resolve();
+            runBucket(type, false, payload);
+            return true;
+        },
+        dispatchCaptureOnly(ev) {
+            const type = typeof ev === 'string' ? ev : ev?.type;
+            const payload = typeof ev === 'string' ? { type } : ev;
+            runBucket(type, true, payload);
+            return true;
+        },
+        getAddedCount: () => totalAdded,
     };
 }
 
@@ -188,6 +232,8 @@ function createStrictWebKitEnv({
         addEventListener: docBus.addEventListener.bind(docBus),
         removeEventListener: docBus.removeEventListener.bind(docBus),
         dispatchEvent: docBus.dispatchEvent.bind(docBus),
+        dispatchWithMicrotaskGap: docBus.dispatchWithMicrotaskGap.bind(docBus),
+        dispatchCaptureOnly: docBus.dispatchCaptureOnly.bind(docBus),
     };
 
     const visualViewport = {
@@ -217,8 +263,10 @@ function createStrictWebKitEnv({
     const extensionSettings = {
         existingFlag: true,
     };
+    let stEventBoundCount = 0;
     const eventSource = {
         on(ev, fn) {
+            stEventBoundCount++;
             if (!stEventListeners.has(ev)) stEventListeners.set(ev, new Set());
             stEventListeners.get(ev).add(fn);
         },
@@ -292,6 +340,12 @@ function createStrictWebKitEnv({
         eventSource,
         eventTypes,
         getSaveSettingsCalls: () => saveSettingsCalls,
+        getListenerCounts: () => ({
+            doc: docBus.getAddedCount(),
+            win: winBus.getAddedCount(),
+            vv: vvBus.getAddedCount(),
+            st: stEventBoundCount,
+        }),
     };
 }
 
@@ -419,6 +473,45 @@ test('V14.1-7 activation & isolation: auto activates on iOS/iPadOS, stays OFF on
         assert.equal(globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__, true, 'must not clobber explicit PC disable flag');
         assert.equal(pcEnv.docEl.classList.contains('st-ios-jetsam-guard'), false);
         assert.equal(pcEnv.getSaveSettingsCalls(), 0);
+        assert.deepEqual(
+            pcEnv.getListenerCounts(),
+            { doc: 0, win: 0, vv: 0, st: 0 },
+            'PC desktop (active=false, isIOS=false) must bind ZERO automatic listeners on boot',
+        );
+
+        // PC desktop performs ZERO localStorage recovery writes/restores on input, visibilitychange, pagehide & CHAT_LOADED
+        pcEnv.textarea.value = 'PC typing draft';
+        pcEnv.doc.dispatchEvent({ type: 'input', target: pcEnv.textarea });
+        pcEnv.doc.visibilityState = 'hidden';
+        pcEnv.doc.dispatchEvent('visibilitychange');
+        pcEnv.win.dispatchEvent('pagehide');
+        assert.equal(pcEnv.storage.getItem(mod.IOS_RECOVERY_STORAGE_KEY), null, 'PC desktop must not write recovery storage');
+        pcEnv.storage.setItem(mod.IOS_RECOVERY_STORAGE_KEY, JSON.stringify({
+            chatKey: 'chat-hero-1',
+            avatar: 'hero.png',
+            draft: 'stale-ios-draft',
+            mesid: '11',
+            mesOffsetPx: 30,
+            ts: Date.now(),
+        }));
+        pcEnv.textarea.value = '';
+        pcEnv.eventSource.emit(pcEnv.eventTypes.CHAT_LOADED);
+        assert.equal(pcEnv.textarea.value, '', 'PC desktop must not auto-restore recovery on CHAT_LOADED');
+
+        // Lazy attach on setMode('on') and clean detach on setMode('off') for non-iOS device
+        pcEnv.storage.removeItem(mod.IOS_RECOVERY_STORAGE_KEY);
+        pcCtrl.setMode('on');
+        assert.equal(pcCtrl.active, true);
+        assert.ok(pcEnv.getListenerCounts().doc > 0, 'setMode(on) must bind runtime listeners');
+        pcEnv.textarea.value = 'Manual thin-mode draft';
+        pcEnv.doc.visibilityState = 'hidden';
+        pcEnv.doc.dispatchEvent('visibilitychange');
+        assert.ok(pcEnv.storage.getItem(mod.IOS_RECOVERY_STORAGE_KEY), 'active thin-mode saves recovery on hidden');
+        pcCtrl.setMode('off');
+        assert.equal(pcCtrl.active, false);
+        pcEnv.storage.removeItem(mod.IOS_RECOVERY_STORAGE_KEY);
+        pcEnv.doc.dispatchEvent('visibilitychange');
+        assert.equal(pcEnv.storage.getItem(mod.IOS_RECOVERY_STORAGE_KEY), null, 'setMode(off) on non-iOS must detach runtime listeners');
         pcCtrl.destroy();
 
         // 2. iPadOS activates in auto mode, sets all 4 globals + class + WI cache cap, zero ST settings mutation
@@ -457,16 +550,22 @@ test('V14.1-7 activation & isolation: auto activates on iOS/iPadOS, stays OFF on
         assert.deepEqual(ipadEnv.extensionSettings, esBefore);
         assert.equal(ipadEnv.getSaveSettingsCalls(), 0);
 
-        // 3. Task 6 awareness hook: tapping #show_more_messages while chat_truncation === 0 bounds synchronously then restores without persisting
-        let observedDuringClick = null;
+        // 3. Task 6 awareness hook: #show_more_messages stays clamped across microtask flush between capture & bubble, then restores to 0
+        let observedDuringBubble = null;
         ipadEnv.doc.addEventListener('click', () => {
-            observedDuringClick = ipadEnv.powerUserSettings.chat_truncation;
+            observedDuringBubble = ipadEnv.powerUserSettings.chat_truncation;
         });
-        ipadEnv.doc.dispatchEvent({ type: 'click', target: ipadEnv.showMoreBtn });
-        assert.equal(observedDuringClick, 16, '#show_more_messages tap must see bounded local chunk on iOS');
-        await Promise.resolve();
-        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 0, 'chat_truncation must immediately restore to 0');
+        await ipadEnv.doc.dispatchWithMicrotaskGap({ type: 'click', target: ipadEnv.showMoreBtn });
+        assert.equal(observedDuringBubble, 16, '#show_more_messages bubble listener must still see bounded local chunk after microtask flush');
+        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 0, 'chat_truncation must restore to 0 after bubble phase');
         assert.equal(ipadEnv.getSaveSettingsCalls(), 0, 'must never call saveSettingsDebounced');
+
+        // Also restores via setTimeout(0) fallback when a target listener stops propagation before bubble
+        ipadEnv.doc.dispatchCaptureOnly({ type: 'click', target: ipadEnv.showMoreBtn });
+        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 16);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 0, 'chat_truncation must restore via setTimeout(0) fallback when propagation stops');
+        assert.equal(ipadEnv.getSaveSettingsCalls(), 0);
 
         // 4. Switching mode to off restores globals and removes class cleanly
         ipadCtrl.setMode('off');
@@ -637,10 +736,22 @@ test('V14.1-7 recovery, background trim & visualViewport: persists <=64KB + 24h 
         assert.ok(env.textareaEvents.includes('input'));
         assert.equal(env.chatEl.scrollTop, 230);
 
-        // Mismatched chatKey does not restore
+        // Mismatched or empty chatKey does not restore (prevents '' === '' false-match)
         env.textarea.value = '';
         const mismatchRes = ctrl.restoreRecoveryForChat('chat-other-2');
         assert.equal(mismatchRes.restoredDraft, false);
+        assert.equal(env.textarea.value, '');
+
+        env.storage.setItem(mod.IOS_RECOVERY_STORAGE_KEY, JSON.stringify({
+            chatKey: '',
+            avatar: '',
+            draft: 'should-not-match-empty',
+            mesid: null,
+            mesOffsetPx: 0,
+            ts: nowMs,
+        }));
+        const emptyKeyRes = ctrl.restoreRecoveryForChat('');
+        assert.equal(emptyKeyRes.restoredDraft, false, 'empty chatKey must never false-match');
         assert.equal(env.textarea.value, '');
 
         // Payload > 64 KB is truncated cleanly to <= 64 KB UTF-8 bytes
@@ -916,10 +1027,12 @@ test('V14.1-7 templates: worker/cache caps on iOS, iPadOS low-RAM detection, can
         lruInst.release(acqB.key);
         globalThis.__ST_V8_TRIM_MEDIA_LRU__();
 
-        // sweepChatMediaBlobs skips isChatu8ManagedImage & downscales >1024px static image via canvas without mutating chat[i].mes
+        // sweepChatMediaBlobs skips isChatu8ManagedImage & downscales >1024px static image via canvas without mutating chat[i].mes,
+        // and updates ALL duplicate <img> elements sharing a key BEFORE revoking oldUrl
         const origChatMes = `data:image/png;base64,${bigRawA}`;
         const chatState = [{ mes: origChatMes }];
         let canvasDims = null;
+        let requestedBlobMime = null;
         const fakeCanvas = {
             width: 0,
             height: 0,
@@ -930,31 +1043,90 @@ test('V14.1-7 templates: worker/cache caps on iOS, iPadOS low-RAM detection, can
                 };
             },
             toBlob(cb, mime) {
-                cb(new Blob([new Uint8Array([1, 2, 3, 4])], { type: mime || 'image/jpeg' }));
+                requestedBlobMime = mime;
+                cb(new Blob([new Uint8Array([1, 2, 3, 4])], { type: mime || 'image/webp' }));
             },
+        };
+        const chatu8Img = makeTestImg(origChatMes, { chatu8: true });
+        const staticBigImg1 = makeTestImg(origChatMes, { chatu8: false, w: 2048, h: 1024 });
+        const staticBigImg2 = makeTestImg(origChatMes, { chatu8: false, w: 2048, h: 1024 });
+        // Pre-seed second duplicate <img> with the shared blob key & old URL (simulating reused blob across messages)
+        const fakeRoot = {
+            querySelectorAll: (sel) => (sel === 'img' ? [chatu8Img, staticBigImg1, staticBigImg2] : []),
         };
         const fakeCanvasDoc = {
             createElement: (tag) => (tag === 'canvas' ? fakeCanvas : null),
-        };
-        const chatu8Img = makeTestImg(origChatMes, { chatu8: true });
-        const staticBigImg = makeTestImg(origChatMes, { chatu8: false, w: 2048, h: 1024 });
-        const fakeRoot = {
-            querySelectorAll: (sel) => (sel === 'img' ? [chatu8Img, staticBigImg] : []),
+            querySelectorAll: (sel) => (
+                sel === 'img[data-st-v8-blob-key]'
+                    ? [staticBigImg1, staticBigImg2].filter((im) => Boolean(im.dataset?.stV8BlobKey))
+                    : []
+            ),
         };
         const downscaleLru = new mediaLruMod.MediaBlobLru({ maxEntries: 8, maxBytes: 8 * 1024 * 1024, minBase64Chars: 64 });
+        // Acquire once so both img1 and img2 share the same key before img1 finishes loading and triggers downscale
+        staticBigImg1.complete = false;
+        let loadTrigger = null;
+        /** @type {any} */ (staticBigImg1).addEventListener = (ev, fn) => { if (ev === 'load') loadTrigger = fn; };
+        staticBigImg2.complete = false;
+        /** @type {any} */ (staticBigImg2).addEventListener = () => {};
         let blobSeq = 0;
+        let srcsAtRevoke = null;
         const converted = mediaLruMod.sweepChatMediaBlobs(/** @type {any} */ (fakeRoot), {
             lru: downscaleLru,
             createUrl: () => `blob:test-${++blobSeq}`,
-            revokeUrl: (u) => revokedUrls.push(u),
+            revokeUrl: (u) => {
+                revokedUrls.push(u);
+                if (u === 'blob:test-1') {
+                    srcsAtRevoke = [staticBigImg1.getAttribute('src'), staticBigImg2.getAttribute('src')];
+                }
+            },
             applyLazyAttrs: false,
             doc: /** @type {any} */ (fakeCanvasDoc),
         });
-        assert.equal(converted, 1);
+        assert.equal(converted, 2);
+        assert.equal(staticBigImg1.getAttribute('src'), 'blob:test-1');
+        assert.equal(staticBigImg2.getAttribute('src'), 'blob:test-1');
+        assert.equal(typeof loadTrigger, 'function');
+        staticBigImg1.complete = true;
+        loadTrigger();
         assert.equal(chatu8Img.getAttribute('src'), origChatMes, 'Chatu8 managed image must be skipped');
-        assert.equal(staticBigImg.getAttribute('src')?.startsWith('blob:'), true);
+        assert.equal(requestedBlobMime, 'image/webp', 'PNG input must prefer image/webp to preserve alpha');
+        assert.notEqual(staticBigImg1.getAttribute('src'), 'blob:test-1');
+        assert.equal(staticBigImg2.getAttribute('src'), staticBigImg1.getAttribute('src'), 'duplicate <img> sharing blob key must update to downscaled URL');
+        assert.deepEqual(srcsAtRevoke, [staticBigImg1.getAttribute('src'), staticBigImg2.getAttribute('src')], 'both duplicate <img> src attrs must update BEFORE oldUrl is revoked');
+        assert.equal(fakeCanvas.width, 0, 'canvas backing store must be cleared after toBlob');
+        assert.equal(fakeCanvas.height, 0, 'canvas backing store must be cleared after toBlob');
         assert.deepEqual(canvasDims, { w: 1024, h: 512 }, 'oversized static image must downscale to <=1024px preserving aspect ratio');
         assert.equal(chatState[0].mes, origChatMes, 'chat[i].mes must never be mutated');
+
+        // Real ST boot order: installChatMediaBlobLru() called BEFORE __ST_IOS_THIN_CLIENT__ = true still tightens to 8 / 8 MB on sweep/trim
+        delete globalThis.__ST_IOS_THIN_CLIENT__;
+        const freshMediaMod = await import('../templates/st-v8-media-lru.js?bootOrderCheck=1');
+        const origGlobalDoc = globalThis.document;
+        try {
+            globalThis.document = /** @type {any} */ ({
+                getElementById: () => null,
+                querySelectorAll: () => [],
+            });
+            const preBootLru = freshMediaMod.installChatMediaBlobLru({});
+            assert.ok(preBootLru);
+            assert.ok(preBootLru.maxEntries > 8, 'pre-boot LRU starts with non-iOS-thin cap');
+            globalThis.__ST_IOS_THIN_CLIENT__ = true;
+            // Calling sweepChatMediaBlobs or __ST_V8_TRIM_MEDIA_LRU__ must tighten preBootLru to 8 / 8 MB
+            const bootFakeRoot = { querySelectorAll: () => [] };
+            freshMediaMod.sweepChatMediaBlobs(/** @type {any} */ (bootFakeRoot), { lru: preBootLru, applyLazyAttrs: false });
+            assert.equal(preBootLru.maxEntries, 8, 'sweepChatMediaBlobs must tighten pre-boot LRU maxEntries to 8');
+            assert.equal(preBootLru.maxBytes, 8 * 1024 * 1024, 'sweepChatMediaBlobs must tighten pre-boot LRU maxBytes to 8 MB');
+
+            // Also verify __ST_V8_TRIM_MEDIA_LRU__ tightens & evicts excess unreferenced entries on an untightened instance
+            preBootLru.maxEntries = 20;
+            preBootLru.maxBytes = 24 * 1024 * 1024;
+            globalThis.__ST_V8_TRIM_MEDIA_LRU__?.();
+            assert.equal(preBootLru.maxEntries, 8, '__ST_V8_TRIM_MEDIA_LRU__ must tighten pre-boot LRU maxEntries to 8');
+            assert.equal(preBootLru.maxBytes, 8 * 1024 * 1024, '__ST_V8_TRIM_MEDIA_LRU__ must tighten pre-boot LRU maxBytes to 8 MB');
+        } finally {
+            globalThis.document = origGlobalDoc;
+        }
 
         // Animated GIF / WebP / APNG detection skips downscale
         const gifBytes = new Uint8Array(Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00', 'latin1'));

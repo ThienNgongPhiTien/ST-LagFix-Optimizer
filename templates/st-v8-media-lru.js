@@ -347,6 +347,22 @@ export function resolveMediaLruLimits(env = null) {
 }
 
 /**
+ * Tightens an existing MediaBlobLru instance when iOS Thin-Client activates after initial boot.
+ * @param {MediaBlobLru | null | undefined} targetLru
+ * @param {((url: string) => void) | null | undefined} [revokeUrlFn]
+ * @returns {void}
+ */
+function syncIosThinLruCap(targetLru, revokeUrlFn = defaultRevokeBlobUrl) {
+    if (!targetLru || globalThis.__ST_IOS_THIN_CLIENT__ !== true) return;
+    const tightened = targetLru.maxEntries > IOS_MEDIA_MAX_ENTRIES || targetLru.maxBytes > IOS_MEDIA_MAX_BYTES;
+    if (targetLru.maxEntries > IOS_MEDIA_MAX_ENTRIES) targetLru.maxEntries = IOS_MEDIA_MAX_ENTRIES;
+    if (targetLru.maxBytes > IOS_MEDIA_MAX_BYTES) targetLru.maxBytes = IOS_MEDIA_MAX_BYTES;
+    if (tightened && (targetLru.entries.size > targetLru.maxEntries || targetLru.totalBytes > targetLru.maxBytes)) {
+        targetLru.evictIfNeeded?.(revokeUrlFn);
+    }
+}
+
+/**
  * @returns {MediaBlobLru}
  */
 export function getMediaBlobLruInstance() {
@@ -358,9 +374,8 @@ export function getMediaBlobLruInstance() {
             minBase64Chars: limits.minBase64Chars,
             getProtectedKeysFn: collectConnectedBlobKeys,
         });
-    } else if (limits.isIosThin && (installedMediaLru.maxEntries > limits.maxEntries || installedMediaLru.maxBytes > limits.maxBytes)) {
-        installedMediaLru.maxEntries = limits.maxEntries;
-        installedMediaLru.maxBytes = limits.maxBytes;
+    } else {
+        syncIosThinLruCap(installedMediaLru, defaultRevokeBlobUrl);
     }
     return installedMediaLru;
 }
@@ -385,6 +400,7 @@ const defaultRevokeBlobUrl = (u) => URL.revokeObjectURL(u);
  */
 export function trimMediaBlobLru(revokeUrlFn = defaultRevokeBlobUrl, targetLru = installedMediaLru) {
     if (!targetLru) return 0;
+    syncIosThinLruCap(targetLru, revokeUrlFn);
     const hasDomChat = typeof document !== 'undefined'
         && typeof document.querySelectorAll === 'function'
         && Boolean(document.getElementById?.('chat'));
@@ -410,13 +426,24 @@ if (typeof globalThis !== 'undefined') {
  * @param {MediaBlobLru} lru
  * @param {((url: string) => void) | null | undefined} revokeUrl
  * @param {Document | null | undefined} targetDoc
+ * @param {any} [rootScope]
  * @param {number} [maxDim]
  * @returns {void}
  */
-function scheduleIosCanvasDownscale(img, key, lru, revokeUrl, targetDoc, maxDim = IOS_MEDIA_MAX_DIM_PX) {
+function scheduleIosCanvasDownscale(img, key, lru, revokeUrl, targetDoc, rootScope = null, maxDim = IOS_MEDIA_MAX_DIM_PX) {
     if (!img || !targetDoc || typeof targetDoc.createElement !== 'function') return;
     if (isChatu8ManagedImage(img)) return;
     const runDownscale = () => {
+        /** @type {HTMLCanvasElement | null} */
+        let canvas = null;
+        let blobCallbackScheduled = false;
+        const clearCanvas = () => {
+            if (!canvas) return;
+            try {
+                canvas.width = 0;
+                canvas.height = 0;
+            } catch {}
+        };
         try {
             if (img.isConnected === false || isChatu8ManagedImage(img)) return;
             if (img.dataset?.stV8BlobKey !== key) return;
@@ -430,23 +457,16 @@ function scheduleIosCanvasDownscale(img, key, lru, revokeUrl, targetDoc, maxDim 
             const scale = maxDim / Math.max(w, h);
             const targetW = Math.max(1, Math.round(w * scale));
             const targetH = Math.max(1, Math.round(h * scale));
-            const canvas = /** @type {HTMLCanvasElement | null} */ (targetDoc.createElement('canvas'));
+            canvas = /** @type {HTMLCanvasElement | null} */ (targetDoc.createElement('canvas'));
             if (!canvas || typeof canvas.getContext !== 'function') return;
             canvas.width = targetW;
             canvas.height = targetH;
             const ctx = canvas.getContext('2d');
-            if (!ctx || typeof ctx.drawImage !== 'function') {
-                canvas.width = 0;
-                canvas.height = 0;
-                return;
-            }
+            if (!ctx || typeof ctx.drawImage !== 'function') return;
             ctx.drawImage(img, 0, 0, targetW, targetH);
 
             const finishWithBlob = (/** @type {Blob | null} */ blob) => {
-                try {
-                    canvas.width = 0;
-                    canvas.height = 0;
-                } catch {}
+                clearCanvas();
                 if (!blob || blob.size <= 0 || typeof URL?.createObjectURL !== 'function') return;
                 const liveEntry = lru.entries.get(key);
                 if (!liveEntry || liveEntry.downscaled) return;
@@ -463,21 +483,43 @@ function scheduleIosCanvasDownscale(img, key, lru, revokeUrl, targetDoc, maxDim 
                 liveEntry.size = blob.size;
                 liveEntry.downscaled = true;
                 lru.totalBytes = Math.max(0, lru.totalBytes - oldSize) + blob.size;
-                if (img.isConnected !== false && img.dataset?.stV8BlobKey === key && !isChatu8ManagedImage(img)) {
-                    img.setAttribute('src', nextUrl);
+
+                /** @type {Set<any>} */
+                const targets = new Set();
+                if (typeof targetDoc.querySelectorAll === 'function') {
+                    try {
+                        const docTagged = targetDoc.querySelectorAll('img[data-st-v8-blob-key]');
+                        for (let i = 0; i < docTagged.length; i++) targets.add(docTagged[i]);
+                    } catch {}
                 }
+                if (rootScope && rootScope !== targetDoc && typeof rootScope.querySelectorAll === 'function') {
+                    try {
+                        const rootTagged = rootScope.querySelectorAll('img[data-st-v8-blob-key]');
+                        for (let i = 0; i < rootTagged.length; i++) targets.add(rootTagged[i]);
+                    } catch {}
+                }
+                targets.add(img);
+                for (const el of targets) {
+                    if (!el || el.isConnected === false || isChatu8ManagedImage(el)) continue;
+                    if (el.dataset?.stV8BlobKey !== key) continue;
+                    el.setAttribute('src', nextUrl);
+                }
+
                 if (oldUrl && oldUrl !== nextUrl) {
                     try { revokeUrl?.(oldUrl); } catch {}
                 }
             };
 
             if (typeof canvas.toBlob === 'function') {
-                canvas.toBlob(finishWithBlob, 'image/jpeg', 0.85);
-            } else {
-                canvas.width = 0;
-                canvas.height = 0;
+                const outMime = (entry.mime === 'image/png' || entry.mime === 'image/webp')
+                    ? 'image/webp'
+                    : 'image/jpeg';
+                blobCallbackScheduled = true;
+                canvas.toBlob(finishWithBlob, outMime, 0.85);
             }
-        } catch {}
+        } catch {} finally {
+            if (!blobCallbackScheduled) clearCanvas();
+        }
     };
 
     if (img.complete && (Number(img.naturalWidth) > 0 || Number(img.naturalHeight) > 0)) {
@@ -505,6 +547,7 @@ export function sweepChatMediaBlobs(
     if (globalThis.__ST_V8_DISABLE_MEDIA_LRU__ === true || globalThis.__ST_STREAM_ACTIVE__ === true) {
         return 0;
     }
+    syncIosThinLruCap(lru, revokeUrl);
     const chatEl = rootEl || (doc ? doc.getElementById('chat') : null);
     if (!chatEl || typeof chatEl.querySelectorAll !== 'function') return 0;
 
@@ -537,7 +580,7 @@ export function sweepChatMediaBlobs(
                 img.setAttribute('src', acquired.url);
                 converted++;
                 if (isIosThin && !acquired.animated) {
-                    scheduleIosCanvasDownscale(img, acquired.key, lru, revokeUrl, doc);
+                    scheduleIosCanvasDownscale(img, acquired.key, lru, revokeUrl, doc, chatEl);
                 }
             }
         }
