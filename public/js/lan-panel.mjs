@@ -383,10 +383,10 @@ export function buildLanPanelViewModel(status, selectedAddress = '', manualIpRaw
     const activeSubnetCidr = validManual
         ? validManual.subnetCidr
         : (activeAdapter?.subnetCidr || '');
-    const canEnableLan = Boolean(activeSubnetCidr) || hasLanWhitelist;
-    const enableDisabledReason = canEnableLan
+    const canEnableLan = !manualError && (Boolean(activeSubnetCidr) || hasLanWhitelist);
+    const enableDisabledReason = manualError || (canEnableLan
         ? ''
-        : 'Chưa phát hiện địa chỉ IPv4 LAN và whitelist hiện chỉ có địa chỉ nội bộ (127.0.0.1 / ::1). Hãy nhập địa chỉ IPv4 LAN (ví dụ: 192.168.1.44) để thêm dải /24 trước khi bật LAN.';
+        : 'Chưa phát hiện địa chỉ IPv4 LAN và whitelist hiện chỉ có địa chỉ nội bộ (127.0.0.1 / ::1). Hãy nhập địa chỉ IPv4 LAN (ví dụ: 192.168.1.44) để thêm dải /24 trước khi bật LAN.');
 
     /** @type {LanManualIpView} */
     const manualIp = {
@@ -955,9 +955,12 @@ export function initLanPanel(ctx) {
         }
     });
 
+    const manualIpInput = /** @type {HTMLInputElement | null} */ ($('lanManualIpInput'));
     const nicSelect = /** @type {HTMLSelectElement | null} */ ($('lanNicSelect'));
     nicSelect?.addEventListener('change', () => {
         inst.selectedAddress = nicSelect.value || '';
+        inst.manualIp = '';
+        if (manualIpInput) manualIpInput.value = '';
         if (!inst.lastStatus) return;
         const vm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress, inst.manualIp, resolveVmOpts(ctx, inst.lastStatus));
         renderActiveUrlAndQr(ctx, vm);
@@ -974,7 +977,6 @@ export function initLanPanel(ctx) {
         }
     });
 
-    const manualIpInput = /** @type {HTMLInputElement | null} */ ($('lanManualIpInput'));
     const handleManualIpChange = () => {
         inst.manualIp = manualIpInput ? manualIpInput.value : '';
         if (!inst.lastStatus) {

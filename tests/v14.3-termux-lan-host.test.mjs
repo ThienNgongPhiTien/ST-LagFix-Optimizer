@@ -770,3 +770,286 @@ test('V14.3-5: public/js/lan-panel.mjs hides Windows Firewall chrome on Android/
         globalThis.document = prevDoc;
     }
 });
+
+test('V14.3-5 regression: VPN route (tun0/wg0/tailscale0) falls through to discover wlan0 in helper and plugin', () => {
+    /** @type {string[]} */
+    const helperCalls = [];
+    const helperExec = (/** @type {string} */ file, /** @type {string[]} */ args) => {
+        helperCalls.push(`${file} ${args.join(' ')}`.trim());
+        if (file === 'ip' && args[0] === 'route') {
+            return '1.1.1.1 via 10.8.0.1 dev tun0 src 10.8.0.2 uid 10234\n';
+        }
+        if (file === 'ip' && args[0] === '-4') {
+            return [
+                '1: lo inet 127.0.0.1/8 scope host lo',
+                '19: tun0 inet 10.8.0.2/24 scope global tun0',
+                '22: wlan0 inet 192.168.1.44/24 brd 192.168.1.255 scope global wlan0',
+            ].join('\n');
+        }
+        throw new Error('should not invoke termux-wifi-connectioninfo once wlan0 is found');
+    };
+
+    const helperRes = lanHelper.detectAndroidLanFallbackInterfaces({
+        isAndroid: true,
+        execFileSyncFn: helperExec,
+    });
+    assert.deepEqual(helperCalls, ['ip route get 1.1.1.1', 'ip -4 -o addr show']);
+    assert.equal(helperRes.detectionSource, 'termux-fallback');
+    assert.equal(helperRes.primary?.name, 'wlan0');
+    assert.equal(helperRes.primary?.address, '192.168.1.44');
+    assert.equal(helperRes.primary?.isVirtual, false);
+    assert.equal(helperRes.interfaces[0]?.name, 'wlan0');
+    assert.equal(helperRes.interfaces.some((i) => i.name === 'tun0' && i.isVirtual), true);
+
+    const loOnly = {
+        lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', internal: true }],
+    };
+    /** @type {string[]} */
+    const pluginCalls = [];
+    const pluginRes = /** @type {any} */ (serverPlugin.collectLanInterfaces)(loOnly, {
+        isAndroid: true,
+        execFileSyncFn: (/** @type {string} */ file, /** @type {string[]} */ args) => {
+            pluginCalls.push(`${file} ${args.join(' ')}`.trim());
+            return helperExec(file, args);
+        },
+    });
+    assert.deepEqual(pluginCalls, ['ip route get 1.1.1.1', 'ip -4 -o addr show']);
+    assert.equal(pluginRes.detectionSource, 'termux-fallback');
+    assert.equal(pluginRes.primary?.name, 'wlan0');
+    assert.equal(pluginRes.primary?.address, '192.168.1.44');
+    assert.equal(pluginRes.interfaces[0]?.name, 'wlan0');
+    assert.equal(pluginRes.interfaces.some((i) => i.name === 'tun0' && i.isVirtual), true);
+
+    // wg0 route + virtual-only addr list falls through to termux-wifi-connectioninfo
+    /** @type {string[]} */
+    const wgCalls = [];
+    const wgRes = lanHelper.detectAndroidLanFallbackInterfaces({
+        isAndroid: true,
+        execFileSyncFn: (file, args) => {
+            wgCalls.push(`${file} ${args.join(' ')}`.trim());
+            if (file === 'ip' && args[0] === 'route') return '1.1.1.1 dev wg0 src 10.66.66.2\n';
+            if (file === 'ip' && args[0] === '-4') return '9: wg0 inet 10.66.66.2/32 scope global wg0\n';
+            if (file === 'termux-wifi-connectioninfo') return JSON.stringify({ ip: '192.168.1.77' });
+            throw new Error(`unexpected ${file}`);
+        },
+    });
+    assert.deepEqual(wgCalls, ['ip route get 1.1.1.1', 'ip -4 -o addr show', 'termux-wifi-connectioninfo']);
+    assert.equal(wgRes.primary?.name, 'wlan0');
+    assert.equal(wgRes.primary?.address, '192.168.1.77');
+});
+
+test('V14.3-5 regression: invalid manual IP disables #btnLanEnable even with adapters/whitelist and #lanNicSelect clears manual IP', async () => {
+    const { doc, $ } = createTermuxLanMockDom();
+    const prevDoc = globalThis.document;
+    globalThis.document = /** @type {any} */ (doc);
+
+    /** @type {any[]} */
+    const applyCalls = [];
+    const multiNicStatus = {
+        ok: true,
+        isAndroid: false,
+        stPath: '/st',
+        port: 8000,
+        scheme: /** @type {'http' | 'https'} */ ('http'),
+        stRunning: true,
+        config: {
+            exists: true,
+            port: 8000,
+            listen: false,
+            whitelistMode: true,
+            whitelist: ['::1', '127.0.0.1', '192.168.1.0/24'],
+            basicAuthMode: false,
+            basicAuthUsername: '',
+            basicAuthIsDefault: false,
+            sslEnabled: false,
+            hostWhitelistEnabled: false,
+            enableUserAccounts: false,
+            privateAddressWhitelistMode: null,
+        },
+        interfaces: [
+            {
+                name: 'Wi-Fi',
+                address: '192.168.1.50',
+                netmask: '255.255.255.0',
+                cidr: '192.168.1.50/24',
+                subnetCidr: '192.168.1.0/24',
+                isVirtual: false,
+                tag: 'Wi-Fi',
+                score: 108,
+            },
+            {
+                name: 'Ethernet',
+                address: '10.0.0.25',
+                netmask: '255.255.255.0',
+                cidr: '10.0.0.25/24',
+                subnetCidr: '10.0.0.0/24',
+                isVirtual: false,
+                tag: 'Ethernet',
+                score: 110,
+            },
+        ],
+        primaryInterface: {
+            name: 'Ethernet',
+            address: '10.0.0.25',
+            netmask: '255.255.255.0',
+            cidr: '10.0.0.25/24',
+            subnetCidr: '10.0.0.0/24',
+            isVirtual: false,
+            tag: 'Ethernet',
+            score: 110,
+        },
+        firewall: {
+            supported: false,
+            networkCategory: /** @type {'private' | 'public' | 'domain' | 'unknown'} */ ('unknown'),
+            networkName: '',
+            hasPortRule: false,
+            hasManagedRule: false,
+            ruleName: 'ST-LagFix-SillyTavern-LAN-Private',
+            manualAddCmd: '',
+            manualRemoveCmd: '',
+            platformHint: '',
+            publicInterfaces: [],
+        },
+        primaryUrl: 'http://10.0.0.25:8000',
+        urls: [
+            {
+                name: 'Ethernet',
+                address: '10.0.0.25',
+                url: 'http://10.0.0.25:8000',
+                subnetCidr: '10.0.0.0/24',
+                isVirtual: false,
+                isPrimary: true,
+                tag: 'Ethernet',
+            },
+            {
+                name: 'Wi-Fi',
+                address: '192.168.1.50',
+                url: 'http://192.168.1.50:8000',
+                subnetCidr: '192.168.1.0/24',
+                isVirtual: false,
+                isPrimary: false,
+                tag: 'Wi-Fi',
+            },
+        ],
+        warnings: [],
+    };
+
+    const ctx = {
+        $,
+        state: { scan: { stPath: '/st' }, system: { isAndroid: false, platform: 'linux' } },
+        api: async (url, opts) => {
+            if (url === '/api/lan/status') return multiNicStatus;
+            if (url === '/api/lan/apply') {
+                applyCalls.push(opts?.body ? JSON.parse(opts.body) : null);
+                return { ok: true, changed: true, status: multiNicStatus };
+            }
+            return { ok: false };
+        },
+    };
+
+    try {
+        initLanPanel(ctx);
+        await refreshLanPanel(ctx);
+
+        assert.equal($('btnLanEnable')?.disabled, false);
+
+        // (a) Invalid manual IPv4 disables #btnLanEnable even though adapter & hasLanWhitelist exist
+        const manualInput = /** @type {MockElement | null} */ ($('lanManualIpInput'));
+        assert.ok(manualInput);
+        manualInput.value = '127.0.0.1';
+        await manualInput.dispatchEvent('input');
+        assert.equal($('lanManualIpError')?.classList.contains('hidden'), false);
+        assert.equal($('btnLanEnable')?.disabled, true);
+        await $('btnLanEnable')?.dispatchEvent('click');
+        assert.equal(applyCalls.length, 0);
+
+        const vmInvalid = buildLanPanelViewModel(/** @type {any} */ (multiNicStatus), '10.0.0.25', '192.168.1.999');
+        assert.equal(vmInvalid.canEnableLan, false);
+        assert.ok(vmInvalid.enableDisabledReason.length > 0);
+
+        // (b) Entering valid manual IP then switching #lanNicSelect clears manual IP & switches URL/QR to selected NIC
+        manualInput.value = '192.168.1.200';
+        await manualInput.dispatchEvent('input');
+        assert.equal($('lanUrlDisplay')?.textContent, 'http://192.168.1.200:8000');
+        assert.equal($('btnLanEnable')?.disabled, false);
+
+        const nicSelect = /** @type {MockElement | null} */ ($('lanNicSelect'));
+        assert.ok(nicSelect);
+        nicSelect.value = '192.168.1.50';
+        await nicSelect.dispatchEvent('change');
+
+        assert.equal(manualInput.value, '');
+        assert.equal($('lanManualIpError')?.classList.contains('hidden'), true);
+        assert.equal($('lanUrlDisplay')?.textContent, 'http://192.168.1.50:8000');
+        assert.equal($('btnLanEnable')?.disabled, false);
+        const expectedSvg = renderQrSvg('http://192.168.1.50:8000', {
+            quietZone: 4,
+            ariaLabel: 'Mã QR truy cập SillyTavern (http://192.168.1.50:8000)',
+        });
+        assert.equal($('lanQrBox')?.innerHTML, expectedSvg);
+    } finally {
+        globalThis.document = prevDoc;
+    }
+});
+
+test('V14.3-5 regression: Android env/proot detection parity across inspectLanSetup and plugin /lan-info', async () => {
+    await withMockStSandbox({ prefix: 'st-v143-parity-' }, async (sb) => {
+        sb.write('config.yaml', 'port: 8000\nlisten: false\nwhitelistMode: true\nwhitelist:\n  - 127.0.0.1\n');
+
+        // (a) inspectLanSetup with platform='linux' and TERMUX_VERSION in env yields Android/Termux hint (not ufw)
+        const setup = await lanHelper.inspectLanSetup(sb.root, {
+            platform: 'linux',
+            env: { TERMUX_VERSION: '0.118' },
+            rawIfaces: {},
+            isPortBusy: async () => false,
+            execFileSyncFn: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+        });
+        assert.equal(setup.ok, true);
+        assert.equal(setup.firewall?.supported, false);
+        assert.match(setup.firewall?.platformHint || '', /Android|Termux/i);
+        assert.match(setup.firewall?.platformHint || '', /termux-wake-lock/i);
+        assert.equal(/\bufw\b|\bfirewalld\b/i.test(setup.firewall?.platformHint || ''), false);
+
+        // (b) /lan-info does not let TERMUX_VERSION override win32/darwin, while linux+TERMUX_VERSION -> android
+        const callLanInfo = async (/** @type {Record<string, any>} */ depsExtra) => {
+            const routes = { get: new Map(), post: new Map() };
+            await serverPlugin.init(
+                {
+                    get: (/** @type {string} */ p, /** @type {Function} */ fn) => routes.get.set(p, fn),
+                    post: (/** @type {string} */ p, /** @type {Function} */ fn) => routes.post.set(p, fn),
+                },
+                {
+                    serverDirectory: sb.root,
+                    publicRoot: path.join(sb.root, 'public'),
+                    telemetryPath: path.join(sb.root, 'data', '_cache', 'telemetry.json'),
+                    rawIfaces: {
+                        'Wi-Fi': [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+                    },
+                    ...depsExtra,
+                },
+            );
+            const out = { code: 200, jsonBody: /** @type {any} */ (null) };
+            await routes.get.get('/lan-info')(
+                { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1', localPort: 8000 } },
+                {
+                    setHeader() {},
+                    status(/** @type {number} */ c) { out.code = c; return this; },
+                    json(/** @type {any} */ b) { out.jsonBody = b; return this; },
+                },
+            );
+            return out;
+        };
+
+        const winRes = await callLanInfo({ platform: 'win32', env: { TERMUX_VERSION: '0.118' } });
+        assert.equal(winRes.code, 200);
+        assert.equal(winRes.jsonBody.hostPlatform, 'win32');
+
+        const darwinRes = await callLanInfo({ platform: 'darwin', env: { TERMUX_VERSION: '0.118' } });
+        assert.equal(darwinRes.code, 200);
+        assert.equal(darwinRes.jsonBody.hostPlatform, 'darwin');
+
+        const linuxTermuxRes = await callLanInfo({ platform: 'linux', env: { TERMUX_VERSION: '0.118' } });
+        assert.equal(linuxTermuxRes.code, 200);
+        assert.equal(linuxTermuxRes.jsonBody.hostPlatform, 'android');
+    });
+});

@@ -870,7 +870,7 @@ function resolveTelemetryPath(serverDirectory, deps = {}) {
     return path.join(path.resolve(baseData), '_cache', 'st-v10-telemetry.json');
 }
 
-const LAN_VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
+const LAN_VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|\bwg\d+\b|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
 
 /**
  * @param {unknown} rawAddr
@@ -1019,7 +1019,7 @@ function classifyPluginLanAdapter(name, octets) {
         } else if (/ZeroTier/i.test(name)) {
             tag = 'ZeroTier VPN';
             score = 23;
-        } else if (/WireGuard/i.test(name)) {
+        } else if (/WireGuard|\bwg\d+\b/i.test(name)) {
             tag = 'WireGuard VPN';
             score = 22;
         } else if (/Hamachi/i.test(name)) {
@@ -1134,17 +1134,31 @@ function lanPrefixLenToNetmask(prefixLen) {
 }
 
 /**
+ * @param {{ isAndroid?: boolean, platform?: string, env?: Record<string, string | undefined> }} [opts]
+ * @returns {boolean}
+ */
+function resolvePluginIsAndroidHost(opts = {}) {
+    if (typeof opts.isAndroid === 'boolean') return opts.isAndroid;
+    const hostPlatRaw = typeof opts.platform === 'string' && opts.platform ? opts.platform : process.platform;
+    if (hostPlatRaw === 'android') return true;
+    if (hostPlatRaw !== 'linux') return false;
+    const envObj = opts.env || process.env;
+    if (envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT) return true;
+    if (!opts.env) {
+        try {
+            if (fs.existsSync('/data/data/com.termux/files/home')) return true;
+        } catch {}
+    }
+    return false;
+}
+
+/**
  * @param {Record<string, any>} [opts]
  * @returns {boolean}
  */
 function shouldRunPluginAndroidFallback(opts = {}) {
     if (opts.force === true || opts.androidFallback === true) return true;
-    if (opts.isAndroid === true) return true;
-    if (opts.isAndroid === false) return false;
-    if (opts.platform === 'android') return true;
-    if (opts.platform && opts.platform !== 'linux') return false;
-    const envObj = opts.env || process.env;
-    return process.platform === 'android' || Boolean(envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT);
+    return resolvePluginIsAndroidHost(opts);
 }
 
 /**
@@ -1232,7 +1246,7 @@ function detectPluginAndroidLanFallback(opts = {}) {
         }
     } catch {}
 
-    if (found.length === 0) {
+    if (!found.some((item) => !item.isVirtual)) {
         try {
             const addrOut = toPluginUtf8Text(runSync('ip', ['-4', '-o', 'addr', 'show'], {
                 encoding: 'utf8',
@@ -1247,7 +1261,7 @@ function detectPluginAndroidLanFallback(opts = {}) {
         } catch {}
     }
 
-    if (found.length === 0) {
+    if (!found.some((item) => !item.isVirtual)) {
         try {
             const wifiOut = toPluginUtf8Text(runSync('termux-wifi-connectioninfo', [], {
                 encoding: 'utf8',
@@ -2414,7 +2428,11 @@ export async function init(router, deps = {}) {
                 : 8000;
             const envObj = deps.env || process.env;
             const hostPlatRaw = typeof deps.platform === 'string' && deps.platform ? deps.platform : process.platform;
-            const isAndroidHost = hostPlatRaw === 'android' || Boolean(envObj.TERMUX_VERSION || envObj.ANDROID_ROOT);
+            const isAndroidHost = resolvePluginIsAndroidHost({
+                isAndroid: deps.isAndroid,
+                platform: hostPlatRaw,
+                env: deps.env,
+            });
             const hostPlatform = isAndroidHost ? 'android' : hostPlatRaw;
             const ifaceRes = collectLanInterfaces(deps.rawIfaces, {
                 platform: hostPlatRaw,

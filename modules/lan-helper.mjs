@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 
 export const MANAGED_FW_RULE_NAME = 'ST-LagFix-SillyTavern-LAN-Private';
 
-const VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
+const VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|\bwg\d+\b|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
 
 /**
  * @param {unknown} port
@@ -128,7 +128,7 @@ function classifyLanAdapter(name, octets) {
         } else if (/ZeroTier/i.test(name)) {
             tag = 'ZeroTier VPN';
             score = 23;
-        } else if (/WireGuard/i.test(name)) {
+        } else if (/WireGuard|\bwg\d+\b/i.test(name)) {
             tag = 'WireGuard VPN';
             score = 22;
         } else if (/Hamachi/i.test(name)) {
@@ -250,7 +250,12 @@ function resolveIsAndroidHost(opts = {}) {
     if (opts.platform === 'android') return true;
     if (opts.platform && opts.platform !== 'linux') return false;
     const envObj = opts.env || process.env;
-    return process.platform === 'android' || Boolean(envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT);
+    if (process.platform === 'android' || Boolean(envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT)) return true;
+    try {
+        const effPlat = opts.platform || process.platform;
+        if (effPlat === 'linux' && !opts.env && fs.existsSync('/data/data/com.termux/files/home')) return true;
+    } catch {}
+    return false;
 }
 
 /**
@@ -350,7 +355,7 @@ export function detectAndroidLanFallbackInterfaces(opts = {}) {
         }
     } catch {}
 
-    if (found.length === 0) {
+    if (!found.some((item) => !item.isVirtual)) {
         try {
             const addrOut = toUtf8Text(runSync('ip', ['-4', '-o', 'addr', 'show'], {
                 encoding: 'utf8',
@@ -365,7 +370,7 @@ export function detectAndroidLanFallbackInterfaces(opts = {}) {
         } catch {}
     }
 
-    if (found.length === 0) {
+    if (!found.some((item) => !item.isVirtual)) {
         try {
             const wifiOut = toUtf8Text(runSync('termux-wifi-connectioninfo', [], {
                 encoding: 'utf8',
@@ -588,6 +593,7 @@ function buildReadOnlyFirewallInspectPs(safePort) {
  * @param {{
  *   platform?: string,
  *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
  *   execFileFn?: (file: string, args: string[], options?: Record<string, any>) => Promise<{ stdout?: string, stderr?: string }>,
  * }} [opts]
  * @returns {Promise<WindowsFirewallStatus>}
@@ -1467,7 +1473,8 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
     const [firewall, stRunning] = await Promise.all([
         inspectWindowsFirewall(port, {
             platform: opts.platform,
-            isAndroid: opts.isAndroid,
+            isAndroid: isAndroidHost,
+            env: opts.env,
             execFileFn: opts.execFileFn,
         }),
         portProbeFn(port).catch(() => false),
