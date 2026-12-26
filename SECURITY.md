@@ -20,7 +20,7 @@ Mỗi bản phát hành trên trang [**Releases**](https://github.com/ThienNgong
 Trên Windows (mở **PowerShell** tại thư mục chứa file `.zip`):
 
 ```powershell
-Get-FileHash .\ST-LagFix-Optimizer-v14.1.0.zip -Algorithm SHA256
+Get-FileHash .\ST-LagFix-Optimizer-v14.2.0.zip -Algorithm SHA256
 ```
 
 Nếu chuỗi **Hash** in ra khớp từng ký tự với mã **`sha256:`** trên trang Release của GitHub, file trên máy bạn **chính xác 100%** là bản gốc chưa bị ai chỉnh sửa.
@@ -31,7 +31,7 @@ Từ `v14.0.1`, mỗi bản Release chính thức đi kèm thêm **`ST-LagFix-Op
 
 ```powershell
 # Kiểm tra Build Provenance bằng GitHub CLI (tùy chọn)
-gh attestation verify .\ST-LagFix-Optimizer-v14.1.0.zip --repo ThienNgongPhiTien/ST-LagFix-Optimizer
+gh attestation verify .\ST-LagFix-Optimizer-v14.2.0.zip --repo ThienNgongPhiTien/ST-LagFix-Optimizer
 
 # Kiểm tra chữ ký SSH của commit/tag bằng danh sách công khai trong repo
 git config --local gpg.ssh.allowedSignersFile .github/allowed_signers

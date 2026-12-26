@@ -1231,12 +1231,106 @@ function isLoopbackWhitelistEntry(raw) {
 }
 
 /**
+ * @param {string} cidr
+ * @param {boolean} [allowHostPrefix]
+ * @returns {{ start: number, end: number } | null}
+ */
+function parseLanIpv4CidrRange(cidr, allowHostPrefix = false) {
+    const parts = String(cidr || '').trim().split('/');
+    if (parts.length !== 2 || !/^\d{1,2}$/.test(parts[1])) return null;
+    const prefix = Number(parts[1]);
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+    if (!allowHostPrefix && prefix > 30) return null;
+    const octets = parseLanIpv4Octets(parts[0].trim());
+    if (!octets) return null;
+    if (prefix === 0 && octets.some((o) => o !== 0)) return null;
+    const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+    const start = (lanIpv4OctetsToUint32(octets) & mask) >>> 0;
+    const end = (start | ((~mask) >>> 0)) >>> 0;
+    return { start, end };
+}
+
+/**
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+function isIpv4RangeLoopbackOnly(start, end) {
+    return start >= 0x7f000000 && end <= 0x7fffffff;
+}
+
+/**
+ * @param {string[]} whitelist
+ * @param {string} primarySubnetCidr
+ * @returns {{ hasLanWhitelist: boolean, hasSubnetWhitelist: boolean, whitelistMatchesPrimarySubnet: boolean }}
+ */
+function summarizeLanWhitelist(whitelist, primarySubnetCidr) {
+    let hasLanWhitelist = false;
+    let hasSubnetWhitelist = false;
+    /** @type {Array<{ start: number, end: number }>} */
+    const ipv4Subnets = [];
+
+    for (const rawEntry of whitelist) {
+        const entry = String(rawEntry || '').trim();
+        if (!entry || isLoopbackWhitelistEntry(entry)) continue;
+        hasLanWhitelist = true;
+
+        if (entry.includes('/')) {
+            const v4Cidr = parseLanIpv4CidrRange(entry, false);
+            if (v4Cidr) {
+                if (!isIpv4RangeLoopbackOnly(v4Cidr.start, v4Cidr.end)) {
+                    hasSubnetWhitelist = true;
+                    ipv4Subnets.push(v4Cidr);
+                }
+                continue;
+            }
+            const slashIdx = entry.indexOf('/');
+            const addrPart = entry.slice(0, slashIdx).trim().toLowerCase();
+            const prefixPart = entry.slice(slashIdx + 1).trim();
+            if (addrPart.includes(':') && /^\d{1,3}$/.test(prefixPart)) {
+                const v6Prefix = Number(prefixPart);
+                if (v6Prefix >= 0 && v6Prefix < 128 && addrPart !== '::1') {
+                    hasSubnetWhitelist = true;
+                }
+            }
+            continue;
+        }
+
+        const rangeMatch = entry.match(/^([0-9.]+)\s*-\s*([0-9.]+)$/);
+        if (rangeMatch) {
+            const startOctets = parseLanIpv4Octets(rangeMatch[1]);
+            const endOctets = parseLanIpv4Octets(rangeMatch[2]);
+            if (startOctets && endOctets) {
+                const start = lanIpv4OctetsToUint32(startOctets);
+                const end = lanIpv4OctetsToUint32(endOctets);
+                if (start < end && !isIpv4RangeLoopbackOnly(start, end)) {
+                    hasSubnetWhitelist = true;
+                    ipv4Subnets.push({ start, end });
+                }
+            }
+        }
+    }
+
+    const primaryRange = primarySubnetCidr ? parseLanIpv4CidrRange(primarySubnetCidr, true) : null;
+    const whitelistMatchesPrimarySubnet = primaryRange
+        ? ipv4Subnets.some((r) => r.start <= primaryRange.start && r.end >= primaryRange.end)
+        : hasSubnetWhitelist;
+
+    return {
+        hasLanWhitelist,
+        hasSubnetWhitelist,
+        whitelistMatchesPrimarySubnet,
+    };
+}
+
+/**
  * Reads only non-sensitive LAN flags from config.yaml without touching secrets or credentials.
  * @param {string} serverDirectory
  * @param {number} fallbackPort
- * @returns {{ listen: boolean, port: number, sslEnabled: boolean, whitelistMode: boolean, hasLanWhitelist: boolean, hasLegacyWhitelistTxt: boolean }}
+ * @param {string} [primarySubnetCidr]
+ * @returns {{ listen: boolean, port: number, sslEnabled: boolean, whitelistMode: boolean, hasLanWhitelist: boolean, hasSubnetWhitelist: boolean, whitelistMatchesPrimarySubnet: boolean, hasLegacyWhitelistTxt: boolean }}
  */
-function readLanConfigSummary(serverDirectory, fallbackPort) {
+function readLanConfigSummary(serverDirectory, fallbackPort, primarySubnetCidr = '') {
     let listen = false;
     let port = fallbackPort;
     let sslEnabled = false;
@@ -1303,13 +1397,15 @@ function readLanConfigSummary(serverDirectory, fallbackPort) {
         }
     } catch {}
 
-    const hasLanWhitelist = whitelist.some((entry) => !isLoopbackWhitelistEntry(entry));
+    const wlSummary = summarizeLanWhitelist(whitelist, primarySubnetCidr);
     return {
         listen,
         port,
         sslEnabled,
         whitelistMode,
-        hasLanWhitelist,
+        hasLanWhitelist: wlSummary.hasLanWhitelist,
+        hasSubnetWhitelist: wlSummary.hasSubnetWhitelist,
+        whitelistMatchesPrimarySubnet: wlSummary.whitelistMatchesPrimarySubnet,
         hasLegacyWhitelistTxt,
     };
 }
@@ -1455,7 +1551,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '14.1.0',
+            version: '14.2.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -2107,8 +2203,8 @@ export async function init(router, deps = {}) {
             const fallbackPort = (Number.isInteger(rawLocalPort) && rawLocalPort >= 1 && rawLocalPort <= 65535)
                 ? rawLocalPort
                 : 8000;
-            const cfg = readLanConfigSummary(serverDirectory, fallbackPort);
             const ifaceRes = collectLanInterfaces(deps.rawIfaces);
+            const cfg = readLanConfigSummary(serverDirectory, fallbackPort, ifaceRes.primary?.subnetCidr || '');
             const scheme = cfg.sslEnabled ? 'https' : 'http';
             const urls = ifaceRes.interfaces.map((iface) => ({
                 name: iface.name,
@@ -2125,6 +2221,8 @@ export async function init(router, deps = {}) {
                 sslEnabled: cfg.sslEnabled,
                 whitelistMode: cfg.whitelistMode,
                 hasLanWhitelist: cfg.hasLanWhitelist,
+                hasSubnetWhitelist: cfg.hasSubnetWhitelist,
+                whitelistMatchesPrimarySubnet: cfg.whitelistMatchesPrimarySubnet,
                 hasLegacyWhitelistTxt: cfg.hasLegacyWhitelistTxt,
                 primary: ifaceRes.primary,
                 interfaces: ifaceRes.interfaces,

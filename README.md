@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.1.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.2.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -103,10 +103,10 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
    - Trên Windows, bấm **Mở cổng Firewall (Private LAN)** để cho phép thiết bị trong cùng Wi-Fi nhà kết nối vào cổng SillyTavern *(chỉ mở trên hồ sơ `Private` + `LocalSubnet`)*.
    - Quét trực tiếp **mã QR** hiện trên màn hình bằng camera điện thoại để mở SillyTavern.
 2. **Các lần chơi sau — Quét QR ngay trong SillyTavern:**
-   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở)*.
-3. **Chống tràn RAM Safari trên iPhone / iPad (`iOS WebKit Thin-Client`):**
-   - Tự động kích hoạt riêng cho iOS/iPadOS *(lưu trong `localStorage` của thiết bị, **tuyệt đối không làm thay đổi cấu hình trên PC**)*: nén ảnh nền `#bg1` & ảnh chat qua `/img-proxy`, rút gọn danh sách card lúc khởi động, hạ ngưỡng truyền tải chat xuống `4 MB`, giữ tối đa `2` `<iframe>` sống trong `#chat`, tắt hiệu ứng blur nặng GPU, tự lưu nháp ô chat + xả RAM khi chuyển app.
-   - Người dùng **Android** muốn dùng thêm chế độ tiết kiệm RAM này có thể bật thủ công mục **Thin-Client** ngay trong **⚡ ST-SpeedBoost**.
+   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở và cảnh báo ngay nếu `config.yaml` còn thiếu dải mạng `/24` của Wi-Fi gia đình)*.
+3. **Chế độ Thin-Client 2 cấp & Bộ lọc Extension cục bộ (`v14.2.0`, 100% `localStorage` riêng từng thiết bị):**
+   - **Cấp `Standard` & `Ultra` cho máy di động RAM thấp (2–3 GB):** Tự động nhận diện thiết bị iOS màn hình gọn và thiết bị Android `RAM <= 3 GB` để bật nấc **Ultra** *(trần `1` `<iframe>` sống trong `#chat`, dựng tối đa `10` tầng ban đầu, nén ảnh `/img-proxy` ở `w=640`, giới hạn cache regex `<= 800`, tắt hiệu ứng `animation`/bóng đổ GPU và giữ nhịp gom Observer mượt khi chạm vuốt)*; có thể đổi tay giữa `Tự động` / `Standard` / `Ultra` / `Tắt` trong **⚡ ST-SpeedBoost** mà **tuyệt đối không làm thay đổi cấu hình trên PC**.
+   - **Bộ lọc Extension cục bộ theo thiết bị:** Mặc định tắt lúc mới vào; trong **⚡ ST-SpeedBoost** có nút 1 chạm **📱 Bật Chế Độ Siêu Gọn Điện Thoại** và danh sách tích chọn từng extension bên thứ 3 *(bỏ qua tải JS/CSS ngay trên điện thoại trước khi chạy, tự động giữ nguyên 100% extension tích hợp sẵn, nhóm lõi, `generate_interceptor` & phụ thuộc, `0` tác động tới `settings.json` PC)* cùng công tắc **Thu gọn nút nổi ngoài khi đọc** và cache tĩnh HTTP LAN `30s` giảm bão `304` khi tải lại.
 
 ---
 
@@ -201,6 +201,7 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`docs/UI_OPTIMIZATION.md`**](docs/UI_OPTIMIZATION.md) — Kế hoạch & checklist chuẩn hóa UI/UX, Accessibility cho Web UI Optimizer.
 - [**`docs/UPDATE_OPTIMIZATION_1.20.1.md`**](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Lộ trình tối ưu ưu tiên cho SillyTavern `1.20.1+` (`release`).
 - [**`docs/V14.1_LAN_IOS_DESIGN.md`**](docs/V14.1_LAN_IOS_DESIGN.md) — Thiết kế kết nối Wi-Fi LAN + mã QR & chế độ `iOS WebKit Thin-Client` chống tràn RAM Safari.
+- [**`docs/V14.2_LOW_RAM_MOBILE_DESIGN.md`**](docs/V14.2_LOW_RAM_MOBILE_DESIGN.md) — Thiết kế chế độ siêu nhẹ cho máy di động RAM thấp (2–3 GB), bộ lọc extension cục bộ & tăng tốc tải lại HTTP LAN.
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---

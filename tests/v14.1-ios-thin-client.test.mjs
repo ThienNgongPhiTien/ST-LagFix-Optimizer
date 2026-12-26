@@ -374,14 +374,24 @@ test('V14.1-7 profile detection: detects iPhone Safari/CriOS/EdgiOS and iPadOS d
         { userAgent: UA_IPHONE_SAFARI, platform: 'iPhone', maxTouchPoints: 5 },
         { hostname: '192.168.1.42' },
     );
-    assert.deepEqual(safari, {
-        isIOS: true,
-        isAndroid: false,
-        isMobileOrTablet: true,
-        isLan: true,
-        isSecure: false,
-        isJetsamConstrained: true,
-    });
+    assert.deepEqual(
+        {
+            isIOS: safari.isIOS,
+            isAndroid: safari.isAndroid,
+            isMobileOrTablet: safari.isMobileOrTablet,
+            isLan: safari.isLan,
+            isSecure: safari.isSecure,
+            isJetsamConstrained: safari.isJetsamConstrained,
+        },
+        {
+            isIOS: true,
+            isAndroid: false,
+            isMobileOrTablet: true,
+            isLan: true,
+            isSecure: false,
+            isJetsamConstrained: true,
+        },
+    );
 
     const crios = mod.detectClientProfile(
         { isSecureContext: false },

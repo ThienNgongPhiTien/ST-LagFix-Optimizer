@@ -213,6 +213,35 @@ async function fetchWithTimeout(fetchFn, url, init, timeoutMs, win) {
 }
 
 /**
+ * @param {any} [win]
+ * @param {Record<string, any> | null} [runtimeOverride]
+ * @returns {'off' | 'standard' | 'ultra'}
+ */
+function resolveIosThinTier(win = null, runtimeOverride = null) {
+    const explicitTier = runtimeOverride?.iosThinTier;
+    if (explicitTier === 'ultra' || explicitTier === 'standard' || explicitTier === 'off') {
+        if (explicitTier !== 'off') return explicitTier;
+        if (runtimeOverride?.iosThinActive === true) return 'standard';
+        return 'off';
+    }
+    if (runtimeOverride && typeof runtimeOverride.iosThinActive === 'boolean') {
+        if (!runtimeOverride.iosThinActive) return 'off';
+        const winTier = win?.__ST_IOS_THIN_TIER__ ?? globalThis.__ST_IOS_THIN_TIER__;
+        return winTier === 'ultra' ? 'ultra' : 'standard';
+    }
+    const rawTier = win?.__ST_IOS_THIN_TIER__ !== undefined
+        ? win.__ST_IOS_THIN_TIER__
+        : (win?.__ST_IOS_THIN_CLIENT__ === false ? 'off' : globalThis.__ST_IOS_THIN_TIER__);
+    if (rawTier === 'ultra') return 'ultra';
+    if (rawTier === 'standard') return 'standard';
+    const active = Boolean(
+        win?.__ST_IOS_THIN_CLIENT__ === true
+        || (win?.__ST_IOS_THIN_CLIENT__ === undefined && globalThis.__ST_IOS_THIN_CLIENT__ === true),
+    );
+    return active ? 'standard' : 'off';
+}
+
+/**
  * @param {string} ua
  * @returns {{ browserName: string, browserVersion: string, isAndroid: boolean, browserLabel: string }}
  */
@@ -800,10 +829,8 @@ export async function probeRuntimeFeatures(
     } catch {}
 
     const docHidden = Boolean(doc?.hidden);
-    const iosThinActive = Boolean(
-        win?.__ST_IOS_THIN_CLIENT__ === true
-        || (win?.__ST_IOS_THIN_CLIENT__ === undefined && globalThis.__ST_IOS_THIN_CLIENT__ === true),
-    );
+    const iosThinTier = resolveIosThinTier(win);
+    const iosThinActive = iosThinTier !== 'off';
 
     return {
         ...uaInfo,
@@ -828,6 +855,7 @@ export async function probeRuntimeFeatures(
         storageQuotaMB: storage.storageQuotaMB,
         docHidden,
         iosThinActive,
+        iosThinTier,
         prefsSummary: prefs && typeof prefs === 'object' ? {
             v9CompatMode: Boolean(prefs.v9CompatMode),
             smoothGpuBoost: prefs.smoothGpuBoost !== false,
@@ -1099,9 +1127,11 @@ export function evaluateBrowserDoctorReport(raw = {}) {
         ...raw?.dom,
     };
     const exts = raw?.exts || { extensions: [], totalCount: 0, hasPipelineProfiler: false, hasMoonlitTheme: false };
+    const iosThinTier = resolveIosThinTier(null, raw?.runtime || null);
     const runtime = {
-        iosThinActive: Boolean(globalThis.__ST_IOS_THIN_CLIENT__),
         ...raw?.runtime,
+        iosThinActive: raw?.runtime?.iosThinActive ?? (iosThinTier !== 'off'),
+        iosThinTier,
     };
     const perf = raw?.perf || { idle: {}, scroll: {}, layoutReadMs: 0, loafEntries: [], observerMode: 'none' };
     const prefs = raw?.prefs || runtime?.prefsSummary || null;
@@ -1209,25 +1239,39 @@ export function evaluateBrowserDoctorReport(raw = {}) {
 
     const renderedMes = Number(dom.renderedMes) || 0;
     const domCount = Number(dom.domCount) || 0;
-    if (renderedMes <= 12 && domCount >= 8000) {
+    const domWarnThreshold = iosThinTier === 'ultra' ? 2000 : (iosThinTier === 'standard' ? 2500 : 8000);
+    if (iosThinTier === 'off') {
+        if (renderedMes <= 12 && domCount >= domWarnThreshold) {
+            addFinding(
+                'warn',
+                'SHORT_CHAT_HEAVY_DOM',
+                12,
+                `Chat ngắn (${renderedMes} tin) nhưng DOM rất nặng (${domCount.toLocaleString('vi-VN')} nút)`,
+                `Chế độ content-visibility: auto chỉ tự kích hoạt khi chat > 12 tin; hiện tại khung chat chỉ có ${renderedMes} tin nhưng thẻ/extension đã sinh tới ${domCount.toLocaleString('vi-VN')} phần tử DOM.`,
+                'Bật "Dựng lười <iframe> ngoài màn hình", giảm Render Depth của Tavern Helper xuống 1–2, hoặc bật Chế độ Lite GPU khi chơi thẻ có UI HTML lớn.',
+            );
+        }
+    } else if (domCount >= domWarnThreshold) {
+        const tierName = iosThinTier === 'ultra' ? 'Ultra' : 'Standard';
         addFinding(
             'warn',
-            'SHORT_CHAT_HEAVY_DOM',
+            renderedMes <= 12 ? 'SHORT_CHAT_HEAVY_DOM' : 'HEAVY_DOM_MOBILE',
             12,
-            `Chat ngắn (${renderedMes} tin) nhưng DOM rất nặng (${domCount.toLocaleString('vi-VN')} nút)`,
-            `Chế độ content-visibility: auto chỉ tự kích hoạt khi chat > 12 tin; hiện tại khung chat chỉ có ${renderedMes} tin nhưng thẻ/extension đã sinh tới ${domCount.toLocaleString('vi-VN')} phần tử DOM.`,
-            'Bật "Dựng lười <iframe> ngoài màn hình", giảm Render Depth của Tavern Helper xuống 1–2, hoặc bật Chế độ Lite GPU khi chơi thẻ có UI HTML lớn.',
+            `DOM quá nặng cho chế độ Di động ${tierName} (${domCount.toLocaleString('vi-VN')} nút ≥ ${domWarnThreshold.toLocaleString('vi-VN')})`,
+            `Đang chạy Thin Client mức ${tierName} với ${renderedMes} tin hiển thị và ${domCount.toLocaleString('vi-VN')} phần tử DOM (ngưỡng cảnh báo ${domWarnThreshold.toLocaleString('vi-VN')}).`,
+            'Giữ bật Rút ruột DOM tin cũ ngoài màn hình, bật Bộ lọc Extension cục bộ hoặc chuyển sang mức Ultra trên máy RAM thấp.',
         );
     }
 
     const iframeActive = Number(dom.iframeActive) || 0;
-    if (iframeActive >= 8) {
+    const iframeWarnThreshold = iosThinTier === 'ultra' ? 2 : (iosThinTier === 'standard' ? 3 : 8);
+    if (iframeActive >= iframeWarnThreshold) {
         addFinding(
-            iframeActive >= 16 ? 'crit' : 'warn',
+            iframeActive >= iframeWarnThreshold * 2 ? 'crit' : 'warn',
             'EXCESSIVE_IFRAMES',
             15,
             `Đang chạy cùng lúc ${iframeActive} khung <iframe> hoạt động`,
-            `Tổng ${Number(dom.iframeTotal) || iframeActive} iframe (đã trì hoãn ${Number(dom.iframeDeferred) || 0}, đang chạy ${iframeActive}) — mỗi iframe là một cây dựng hình riêng tốn mạnh CPU/GPU khi cuộn.`,
+            `Tổng ${Number(dom.iframeTotal) || iframeActive} iframe (đã trì hoãn ${Number(dom.iframeDeferred) || 0}, đang chạy ${iframeActive}, ngưỡng ${iframeWarnThreshold}) — mỗi iframe là một cây dựng hình riêng tốn mạnh CPU/GPU khi cuộn.`,
             'Bật "Dựng lười <iframe> ngoài màn hình" trong ST-SpeedBoost và giảm Render Depth trong Tavern Helper xuống 1–2 tin.',
         );
     }
@@ -1395,6 +1439,7 @@ export function evaluateBrowserDoctorReport(raw = {}) {
         score,
         grade,
         headline,
+        iosThinTier,
         findings: publicFindings,
         metrics: {
             capturedAt: new Date().toISOString(),
@@ -1426,6 +1471,11 @@ export function formatBrowserDoctorText(report) {
     const idle = perf.idle || {};
     const scroll = perf.scroll || {};
 
+    const thinTier = rt.iosThinTier || (rt.iosThinActive ? 'standard' : 'off');
+    const thinLabel = thinTier === 'ultra'
+        ? 'BẬT (ultra)'
+        : (thinTier === 'standard' ? 'BẬT (standard)' : 'tắt (off)');
+
     const lines = [
         '=== ST-SpeedBoost • Báo Cáo Chẩn Đoán Tổng Thể Trình Duyệt (1-Click) ===',
         `Thời điểm: ${m.capturedAt || new Date().toISOString()}`,
@@ -1436,7 +1486,7 @@ export function formatBrowserDoctorText(report) {
         `- Trình duyệt: ${rt.browserLabel || 'Không rõ'} | CPU: ${rt.cpuCores ?? 'n/a'} nhân | Device RAM: ${rt.deviceMemoryGB ? `${rt.deviceMemoryGB} GB` : 'n/a'}`,
         `- Phiên bản ST-SpeedBoost: tab=${rt.loadedVersion || 'n/a'} | ổ đĩa=${rt.diskVersion || 'n/a'} | lệch bản=${rt.versionStale ? 'CÓ' : 'không'}`,
         `- Máy chủ ST cục bộ: ${rt.serverOnline ? 'trực tuyến' : 'không phản hồi'} | Plugin ST-LagFix: ${rt.serverPluginOnline ? 'BẬT' : 'tắt'} | RTT: ${rt.serverRttMs !== null && rt.serverRttMs !== undefined ? `${rt.serverRttMs} ms` : 'n/a'}`,
-        `- Service Worker: ${rt.serviceWorkerControlled ? 'đang kiểm soát' : 'không'} | Bộ nhớ web: ${rt.storageUsageMB !== null && rt.storageUsageMB !== undefined ? `${rt.storageUsageMB} / ${rt.storageQuotaMB ?? '?'} MB` : 'n/a'} | iOS / LAN Thin Client: ${rt.iosThinActive ? 'BẬT' : 'tắt'}`,
+        `- Service Worker: ${rt.serviceWorkerControlled ? 'đang kiểm soát' : 'không'} | Bộ nhớ web: ${rt.storageUsageMB !== null && rt.storageUsageMB !== undefined ? `${rt.storageUsageMB} / ${rt.storageQuotaMB ?? '?'} MB` : 'n/a'} | iOS / LAN Thin Client: ${thinLabel}`,
         '',
         '[2] GPU & HIỆU ỨNG CSS',
         `- WebGL: ${gpu.supported ? 'hỗ trợ' : 'không'} | Renderer: ${gpu.renderer || 'unknown'} | Vendor: ${gpu.vendor || 'unknown'} | Software GPU: ${gpu.isSoftwareRenderer ? 'CÓ' : 'không'}`,
@@ -1541,7 +1591,9 @@ export function renderBrowserDoctorHtml(report) {
         ? `Idle ${idle.fps ?? '?'} FPS • Cuộn: bỏ qua`
         : `Idle ${idle.fps ?? '?'} • Cuộn ${scroll.fps ?? '?'} FPS (P95 ${scroll.p95Ms ?? '?'}ms)`;
     const domChip = `DOM ${(Number(dom.domCount) || 0).toLocaleString('vi-VN')} • Tin ${dom.renderedMes ?? 0}/${dom.chatTotal ?? 0} • Rút DOM ${dom.dehydratedMesCount ?? 0} • iframe ${dom.iframeActive ?? 0}/${dom.iframeTotal ?? 0}`;
-    const imgChip = `Ảnh RGBA ${dom.decodedImgMB ?? 0} MB • Thin Client: ${rt.iosThinActive ? 'BẬT' : 'TẮT'}`;
+    const thinTier = rt.iosThinTier || (rt.iosThinActive ? 'standard' : 'off');
+    const thinTag = thinTier === 'ultra' ? 'ULTRA' : (thinTier === 'standard' ? 'STANDARD' : 'TẮT');
+    const imgChip = `Ảnh RGBA ${dom.decodedImgMB ?? 0} MB • Thin Client: ${thinTag}`;
     const ramChip = rt.heapUsedMB !== null && rt.heapUsedMB !== undefined
         ? `RAM ${Math.round(rt.heapUsedMB)}/${Math.round(rt.heapLimitMB || 0)} MB`
         : 'RAM: n/a';

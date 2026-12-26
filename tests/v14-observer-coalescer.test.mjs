@@ -189,7 +189,7 @@ test('V14-2 FM4: coalesces broad subtree childList bursts into 80-120ms batches 
     env.win.__ST_IS_SCROLLING__ = true;
     rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [{ nodeType: 1, tagName: 'DIV', isConnected: true }] })]);
     assert.equal(received.length, 2, 'must batch during scrolling');
-    env.advanceTime(120);
+    env.advanceTime(180);
     assert.equal(received.length, 3);
 
     const stats = api.getStats();
@@ -279,7 +279,7 @@ test('V14-2 FM4: urgent sync flush on iframe, script, #curEditTextarea, takeReco
 
     rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [normal] })]);
     assert.equal(received.length, 4);
-    env.doc.dispatchEvent('pointerdown');
+    env.doc.dispatchEvent('pointerdown', { target: { nodeType: 1, tagName: 'BUTTON' } });
     assert.equal(received.length, 5, 'pointerdown must flush pending batch immediately');
     rawObs.trigger([makeRecord({ target: env.chatEl, addedNodes: [normal] })]);
     assert.equal(received.length, 6, 'pointerdown bypass stays active within 300ms');

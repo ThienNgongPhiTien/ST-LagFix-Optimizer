@@ -780,6 +780,17 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
     wlWarn.textContent = 'ℹ️ whitelistMode đang bật nhưng chưa thấy dải IP LAN trong whitelist — nếu điện thoại báo 403, hãy bấm Bật LAN Gia Đình trong ST-LagFix Optimizer.';
     panel.appendChild(wlWarn);
 
+    const subnetWarn = doc.createElement('div');
+    subnetWarn.id = 'st_sb_lan_qr_subnet_warn';
+    subnetWarn.style.display = 'none';
+    subnetWarn.style.padding = '6px 8px';
+    subnetWarn.style.borderRadius = '6px';
+    subnetWarn.style.background = 'rgba(245,158,11,0.14)';
+    subnetWarn.style.border = '1px solid rgba(245,158,11,0.38)';
+    subnetWarn.style.color = '#fde68a';
+    subnetWarn.style.lineHeight = '1.4';
+    panel.appendChild(subnetWarn);
+
     const errorEl = doc.createElement('div');
     errorEl.id = 'st_sb_lan_qr_error';
     errorEl.style.display = 'none';
@@ -910,6 +921,7 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
         listenWarn.style.display = 'none';
         legacyWarn.style.display = 'none';
         wlWarn.style.display = 'none';
+        subnetWarn.style.display = 'none';
         bodyEl.style.display = 'none';
         errorEl.textContent = msg;
         errorEl.style.display = 'block';
@@ -964,6 +976,20 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
             wlWarn.style.display = (isListening && data.whitelistMode === true && data.hasLanWhitelist === false)
                 ? 'block'
                 : 'none';
+            const showSubnetWarn = isListening
+                && Boolean(data.whitelistMode)
+                && Boolean(data.hasLanWhitelist)
+                && (data.hasSubnetWhitelist === false || data.whitelistMatchesPrimarySubnet === false);
+            if (showSubnetWarn) {
+                const subnetCidr = typeof data.primary?.subnetCidr === 'string' && data.primary.subnetCidr.trim()
+                    ? data.primary.subnetCidr.trim()
+                    : '';
+                const subnetHint = subnetCidr ? ` (${subnetCidr})` : '';
+                subnetWarn.textContent = `⚠️ config.yaml hiện chưa có dải mạng LAN${subnetHint} (chỉ có IP lẻ hoặc dải khác). Nếu Wi-Fi cấp IP mới cho điện thoại có thể gặp lỗi 403 Forbidden — hãy mở ST-LagFix Optimizer và bấm "Bật LAN Gia Đình (/24)".`;
+                subnetWarn.style.display = 'block';
+            } else {
+                subnetWarn.style.display = 'none';
+            }
 
             /** @type {LanInfoUrlEntry[]} */
             const urls = Array.isArray(data.urls)

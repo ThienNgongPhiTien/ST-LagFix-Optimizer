@@ -10,7 +10,8 @@ import {
     shouldEnableDisplayImageProxy,
 } from './chat-viewport.js';
 import { mountInStLanQrWidget } from './qr-lan-widget.js';
-import { isLoopbackHostname } from './ios-thin-client.js';
+import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
+import { mountLocalExtFilterPanel } from './local-ext-filter.js';
 
 /**
  * Copies diagnostic text to clipboard with an iOS HTTP-LAN compatible fallback when Clipboard API is unavailable.
@@ -65,6 +66,78 @@ function downloadDiagLog(text) {
     }
 }
 
+export const HIDE_FLOATING_WIDGETS_STORAGE_KEY = 'st_sb_hide_floating_widgets_v1';
+
+/**
+ * @returns {Storage | null}
+ */
+function getSafeLocalStorage() {
+    try {
+        return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} prefs
+ * @param {Pick<Storage, 'getItem'> | null | undefined} [storage]
+ * @returns {boolean}
+ */
+export function readHideFloatingWidgetsPref(prefs, storage = getSafeLocalStorage()) {
+    try {
+        const raw = storage?.getItem?.(HIDE_FLOATING_WIDGETS_STORAGE_KEY);
+        if (raw === '1' || raw === 'true') return true;
+        if (raw === '0' || raw === 'false') return false;
+    } catch {}
+    return Boolean(prefs?.hideFloatingWidgets === true);
+}
+
+/**
+ * @param {boolean} enabled
+ * @param {Record<string, any> | null | undefined} [prefs]
+ * @param {Document | null | undefined} [doc]
+ * @param {Pick<Storage, 'setItem'> | null | undefined} [storage]
+ * @returns {boolean}
+ */
+export function applyHideFloatingWidgetsPref(
+    enabled,
+    prefs = null,
+    doc = (typeof document !== 'undefined' ? document : null),
+    storage = getSafeLocalStorage(),
+) {
+    const next = Boolean(enabled);
+    if (prefs && typeof prefs === 'object') {
+        prefs.hideFloatingWidgets = next;
+    }
+    try {
+        storage?.setItem?.(HIDE_FLOATING_WIDGETS_STORAGE_KEY, next ? '1' : '0');
+    } catch {}
+    try {
+        doc?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', next);
+    } catch {}
+    return next;
+}
+
+/**
+ * @returns {'off' | 'standard' | 'ultra'}
+ */
+function getActiveThinTier() {
+    if (globalThis.__ST_IOS_THIN_TIER__ === 'ultra') return 'ultra';
+    if (globalThis.__ST_IOS_THIN_TIER__ === 'standard') return 'standard';
+    return isIosThinActive() ? 'standard' : 'off';
+}
+
+/**
+ * @returns {number | null}
+ */
+function getActiveThinWiCap() {
+    const tier = getActiveThinTier();
+    if (tier === 'ultra') return 800;
+    if (tier === 'standard') return 1500;
+    return null;
+}
+
 /**
  * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
  * @param {Record<string, any>} [handle]
@@ -92,12 +165,35 @@ export function createDrawerUi(handle = {}) {
     /** @type {((msgText?: string) => void) | null} */
     let refreshFn = null;
 
+    const syncHideFloatingWidgetsFromStorage = () => {
+        const enabled = readHideFloatingWidgetsPref(prefs);
+        if (prefs && typeof prefs === 'object') prefs.hideFloatingWidgets = enabled;
+        try {
+            document?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', enabled);
+        } catch {}
+        return enabled;
+    };
+    syncHideFloatingWidgetsFromStorage();
+
+    const getEffectiveWiHw = () => {
+        const baseHw = detectWiCacheHardware();
+        const thinCap = getActiveThinWiCap();
+        if (thinCap === null) return baseHw;
+        return {
+            ...baseHw,
+            recommended: Math.min(baseHw.recommended, thinCap),
+            maxSafe: Math.min(baseHw.maxSafe, thinCap),
+        };
+    };
+
     function mountNativeDrawer() {
         if (document.getElementById('st_speedboost_drawer')) return true;
         const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
         if (!container) return false;
 
-        const wiCacheHw = detectWiCacheHardware();
+        const initThinMode = normalizeIosThinClientMode(prefs.iosThinClient);
+        const initHideFloatingWidgets = syncHideFloatingWidgetsFromStorage();
+        const wiCacheHw = getEffectiveWiHw();
         const wrap = document.createElement('div');
         wrap.id = 'st_speedboost_drawer';
         wrap.className = 'extension_container';
@@ -234,15 +330,26 @@ export function createDrawerUi(handle = {}) {
                   <label for="st_sb_ios_thin_mode" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
                     <b>📱 Chế độ siêu nhẹ iOS / LAN (Thin Client)</b>
                     <select id="st_sb_ios_thin_mode" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
-                      <option value="auto" ${(prefs.iosThinClient ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (bật trên iOS/iPadOS)</option>
-                      <option value="on" ${prefs.iosThinClient === 'on' ? 'selected' : ''}>Luôn bật (máy này)</option>
-                      <option value="off" ${prefs.iosThinClient === 'off' ? 'selected' : ''}>Tắt (máy này)</option>
+                      <option value="auto" ${initThinMode === 'auto' ? 'selected' : ''}>Tự động (Khuyên dùng)</option>
+                      <option value="standard" ${initThinMode === 'standard' ? 'selected' : ''}>Di động Tiêu chuẩn (Standard)</option>
+                      <option value="ultra" ${initThinMode === 'ultra' ? 'selected' : ''}>Di động Siêu nhẹ 2–3 GB RAM (Ultra)</option>
+                      <option value="off" ${initThinMode === 'off' ? 'selected' : ''}>Tắt (Mặc định PC)</option>
                     </select>
                   </label>
                   <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
                     Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng PC.
                   </span>
                 </div>
+
+                <label class="st-speedboost-row">
+                  <input type="checkbox" id="st_sb_hide_floating_widgets" ${initHideFloatingWidgets ? 'checked' : ''} />
+                  <span>
+                    <b>Thu gọn nút nổi ngoài khi đọc</b>
+                    <span class="st-speedboost-hint">Ẩn các nút/linh vật nổi trang trí bên ngoài khung chat trên thiết bị này để giảm vẽ lại &amp; tránh che chữ (chỉ lưu <code>localStorage</code>, không sửa <code>settings.json</code>).</span>
+                  </span>
+                </label>
+
+                <div id="st_sb_local_ext_filter_root"></div>
 
                 <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
                   <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
@@ -498,6 +605,15 @@ export function createDrawerUi(handle = {}) {
             mountInStLanQrWidget(lanQrMount);
         }
 
+        /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
+        let localExtFilterHandle = null;
+        const localExtFilterRoot = document.getElementById('st_sb_local_ext_filter_root');
+        if (localExtFilterRoot) {
+            try {
+                localExtFilterHandle = mountLocalExtFilterPanel(localExtFilterRoot);
+            } catch {}
+        }
+
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
         let hdrBadge = null;
         if (hdrTitle) {
@@ -563,6 +679,12 @@ export function createDrawerUi(handle = {}) {
             refreshFn?.();
         });
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
+        const syncThinWiCacheCap = () => {
+            const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
+            const thinCap = getActiveThinWiCap();
+            const effLim = thinCap !== null ? Math.min(rawLim, thinCap) : rawLim;
+            window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+        };
         const syncBgProxyFromDrawer = () => {
             const bgEl = document.getElementById('bg1');
             if (!bgEl) return;
@@ -571,23 +693,27 @@ export function createDrawerUi(handle = {}) {
             const bgActive = pluginAvail
                 && String(imgMode).trim().toLowerCase() !== 'off'
                 && (isIosThinActive() || shouldEnableDisplayImageProxy(imgMode));
-            rewriteBackgroundElementProxy(bgEl, { active: bgActive, maxWidth: 960 });
+            const maxWidth = getActiveThinTier() === 'ultra' ? 640 : 960;
+            rewriteBackgroundElementProxy(bgEl, { active: bgActive, maxWidth });
         };
         const refreshIosThinUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_ios_thin_mode'));
             const hint = document.getElementById('st_sb_ios_thin_hint');
-            const mode = ['auto', 'on', 'off'].includes(String(prefs.iosThinClient || ''))
-                ? String(prefs.iosThinClient)
-                : 'auto';
+            const mode = normalizeIosThinClientMode(prefs.iosThinClient);
             if (sel && sel.value !== mode) sel.value = mode;
             if (hint) {
-                const stateLabel = isIosThinActive() ? 'Đang BẬT trên máy này' : 'Đang TẮT trên máy này';
+                const tier = getActiveThinTier();
+                const stateLabel = tier === 'ultra'
+                    ? 'Đang BẬT mức Siêu nhẹ (Ultra — 2–3 GB RAM) trên máy này'
+                    : (tier === 'standard'
+                        ? 'Đang BẬT mức Tiêu chuẩn (Standard) trên máy này'
+                        : 'Đang TẮT trên máy này');
                 hint.textContent = `${stateLabel}. Chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng PC.`;
             }
         };
         document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
-            const val = /** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto';
-            const mode = ['auto', 'on', 'off'].includes(val) ? val : 'auto';
+            const rawVal = String(/** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto').trim().toLowerCase();
+            const mode = ['auto', 'standard', 'ultra', 'off', 'on'].includes(rawVal) ? rawVal : 'auto';
             prefs.iosThinClient = mode;
             const thinCtrl = handle.iosThinController || globalThis.__ST_IOS_THIN_CONTROLLER__;
             if (typeof thinCtrl?.setMode === 'function') {
@@ -597,11 +723,21 @@ export function createDrawerUi(handle = {}) {
             refreshIosThinUi();
             refreshImgProxyUi();
             syncBgProxyFromDrawer();
+            syncThinWiCacheCap();
             const chatEl = document.getElementById('chat');
             applyLazyChatMedia(chatEl, { prefs });
             syncLazyIframeObservers?.();
             syncOffscreenDehydration?.();
+            refreshWiCacheUi();
         });
+        const hideFloatingCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_hide_floating_widgets'));
+        if (hideFloatingCb) {
+            hideFloatingCb.checked = initHideFloatingWidgets;
+            hideFloatingCb.addEventListener('change', () => {
+                applyHideFloatingWidgetsPref(hideFloatingCb.checked, prefs, document);
+                savePrefs?.();
+            });
+        }
         const refreshImgProxyUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_display_img_proxy'));
             const hint = document.getElementById('st_sb_img_proxy_hint');
@@ -905,7 +1041,7 @@ export function createDrawerUi(handle = {}) {
 
         function refreshWiCacheUi(warnMsg) {
             if (typeof warnMsg === 'string') activeWiWarnMsg = warnMsg;
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             const bridge = window.__ST_WI_REGEX_CACHE__;
             const tierEl = document.getElementById('st_sb_wi_tier');
             const rangeEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_range'));
@@ -978,7 +1114,7 @@ export function createDrawerUi(handle = {}) {
         }
 
         function applyWiCacheLimit(rawInput, fromTyping = false) {
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             if (fromTyping && String(rawInput ?? '').trim() === '') return;
             const parsed = Math.round(Number(rawInput));
             if (!Number.isFinite(parsed) || parsed < 0) {
@@ -1094,7 +1230,7 @@ export function createDrawerUi(handle = {}) {
         document.getElementById('st_sb_wi_num')?.addEventListener('change', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
         document.getElementById('st_sb_wi_num')?.addEventListener('input', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, true); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
         document.getElementById('st_sb_wi_rec')?.addEventListener('click', () => {
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             applyWiCacheLimit(hw.recommended, false);
             if (lastWiScanData) renderWiScanBox(lastWiScanData);
         });
@@ -1127,6 +1263,7 @@ export function createDrawerUi(handle = {}) {
                 refreshWiCacheUi();
                 serverRamPanel.refreshServerRamUi();
                 refreshTabForensicsUi();
+                localExtFilterHandle?.refresh?.().catch(() => {});
                 serverRamPanel.syncHostRam();
                 runWiKeywordScan();
                 if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
@@ -1139,9 +1276,7 @@ export function createDrawerUi(handle = {}) {
             if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
                 window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
             }
-            const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
-            const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
-            window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+            syncThinWiCacheCap();
             refreshWiCacheUi();
         });
 
@@ -1180,6 +1315,7 @@ export function createDrawerUi(handle = {}) {
             syncCb('st_sb_v9_compat', prefs.v9CompatMode);
             syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
             syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
+            syncCb('st_sb_hide_floating_widgets', syncHideFloatingWidgetsFromStorage());
             refreshIosThinUi();
             refreshImgProxyUi();
             refreshScrollWarnUi();
@@ -1193,9 +1329,7 @@ export function createDrawerUi(handle = {}) {
         if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
             window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
         }
-        const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
-        const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
-        window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+        syncThinWiCacheCap();
         updateStatsUi();
         refreshFn();
         return true;
