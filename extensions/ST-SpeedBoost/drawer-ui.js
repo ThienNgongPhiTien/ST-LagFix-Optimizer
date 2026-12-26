@@ -5,30 +5,39 @@ import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
 import { runFullBrowserDiagnosis, renderBrowserDoctorHtml } from './browser-doctor.js';
 import { applyLazyChatMedia, shouldEnableDisplayImageProxy } from './chat-viewport.js';
 import { mountInStLanQrWidget } from './qr-lan-widget.js';
+import { isLoopbackHostname } from './ios-thin-client.js';
 
 /**
+ * Copies diagnostic text to clipboard with an iOS HTTP-LAN compatible fallback when Clipboard API is unavailable.
  * @param {string} text
+ * @param {{ nav?: any, doc?: Document | null }} [env]
  * @returns {Promise<boolean>}
  */
-async function copyDiagText(text) {
+export async function copyDiagText(text, env = {}) {
+    const nav = env.nav !== undefined ? env.nav : (typeof navigator !== 'undefined' ? navigator : null);
+    const doc = env.doc !== undefined ? env.doc : (typeof document !== 'undefined' ? document : null);
     try {
-        if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(text);
+        if (nav?.clipboard?.writeText) {
+            await nav.clipboard.writeText(text);
             return true;
         }
     } catch {}
-    const ta = document.createElement('textarea');
+    if (!doc || typeof doc.createElement !== 'function' || !doc.body) return false;
+    const ta = /** @type {HTMLTextAreaElement} */ (doc.createElement('textarea'));
     ta.value = text;
-    ta.setAttribute('readonly', 'true');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-    document.body.appendChild(ta);
+    ta.contentEditable = 'true';
+    ta.readOnly = false;
+    ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;font-size:16px;';
+    doc.body.appendChild(ta);
     try {
-        ta.select();
-        return document.execCommand('copy');
+        if (typeof ta.focus === 'function') ta.focus();
+        if (typeof ta.select === 'function') ta.select();
+        if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, text.length);
+        return typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
     } catch {
         return false;
     } finally {
-        ta.remove();
+        try { ta.remove(); } catch {}
     }
 }
 
@@ -626,22 +635,11 @@ export function createDrawerUi(handle = {}) {
             const line = typeof formatTabForensicsLine === 'function' ? formatTabForensicsLine() : '';
             if (!line) return;
             const btn = document.getElementById('st_sb_tf_copy');
-            try {
-                if (navigator.clipboard?.writeText) {
-                    await navigator.clipboard.writeText(line);
-                } else {
-                    const ta = document.createElement('textarea');
-                    ta.value = line;
-                    document.body.appendChild(ta);
-                    ta.select();
-                    document.execCommand('copy');
-                    ta.remove();
-                }
-                if (btn) {
-                    btn.textContent = '✅ Đã chép!';
-                    setTimeout(() => { btn.textContent = '📋 Chép mã chẩn đoán'; }, 1800);
-                }
-            } catch {}
+            const ok = await copyDiagText(line);
+            if (btn) {
+                btn.textContent = ok ? '✅ Đã chép!' : '⚠️ Không thể chép';
+                setTimeout(() => { btn.textContent = '📋 Chép mã chẩn đoán'; }, 1800);
+            }
         });
         document.getElementById('st_sb_tf_clear')?.addEventListener('click', () => {
             clearTabForensicsReport?.();
@@ -1079,8 +1077,12 @@ export function createDrawerUi(handle = {}) {
         window.addEventListener('st-lag-profiler-ready', refreshLagLogUi);
         window.addEventListener('st-wi-cache-ready', () => {
             const gb = getHostRamGB();
-            if (gb) window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
-            window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended));
+            if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
+                window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
+            }
+            const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
+            const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
+            window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
             refreshWiCacheUi();
         });
 
@@ -1128,8 +1130,12 @@ export function createDrawerUi(handle = {}) {
         };
 
         const gb = getHostRamGB();
-        if (gb) window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
-        window.__ST_WI_REGEX_CACHE__?.setLimit?.(Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended));
+        if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
+            window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
+        }
+        const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
+        const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
+        window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
         updateStatsUi();
         refreshFn();
         return true;

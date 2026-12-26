@@ -14,11 +14,15 @@ const DEFAULT_MAX_PATCH_BYTES = 8 * 1024 * 1024;
 const MAX_STRING_REFS = 4096;
 const MAX_EXT_PATH_DEPTH = 3;
 
-function getDefaultExactMaxTotalChars() {
+export function getDefaultExactMaxTotalChars() {
+    if (typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true) return 0;
     const rawMem = typeof navigator !== 'undefined' ? navigator.deviceMemory : undefined;
     const mem = (rawMem === undefined || rawMem === null) ? NaN : Number(rawMem);
     const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
-    const isLowRam = (Number.isFinite(mem) && mem > 0 && mem <= 6) || /Android|iPhone|iPad|Mobile/i.test(ua);
+    const platform = typeof navigator !== 'undefined' ? String(navigator.platform || '') : '';
+    const maxTouch = typeof navigator !== 'undefined' ? (Number(navigator.maxTouchPoints) || 0) : 0;
+    const isIPadOs = platform === 'MacIntel' && maxTouch > 1;
+    const isLowRam = (Number.isFinite(mem) && mem > 0 && mem <= 6) || /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || isIPadOs;
     return isLowRam ? 0 : 4 * 1024 * 1024;
 }
 
@@ -209,14 +213,20 @@ export class SettingsSaveCoordinator {
         this.prevExactTotalChars = this.prevExactOnlyChars + this.prevStringRefChars;
     }
 
+    _effectiveExactMaxTotalChars() {
+        if (typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true) return 0;
+        return this.exactMaxTotalChars;
+    }
+
     _rememberExact(key, raw) {
+        const maxExactChars = this._effectiveExactMaxTotalChars();
         const prev = this.prevExactStrings.get(key);
         if (prev !== undefined) {
             this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - prev.length);
             this.prevExactStrings.delete(key);
             this.prevExactSigs.delete(key);
         }
-        while (this.prevExactOnlyChars + raw.length > this.exactMaxTotalChars && this.prevExactStrings.size > 0) {
+        while (this.prevExactOnlyChars + raw.length > maxExactChars && this.prevExactStrings.size > 0) {
             const oldestKey = this.prevExactStrings.keys().next().value;
             if (oldestKey === undefined) break;
             const oldestVal = this.prevExactStrings.get(oldestKey);
@@ -224,7 +234,7 @@ export class SettingsSaveCoordinator {
             this.prevExactSigs.delete(oldestKey);
             this.prevExactOnlyChars = Math.max(0, this.prevExactOnlyChars - (oldestVal?.length || 0));
         }
-        if (this.prevExactOnlyChars + raw.length <= this.exactMaxTotalChars) {
+        if (this.prevExactOnlyChars + raw.length <= maxExactChars) {
             this.prevExactStrings.set(key, raw);
             this.prevExactOnlyChars += raw.length;
         }
@@ -232,8 +242,9 @@ export class SettingsSaveCoordinator {
     }
 
     _rememberStringRef(keyPath, strVal, sig) {
-        if (this.exactMaxTotalChars <= 0) return;
-        const maxRefChars = Math.max(this.exactMaxTotalChars * 16, 64 * 1024 * 1024);
+        const maxExactChars = this._effectiveExactMaxTotalChars();
+        if (maxExactChars <= 0) return;
+        const maxRefChars = Math.max(maxExactChars * 16, 64 * 1024 * 1024);
         if (strVal.length > maxRefChars) return;
         const prev = this.prevStringRefs.get(keyPath);
         if (prev) {
@@ -280,7 +291,8 @@ export class SettingsSaveCoordinator {
         if (raw.length <= this.exactThreshold) {
             return this._hashStrPair(raw);
         }
-        if (this.exactMaxTotalChars > 0) {
+        const maxExactChars = this._effectiveExactMaxTotalChars();
+        if (maxExactChars > 0) {
             const prev = this.prevExactStrings.get(keyPath);
             if (prev === raw) {
                 this.stats.exactHits++;
@@ -290,7 +302,7 @@ export class SettingsSaveCoordinator {
         }
         this.stats.exactMisses++;
         const sig = this._hashStr128(raw);
-        if (this.exactMaxTotalChars > 0 && raw.length <= this.exactMaxTotalChars) {
+        if (maxExactChars > 0 && raw.length <= maxExactChars) {
             this._rememberExact(keyPath, raw);
             this.prevExactSigs.set(keyPath, sig);
         }
@@ -326,7 +338,8 @@ export class SettingsSaveCoordinator {
         if (raw.length <= 524288) {
             return this._signatureForRaw(keyPath, raw);
         }
-        if (this.exactMaxTotalChars > 0) {
+        const maxExactChars = this._effectiveExactMaxTotalChars();
+        if (maxExactChars > 0) {
             const prev = this.prevExactStrings.get(keyPath);
             if (prev === raw) {
                 this.stats.exactHits++;
@@ -336,7 +349,7 @@ export class SettingsSaveCoordinator {
         }
         this.stats.exactMisses++;
         const sig = await this._hashStr128Async(raw, budgetMs, isScrollingFn, waitScrollIdleFn);
-        if (this.exactMaxTotalChars > 0 && raw.length <= this.exactMaxTotalChars) {
+        if (maxExactChars > 0 && raw.length <= maxExactChars) {
             this._rememberExact(keyPath, raw);
             this.prevExactSigs.set(keyPath, sig);
         }
@@ -352,7 +365,8 @@ export class SettingsSaveCoordinator {
      * @returns {Promise<string>}
      */
     async _signatureForStringValueAsync(keyPath, strVal, budgetMs = this.budgetMs, isScrollingFn = null, waitScrollIdleFn = null) {
-        if (strVal.length >= this.exactThreshold && keyPath && this.exactMaxTotalChars > 0) {
+        const maxExactChars = this._effectiveExactMaxTotalChars();
+        if (strVal.length >= this.exactThreshold && keyPath && maxExactChars > 0) {
             const prevRef = this.prevStringRefs.get(keyPath);
             if (prevRef && prevRef.str === strVal) {
                 this.stats.exactHits++;

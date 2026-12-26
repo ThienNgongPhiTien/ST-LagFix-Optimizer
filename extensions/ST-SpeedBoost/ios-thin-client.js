@@ -1,0 +1,659 @@
+// @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+
+export const IOS_RECOVERY_STORAGE_KEY = 'st_sb_ios_recovery_v1';
+export const IOS_RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+export const IOS_RECOVERY_MAX_BYTES = 64 * 1024;
+
+const PREFS_STORAGE_KEY = 'st_speedboost_prefs_v2';
+const DEFAULT_IOS_CHAT_TRUNCATION = 16;
+const DEFAULT_IOS_WI_CACHE_MAX = 1500;
+const DRAFT_DEBOUNCE_MS = 300;
+const KEYBOARD_OPEN_DELTA_PX = 100;
+
+/**
+ * @typedef {'auto' | 'on' | 'off'} IosThinClientMode
+ * @typedef {{
+ *   isIOS: boolean,
+ *   isAndroid: boolean,
+ *   isMobileOrTablet: boolean,
+ *   isLan: boolean,
+ *   isSecure: boolean,
+ *   isJetsamConstrained: boolean,
+ * }} ClientProfile
+ * @typedef {{
+ *   chatKey: string,
+ *   avatar: string,
+ *   draft: string,
+ *   mesid: string | null,
+ *   mesOffsetPx: number,
+ *   ts: number,
+ * }} IosRecoveryRecord
+ */
+
+/** @type {{ hadIos: boolean, prevIos: any, hadTok: boolean, prevTok: any, hadComp: boolean, prevComp: any, hadTrunc: boolean, prevTrunc: any } | null} */
+let appliedGlobalsSnapshot = null;
+
+/**
+ * @param {unknown} hostname
+ * @returns {boolean}
+ */
+export function isLoopbackHostname(hostname) {
+    const clean = String(hostname ?? '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.+$/, '');
+    if (!clean) return false;
+    return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+
+/**
+ * @param {any} [win]
+ * @param {any} [nav]
+ * @param {any} [loc]
+ * @returns {ClientProfile}
+ */
+export function detectClientProfile(win = globalThis, nav = undefined, loc = undefined) {
+    const effNav = nav !== undefined ? nav : (win?.navigator ?? globalThis.navigator);
+    const effLoc = loc !== undefined ? loc : (win?.location ?? globalThis.location);
+    const ua = String(effNav?.userAgent || '');
+    const platform = String(effNav?.platform || '');
+    const maxTouch = Number(effNav?.maxTouchPoints) || 0;
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (platform === 'MacIntel' && maxTouch > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isMobileOrTablet = isIOS || isAndroid || /webOS|Mobile/i.test(ua);
+    const host = String(effLoc?.hostname || '').trim();
+    const isLan = Boolean(host) && !isLoopbackHostname(host);
+    const isSecure = Boolean(win?.isSecureContext);
+    const isJetsamConstrained = isIOS;
+    return { isIOS, isAndroid, isMobileOrTablet, isLan, isSecure, isJetsamConstrained };
+}
+
+/**
+ * @param {unknown} mode
+ * @returns {IosThinClientMode}
+ */
+function normalizeThinMode(mode) {
+    const raw = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
+    if (raw === 'on' || raw === 'off' || raw === 'auto') return raw;
+    return 'auto';
+}
+
+/**
+ * @param {unknown} mode
+ * @param {Partial<ClientProfile> | null | undefined} profile
+ * @returns {boolean}
+ */
+export function resolveIosThinClientActive(mode, profile) {
+    const norm = normalizeThinMode(mode);
+    if (norm === 'on') return true;
+    if (norm === 'off') return false;
+    return Boolean(profile?.isIOS);
+}
+
+/**
+ * @param {typeof globalThis} g
+ * @returns {void}
+ */
+function capWiRegexCache(g) {
+    try {
+        const wiCache = g.__ST_WI_REGEX_CACHE__;
+        if (!wiCache) return;
+        if (typeof wiCache.setMaxEntries === 'function') {
+            wiCache.setMaxEntries(DEFAULT_IOS_WI_CACHE_MAX);
+        } else if (typeof wiCache.setLimit === 'function') {
+            wiCache.setLimit(DEFAULT_IOS_WI_CACHE_MAX);
+        }
+    } catch {}
+}
+
+/**
+ * @param {boolean} active
+ * @param {Document | null | undefined} [doc]
+ * @returns {void}
+ */
+export function applyIosThinClientGlobals(active, doc = typeof document !== 'undefined' ? document : null) {
+    const g = globalThis;
+    if (active) {
+        if (!appliedGlobalsSnapshot || g.__ST_IOS_THIN_CLIENT__ !== true) {
+            appliedGlobalsSnapshot = {
+                hadIos: '__ST_IOS_THIN_CLIENT__' in g,
+                prevIos: g.__ST_IOS_THIN_CLIENT__,
+                hadTok: '__ST_V12_DISABLE_TOKEN_WORKER__' in g,
+                prevTok: g.__ST_V12_DISABLE_TOKEN_WORKER__,
+                hadComp: '__ST_V12_DISABLE_COMPUTE_WORKER__' in g,
+                prevComp: g.__ST_V12_DISABLE_COMPUTE_WORKER__,
+                hadTrunc: '__ST_LOCAL_CHAT_TRUNCATION__' in g,
+                prevTrunc: g.__ST_LOCAL_CHAT_TRUNCATION__,
+            };
+        }
+        g.__ST_IOS_THIN_CLIENT__ = true;
+        g.__ST_V12_DISABLE_TOKEN_WORKER__ = true;
+        g.__ST_V12_DISABLE_COMPUTE_WORKER__ = true;
+        g.__ST_LOCAL_CHAT_TRUNCATION__ = DEFAULT_IOS_CHAT_TRUNCATION;
+        doc?.documentElement?.classList?.add('st-ios-jetsam-guard');
+        capWiRegexCache(g);
+        return;
+    }
+    if (!appliedGlobalsSnapshot) return;
+    const snap = appliedGlobalsSnapshot;
+    appliedGlobalsSnapshot = null;
+    if (snap.hadIos) g.__ST_IOS_THIN_CLIENT__ = snap.prevIos;
+    else delete g.__ST_IOS_THIN_CLIENT__;
+    if (snap.hadTok) g.__ST_V12_DISABLE_TOKEN_WORKER__ = snap.prevTok;
+    else delete g.__ST_V12_DISABLE_TOKEN_WORKER__;
+    if (snap.hadComp) g.__ST_V12_DISABLE_COMPUTE_WORKER__ = snap.prevComp;
+    else delete g.__ST_V12_DISABLE_COMPUTE_WORKER__;
+    if (snap.hadTrunc) g.__ST_LOCAL_CHAT_TRUNCATION__ = snap.prevTrunc;
+    else delete g.__ST_LOCAL_CHAT_TRUNCATION__;
+    doc?.documentElement?.classList?.remove('st-ios-jetsam-guard');
+}
+
+/**
+ * @param {string} str
+ * @returns {number}
+ */
+function utf8ByteLength(str) {
+    if (typeof TextEncoder === 'function') {
+        return new TextEncoder().encode(str).byteLength;
+    }
+    return str.length * 2;
+}
+
+/**
+ * Truncates `draft` cleanly so serialized JSON never exceeds `maxBytes` UTF-8 bytes.
+ * @param {IosRecoveryRecord} record
+ * @param {number} [maxBytes]
+ * @returns {{ record: IosRecoveryRecord, json: string }}
+ */
+function fitRecoveryRecord(record, maxBytes = IOS_RECOVERY_MAX_BYTES) {
+    const initialJson = JSON.stringify(record);
+    if (utf8ByteLength(initialJson) <= maxBytes) {
+        return { record, json: initialJson };
+    }
+    const emptyDraftRec = { ...record, draft: '' };
+    if (utf8ByteLength(JSON.stringify(emptyDraftRec)) > maxBytes) {
+        /** @type {IosRecoveryRecord} */
+        const minimal = {
+            chatKey: String(record.chatKey || '').slice(0, 256),
+            avatar: String(record.avatar || '').slice(0, 256),
+            draft: '',
+            mesid: record.mesid,
+            mesOffsetPx: record.mesOffsetPx,
+            ts: record.ts,
+        };
+        return { record: minimal, json: JSON.stringify(minimal) };
+    }
+    const origDraft = String(record.draft || '');
+    let lo = 0;
+    let hi = origDraft.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        const candidate = JSON.stringify({ ...record, draft: origDraft.slice(0, mid) });
+        if (utf8ByteLength(candidate) <= maxBytes) lo = mid;
+        else hi = mid - 1;
+    }
+    let cut = lo;
+    if (cut > 0) {
+        const code = origDraft.charCodeAt(cut - 1);
+        if (code >= 0xD800 && code <= 0xDBFF) cut -= 1;
+    }
+    const trimmed = { ...record, draft: origDraft.slice(0, cut) };
+    return { record: trimmed, json: JSON.stringify(trimmed) };
+}
+
+/**
+ * @param {Storage | null | undefined} storage
+ * @returns {Record<string, any>}
+ */
+function readLocalPrefs(storage) {
+    try {
+        const raw = storage?.getItem?.(PREFS_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * @param {Storage | null | undefined} storage
+ * @param {Record<string, any>} next
+ * @returns {void}
+ */
+function writeLocalPrefs(storage, next) {
+    try {
+        const merged = { ...readLocalPrefs(storage), ...next };
+        storage?.setItem?.(PREFS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {}
+}
+
+/**
+ * @param {Document | null | undefined} doc
+ * @returns {{ mesid: string | null, mesOffsetPx: number }}
+ */
+function captureVisibleScrollAnchor(doc) {
+    try {
+        const chatEl = doc?.getElementById?.('chat');
+        if (!chatEl || typeof chatEl.querySelectorAll !== 'function') {
+            return { mesid: null, mesOffsetPx: 0 };
+        }
+        const chatRect = typeof chatEl.getBoundingClientRect === 'function'
+            ? chatEl.getBoundingClientRect()
+            : { top: 0 };
+        const chatTop = Number(chatRect?.top) || 0;
+        const mesList = chatEl.querySelectorAll('.mes');
+        for (let i = 0; i < mesList.length; i++) {
+            const mes = mesList[i];
+            const rawId = mes?.getAttribute?.('mesid');
+            if (rawId === null || rawId === undefined || rawId === '') continue;
+            const rect = typeof mes.getBoundingClientRect === 'function' ? mes.getBoundingClientRect() : null;
+            if (!rect) return { mesid: String(rawId), mesOffsetPx: 0 };
+            const bottom = Number.isFinite(rect.bottom)
+                ? rect.bottom
+                : ((Number(rect.top) || 0) + (Number(rect.height) || 0));
+            if (bottom > chatTop + 2) {
+                const offsetPx = Math.round(chatTop - (Number(rect.top) || 0));
+                return { mesid: String(rawId), mesOffsetPx: Math.max(0, offsetPx) };
+            }
+        }
+    } catch {}
+    return { mesid: null, mesOffsetPx: 0 };
+}
+
+/**
+ * @param {HTMLElement | null} chatEl
+ * @param {string} mesid
+ * @returns {HTMLElement | null}
+ */
+function findMessageById(chatEl, mesid) {
+    if (!chatEl || !mesid) return null;
+    if (/^[A-Za-z0-9_-]+$/.test(mesid) && typeof chatEl.querySelector === 'function') {
+        const direct = /** @type {HTMLElement | null} */ (chatEl.querySelector(`[mesid="${mesid}"]`));
+        if (direct) return direct;
+    }
+    if (typeof chatEl.querySelectorAll === 'function') {
+        const list = chatEl.querySelectorAll('.mes');
+        for (let i = 0; i < list.length; i++) {
+            if (list[i]?.getAttribute?.('mesid') === mesid) {
+                return /** @type {HTMLElement} */ (list[i]);
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Initializes isolated per-device iOS WebKit Thin-Client (Jetsam Guard), visualViewport keyboard tracking,
+ * background trim hooks, and local draft/scroll recovery.
+ * @param {{
+ *   getPrefs?: (() => Record<string, any> | null | undefined) | null,
+ *   setPrefs?: ((next: Record<string, any>) => void) | null,
+ *   onEmergencyTrim?: (() => void) | null,
+ *   getChatKey?: (() => string) | null,
+ *   win?: any,
+ *   doc?: Document | null,
+ *   nav?: any,
+ *   loc?: any,
+ *   storage?: Storage | null,
+ *   nowFn?: () => number,
+ * }} [opts]
+ */
+export function initIosThinClient(opts = {}) {
+    const win = opts.win ?? (typeof window !== 'undefined' ? window : globalThis);
+    const doc = opts.doc !== undefined ? opts.doc : (win?.document ?? (typeof document !== 'undefined' ? document : null));
+    const nav = opts.nav !== undefined ? opts.nav : (win?.navigator ?? globalThis.navigator);
+    const loc = opts.loc !== undefined ? opts.loc : (win?.location ?? globalThis.location);
+    const storage = opts.storage !== undefined
+        ? opts.storage
+        : (() => {
+            try { return win?.localStorage ?? globalThis.localStorage ?? null; } catch { return null; }
+        })();
+    const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : () => Date.now();
+    const getPrefs = typeof opts.getPrefs === 'function' ? opts.getPrefs : () => readLocalPrefs(storage);
+    const setPrefs = typeof opts.setPrefs === 'function' ? opts.setPrefs : (next) => writeLocalPrefs(storage, next);
+
+    const profile = detectClientProfile(win, nav, loc);
+    let mode = normalizeThinMode(getPrefs()?.iosThinClient);
+    let active = resolveIosThinClientActive(mode, profile);
+    applyIosThinClientGlobals(active, doc);
+
+    let destroyed = false;
+    let vvBound = false;
+    let vvRafId = 0;
+    /** @type {any} */
+    let draftTimer = null;
+    /** @type {any} */
+    let boundEventSource = null;
+
+    const getStContext = () => {
+        try {
+            return win?.SillyTavern?.getContext?.() || globalThis.SillyTavern?.getContext?.() || null;
+        } catch {
+            return null;
+        }
+    };
+
+    const resolveChatMeta = () => {
+        const ctx = getStContext();
+        const chatId = ctx?.chatId ?? ctx?.getCurrentChatId?.() ?? '';
+        const chid = ctx?.characterId;
+        const charObj = (chid !== undefined && chid !== null && Array.isArray(ctx?.characters))
+            ? ctx.characters[chid]
+            : null;
+        const avatar = String(charObj?.avatar || ctx?.groupId || '');
+        const chatKey = String(chatId || opts.getChatKey?.() || '');
+        return { chatKey, avatar };
+    };
+
+    const updateViewportVar = () => {
+        const vv = win?.visualViewport;
+        if (!vv || !Number.isFinite(vv.height) || vv.height <= 0) return;
+        try {
+            doc?.documentElement?.style?.setProperty?.('--st-vv-height', `${Math.round(vv.height)}px`);
+        } catch {}
+    };
+
+    const scheduleVvUpdate = () => {
+        if (destroyed || vvRafId) return;
+        const raf = typeof win?.requestAnimationFrame === 'function'
+            ? win.requestAnimationFrame.bind(win)
+            : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+        if (raf) {
+            vvRafId = raf(() => {
+                vvRafId = 0;
+                if (!destroyed) updateViewportVar();
+            });
+        } else {
+            updateViewportVar();
+        }
+    };
+
+    const ensureViewportListeners = () => {
+        if (vvBound || (!profile.isIOS && !active)) return;
+        const vv = win?.visualViewport;
+        if (!vv || typeof vv.addEventListener !== 'function') return;
+        vvBound = true;
+        updateViewportVar();
+        vv.addEventListener('resize', scheduleVvUpdate, { passive: true });
+        vv.addEventListener('scroll', scheduleVvUpdate, { passive: true });
+    };
+
+    const isKeyboardOpen = () => {
+        const vv = win?.visualViewport;
+        const ih = Number(win?.innerHeight) || 0;
+        if (!vv || !Number.isFinite(vv.height) || ih <= 0) return false;
+        return vv.height < (ih - KEYBOARD_OPEN_DELTA_PX);
+    };
+
+    const clearDraftTimer = () => {
+        if (draftTimer !== null) {
+            try { (win?.clearTimeout || clearTimeout)(draftTimer); } catch {}
+            draftTimer = null;
+        }
+    };
+
+    const saveRecoveryNow = () => {
+        if (destroyed) return null;
+        const ta = /** @type {HTMLTextAreaElement | null} */ (doc?.getElementById?.('send_textarea') || null);
+        const draft = typeof ta?.value === 'string' ? ta.value : '';
+        const { chatKey, avatar } = resolveChatMeta();
+        const { mesid, mesOffsetPx } = captureVisibleScrollAnchor(doc);
+        if (!chatKey && !draft && mesid === null) return null;
+        /** @type {IosRecoveryRecord} */
+        const rawRec = {
+            chatKey,
+            avatar,
+            draft,
+            mesid,
+            mesOffsetPx,
+            ts: nowFn(),
+        };
+        const { record, json } = fitRecoveryRecord(rawRec, IOS_RECOVERY_MAX_BYTES);
+        try {
+            storage?.setItem?.(IOS_RECOVERY_STORAGE_KEY, json);
+        } catch {}
+        return record;
+    };
+
+    const clearDraft = () => {
+        clearDraftTimer();
+        try {
+            storage?.removeItem?.(IOS_RECOVERY_STORAGE_KEY);
+        } catch {}
+    };
+
+    /**
+     * @param {string} [chatKeyOverride]
+     * @returns {{ restoredDraft: boolean, restoredScroll: boolean, reason?: string, record?: IosRecoveryRecord }}
+     */
+    const restoreRecoveryForChat = (chatKeyOverride) => {
+        /** @type {IosRecoveryRecord | null} */
+        let record = null;
+        try {
+            const raw = storage?.getItem?.(IOS_RECOVERY_STORAGE_KEY);
+            if (!raw) return { restoredDraft: false, restoredScroll: false, reason: 'empty' };
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') record = parsed;
+        } catch {
+            return { restoredDraft: false, restoredScroll: false, reason: 'corrupt' };
+        }
+        if (!record) return { restoredDraft: false, restoredScroll: false, reason: 'empty' };
+
+        const age = nowFn() - Number(record.ts || 0);
+        if (!Number.isFinite(age) || age < 0 || age > IOS_RECOVERY_TTL_MS) {
+            try { storage?.removeItem?.(IOS_RECOVERY_STORAGE_KEY); } catch {}
+            return { restoredDraft: false, restoredScroll: false, reason: 'expired' };
+        }
+
+        const expectedChatKey = chatKeyOverride !== undefined ? String(chatKeyOverride || '') : resolveChatMeta().chatKey;
+        if (String(record.chatKey || '') !== expectedChatKey) {
+            return { restoredDraft: false, restoredScroll: false, reason: 'chat_mismatch' };
+        }
+
+        let restoredDraft = false;
+        const ta = /** @type {HTMLTextAreaElement | null} */ (doc?.getElementById?.('send_textarea') || null);
+        if (ta && typeof record.draft === 'string' && record.draft.length > 0 && String(ta.value || '') === '') {
+            ta.value = record.draft;
+            try {
+                const EvCtor = win?.Event || globalThis.Event;
+                if (typeof EvCtor === 'function') {
+                    ta.dispatchEvent(new EvCtor('input', { bubbles: true }));
+                }
+            } catch {}
+            restoredDraft = true;
+        }
+
+        let restoredScroll = false;
+        if (record.mesid !== null && record.mesid !== undefined && record.mesid !== '') {
+            const chatEl = /** @type {HTMLElement | null} */ (doc?.getElementById?.('chat') || null);
+            const targetMes = findMessageById(chatEl, String(record.mesid));
+            if (chatEl && targetMes) {
+                const offsetPx = Number.isFinite(Number(record.mesOffsetPx)) ? Math.max(0, Number(record.mesOffsetPx)) : 0;
+                try {
+                    if (typeof targetMes.getBoundingClientRect === 'function' && typeof chatEl.getBoundingClientRect === 'function') {
+                        const cTop = Number(chatEl.getBoundingClientRect()?.top) || 0;
+                        const mTop = Number(targetMes.getBoundingClientRect()?.top) || 0;
+                        chatEl.scrollTop = Math.max(0, (Number(chatEl.scrollTop) || 0) + (mTop - cTop) + offsetPx);
+                        restoredScroll = true;
+                    } else if (typeof targetMes.offsetTop === 'number' && Number.isFinite(targetMes.offsetTop)) {
+                        chatEl.scrollTop = Math.max(0, targetMes.offsetTop + offsetPx);
+                        restoredScroll = true;
+                    } else if (typeof targetMes.scrollIntoView === 'function') {
+                        targetMes.scrollIntoView({ block: 'start' });
+                        restoredScroll = true;
+                    }
+                } catch {}
+            }
+        }
+
+        return { restoredDraft, restoredScroll, record };
+    };
+
+    const runEmergencyTrim = () => {
+        if (!active) return;
+        try { opts.onEmergencyTrim?.(); } catch {}
+        try { globalThis.__ST_V8_TRIM_MEDIA_LRU__?.(); } catch {}
+        try { globalThis.__ST_IOS_EMERGENCY_TRIM__?.(); } catch {}
+    };
+
+    /** @param {Event} ev */
+    const onInput = (ev) => {
+        if (destroyed) return;
+        if (!boundEventSource) bindStEvents();
+        const target = /** @type {HTMLTextAreaElement | null} */ (ev?.target || null);
+        if (!target || target.id !== 'send_textarea') return;
+        clearDraftTimer();
+        const sched = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+        draftTimer = sched(() => {
+            draftTimer = null;
+            if (destroyed) return;
+            if (!target.value) clearDraft();
+            else saveRecoveryNow();
+        }, DRAFT_DEBOUNCE_MS);
+    };
+
+    const onVisibilityChange = () => {
+        if (destroyed || doc?.visibilityState !== 'hidden') return;
+        clearDraftTimer();
+        saveRecoveryNow();
+        runEmergencyTrim();
+    };
+
+    const onPageHide = () => {
+        if (destroyed) return;
+        clearDraftTimer();
+        saveRecoveryNow();
+        runEmergencyTrim();
+    };
+
+    /** @param {Event} ev */
+    const onCaptureClick = (ev) => {
+        if (destroyed || !active) return;
+        const target = /** @type {Element | null} */ (ev?.target || null);
+        const btn = target && typeof target.closest === 'function'
+            ? target.closest('#show_more_messages')
+            : (target?.id === 'show_more_messages' ? target : null);
+        if (!btn) return;
+        try {
+            const pu = getStContext()?.powerUserSettings;
+            if (!pu || Number(pu.chat_truncation) !== 0) return;
+            const origVal = pu.chat_truncation;
+            const localChunk = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || DEFAULT_IOS_CHAT_TRUNCATION;
+            pu.chat_truncation = localChunk;
+            queueMicrotask(() => {
+                try {
+                    if (pu.chat_truncation === localChunk) pu.chat_truncation = origVal;
+                } catch {}
+            });
+        } catch {}
+    };
+
+    const onWiCacheReady = () => {
+        if (!destroyed && active) capWiRegexCache(globalThis);
+    };
+
+    const onChatLoaded = () => {
+        if (!destroyed) restoreRecoveryForChat();
+    };
+    const onMessageSent = () => {
+        if (!destroyed) clearDraft();
+    };
+
+    /** @type {Array<{ ev: string, fn: Function }>} */
+    const stHooks = [];
+    const bindStEvents = () => {
+        if (boundEventSource || destroyed) return;
+        const ctx = getStContext();
+        const evSrc = ctx?.eventSource;
+        const evTypes = ctx?.eventTypes;
+        if (!evSrc || typeof evSrc.on !== 'function' || !evTypes) return;
+        boundEventSource = evSrc;
+        const loadEv = evTypes.CHAT_LOADED || evTypes.CHAT_CHANGED;
+        if (loadEv) {
+            evSrc.on(loadEv, onChatLoaded);
+            stHooks.push({ ev: loadEv, fn: onChatLoaded });
+        }
+        if (evTypes.MESSAGE_SENT) {
+            evSrc.on(evTypes.MESSAGE_SENT, onMessageSent);
+            stHooks.push({ ev: evTypes.MESSAGE_SENT, fn: onMessageSent });
+        }
+    };
+
+    const onDomReady = () => {
+        if (!destroyed) bindStEvents();
+    };
+
+    ensureViewportListeners();
+    bindStEvents();
+    doc?.addEventListener?.('DOMContentLoaded', onDomReady, { once: true });
+    doc?.addEventListener?.('input', onInput, { passive: true });
+    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+    doc?.addEventListener?.('click', onCaptureClick, true);
+    win?.addEventListener?.('pagehide', onPageHide);
+    win?.addEventListener?.('st-wi-cache-ready', onWiCacheReady);
+
+    /**
+     * @param {IosThinClientMode | string} nextMode
+     * @returns {{ mode: IosThinClientMode, active: boolean }}
+     */
+    const setMode = (nextMode) => {
+        mode = normalizeThinMode(nextMode);
+        active = resolveIosThinClientActive(mode, profile);
+        const cur = getPrefs();
+        const nextPrefs = cur && typeof cur === 'object'
+            ? { ...cur, iosThinClient: mode }
+            : { iosThinClient: mode };
+        try { setPrefs(nextPrefs); } catch {}
+        applyIosThinClientGlobals(active, doc);
+        ensureViewportListeners();
+        return { mode, active };
+    };
+
+    const controller = {
+        get active() { return active; },
+        get mode() { return mode; },
+        profile,
+        isKeyboardOpen,
+        setMode,
+        saveRecoveryNow,
+        restoreRecoveryForChat,
+        clearDraft,
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            clearDraftTimer();
+            if (vvRafId) {
+                try { (win?.cancelAnimationFrame || cancelAnimationFrame)(vvRafId); } catch {}
+                vvRafId = 0;
+            }
+            if (vvBound) {
+                vvBound = false;
+                try {
+                    win?.visualViewport?.removeEventListener?.('resize', scheduleVvUpdate);
+                    win?.visualViewport?.removeEventListener?.('scroll', scheduleVvUpdate);
+                } catch {}
+            }
+            try {
+                doc?.removeEventListener?.('DOMContentLoaded', onDomReady);
+                doc?.removeEventListener?.('input', onInput);
+                doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+                doc?.removeEventListener?.('click', onCaptureClick, true);
+                win?.removeEventListener?.('pagehide', onPageHide);
+                win?.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
+            } catch {}
+            if (boundEventSource && typeof boundEventSource.off === 'function') {
+                for (const h of stHooks) {
+                    try { boundEventSource.off(h.ev, h.fn); } catch {}
+                }
+            }
+            stHooks.length = 0;
+            boundEventSource = null;
+            applyIosThinClientGlobals(false, doc);
+            if (globalThis.__ST_IOS_THIN_CONTROLLER__ === controller) {
+                delete globalThis.__ST_IOS_THIN_CONTROLLER__;
+            }
+        },
+    };
+
+    globalThis.__ST_IOS_THIN_CONTROLLER__ = controller;
+    return controller;
+}

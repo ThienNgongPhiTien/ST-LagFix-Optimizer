@@ -17,7 +17,7 @@ let readyCharIndexMap = null;
 let buildingCharIndexSig = '';
 
 function isWorkerEnabled() {
-    if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ === true) return false;
+    if (globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ === true || globalThis.__ST_IOS_THIN_CLIENT__ === true) return false;
     if (workerBroken) return false;
     return typeof Worker === 'function';
 }

@@ -1,5 +1,6 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+import { isLoopbackHostname } from './ios-thin-client.js';
 /**
  * Fetches a plugin endpoint with automatic fallback if the server plugin is unavailable.
  * @param {string} pluginPath
@@ -211,6 +212,9 @@ function syncMiniSlider(prefix, val, maxVal, stepVal = null) {
  *   getDetectedServerRam: () => Record<string, any> | null,
  *   setDetectedServerRam: (srv: Record<string, any>) => void,
  *   onServerRamSynced?: (() => void) | null,
+ *   hostname?: string,
+ *   targetWindow?: any,
+ *   targetStorage?: Storage | null,
  * }} options
  */
 export function createServerRamPanelController({
@@ -221,6 +225,9 @@ export function createServerRamPanelController({
     getDetectedServerRam,
     setDetectedServerRam,
     onServerRamSynced,
+    hostname = undefined,
+    targetWindow = typeof window !== 'undefined' ? window : globalThis,
+    targetStorage = typeof sessionStorage !== 'undefined' ? sessionStorage : null,
 }) {
     /** @type {number | null} */
     let srvDraftBudgetMB = null;
@@ -305,6 +312,7 @@ export function createServerRamPanelController({
             srvWarnMsg = msg;
             srvWarnIsOk = isOk;
         }
+        if (typeof document === 'undefined') return;
         const tierEl = document.getElementById('st_sb_srv_tier');
         const rangeEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_range'));
         const numEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_srv_num'));
@@ -967,20 +975,26 @@ export function createServerRamPanelController({
 
     async function syncHostRam() {
         try {
-            const cachedGb = getDetectedHostRamGB();
-            if (cachedGb) {
-                window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(cachedGb);
+            const activeHost = hostname !== undefined
+                ? String(hostname || '')
+                : (typeof targetWindow?.location?.hostname === 'string'
+                    ? targetWindow.location.hostname
+                    : (typeof location !== 'undefined' ? String(location.hostname || '') : ''));
+            const isLocalHost = isLoopbackHostname(activeHost);
+            const cachedGb = isLocalHost ? getDetectedHostRamGB() : null;
+            if (isLocalHost && cachedGb) {
+                targetWindow?.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(cachedGb);
                 onServerRamSynced?.();
             }
             const resp = await fetchPluginWithFallback('/api/plugins/st-lagfix-server/host-ram', '/api/worldinfo/host-ram', { method: 'GET', credentials: 'same-origin' });
             if (resp.ok) {
                 const data = await resp.json().catch(() => null);
                 const gb = Number(data?.host_ram_gb);
-                if (Number.isFinite(gb) && gb > 0) {
+                if (isLocalHost && Number.isFinite(gb) && gb > 0) {
                     const rounded = Math.round(gb);
                     setDetectedHostRamGB(rounded);
-                    try { sessionStorage.setItem(hostRamCacheKey, String(rounded)); } catch {}
-                    window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(rounded);
+                    try { targetStorage?.setItem?.(hostRamCacheKey, String(rounded)); } catch {}
+                    targetWindow?.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(rounded);
                 }
                 ingestServerRamData(data);
                 onServerRamSynced?.();

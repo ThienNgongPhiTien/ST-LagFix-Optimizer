@@ -64,6 +64,8 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     PIPELINE_PROFILER: '__ST_PIPELINE_PROFILER__',
     IOS_THIN_CLIENT: '__ST_IOS_THIN_CLIENT__',
     LOCAL_CHAT_TRUNCATION: '__ST_LOCAL_CHAT_TRUNCATION__',
+    IOS_EMERGENCY_TRIM: '__ST_IOS_EMERGENCY_TRIM__',
+    IOS_THIN_CONTROLLER: '__ST_IOS_THIN_CONTROLLER__',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

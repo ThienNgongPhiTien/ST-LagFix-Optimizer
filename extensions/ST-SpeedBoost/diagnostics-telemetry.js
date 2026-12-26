@@ -539,6 +539,10 @@ export function createTelemetryReporter({
  *   navType?: string,
  *   prevRecord?: Record<string, any> | null,
  *   now?: number,
+ *   userAgent?: string,
+ *   platform?: string,
+ *   maxTouchPoints?: number,
+ *   isIOS?: boolean,
  * }} [options]
  * @returns {{ wasReset: boolean, reasonCode: string, titleVi: string, detailVi: string }}
  */
@@ -547,7 +551,19 @@ export function classifyTabResetEvent({
     navType = 'unknown',
     prevRecord = null,
     now = Date.now(),
+    userAgent = undefined,
+    platform = undefined,
+    maxTouchPoints = undefined,
+    isIOS = undefined,
 } = {}) {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const ua = userAgent !== undefined ? String(userAgent || '') : String(nav?.userAgent || '');
+    const plat = platform !== undefined ? String(platform || '') : String(nav?.platform || '');
+    const touchPts = maxTouchPoints !== undefined ? (Number(maxTouchPoints) || 0) : (Number(nav?.maxTouchPoints) || 0);
+    const iosClient = typeof isIOS === 'boolean'
+        ? isIOS
+        : (/iPhone|iPad|iPod/i.test(ua) || (plat === 'MacIntel' && touchPts > 1));
+
     if (wasDiscarded) {
         const hiddenSec = prevRecord?.hiddenAt ? Math.max(0, Math.round((now - prevRecord.hiddenAt) / 1000)) : null;
         return {
@@ -560,6 +576,14 @@ export function classifyTabResetEvent({
     const recentPrev = Boolean(prevRecord && Number.isFinite(prevRecord.ts) && (now - prevRecord.ts) < 30 * 60 * 1000);
     if (recentPrev && prevRecord && !prevRecord.hadPagehide && !prevRecord.hadBeforeUnload && navType !== 'reload') {
         const hiddenSec = prevRecord.hiddenAt ? Math.max(0, Math.round((now - prevRecord.hiddenAt) / 1000)) : null;
+        if (iosClient) {
+            return {
+                wasReset: true,
+                reasonCode: 'ios_jetsam_discard',
+                titleVi: 'iOS WebKit (Jetsam) thu hồi tab do áp lực RAM',
+                detailVi: `Tab bị hệ thống iOS/iPadOS đóng nền không qua pagehide${hiddenSec !== null ? ` (ẩn ${hiddenSec}s)` : ''} — đây là giới hạn RAM mỗi tab của WebKit/Jetsam, không phải lỗi SillyTavern.`,
+            };
+        }
         const heapTxt = prevRecord.heapMB ? `${prevRecord.heapMB} MB` : 'không rõ';
         return {
             wasReset: true,
@@ -662,7 +686,15 @@ export function installTabResetForensics({
         ? prevRecord.tabId
         : `t_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const initialReport = {
-        ...classifyTabResetEvent({ wasDiscarded, navType, prevRecord, now }),
+        ...classifyTabResetEvent({
+            wasDiscarded,
+            navType,
+            prevRecord,
+            now,
+            userAgent: targetWindow.navigator?.userAgent,
+            platform: targetWindow.navigator?.platform,
+            maxTouchPoints: targetWindow.navigator?.maxTouchPoints,
+        }),
         tabId,
         capturedAt: now,
         wasDiscarded,

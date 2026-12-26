@@ -1232,3 +1232,42 @@ html.st-smooth-gpu:not(.st-streaming) #send_textarea:not([style*="--prog"]) {
     clip-path: none !important;
     transition: clip-path 0s !important;
 }
+
+/* iOS WebKit Thin-Client / Jetsam Guard (static root class only) */
+html.st-ios-jetsam-guard,
+html.st-ios-jetsam-guard * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+html.st-ios-jetsam-guard #bg1,
+html.st-ios-jetsam-guard #bg_custom,
+html.st-ios-jetsam-guard #sheld::before,
+html.st-ios-jetsam-guard #top-bar,
+html.st-ios-jetsam-guard #send_form,
+html.st-ios-jetsam-guard .drawer-content,
+html.st-ios-jetsam-guard .popup {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    will-change: auto !important;
+}
+
+html.st-ios-jetsam-guard #chat .mes *,
+html.st-ios-jetsam-guard #chat .mes *::before,
+html.st-ios-jetsam-guard #chat .mes *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+}
+
+html.st-ios-jetsam-guard feTurbulence,
+html.st-ios-jetsam-guard feDisplacementMap,
+html.st-ios-jetsam-guard feGaussianBlur {
+    display: none !important;
+}
+
+html.st-ios-jetsam-guard #sheld {
+    max-height: var(--st-vv-height, 100dvh);
+}

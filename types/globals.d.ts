@@ -77,7 +77,7 @@ interface StLagFixGlobals {
     __ST_V8_DISABLE_MEDIA_LRU__?: boolean;
     __ST_V8_ENABLE_DELTA_SAVE__?: boolean;
     __ST_V8_SWEEP_MEDIA_BLOBS__?: (rootEl?: Element | Document | null, opts?: Record<string, any>) => any;
-    __ST_V8_TRIM_MEDIA_LRU__?: () => void;
+    __ST_V8_TRIM_MEDIA_LRU__?: () => number | void;
     __ST_V9_PRESET_MIRROR__?: Record<string, any>;
     __ST_MULTITAB_SYNC__?: Record<string, any>;
     __ST_SB_LOADED_VERSION__?: string;
@@ -96,6 +96,8 @@ interface StLagFixGlobals {
     __ST_PIPELINE_PROFILER__?: Record<string, any>;
     __ST_IOS_THIN_CLIENT__?: boolean;
     __ST_LOCAL_CHAT_TRUNCATION__?: number;
+    __ST_IOS_EMERGENCY_TRIM__?: () => void;
+    __ST_IOS_THIN_CONTROLLER__?: Record<string, any> | null;
 }
 
 interface Window extends StLagFixGlobals {
@@ -172,7 +174,7 @@ declare var __ST_V8_DISABLE_DELTA_SAVE__: boolean | undefined;
 declare var __ST_V8_DISABLE_MEDIA_LRU__: boolean | undefined;
 declare var __ST_V8_ENABLE_DELTA_SAVE__: boolean | undefined;
 declare var __ST_V8_SWEEP_MEDIA_BLOBS__: ((rootEl?: Element | Document | null, opts?: Record<string, any>) => any) | undefined;
-declare var __ST_V8_TRIM_MEDIA_LRU__: (() => void) | undefined;
+declare var __ST_V8_TRIM_MEDIA_LRU__: (() => number | void) | undefined;
 declare var __ST_V9_PRESET_MIRROR__: Record<string, any> | undefined;
 declare var __ST_MULTITAB_SYNC__: Record<string, any> | undefined;
 declare var __ST_SB_LOADED_VERSION__: string | undefined;
@@ -181,6 +183,8 @@ declare var __ST_TAB_RESET_FORENSICS__: ({ installed?: boolean; getReport?: () =
 declare var __ST_PIPELINE_PROFILER__: Record<string, any> | undefined;
 declare var __ST_IOS_THIN_CLIENT__: boolean | undefined;
 declare var __ST_LOCAL_CHAT_TRUNCATION__: number | undefined;
+declare var __ST_IOS_EMERGENCY_TRIM__: (() => void) | undefined;
+declare var __ST_IOS_THIN_CONTROLLER__: Record<string, any> | null | undefined;
 
 declare var SillyTavern: any;
 declare var $: any;
