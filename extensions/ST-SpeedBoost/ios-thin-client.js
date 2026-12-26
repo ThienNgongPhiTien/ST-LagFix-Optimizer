@@ -19,6 +19,8 @@ const KEYBOARD_OPEN_DELTA_PX = 100;
  * @typedef {{
  *   isIOS: boolean,
  *   isAndroid: boolean,
+ *   isAndroidTablet: boolean,
+ *   isAndroidPhone: boolean,
  *   isMobileOrTablet: boolean,
  *   isLan: boolean,
  *   isSecure: boolean,
@@ -89,11 +91,16 @@ export function detectClientProfile(win = globalThis, nav = undefined, loc = und
     const dpr = (Number.isFinite(rawDpr) && rawDpr > 0) ? rawDpr : 1;
     const rawMem = Number(effNav?.deviceMemory);
     const deviceMemory = (Number.isFinite(rawMem) && rawMem > 0) ? rawMem : 0;
+    const isAndroidTablet = isAndroid && minScreenDim >= 600;
+    const isAndroidPhone = isAndroid && !isAndroidTablet;
     const isLowRamMobile = (isPhoneIOS && ((minScreenDim > 0 && minScreenDim <= 375) || dpr <= 2))
-        || (isAndroid && deviceMemory > 0 && deviceMemory <= 3);
+        || (isAndroid && deviceMemory > 0 && deviceMemory <= 3)
+        || (isAndroidPhone && deviceMemory === 0 && ((minScreenDim > 0 && minScreenDim <= 375) || dpr <= 2));
     return {
         isIOS,
         isAndroid,
+        isAndroidTablet,
+        isAndroidPhone,
         isMobileOrTablet,
         isLan,
         isSecure,
@@ -130,6 +137,7 @@ export function resolveIosThinClientTier(mode, profile) {
     if (norm === 'ultra') return 'ultra';
     if (profile?.isLowRamMobile) return 'ultra';
     if (profile?.isIOS) return 'standard';
+    if (profile?.isAndroid && profile?.isLan) return 'standard';
     return 'off';
 }
 
@@ -394,7 +402,7 @@ export function initIosThinClient(opts = {}) {
     /** @type {{ pu: Record<string, any>, origVal: any, localChunk: number, fallbackTimer: any } | null} */
     let pendingShowMoreRestore = null;
 
-    const shouldAttachRuntime = () => profile.isIOS || active;
+    const shouldAttachRuntime = () => Boolean(profile.isIOS || profile.isAndroid || profile.isMobileOrTablet || active);
 
     const getStContext = () => {
         try {
@@ -440,7 +448,7 @@ export function initIosThinClient(opts = {}) {
     };
 
     const ensureViewportListeners = () => {
-        if (vvBound || (!profile.isIOS && !active)) return;
+        if (vvBound || !shouldAttachRuntime()) return;
         const vv = win?.visualViewport;
         if (!vv || typeof vv.addEventListener !== 'function') return;
         vvBound = true;
@@ -453,7 +461,7 @@ export function initIosThinClient(opts = {}) {
         const vv = win?.visualViewport;
         const ih = Number(win?.innerHeight) || 0;
         if (!vv || !Number.isFinite(vv.height) || ih <= 0) return false;
-        return vv.height < (ih - KEYBOARD_OPEN_DELTA_PX);
+        return (ih - vv.height) >= KEYBOARD_OPEN_DELTA_PX;
     };
 
     const clearDraftTimer = () => {

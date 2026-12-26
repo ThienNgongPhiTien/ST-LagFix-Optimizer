@@ -27,6 +27,7 @@ const MIME_MAP = {
     '.js': 'application/javascript; charset=utf-8',
     '.mjs': 'application/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
+    '.wasm': 'application/wasm',
     '.woff2': 'font/woff2',
     '.svg': 'image/svg+xml; charset=utf-8',
 };
@@ -51,9 +52,30 @@ const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefi
 const NEVER_CACHE_MANIFEST_RE = /(?:^|\/)(?:asset-manifest(?:\.json)?|manifest\.json)$/i;
 const IMMUTABLE_PREFIX_RE = /^\/(?:webfonts|lib|img)\//i;
 const VERSIONED_QUERY_RE = /(?:^|&)(?:v|ver|t)=[^&]+/i;
-const LAN_SHORT_TTL_ASSET_RE = /^\/(?:scripts|css)\/.*\.(?:m?js|css)$/i;
+const LAN_SHORT_TTL_ASSET_RE = /^\/(?:scripts|css)\/.*\.(?:m?js|css|wasm)$/i;
 const DEFAULT_LAN_STATIC_MAX_AGE = 30;
 const MAX_LAN_STATIC_MAX_AGE = 3600;
+
+/**
+ * @param {string | string[] | undefined} acceptEncoding
+ * @param {string} token
+ * @returns {boolean}
+ */
+function hasAcceptedEncoding(acceptEncoding, token) {
+    const raw = (Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding || '')).toLowerCase();
+    if (!raw) return false;
+    for (const part of raw.split(',')) {
+        const [name, ...params] = part.trim().split(';');
+        if (name.trim() !== token) continue;
+        const qParam = params.find((p) => /^q\s*=/.test(p.trim()));
+        if (qParam) {
+            const qVal = Number(qParam.split('=')[1]);
+            if (!Number.isFinite(qVal) || qVal <= 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
 
 /**
  * @param {string | undefined} reqPath
@@ -242,8 +264,7 @@ export function createStaticRamCache({
      */
     function getCompressedBuffer(entry, acceptEncoding) {
         if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return null;
-        const ae = String(acceptEncoding || '');
-        if (HAS_ZSTD && /\bzstd\b/i.test(ae)) {
+        if (HAS_ZSTD && hasAcceptedEncoding(acceptEncoding, 'zstd')) {
             if (entry.zstdBuf === null) {
                 try {
                     const out = zlib.zstdCompressSync(entry.rawBuf, ZSTD_OPTS);
@@ -259,7 +280,7 @@ export function createStaticRamCache({
             }
             if (entry.zstdBuf) return { encoding: 'zstd', buf: entry.zstdBuf };
         }
-        if (/\bgzip\b/i.test(ae)) {
+        if (hasAcceptedEncoding(acceptEncoding, 'gzip')) {
             if (entry.gzipBuf === null) {
                 try {
                     const out = zlib.gzipSync(entry.rawBuf, { level: 1 });
@@ -285,39 +306,39 @@ export function createStaticRamCache({
      */
     function getCompressedBufferAsync(entry, acceptEncoding) {
         if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return Promise.resolve(null);
-        const ae = String(acceptEncoding || '');
-        if (HAS_ZSTD && typeof zlib.zstdCompress === 'function' && /\bzstd\b/i.test(ae)) {
+        if (HAS_ZSTD && typeof zlib.zstdCompress === 'function' && hasAcceptedEncoding(acceptEncoding, 'zstd')) {
             if (entry.zstdBuf) return Promise.resolve({ encoding: 'zstd', buf: entry.zstdBuf });
-            if (entry.zstdBuf === false) return Promise.resolve(null);
-            if (!entry.zstdPromise) {
-                entry.zstdPromise = new Promise((resolve) => {
-                    try {
-                        const cb = (err, out) => {
+            if (entry.zstdBuf !== false) {
+                if (!entry.zstdPromise) {
+                    entry.zstdPromise = new Promise((resolve) => {
+                        try {
+                            const cb = (err, out) => {
+                                entry.zstdPromise = null;
+                                if (err || !out || out.length >= entry.rawBuf.length) {
+                                    entry.zstdBuf = false;
+                                    return resolve(null);
+                                }
+                                entry.zstdBuf = out;
+                                if (cache.get(entry.rel) === entry) {
+                                    totalBytes += out.length;
+                                    entry.memBytes += out.length;
+                                    evictToBudget();
+                                }
+                                return resolve({ encoding: 'zstd', buf: out });
+                            };
+                            if (ZSTD_OPTS) zlib.zstdCompress(entry.rawBuf, ZSTD_OPTS, cb);
+                            else zlib.zstdCompress(entry.rawBuf, cb);
+                        } catch {
                             entry.zstdPromise = null;
-                            if (err || !out || out.length >= entry.rawBuf.length) {
-                                entry.zstdBuf = false;
-                                return resolve(null);
-                            }
-                            entry.zstdBuf = out;
-                            if (cache.get(entry.rel) === entry) {
-                                totalBytes += out.length;
-                                entry.memBytes += out.length;
-                                evictToBudget();
-                            }
-                            return resolve({ encoding: 'zstd', buf: out });
-                        };
-                        if (ZSTD_OPTS) zlib.zstdCompress(entry.rawBuf, ZSTD_OPTS, cb);
-                        else zlib.zstdCompress(entry.rawBuf, cb);
-                    } catch {
-                        entry.zstdPromise = null;
-                        entry.zstdBuf = false;
-                        resolve(null);
-                    }
-                });
+                            entry.zstdBuf = false;
+                            resolve(null);
+                        }
+                    });
+                }
+                return entry.zstdPromise;
             }
-            return entry.zstdPromise;
         }
-        if (typeof zlib.gzip === 'function' && /\bgzip\b/i.test(ae)) {
+        if (typeof zlib.gzip === 'function' && hasAcceptedEncoding(acceptEncoding, 'gzip')) {
             if (entry.gzipBuf) return Promise.resolve({ encoding: 'gzip', buf: entry.gzipBuf });
             if (entry.gzipBuf === false) return Promise.resolve(null);
             if (!entry.gzipPromise) {

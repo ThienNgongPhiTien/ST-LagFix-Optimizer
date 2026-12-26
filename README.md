@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.2.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.3.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -92,20 +92,21 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 
 ---
 
-### 📱 Trên iPhone / iPad (Chơi qua Wi-Fi LAN từ PC + Mã QR)
+### 📱 Chơi qua Wi-Fi LAN / USB Tethering + Mã QR (iPhone / iPad / Android)
 
 > [!TIP]
-> **Không cần cài thêm app hay nhớ địa chỉ IP:** PC chạy SillyTavern gánh toàn bộ phần nặng; **iPhone / iPad / Android** cùng Wi-Fi nhà chỉ cần quét mã QR để chơi mượt mà không chạm vào cấu hình PC.
+> **Không cần cài thêm app hay nhớ địa chỉ IP:** PC chạy SillyTavern gánh toàn bộ phần nặng; **iPhone / iPad / Android** cùng Wi-Fi nhà (hoặc cắm **USB Tethering**) chỉ cần quét mã QR để chơi mượt mà không chạm vào cấu hình PC — **chiều ngược lại**, máy **Android (Termux 11+)** cũng có thể làm máy chủ phát Wi-Fi LAN + mã QR cho PC hoặc máy khác truy cập.
 
-1. **Thiết lập 1 lần trong ST-LagFix Optimizer trên PC:**
+1. **Thiết lập 1 lần trong ST-LagFix Optimizer trên PC (hoặc Termux):**
    - Sau khi bấm **Áp Dụng Tối Ưu**, mở mục **Chơi Trên Điện Thoại (LAN + Mã QR)** ở màn hình Optimizer.
-   - Chọn đúng card mạng **Wi-Fi / Ethernet** đang dùng *(tool tự đẩy card ảo/VPN xuống cuối)* rồi bấm **Bật LAN Gia Đình (/24)** *(giữ `whitelistMode: true` chỉ mở cho dải mạng nhà, tự sao lưu trước khi sửa; nếu Wi-Fi đang đặt ở chế độ `Public`, tool sẽ cảnh báo để bạn chuyển sang `Private` hoặc bật mật khẩu)*.
-   - Trên Windows, bấm **Mở cổng Firewall (Private LAN)** để cho phép thiết bị trong cùng Wi-Fi nhà kết nối vào cổng SillyTavern *(chỉ mở trên hồ sơ `Private` + `LocalSubnet`)*.
-   - Quét trực tiếp **mã QR** hiện trên màn hình bằng camera điện thoại để mở SillyTavern.
+   - Chọn đúng card mạng **Wi-Fi / Ethernet / USB Tethering** đang dùng *(tool tự ưu tiên Wi-Fi/Ethernet chính, đẩy card ảo/VPN xuống cuối và không để `Windows Mobile Hotspot` cướp IP chính)* rồi bấm **Bật LAN Gia Đình (/24)** *(giữ `whitelistMode: true` chỉ mở cho dải mạng nhà, tự sao lưu trước khi sửa; trên Android 11+ Termux nếu hệ thống ẩn card mạng, tool tự dò IPv4 dự phòng hoặc cho phép nhập tay IP để tạo mã QR và chặn bật nhầm `whitelist` rỗng)*.
+   - Trên Windows, bấm **Mở cổng Firewall (Private LAN)** để cho phép thiết bị trong cùng Wi-Fi nhà kết nối vào cổng SillyTavern *(chỉ mở trên hồ sơ `Private` + `LocalSubnet`, có cảnh báo nếu card `USB Tethering` / `Hotspot` đang ở `Public`)*.
+   - Quét trực tiếp **mã QR** hiện trên màn hình bằng camera điện thoại để mở SillyTavern *(nếu Chrome Android nhắc "HTTPS-First", chọn **Tiếp tục tới trang web (HTTP)**)*.
 2. **Các lần chơi sau — Quét QR ngay trong SillyTavern:**
-   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở và cảnh báo ngay nếu `config.yaml` còn thiếu dải mạng `/24` của Wi-Fi gia đình)*.
-3. **Chế độ Thin-Client 2 cấp & Bộ lọc Extension cục bộ (`v14.2.0`, 100% `localStorage` riêng từng thiết bị):**
-   - **Cấp `Standard` & `Ultra` cho máy di động RAM thấp (2–3 GB):** Tự động nhận diện thiết bị iOS màn hình gọn và thiết bị Android `RAM <= 3 GB` để bật nấc **Ultra** *(trần `1` `<iframe>` sống trong `#chat`, dựng tối đa `10` tầng ban đầu, nén ảnh `/img-proxy` ở `w=640`, giới hạn cache regex `<= 800`, tắt hiệu ứng `animation`/bóng đổ GPU và giữ nhịp gom Observer mượt khi chạm vuốt)*; có thể đổi tay giữa `Tự động` / `Standard` / `Ultra` / `Tắt` trong **⚡ ST-SpeedBoost** mà **tuyệt đối không làm thay đổi cấu hình trên PC**.
+   - Mở SillyTavern trên máy chủ (`Start-Fast-Node.bat` trên PC hoặc `start-fast.sh` trên Termux) → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên localhost máy chủ, tự cập nhật IP LAN mới nhất mỗi khi mở, cảnh báo ngay nếu `config.yaml` thiếu dải `/24` và hiển thị đúng hướng dẫn theo hệ điều hành máy chủ)*.
+3. **Chế độ Thin-Client 2 cấp & Hỗ trợ toàn diện Android LAN (`v14.3.0`, 100% `localStorage` riêng từng thiết bị):**
+   - **Tự động theo thiết bị & trình duyệt:** Thiết bị **iOS** và **Android `4–8 GB`** (Chrome, Edge, Samsung Internet, tablet Android) vào qua Wi-Fi LAN tự bật nấc **`Standard`**; thiết bị iOS màn hình gọn, Android **`RAM <= 3 GB`** hoặc **Firefox Android / WebView** thiếu `navigator.deviceMemory` màn hình gọn tự bật nấc **`Ultra`** *(trần `1` `<iframe>` sống trong `#chat`, dựng tối đa `10` tầng ban đầu, nén ảnh `/img-proxy` ở `w=640`, giới hạn cache regex `<= 800`, giảm hiệu ứng GPU và giữ nhịp gom Observer mượt khi chạm vuốt)*; có thể đổi tay giữa `Tự động` / `Standard` / `Ultra` / `Tắt` trong **⚡ ST-SpeedBoost** mà **tuyệt đối không làm thay đổi cấu hình trên PC**.
+   - **Bảo vệ bàn phím ảo, tự cứu nháp & truyền tải LAN:** Tự bảo vệ khung nhập khi mở bàn phím ảo di động và lưu nháp `#send_textarea` + vị trí cuộn qua `pagehide` trên mọi thiết bị di động *(kể cả Android chạy cục bộ trên Termux `127.0.0.1`)*; bổ sung nén **`gzip`** dự phòng cho luồng chat NDJSON và cache/nén `.wasm` trên HTTP LAN cho trình duyệt Android đời cũ.
    - **Bộ lọc Extension cục bộ theo thiết bị:** Mặc định tắt lúc mới vào; trong **⚡ ST-SpeedBoost** có nút 1 chạm **📱 Bật Chế Độ Siêu Gọn Điện Thoại** và danh sách tích chọn từng extension bên thứ 3 *(bỏ qua tải JS/CSS ngay trên điện thoại trước khi chạy, tự động giữ nguyên 100% extension tích hợp sẵn, nhóm lõi, `generate_interceptor` & phụ thuộc, `0` tác động tới `settings.json` PC)* cùng công tắc **Thu gọn nút nổi ngoài khi đọc** và cache tĩnh HTTP LAN `30s` giảm bão `304` khi tải lại.
 
 ---
@@ -202,6 +203,7 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`docs/UPDATE_OPTIMIZATION_1.20.1.md`**](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Lộ trình tối ưu ưu tiên cho SillyTavern `1.20.1+` (`release`).
 - [**`docs/V14.1_LAN_IOS_DESIGN.md`**](docs/V14.1_LAN_IOS_DESIGN.md) — Thiết kế kết nối Wi-Fi LAN + mã QR & chế độ `iOS WebKit Thin-Client` chống tràn RAM Safari.
 - [**`docs/V14.2_LOW_RAM_MOBILE_DESIGN.md`**](docs/V14.2_LOW_RAM_MOBILE_DESIGN.md) — Thiết kế chế độ siêu nhẹ cho máy di động RAM thấp (2–3 GB), bộ lọc extension cục bộ & tăng tốc tải lại HTTP LAN.
+- [**`docs/V14.3_ANDROID_LAN_DESIGN.md`**](docs/V14.3_ANDROID_LAN_DESIGN.md) — Thiết kế hỗ trợ toàn diện Wi-Fi LAN cho Android (máy khách nhiều trình duyệt & máy chủ Termux 11+).
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---

@@ -1268,7 +1268,8 @@ html.st-ios-jetsam-guard feGaussianBlur {
     display: none !important;
 }
 
-html.st-ios-jetsam-guard #sheld {
+html.st-ios-jetsam-guard #sheld,
+html.st-mobile-lite #sheld {
     max-height: var(--st-vv-height, 100dvh);
 }
 

@@ -42,6 +42,17 @@ import { renderQrSvg } from './qr-svg.mjs';
 
 /**
  * @typedef {{
+ *   raw: string,
+ *   valid: boolean,
+ *   address: string,
+ *   subnetCidr: string,
+ *   error: string,
+ *   showInput: boolean,
+ * }} LanManualIpView
+ */
+
+/**
+ * @typedef {{
  *   ok: boolean,
  *   port: number,
  *   scheme: 'http' | 'https',
@@ -50,15 +61,30 @@ import { renderQrSvg } from './qr-svg.mjs';
  *   basicAuthMode: boolean,
  *   basicAuthIsDefault: boolean,
  *   stRunning: boolean | null,
+ *   config: {
+ *     hasLanWhitelist: boolean,
+ *     listen: boolean,
+ *     whitelistMode: boolean,
+ *     basicAuthMode: boolean,
+ *     basicAuthIsDefault: boolean,
+ *     port: number,
+ *     sslEnabled: boolean,
+ *   },
  *   statusPills: LanStatusPill[],
  *   adapterOptions: LanAdapterOption[],
  *   activeAdapter: LanAdapterOption | null,
+ *   activeSubnetCidr: string,
  *   activeUrl: string,
+ *   usingManualIp: boolean,
+ *   manualIp: LanManualIpView,
+ *   canEnableLan: boolean,
+ *   enableDisabledReason: string,
  *   qrSvg: string | null,
  *   qrError: string | null,
  *   warnings: LanWarningView[],
  *   firewall: {
  *     supported: boolean,
+ *     isAndroid: boolean,
  *     networkCategory: 'private' | 'public' | 'domain' | 'unknown',
  *     networkName: string,
  *     hasRule: boolean,
@@ -68,6 +94,7 @@ import { renderQrSvg } from './qr-svg.mjs';
  *     manualAddCmd: string,
  *     manualRemoveCmd: string,
  *     platformHint: string,
+ *     publicInterfaces: Array<{ name: string, interfaceAlias: string }>,
  *   },
  * }} LanPanelViewModel
  */
@@ -78,6 +105,8 @@ import { renderQrSvg } from './qr-svg.mjs';
  *   lastStatus: LanSetupStatus | null,
  *   lastStPath: string,
  *   selectedAddress: string,
+ *   manualIp: string,
+ *   manualIpExpanded: boolean,
  *   activeUrl: string,
  * }} LanPanelState
  */
@@ -97,11 +126,85 @@ function getPanelState(ctx) {
             lastStatus: null,
             lastStPath: '',
             selectedAddress: '',
+            manualIp: '',
+            manualIpExpanded: false,
             activeUrl: '',
         };
         panelStates.set(ctx, st);
     }
     return st;
+}
+
+/**
+ * @param {string} str
+ * @returns {boolean}
+ */
+function hasControlOrWhitespace(str) {
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f) return true;
+    }
+    return /\s/.test(str);
+}
+
+/**
+ * Validates a manual LAN IPv4 address client-side and computes its /24 subnet CIDR.
+ * @param {unknown} rawIp
+ * @returns {ManualLanIpv4Result}
+ */
+export function validateManualLanIpv4(rawIp) {
+    if (typeof rawIp !== 'string') {
+        return { ok: false, error: 'Địa chỉ IPv4 phải là chuỗi hợp lệ (ví dụ: 192.168.1.44).' };
+    }
+    if (hasControlOrWhitespace(rawIp)) {
+        return { ok: false, error: 'Địa chỉ IPv4 không được chứa khoảng trắng, xuống dòng hoặc ký tự điều khiển.' };
+    }
+    if (!rawIp || rawIp.includes('*') || rawIp.includes('/')) {
+        return { ok: false, error: 'Chỉ nhập 1 địa chỉ IPv4 cụ thể (ví dụ: 192.168.1.44), không nhập * hay CIDR.' };
+    }
+    const parts = rawIp.split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^(?:0|[1-9]\d{0,2})$/.test(p))) {
+        return { ok: false, error: 'Địa chỉ IPv4 không đúng định dạng a.b.c.d (ví dụ: 192.168.1.44).' };
+    }
+    const octets = parts.map(Number);
+    if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return { ok: false, error: 'Mỗi phần của địa chỉ IPv4 phải nằm trong khoảng 0–255.' };
+    }
+    const [a, b, c, d] = octets;
+    if (a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224) {
+        return { ok: false, error: 'Địa chỉ IPv4 thuộc dải hệ thống, loopback hoặc link-local nên không dùng được cho LAN.' };
+    }
+    return {
+        ok: true,
+        address: `${a}.${b}.${c}.${d}`,
+        subnetCidr: `${a}.${b}.${c}.0/24`,
+    };
+}
+
+/**
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isLoopbackWhitelistEntry(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return true;
+    if (
+        s === '::1'
+        || s === '127.0.0.1'
+        || s === '::ffff:127.0.0.1'
+        || s === 'localhost'
+        || s === '127.0.0.0/8'
+        || s === '127.0.0.1/32'
+        || s === '::1/128'
+    ) {
+        return true;
+    }
+    const base = s.split('/')[0];
+    const parts = base.split('.');
+    if (parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p)) && Number(parts[0]) === 127) {
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -203,12 +306,14 @@ function buildQrPayload(url) {
 }
 
 /**
- * Builds a pure, XSS-free view model from a `/api/lan/status` payload and optional selected IP address.
+ * Builds a pure, XSS-free view model from a `/api/lan/status` payload and optional selected IP / manual IPv4 input.
  * @param {LanSetupStatus | null | undefined} status
  * @param {string} [selectedAddress]
+ * @param {string} [manualIpRaw]
+ * @param {{ isAndroid?: boolean }} [opts]
  * @returns {LanPanelViewModel}
  */
-export function buildLanPanelViewModel(status, selectedAddress = '') {
+export function buildLanPanelViewModel(status, selectedAddress = '', manualIpRaw = '', opts = {}) {
     const cfg = status?.config;
     const port = parseValidPort(status?.port ?? cfg?.port) ?? 8000;
     const scheme = status?.scheme === 'https' || cfg?.sslEnabled ? 'https' : 'http';
@@ -217,6 +322,10 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
     const basicAuthMode = Boolean(cfg?.basicAuthMode);
     const basicAuthIsDefault = Boolean(cfg?.basicAuthIsDefault);
     const stRunning = typeof status?.stRunning === 'boolean' ? status.stRunning : null;
+    const whitelistArr = Array.isArray(cfg?.whitelist) ? cfg.whitelist : [];
+    const hasLanWhitelist = typeof cfg?.hasLanWhitelist === 'boolean'
+        ? cfg.hasLanWhitelist
+        : whitelistArr.some((entry) => !isLoopbackWhitelistEntry(entry));
 
     const rawInterfaces = Array.isArray(status?.interfaces) ? status.interfaces : [];
     const rawUrls = Array.isArray(status?.urls) ? status.urls : [];
@@ -263,7 +372,32 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
         || adapterOptions[0]
         || null;
 
-    const activeUrl = activeAdapter?.url || (typeof status?.primaryUrl === 'string' ? status.primaryUrl : '');
+    const manualRawStr = typeof manualIpRaw === 'string' ? manualIpRaw : '';
+    const manualCheck = manualRawStr.length > 0 ? validateManualLanIpv4(manualRawStr) : null;
+    const validManual = manualCheck && manualCheck.ok ? manualCheck : null;
+    const manualError = manualCheck && !manualCheck.ok ? manualCheck.error : '';
+    const usingManualIp = Boolean(validManual);
+    const activeUrl = validManual
+        ? `${scheme}://${validManual.address}:${port}`
+        : (activeAdapter?.url || (typeof status?.primaryUrl === 'string' ? status.primaryUrl : ''));
+    const activeSubnetCidr = validManual
+        ? validManual.subnetCidr
+        : (activeAdapter?.subnetCidr || '');
+    const canEnableLan = !manualError && (Boolean(activeSubnetCidr) || hasLanWhitelist);
+    const enableDisabledReason = manualError || (canEnableLan
+        ? ''
+        : 'Chưa phát hiện địa chỉ IPv4 LAN và whitelist hiện chỉ có địa chỉ nội bộ (127.0.0.1 / ::1). Hãy nhập địa chỉ IPv4 LAN (ví dụ: 192.168.1.44) để thêm dải /24 trước khi bật LAN.');
+
+    /** @type {LanManualIpView} */
+    const manualIp = {
+        raw: manualRawStr,
+        valid: Boolean(validManual),
+        address: validManual ? validManual.address : '',
+        subnetCidr: validManual ? validManual.subnetCidr : '',
+        error: manualError,
+        showInput: adapterOptions.length === 0 || manualRawStr.length > 0,
+    };
+
     const { qrSvg, qrError } = buildQrPayload(activeUrl);
 
     const fw = status?.firewall;
@@ -276,10 +410,27 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
     const manualAddCmd = String(fw?.manualAddCmd || '');
     const manualRemoveCmd = String(fw?.manualRemoveCmd || '');
     const platformHint = String(fw?.platformHint || '');
+    const isAndroidHost = Boolean(status?.isAndroid || opts?.isAndroid || /android|termux/i.test(platformHint));
+    const publicInterfaces = Array.isArray(fw?.publicInterfaces)
+        ? fw.publicInterfaces
+            .filter((p) => p && typeof p === 'object')
+            .map((p) => ({
+                name: String(p.name || ''),
+                interfaceAlias: String(p.interfaceAlias || ''),
+            }))
+        : [];
 
     let firewallStatusText = '';
     if (!fwSupported) {
-        firewallStatusText = platformHint || `Trên hệ điều hành này, hãy tự mở cổng TCP ${port} trong mạng cục bộ (LAN) nếu điện thoại không truy cập được.`;
+        if (platformHint) {
+            firewallStatusText = (isAndroidHost && !/termux-wake-lock/i.test(platformHint))
+                ? `${platformHint} Hãy chạy SillyTavern bằng bash start-fast.sh để giữ termux-wake-lock (tránh Android tự ngủ server khi tắt màn hình).`
+                : platformHint;
+        } else if (isAndroidHost) {
+            firewallStatusText = 'Trên Android / Termux: không cần mở Windows Firewall, chỉ cần cùng mạng Wi-Fi. Hãy chạy SillyTavern bằng bash start-fast.sh để giữ termux-wake-lock (tránh Android tự ngủ server khi tắt màn hình).';
+        } else {
+            firewallStatusText = `Trên hệ điều hành này, hãy tự mở cổng TCP ${port} trong mạng cục bộ (LAN) nếu điện thoại không truy cập được.`;
+        }
     } else {
         const catLabel = networkCategory === 'private'
             ? 'Private (Mạng gia đình)'
@@ -350,6 +501,18 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
             title: 'Cảnh báo đỏ: Wi-Fi Windows đang ở chế độ Public',
             message: 'Windows Firewall có thể chặn điện thoại khi mạng là Public. Nếu đây là Wi-Fi ở nhà, hãy đổi Network Profile sang Private trong Windows Settings; nếu dùng Wi-Fi công cộng / nhiều người, hãy bật thêm mật khẩu Basic Auth (basicAuthMode).',
         });
+    } else if (fwSupported && publicInterfaces.length > 0) {
+        const ifaceLabels = publicInterfaces
+            .map((p) => String(p.interfaceAlias || p.name || '').trim())
+            .filter(Boolean);
+        const ifaceListText = ifaceLabels.length > 0 ? ifaceLabels.join(', ') : 'LAN / USB Tethering';
+        warningMap.set('public_secondary_nic', {
+            code: 'public_secondary_nic',
+            severity: 'medium',
+            alertClass: 'alert-amber',
+            title: `Card mạng ${ifaceListText} đang ở chế độ Public`,
+            message: `Card mạng ${ifaceListText} đang đặt là Public nên quy tắc Windows Firewall chỉ mở cho Private (LocalSubnet) có thể chặn kết nối LAN hoặc USB Tethering qua card này. Hãy chuyển card mạng này sang Private trong Windows Settings nếu cần dùng.`,
+        });
     }
 
     if (status?.hasLegacyWhitelistTxt) {
@@ -392,6 +555,16 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
         });
     }
 
+    if (/^http:\/\//i.test(activeUrl.trim())) {
+        warningMap.set('http_lan_https_first', {
+            code: 'http_lan_https_first',
+            severity: 'info',
+            alertClass: 'alert-blue',
+            title: 'Mẹo Wi-Fi LAN (HTTP / HTTPS-First)',
+            message: 'Nếu trình duyệt điện thoại tự chuyển sang https:// hoặc báo không bảo mật (HTTPS-First), hãy chọn "Tiếp tục tới trang web (HTTP)" và giữ nguyên địa chỉ http://.',
+        });
+    }
+
     if (Array.isArray(status?.warnings)) {
         for (const item of status.warnings) {
             if (!item || !item.code || warningMap.has(item.code)) continue;
@@ -415,15 +588,30 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
         basicAuthMode,
         basicAuthIsDefault,
         stRunning,
+        config: {
+            hasLanWhitelist,
+            listen,
+            whitelistMode,
+            basicAuthMode,
+            basicAuthIsDefault,
+            port,
+            sslEnabled: scheme === 'https',
+        },
         statusPills,
         adapterOptions,
         activeAdapter,
+        activeSubnetCidr,
         activeUrl,
+        usingManualIp,
+        manualIp,
+        canEnableLan,
+        enableDisabledReason,
         qrSvg,
         qrError,
         warnings: [...warningMap.values()],
         firewall: {
             supported: fwSupported,
+            isAndroid: isAndroidHost,
             networkCategory,
             networkName,
             hasRule,
@@ -433,6 +621,7 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
             manualAddCmd,
             manualRemoveCmd,
             platformHint,
+            publicInterfaces,
         },
     };
 }
@@ -507,7 +696,87 @@ async function copyTextSafe(text, doc) {
 }
 
 /**
- * Updates only the active URL display & QR code box when switching adapters locally.
+ * @param {LanPanelContext} ctx
+ * @param {LanWarningView[]} warnings
+ * @returns {void}
+ */
+function renderLanWarnings(ctx, warnings) {
+    const warningsEl = ctx.$('lanWarnings');
+    if (!warningsEl) return;
+    warningsEl.textContent = '';
+    const doc = warningsEl.ownerDocument || document;
+    for (const w of warnings) {
+        const card = doc.createElement('div');
+        card.className = `alert ${w.alertClass}`;
+        const body = doc.createElement('div');
+        const titleEl = doc.createElement('strong');
+        titleEl.textContent = w.title;
+        const descEl = doc.createElement('div');
+        descEl.textContent = w.message;
+        body.appendChild(titleEl);
+        if (w.message) body.appendChild(descEl);
+        card.appendChild(body);
+        warningsEl.appendChild(card);
+    }
+}
+
+/**
+ * @param {LanPanelContext} ctx
+ * @param {LanSetupStatus | null} status
+ * @returns {{ isAndroid: boolean }}
+ */
+function resolveVmOpts(ctx, status) {
+    return {
+        isAndroid: Boolean(ctx?.state?.system?.isAndroid || status?.isAndroid),
+    };
+}
+
+/**
+ * Syncs manual IPv4 input row visibility, inline validation error, hint, and #btnLanEnable disabled state.
+ * @param {LanPanelContext} ctx
+ * @param {LanPanelViewModel} vm
+ * @returns {void}
+ */
+function syncManualIpAndEnableUi(ctx, vm) {
+    const inst = getPanelState(ctx);
+    const manualWrap = ctx.$('lanManualIpWrap');
+    const toggleBtn = ctx.$('btnLanManualIpToggle');
+    const manualErrEl = ctx.$('lanManualIpError');
+    const manualHintEl = ctx.$('lanManualIpHint');
+    const btnEnable = /** @type {HTMLButtonElement | null} */ (ctx.$('btnLanEnable'));
+
+    const showManual = vm.adapterOptions.length === 0 || inst.manualIpExpanded || vm.manualIp.raw.length > 0;
+    manualWrap?.classList?.toggle('hidden', !showManual);
+    toggleBtn?.classList?.toggle('hidden', vm.adapterOptions.length === 0);
+
+    if (manualErrEl) {
+        if (vm.manualIp.error) {
+            manualErrEl.classList?.remove('hidden');
+            manualErrEl.textContent = vm.manualIp.error;
+        } else {
+            manualErrEl.classList?.add('hidden');
+            manualErrEl.textContent = '';
+        }
+    }
+
+    if (manualHintEl) {
+        if (vm.manualIp.valid) {
+            manualHintEl.textContent = `Dải mạng sẽ thêm vào whitelist: ${vm.manualIp.subnetCidr} • QR đã cập nhật cho ${vm.activeUrl}.`;
+        } else if (!vm.canEnableLan) {
+            manualHintEl.textContent = vm.enableDisabledReason;
+        } else {
+            manualHintEl.textContent = 'Nhập địa chỉ IPv4 LAN (ví dụ: 192.168.1.44) để tạo mã QR và tự thêm dải /24 an toàn vào whitelist.';
+        }
+    }
+
+    if (btnEnable) {
+        btnEnable.disabled = !vm.canEnableLan;
+        btnEnable.setAttribute?.('aria-disabled', vm.canEnableLan ? 'false' : 'true');
+    }
+}
+
+/**
+ * Updates only the active URL display, QR code box, manual IP preview & enable guard locally.
  * @param {LanPanelContext} ctx
  * @param {LanPanelViewModel} vm
  * @returns {void}
@@ -520,6 +789,8 @@ function renderActiveUrlAndQr(ctx, vm) {
         urlEl.textContent = vm.activeUrl || 'Chưa có địa chỉ IP mạng LAN';
     }
     renderQrIntoBox(ctx.$('lanQrBox'), vm.qrSvg, vm.qrError);
+    renderLanWarnings(ctx, vm.warnings);
+    syncManualIpAndEnableUi(ctx, vm);
 }
 
 /**
@@ -530,8 +801,12 @@ function renderActiveUrlAndQr(ctx, vm) {
  * @returns {LanPanelViewModel}
  */
 function renderLanPanel(ctx, status, selectedAddress = '') {
-    const vm = buildLanPanelViewModel(status, selectedAddress);
     const inst = getPanelState(ctx);
+    const manualInputEl = /** @type {HTMLInputElement | null} */ (ctx.$('lanManualIpInput'));
+    if (manualInputEl) {
+        inst.manualIp = manualInputEl.value;
+    }
+    const vm = buildLanPanelViewModel(status, selectedAddress, inst.manualIp, resolveVmOpts(ctx, status));
     inst.selectedAddress = vm.activeAdapter?.value || '';
 
     const summaryEl = ctx.$('lanStatusSummary');
@@ -576,38 +851,33 @@ function renderLanPanel(ctx, status, selectedAddress = '') {
 
     renderActiveUrlAndQr(ctx, vm);
 
-    const warningsEl = ctx.$('lanWarnings');
-    if (warningsEl) {
-        warningsEl.textContent = '';
-        const doc = warningsEl.ownerDocument || document;
-        for (const w of vm.warnings) {
-            const card = doc.createElement('div');
-            card.className = `alert ${w.alertClass}`;
-            const body = doc.createElement('div');
-            const titleEl = doc.createElement('strong');
-            titleEl.textContent = w.title;
-            const descEl = doc.createElement('div');
-            descEl.textContent = w.message;
-            body.appendChild(titleEl);
-            if (w.message) body.appendChild(descEl);
-            card.appendChild(body);
-            warningsEl.appendChild(card);
-        }
+    const fwTitleEl = ctx.$('lanFirewallTitle');
+    if (fwTitleEl) {
+        fwTitleEl.textContent = vm.firewall.supported
+            ? 'Tường Lửa (Firewall) Cho Cổng SillyTavern'
+            : (vm.firewall.isAndroid
+                ? 'Hướng Dẫn Mạng LAN Trên Android / Termux'
+                : 'Hướng Dẫn Mở Cổng LAN Theo Hệ Điều Hành');
     }
 
     const fwStatusEl = ctx.$('lanFirewallStatus');
     if (fwStatusEl) {
         fwStatusEl.textContent = vm.firewall.statusText;
+        fwStatusEl.classList?.toggle('lan-platform-guide', !vm.firewall.supported);
     }
 
+    const fwWinDesc = ctx.$('lanFwWinDesc');
+    const fwWinActions = ctx.$('lanFwWinActions');
     const btnFwAdd = ctx.$('btnLanFirewallAdd');
     const btnFwRemove = ctx.$('btnLanFirewallRemove');
     const fwManualWrap = ctx.$('lanFwManualWrap');
     const fwCmdEl = ctx.$('lanFwManualCmd');
 
-    btnFwAdd?.classList.toggle('hidden', !vm.firewall.supported);
-    btnFwRemove?.classList.toggle('hidden', !vm.firewall.supported);
-    fwManualWrap?.classList.toggle('hidden', !vm.firewall.supported);
+    fwWinDesc?.classList?.toggle('hidden', !vm.firewall.supported);
+    fwWinActions?.classList?.toggle('hidden', !vm.firewall.supported);
+    btnFwAdd?.classList?.toggle('hidden', !vm.firewall.supported);
+    btnFwRemove?.classList?.toggle('hidden', !vm.firewall.supported);
+    fwManualWrap?.classList?.toggle('hidden', !vm.firewall.supported);
     if (fwCmdEl) {
         fwCmdEl.textContent = vm.firewall.supported ? vm.firewall.manualAddCmd : '';
     }
@@ -685,13 +955,49 @@ export function initLanPanel(ctx) {
         }
     });
 
+    const manualIpInput = /** @type {HTMLInputElement | null} */ ($('lanManualIpInput'));
     const nicSelect = /** @type {HTMLSelectElement | null} */ ($('lanNicSelect'));
     nicSelect?.addEventListener('change', () => {
         inst.selectedAddress = nicSelect.value || '';
+        inst.manualIp = '';
+        if (manualIpInput) manualIpInput.value = '';
         if (!inst.lastStatus) return;
-        const vm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress);
+        const vm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress, inst.manualIp, resolveVmOpts(ctx, inst.lastStatus));
         renderActiveUrlAndQr(ctx, vm);
     });
+
+    const manualIpToggle = $('btnLanManualIpToggle');
+    manualIpToggle?.addEventListener('click', () => {
+        inst.manualIpExpanded = !inst.manualIpExpanded;
+        if (inst.lastStatus) {
+            const vm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress, inst.manualIp, resolveVmOpts(ctx, inst.lastStatus));
+            syncManualIpAndEnableUi(ctx, vm);
+        } else {
+            $('lanManualIpWrap')?.classList?.toggle('hidden', !inst.manualIpExpanded);
+        }
+    });
+
+    const handleManualIpChange = () => {
+        inst.manualIp = manualIpInput ? manualIpInput.value : '';
+        if (!inst.lastStatus) {
+            const errEl = $('lanManualIpError');
+            if (errEl) {
+                const check = inst.manualIp.length > 0 ? validateManualLanIpv4(inst.manualIp) : null;
+                if (check && !check.ok) {
+                    errEl.classList?.remove('hidden');
+                    errEl.textContent = check.error;
+                } else {
+                    errEl.classList?.add('hidden');
+                    errEl.textContent = '';
+                }
+            }
+            return;
+        }
+        const vm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress, inst.manualIp, resolveVmOpts(ctx, inst.lastStatus));
+        renderActiveUrlAndQr(ctx, vm);
+    };
+    manualIpInput?.addEventListener('input', handleManualIpChange);
+    manualIpInput?.addEventListener('change', handleManualIpChange);
 
     $('btnLanRefresh')?.addEventListener('click', async () => {
         const btn = /** @type {HTMLButtonElement | null} */ ($('btnLanRefresh'));
@@ -726,6 +1032,21 @@ export function initLanPanel(ctx) {
         authFields?.classList.toggle('hidden', !authToggle.checked);
     });
 
+    const restoreActionButtons = () => {
+        const btnEnable = /** @type {HTMLButtonElement | null} */ ($('btnLanEnable'));
+        const btnDisable = /** @type {HTMLButtonElement | null} */ ($('btnLanDisable'));
+        if (btnDisable) btnDisable.disabled = false;
+        if (btnEnable) {
+            if (inst.lastStatus) {
+                const latestVm = buildLanPanelViewModel(inst.lastStatus, inst.selectedAddress, inst.manualIp, resolveVmOpts(ctx, inst.lastStatus));
+                btnEnable.disabled = !latestVm.canEnableLan;
+                btnEnable.setAttribute?.('aria-disabled', latestVm.canEnableLan ? 'false' : 'true');
+            } else {
+                btnEnable.disabled = false;
+            }
+        }
+    };
+
     $('btnLanEnable')?.addEventListener('click', async () => {
         const stPath = getActiveStPath(ctx);
         const actionMsg = $('lanActionMsg');
@@ -736,8 +1057,17 @@ export function initLanPanel(ctx) {
 
         const selectEl = /** @type {HTMLSelectElement | null} */ ($('lanNicSelect'));
         const selectedAddr = selectEl?.value || inst.selectedAddress;
-        const vm = inst.lastStatus ? buildLanPanelViewModel(inst.lastStatus, selectedAddr) : null;
-        const selectedIface = vm?.activeAdapter || null;
+        const currentManual = manualIpInput ? manualIpInput.value : inst.manualIp;
+        inst.manualIp = currentManual;
+        const vm = inst.lastStatus
+            ? buildLanPanelViewModel(inst.lastStatus, selectedAddr, currentManual, resolveVmOpts(ctx, inst.lastStatus))
+            : null;
+        if (vm && !vm.canEnableLan) {
+            setInlineBanner(actionMsg, 'amber', vm.enableDisabledReason);
+            syncManualIpAndEnableUi(ctx, vm);
+            return;
+        }
+        const subnetToAdd = vm?.activeSubnetCidr || '';
         const userHandle = getActiveUserHandle(ctx);
 
         /** @type {Record<string, any>} */
@@ -746,7 +1076,7 @@ export function initLanPanel(ctx) {
             ...(userHandle ? { userHandle } : {}),
             listen: true,
             whitelistMode: true,
-            ...(selectedIface?.subnetCidr ? { addWhitelistEntries: [selectedIface.subnetCidr] } : {}),
+            ...(subnetToAdd ? { addWhitelistEntries: [subnetToAdd] } : {}),
         };
 
         if (authToggle?.checked) {
@@ -807,8 +1137,7 @@ export function initLanPanel(ctx) {
         } catch (err) {
             setInlineBanner(actionMsg, 'red', err?.message || 'Lỗi kết nối khi bật cấu hình LAN.');
         } finally {
-            if (btnEnable) btnEnable.disabled = false;
-            if (btnDisable) btnDisable.disabled = false;
+            restoreActionButtons();
         }
     });
 
@@ -863,8 +1192,7 @@ export function initLanPanel(ctx) {
         } catch (err) {
             setInlineBanner(actionMsg, 'red', err?.message || 'Lỗi kết nối khi tắt cấu hình LAN.');
         } finally {
-            if (btnEnable) btnEnable.disabled = false;
-            if (btnDisable) btnDisable.disabled = false;
+            restoreActionButtons();
         }
     });
 

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveStWorkspace } from './st-workspace.mjs';
 import { BackupSession, writeFileAtomic } from './patch-primitives.mjs';
@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 
 export const MANAGED_FW_RULE_NAME = 'ST-LagFix-SillyTavern-LAN-Private';
 
-const VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
+const VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|\bwg\d+\b|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
 
 /**
  * @param {unknown} port
@@ -110,7 +110,7 @@ function computeSafeSubnetCidr(octets, prefixLen) {
  * @returns {{ isVirtual: boolean, tag: string, score: number }}
  */
 function classifyLanAdapter(name, octets) {
-    const [a, b] = octets;
+    const [a, b, c, d] = octets;
     const isCgnat = a === 100 && b >= 64 && b <= 127;
     const isRadminIp = a === 26;
     const isDockerBridge = a === 172 && b === 17;
@@ -128,7 +128,7 @@ function classifyLanAdapter(name, octets) {
         } else if (/ZeroTier/i.test(name)) {
             tag = 'ZeroTier VPN';
             score = 23;
-        } else if (/WireGuard/i.test(name)) {
+        } else if (/WireGuard|\bwg\d+\b/i.test(name)) {
             tag = 'WireGuard VPN';
             score = 22;
         } else if (/Hamachi/i.test(name)) {
@@ -153,7 +153,17 @@ function classifyLanAdapter(name, octets) {
         return { isVirtual: true, tag, score };
     }
 
+    if (/local area connection\*\s*\d+/i.test(name) || (a === 192 && b === 168 && c === 137 && d === 1)) {
+        return { isVirtual: false, tag: 'Điểm phát Wi-Fi', score: 92 };
+    }
+    if (/remote\s*ndis|rndis|usb\s*ethernet|\busb\d+\b|\brndis\d+\b/i.test(name) || (a === 192 && b === 168 && c === 42)) {
+        return { isVirtual: false, tag: 'USB Tethering', score: 102 };
+    }
     const is192 = a === 192 && b === 168;
+    if ((is192 && c === 43) || (a === 172 && b === 20 && c === 10)) {
+        return { isVirtual: false, tag: 'Điểm phát di động', score: is192 ? 98 : 94 };
+    }
+
     const is10 = a === 10;
     const is172Priv = a === 172 && b >= 16 && b <= 31;
 
@@ -175,11 +185,230 @@ function classifyLanAdapter(name, octets) {
 }
 
 /**
- * Enumerates candidate IPv4 LAN adapters while demoting virtual/VPN interfaces.
- * @param {RawNetworkInterfaceMap | (() => RawNetworkInterfaceMap)} [rawIfaces]
+ * @param {string} str
+ * @returns {boolean}
+ */
+function hasControlOrWhitespace(str) {
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f) return true;
+    }
+    return /\s/.test(str);
+}
+
+/**
+ * Strictly validates a manual LAN IPv4 address and clamps its whitelist subnet to /24.
+ * @param {unknown} rawIp
+ * @returns {ManualLanIpv4Result}
+ */
+export function validateManualLanIpv4(rawIp) {
+    if (typeof rawIp !== 'string') {
+        return { ok: false, error: 'Địa chỉ IPv4 phải là chuỗi hợp lệ (ví dụ: 192.168.1.44).' };
+    }
+    if (hasControlOrWhitespace(rawIp)) {
+        return { ok: false, error: 'Địa chỉ IPv4 không được chứa khoảng trắng, xuống dòng hoặc ký tự điều khiển.' };
+    }
+    if (!rawIp || rawIp.includes('*') || rawIp.includes('/')) {
+        return { ok: false, error: 'Chỉ nhập 1 địa chỉ IPv4 cụ thể (ví dụ: 192.168.1.44), không nhập * hay CIDR.' };
+    }
+    const parts = rawIp.split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^(?:0|[1-9]\d{0,2})$/.test(p))) {
+        return { ok: false, error: 'Địa chỉ IPv4 không đúng định dạng a.b.c.d (ví dụ: 192.168.1.44).' };
+    }
+    const octets = parts.map(Number);
+    if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return { ok: false, error: 'Mỗi phần của địa chỉ IPv4 phải nằm trong khoảng 0–255.' };
+    }
+    const [a, b, c, d] = octets;
+    if (a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224) {
+        return { ok: false, error: 'Địa chỉ IPv4 thuộc dải hệ thống, loopback hoặc link-local nên không dùng được cho LAN.' };
+    }
+    return {
+        ok: true,
+        address: `${a}.${b}.${c}.${d}`,
+        subnetCidr: `${a}.${b}.${c}.0/24`,
+    };
+}
+
+/**
+ * @param {number} prefixLen
+ * @returns {string}
+ */
+function prefixLenToNetmask(prefixLen) {
+    const clamped = Number.isInteger(prefixLen) ? Math.max(0, Math.min(32, prefixLen)) : 24;
+    const maskInt = clamped === 0 ? 0 : ((0xffffffff << (32 - clamped)) >>> 0);
+    return uint32ToIpv4(maskInt);
+}
+
+/**
+ * @param {Record<string, any>} [opts]
+ * @returns {boolean}
+ */
+function resolveIsAndroidHost(opts = {}) {
+    if (opts.isAndroid === true) return true;
+    if (opts.isAndroid === false) return false;
+    if (opts.platform === 'android') return true;
+    if (opts.platform && opts.platform !== 'linux') return false;
+    const envObj = opts.env || process.env;
+    if (process.platform === 'android' || Boolean(envObj?.TERMUX_VERSION || envObj?.ANDROID_ROOT)) return true;
+    try {
+        const effPlat = opts.platform || process.platform;
+        if (effPlat === 'linux' && !opts.env && fs.existsSync('/data/data/com.termux/files/home')) return true;
+    } catch {}
+    return false;
+}
+
+/**
+ * @param {Record<string, any>} [opts]
+ * @returns {boolean}
+ */
+function shouldRunAndroidFallback(opts = {}) {
+    if (opts.force === true || opts.androidFallback === true) return true;
+    return resolveIsAndroidHost(opts);
+}
+
+/**
+ * @param {LanInterfaceInfo[]} list
+ */
+function sortLanInterfaces(list) {
+    list.sort((a, b) => {
+        if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
+    });
+}
+
+/**
+ * @param {string} name
+ * @param {string} rawAddress
+ * @param {number} prefixLen
+ * @param {Set<string>} seen
+ * @param {LanInterfaceInfo[]} out
+ */
+function pushValidatedFallbackInterface(name, rawAddress, prefixLen, seen, out) {
+    const cleanName = String(name || '').trim() || 'wlan0';
+    if (cleanName === 'lo') return;
+    const checked = validateManualLanIpv4(String(rawAddress || '').trim());
+    if (!checked.ok) return;
+    const octets = parseIpv4Octets(checked.address);
+    if (!octets) return;
+    const dedupKey = `${cleanName}::${checked.address}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    const safePrefix = Number.isInteger(prefixLen) && prefixLen >= 1 && prefixLen <= 32 ? prefixLen : 24;
+    const netmask = prefixLenToNetmask(safePrefix);
+    const cidr = `${checked.address}/${safePrefix}`;
+    const subnetCidr = computeSafeSubnetCidr(octets, safePrefix);
+    const cls = classifyLanAdapter(cleanName, octets);
+    out.push({
+        name: cleanName,
+        address: checked.address,
+        netmask,
+        cidr,
+        subnetCidr,
+        isVirtual: cls.isVirtual,
+        tag: cls.tag,
+        score: cls.score,
+    });
+}
+
+/**
+ * @param {string | Buffer | null | undefined} raw
+ * @returns {string}
+ */
+function toUtf8Text(raw) {
+    return Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw || '');
+}
+
+/**
+ * Zero-shell IPv4 LAN discovery fallback for Android 11+ / Termux when os.networkInterfaces() is restricted.
+ * @param {{
+ *   force?: boolean,
+ *   androidFallback?: boolean,
+ *   platform?: string,
+ *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
+ * }} [opts]
  * @returns {LanInterfacesResult}
  */
-export function getLanInterfaces(rawIfaces) {
+export function detectAndroidLanFallbackInterfaces(opts = {}) {
+    if (!shouldRunAndroidFallback(opts)) {
+        return { primary: null, interfaces: [], detectionSource: 'none' };
+    }
+    const runSync = opts.execFileSyncFn || execFileSync;
+    /** @type {LanInterfaceInfo[]} */
+    const found = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+
+    try {
+        const routeOut = toUtf8Text(runSync('ip', ['route', 'get', '1.1.1.1'], {
+            encoding: 'utf8',
+            timeout: 800,
+            windowsHide: true,
+        }));
+        const devMatch = routeOut.match(/\bdev\s+(\S+)/);
+        const srcMatch = routeOut.match(/\bsrc\s+(\d+\.\d+\.\d+\.\d+)/);
+        if (srcMatch) {
+            pushValidatedFallbackInterface(devMatch ? devMatch[1] : 'wlan0', srcMatch[1], 24, seen, found);
+        }
+    } catch {}
+
+    if (!found.some((item) => !item.isVirtual)) {
+        try {
+            const addrOut = toUtf8Text(runSync('ip', ['-4', '-o', 'addr', 'show'], {
+                encoding: 'utf8',
+                timeout: 800,
+                windowsHide: true,
+            }));
+            for (const line of addrOut.split(/\r?\n/)) {
+                const m = line.trim().match(/^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
+                if (!m) continue;
+                pushValidatedFallbackInterface(m[1], m[2], Number(m[3]), seen, found);
+            }
+        } catch {}
+    }
+
+    if (!found.some((item) => !item.isVirtual)) {
+        try {
+            const wifiOut = toUtf8Text(runSync('termux-wifi-connectioninfo', [], {
+                encoding: 'utf8',
+                timeout: 1000,
+                windowsHide: true,
+            })).trim();
+            if (wifiOut) {
+                const parsed = JSON.parse(wifiOut);
+                if (parsed && typeof parsed.ip === 'string') {
+                    pushValidatedFallbackInterface('wlan0', parsed.ip, 24, seen, found);
+                }
+            }
+        } catch {}
+    }
+
+    sortLanInterfaces(found);
+    const primary = found.find((item) => !item.isVirtual) || found[0] || null;
+    return {
+        primary,
+        interfaces: found,
+        detectionSource: found.length > 0 ? 'termux-fallback' : 'none',
+    };
+}
+
+/**
+ * Enumerates candidate IPv4 LAN adapters while demoting virtual/VPN interfaces.
+ * @param {RawNetworkInterfaceMap | (() => RawNetworkInterfaceMap)} [rawIfaces]
+ * @param {{
+ *   force?: boolean,
+ *   androidFallback?: boolean,
+ *   platform?: string,
+ *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
+ * }} [opts]
+ * @returns {LanInterfacesResult}
+ */
+export function getLanInterfaces(rawIfaces, opts = {}) {
     /** @type {RawNetworkInterfaceMap} */
     let ifaceMap;
     try {
@@ -233,18 +462,26 @@ export function getLanInterfaces(rawIfaces) {
             }
         }
 
-        found.sort((a, b) => {
-            if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
-            if (b.score !== a.score) return b.score - a.score;
-            return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
-        });
+        if (found.length === 0 && shouldRunAndroidFallback(opts)) {
+            return detectAndroidLanFallbackInterfaces({ ...opts, force: true });
+        }
 
+        sortLanInterfaces(found);
         const primary = found.find((item) => !item.isVirtual) || found[0] || null;
-        return { primary, interfaces: found };
+        return {
+            primary,
+            interfaces: found,
+            detectionSource: found.length > 0 ? 'os' : 'none',
+        };
     } catch (err) {
+        if (shouldRunAndroidFallback(opts)) {
+            const fallback = detectAndroidLanFallbackInterfaces({ ...opts, force: true });
+            if (fallback.interfaces.length > 0) return fallback;
+        }
         return {
             primary: null,
             interfaces: [],
+            detectionSource: 'none',
             error: err?.message || String(err),
         };
     }
@@ -323,6 +560,7 @@ function buildReadOnlyFirewallInspectPs(safePort) {
         "$prof = $profiles | Where-Object { $_.IPv4Connectivity -eq 'Internet' } | Select-Object -First 1",
         "if (-not $prof) { $prof = $profiles | Where-Object { $_.IPv4Connectivity -eq 'LocalNetwork' } | Select-Object -First 1 }",
         'if (-not $prof) { $prof = $profiles | Select-Object -First 1 }',
+        "$activeProfiles = @($profiles | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv4Connectivity -eq 'LocalNetwork' } | ForEach-Object { [PSCustomObject]@{ name = [string]$_.Name; interfaceAlias = [string]$_.InterfaceAlias; category = [int]$_.NetworkCategory; connectivity = [string]$_.IPv4Connectivity } })",
         "$managed = @(Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' })",
         '$hasManaged = $managed.Count -gt 0',
         '$matchingPfs = @(Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object {',
@@ -344,7 +582,8 @@ function buildReadOnlyFirewallInspectPs(safePort) {
         "    networkName = if ($prof) { [string]$prof.Name } else { '' }",
         '    hasManagedRule = $hasManaged',
         '    hasPortRule = $hasPort',
-        '} | ConvertTo-Json -Compress',
+        '    profiles = $activeProfiles',
+        '} | ConvertTo-Json -Compress -Depth 3',
     ].join('\n');
 }
 
@@ -354,6 +593,7 @@ function buildReadOnlyFirewallInspectPs(safePort) {
  * @param {{
  *   platform?: string,
  *   isAndroid?: boolean,
+ *   env?: Record<string, string | undefined>,
  *   execFileFn?: (file: string, args: string[], options?: Record<string, any>) => Promise<{ stdout?: string, stderr?: string }>,
  * }} [opts]
  * @returns {Promise<WindowsFirewallStatus>}
@@ -362,14 +602,15 @@ export async function inspectWindowsFirewall(port, opts = {}) {
     const safePort = isValidLanPort(port) ? port : 8000;
     const manualAddCmd = buildWindowsFirewallCommand(safePort, 'add').psCommand;
     const manualRemoveCmd = buildWindowsFirewallCommand(safePort, 'remove').psCommand;
-    const platform = opts.platform ?? process.platform;
+    const isAndroidHost = resolveIsAndroidHost(opts);
+    const platform = isAndroidHost ? 'android' : (opts.platform ?? process.platform);
 
     if (platform !== 'win32') {
         let platformHint = `Trên Linux: mở cổng trong mạng LAN bằng ufw (ví dụ: sudo ufw allow from 192.168.1.0/24 to any port ${safePort} proto tcp) hoặc firewalld.`;
-        if (platform === 'darwin') {
+        if (isAndroidHost || platform === 'android') {
+            platformHint = 'Trên Android / Termux: không cần mở Windows Firewall, chỉ cần cùng mạng Wi-Fi. Hãy chạy SillyTavern bằng bash start-fast.sh để giữ termux-wake-lock (tránh Android tự ngủ server khi tắt màn hình).';
+        } else if (platform === 'darwin') {
             platformHint = 'Trên macOS: vào System Settings → Network → Firewall và cho phép Node.js nhận kết nối trong mạng cục bộ (LAN).';
-        } else if (platform === 'android' || opts.isAndroid) {
-            platformHint = 'Trên Android / Termux: không cần mở Windows Firewall, chỉ cần cùng mạng Wi-Fi.';
         }
         return {
             supported: false,
@@ -381,6 +622,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             manualAddCmd,
             manualRemoveCmd,
             platformHint,
+            publicInterfaces: [],
         };
     }
 
@@ -403,9 +645,17 @@ export async function inspectWindowsFirewall(port, opts = {}) {
                 ruleName: MANAGED_FW_RULE_NAME,
                 manualAddCmd,
                 manualRemoveCmd,
+                publicInterfaces: [],
             };
         }
         const parsed = JSON.parse(trimmed);
+        const rawProfiles = Array.isArray(parsed?.profiles) ? parsed.profiles : [];
+        const publicInterfaces = rawProfiles
+            .filter((/** @type {any} */ p) => p && normalizeNetworkCategory(p.category) === 'public')
+            .map((/** @type {any} */ p) => ({
+                name: String(p.name || ''),
+                interfaceAlias: String(p.interfaceAlias || ''),
+            }));
         return {
             supported: true,
             networkCategory: normalizeNetworkCategory(parsed?.networkCategory),
@@ -415,6 +665,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             ruleName: MANAGED_FW_RULE_NAME,
             manualAddCmd,
             manualRemoveCmd,
+            publicInterfaces,
         };
     } catch {
         return {
@@ -426,6 +677,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             ruleName: MANAGED_FW_RULE_NAME,
             manualAddCmd,
             manualRemoveCmd,
+            publicInterfaces: [],
         };
     }
 }
@@ -1090,6 +1342,76 @@ export function updateLanConfigYaml(text, opts = {}) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isLoopbackWhitelistEntry(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return true;
+    if (
+        s === '::1'
+        || s === '127.0.0.1'
+        || s === '::ffff:127.0.0.1'
+        || s === 'localhost'
+        || s === '127.0.0.0/8'
+        || s === '127.0.0.1/32'
+        || s === '::1/128'
+    ) {
+        return true;
+    }
+    const base = s.split('/')[0];
+    const octs = parseIpv4Octets(base);
+    if (octs && octs[0] === 127) return true;
+    if (s.includes('-')) {
+        const parts = s.split('-');
+        if (parts.length === 2) {
+            const a = parseIpv4Octets(parts[0].trim());
+            const b = parseIpv4Octets(parts[1].trim());
+            if (a && b && a[0] === 127 && b[0] === 127) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Extracts top-level `whitelist` entries from a SillyTavern config.yaml string.
+ * @param {string} text
+ * @returns {string[]}
+ */
+function extractWhitelistFromYamlText(text) {
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    let headerIdx = -1;
+    let headerRawVal = '';
+    for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        if (/^\s/.test(raw)) continue;
+        const { code } = splitYamlComment(raw);
+        const m = code.match(/^whitelist:\s*(.*)$/);
+        if (m) {
+            headerIdx = i;
+            headerRawVal = m[1].trim();
+            break;
+        }
+    }
+    if (headerIdx === -1) return [];
+    if (headerRawVal.startsWith('[') && headerRawVal.endsWith(']')) {
+        return parseFlowArray(headerRawVal) || [];
+    }
+    /** @type {string[]} */
+    const items = [];
+    for (let i = headerIdx + 1; i < lines.length; i++) {
+        const { code } = splitYamlComment(lines[i]);
+        const trimmed = code.trim();
+        if (!trimmed) continue;
+        const listMatch = trimmed.match(/^-\s+(.+)$/);
+        if (!listMatch) break;
+        const val = unquoteYaml(listMatch[1]);
+        if (val) items.push(val);
+    }
+    return items;
+}
+
+/**
  * @param {string} stPath
  * @returns {boolean}
  */
@@ -1116,7 +1438,10 @@ function isStVersion120Plus(stPath) {
  *   isPortBusy?: (port: number) => Promise<boolean>,
  *   platform?: string,
  *   isAndroid?: boolean,
+ *   androidFallback?: boolean,
+ *   env?: Record<string, string | undefined>,
  *   execFileFn?: (file: string, args: string[], options?: Record<string, any>) => Promise<{ stdout?: string, stderr?: string }>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
  * }} [opts]
  * @returns {Promise<LanSetupStatus>}
  */
@@ -1131,16 +1456,25 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
         };
     }
 
-    const config = ws.config;
+    const isAndroidHost = resolveIsAndroidHost(opts);
+    const hasLanWhitelist = ws.config.whitelist.some((entry) => !isLoopbackWhitelistEntry(entry));
+    const config = { ...ws.config, hasLanWhitelist };
     const port = isValidLanPort(config.port) ? config.port : 8000;
     const scheme = config.sslEnabled ? 'https' : 'http';
-    const ifaceRes = getLanInterfaces(opts.rawIfaces);
+    const ifaceRes = getLanInterfaces(opts.rawIfaces, {
+        platform: opts.platform,
+        isAndroid: opts.isAndroid,
+        androidFallback: opts.androidFallback,
+        env: opts.env,
+        execFileSyncFn: opts.execFileSyncFn,
+    });
     const portProbeFn = opts.isPortBusy || ((/** @type {number} */ p) => isTcpPortBusy(p));
 
     const [firewall, stRunning] = await Promise.all([
         inspectWindowsFirewall(port, {
             platform: opts.platform,
-            isAndroid: opts.isAndroid,
+            isAndroid: isAndroidHost,
+            env: opts.env,
             execFileFn: opts.execFileFn,
         }),
         portProbeFn(port).catch(() => false),
@@ -1177,6 +1511,22 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
             severity: 'high',
             title: 'Mạng Windows đang ở chế độ Public',
             message: 'Windows Firewall chỉ mở cổng cho mạng Private (LocalSubnet). Nếu đây là Wi-Fi ở nhà, hãy chuyển Network Profile sang Private trong Windows Settings; không mở LAN ở Wi-Fi công cộng.',
+        });
+    } else if (
+        firewall.supported
+        && firewall.networkCategory !== 'public'
+        && Array.isArray(firewall.publicInterfaces)
+        && firewall.publicInterfaces.length > 0
+    ) {
+        const ifaceLabels = firewall.publicInterfaces
+            .map((p) => String(p?.interfaceAlias || p?.name || '').trim())
+            .filter(Boolean);
+        const ifaceListText = ifaceLabels.length > 0 ? ifaceLabels.join(', ') : 'LAN / USB Tethering';
+        warnings.push({
+            code: 'public_secondary_nic',
+            severity: 'medium',
+            title: `Card mạng ${ifaceListText} đang ở chế độ Public`,
+            message: `Card mạng ${ifaceListText} đang đặt là Public nên quy tắc Windows Firewall chỉ mở cho Private (LocalSubnet) có thể chặn kết nối LAN hoặc USB Tethering qua card này. Nếu muốn dùng card mạng đó, hãy chuyển sang Private trong Windows Settings.`,
         });
     }
 
@@ -1240,8 +1590,10 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
             severity: 'medium',
             title: 'Không phát hiện địa chỉ IPv4 LAN',
             message: ifaceRes.error
-                ? `Không đọc được danh sách card mạng (${ifaceRes.error}).`
-                : 'Hãy kiểm tra máy tính đã kết nối Wi-Fi hoặc dây mạng LAN chưa.',
+                ? `Không đọc được danh sách card mạng (${ifaceRes.error}). Hãy nhập địa chỉ IPv4 LAN thủ công ở ô bên trên.`
+                : (isAndroidHost
+                    ? 'Android 11+ / Termux có thể ẩn danh sách card mạng. Hãy xem địa chỉ IP Wi-Fi trong Cài đặt Android rồi nhập thủ công ở ô bên trên để tạo mã QR và mở dải /24.'
+                    : 'Hãy kiểm tra máy tính đã kết nối Wi-Fi hoặc dây mạng LAN chưa.'),
         });
     }
 
@@ -1262,6 +1614,7 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
 
     return {
         ok: true,
+        isAndroid: isAndroidHost,
         stPath: ws.stPath,
         configPath: ws.configPath,
         configExists: config.exists,
@@ -1271,6 +1624,7 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
         stRunning: Boolean(stRunning),
         interfaces: ifaceRes.interfaces,
         primaryInterface: ifaceRes.primary,
+        detectionSource: ifaceRes.detectionSource || 'none',
         ...(ifaceRes.error ? { interfacesError: ifaceRes.error } : {}),
         firewall,
         hasLegacyWhitelistTxt,
@@ -1291,7 +1645,10 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
  *   isPortBusy?: (port: number) => Promise<boolean>,
  *   platform?: string,
  *   isAndroid?: boolean,
+ *   androidFallback?: boolean,
+ *   env?: Record<string, string | undefined>,
  *   execFileFn?: (file: string, args: string[], options?: Record<string, any>) => Promise<{ stdout?: string, stderr?: string }>,
+ *   execFileSyncFn?: (file: string, args: string[], options?: Record<string, any>) => string | Buffer,
  * }} [opts]
  * @returns {Promise<LanApplyResult>}
  */
@@ -1341,6 +1698,23 @@ export async function applyLanSetup(rawStPath, userHandle = 'default-user', opts
         };
     }
 
+    const effectiveListen = typeof opts.listen === 'boolean' ? opts.listen : ws.config.listen;
+    const effectiveWhitelistMode = typeof opts.whitelistMode === 'boolean' ? opts.whitelistMode : ws.config.whitelistMode;
+    if (effectiveListen === true && effectiveWhitelistMode === true) {
+        const finalWhitelist = extractWhitelistFromYamlText(updated.content);
+        const hasNonLoopback = finalWhitelist.some((entry) => !isLoopbackWhitelistEntry(entry));
+        if (!hasNonLoopback) {
+            return {
+                ok: false,
+                code: 'NO_LAN_WHITELIST',
+                changed: false,
+                backupId: null,
+                needsStRestart: false,
+                error: 'Không thể bật LAN khi whitelist chỉ có địa chỉ nội bộ (127.0.0.1 / ::1). Hãy chọn card mạng hoặc nhập thủ công IPv4 LAN (ví dụ: 192.168.1.44) để thêm dải /24 vào whitelist.',
+            };
+        }
+    }
+
     /** @type {string | null} */
     let backupId = null;
     if (updated.changed) {
@@ -1355,7 +1729,10 @@ export async function applyLanSetup(rawStPath, userHandle = 'default-user', opts
         isPortBusy: opts.isPortBusy,
         platform: opts.platform,
         isAndroid: opts.isAndroid,
+        androidFallback: opts.androidFallback,
+        env: opts.env,
         execFileFn: opts.execFileFn,
+        execFileSyncFn: opts.execFileSyncFn,
     });
 
     return {

@@ -757,15 +757,17 @@ function isLoopbackRequest(request) {
 
 /**
  * @param {any} request
+ * @param {string} targetToken
  * @returns {boolean}
  */
-function acceptsZstdEncoding(request) {
-    const raw = String(request?.headers?.['accept-encoding'] || '').toLowerCase();
+function acceptsEncoding(request, targetToken) {
+    const hdr = request?.headers?.['accept-encoding'];
+    const raw = (Array.isArray(hdr) ? hdr.join(',') : String(hdr || '')).toLowerCase();
     if (!raw) return false;
     for (const part of raw.split(',')) {
         const [token, ...params] = part.trim().split(';');
-        if (token.trim() !== 'zstd') continue;
-        const qParam = params.find((p) => p.trim().startsWith('q='));
+        if (token.trim() !== targetToken) continue;
+        const qParam = params.find((p) => /^q\s*=/.test(p.trim()));
         if (qParam) {
             const qVal = Number(qParam.split('=')[1]);
             if (!Number.isFinite(qVal) || qVal <= 0) return false;
@@ -773,6 +775,22 @@ function acceptsZstdEncoding(request) {
         return true;
     }
     return false;
+}
+
+/**
+ * @param {any} request
+ * @returns {boolean}
+ */
+function acceptsZstdEncoding(request) {
+    return acceptsEncoding(request, 'zstd');
+}
+
+/**
+ * @param {any} request
+ * @returns {boolean}
+ */
+export function acceptsGzipEncoding(request) {
+    return acceptsEncoding(request, 'gzip');
 }
 
 /**
@@ -805,10 +823,16 @@ export async function streamNdjsonChatResponse(response, chatFilePath, fileSize,
 
     const req = options?.request;
     const disableZstd = Boolean(options?.disableZstd) || process.env.ST_LAGFIX_DISABLE_LAN_ZSTD === '1';
+    const isLan = !isLoopbackRequest(req);
     const useZstd = !disableZstd
         && typeof zlib.createZstdCompress === 'function'
-        && !isLoopbackRequest(req)
+        && isLan
         && acceptsZstdEncoding(req);
+    const useGzip = !disableZstd
+        && !useZstd
+        && typeof zlib.createGzip === 'function'
+        && isLan
+        && acceptsGzipEncoding(req);
 
     let isAborted = false;
     let compressor = null;
@@ -829,18 +853,23 @@ export async function streamNdjsonChatResponse(response, chatFilePath, fileSize,
         try { if (!active.destroyed) active.destroy(); } catch {}
     };
 
-    if (useZstd) {
-        const zstdOpts = zlib.constants?.ZSTD_c_compressionLevel !== undefined
-            ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
-            : undefined;
+    const encoding = useZstd ? 'zstd' : (useGzip ? 'gzip' : '');
+    if (encoding) {
         try {
-            compressor = zlib.createZstdCompress(zstdOpts);
+            if (useZstd) {
+                const zstdOpts = zlib.constants?.ZSTD_c_compressionLevel !== undefined
+                    ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
+                    : undefined;
+                compressor = zlib.createZstdCompress(zstdOpts);
+            } else {
+                compressor = zlib.createGzip({ level: 1 });
+            }
         } catch (err) {
             compressorError = err;
             compressor = null;
         }
         if (compressor) {
-            response.setHeader('Content-Encoding', 'zstd');
+            response.setHeader('Content-Encoding', encoding);
             appendVaryHeader(response, 'Vary', 'Accept-Encoding');
         }
     }

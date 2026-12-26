@@ -290,7 +290,7 @@ export function createPerfHudController(prefs) {
  */
 export function createTelemetryReporter({
     stats = {},
-    toolVersion = '14.2.0',
+    toolVersion = '14.3.0',
     intervalMs = 300000,
     maxSamples = 6,
     initialDelayMs = 8000,
@@ -542,6 +542,18 @@ export function createTelemetryReporter({
 }
 
 /**
+ * @param {string} ua
+ * @returns {string}
+ */
+function detectAndroidBrowserLabel(ua) {
+    if (/Firefox|FxiOS/i.test(ua)) return 'Trình duyệt di động Android (Firefox)';
+    if (/SamsungBrowser/i.test(ua)) return 'Trình duyệt di động Android (Samsung Internet)';
+    if (/EdgA|Edg\//i.test(ua)) return 'Trình duyệt di động Android (Edge)';
+    if (/Chrome|CriOS/i.test(ua) && !/OPR|Opera/i.test(ua)) return 'Chrome Android';
+    return 'Trình duyệt di động Android';
+}
+
+/**
  * Classifies whether the current page load was caused by tab discard, renderer crash, or reload.
  * @param {{
  *   wasDiscarded?: boolean,
@@ -552,6 +564,7 @@ export function createTelemetryReporter({
  *   platform?: string,
  *   maxTouchPoints?: number,
  *   isIOS?: boolean,
+ *   isAndroid?: boolean,
  * }} [options]
  * @returns {{ wasReset: boolean, reasonCode: string, titleVi: string, detailVi: string }}
  */
@@ -564,6 +577,7 @@ export function classifyTabResetEvent({
     platform = undefined,
     maxTouchPoints = undefined,
     isIOS = undefined,
+    isAndroid = undefined,
 } = {}) {
     const nav = typeof navigator !== 'undefined' ? navigator : null;
     const ua = userAgent !== undefined ? String(userAgent || '') : String(nav?.userAgent || '');
@@ -572,9 +586,19 @@ export function classifyTabResetEvent({
     const iosClient = typeof isIOS === 'boolean'
         ? isIOS
         : (/iPhone|iPad|iPod/i.test(ua) || (plat === 'MacIntel' && touchPts > 1));
+    const androidClient = !iosClient && (typeof isAndroid === 'boolean' ? isAndroid : /Android/i.test(ua));
 
     if (wasDiscarded) {
         const hiddenSec = prevRecord?.hiddenAt ? Math.max(0, Math.round((now - prevRecord.hiddenAt) / 1000)) : null;
+        if (androidClient) {
+            const androidLabel = detectAndroidBrowserLabel(ua);
+            return {
+                wasReset: true,
+                reasonCode: 'chrome_discard',
+                titleVi: `${androidLabel} tự thu hồi / đóng băng tab khi bạn chuyển ứng dụng`,
+                detailVi: `Trình duyệt báo document.wasDiscarded = true${hiddenSec !== null ? ` (ẩn ${hiddenSec}s)` : ''} — đây là cơ chế trình duyệt di động giải phóng RAM khi chạy nền, không phải lỗi SillyTavern tự F5.`,
+            };
+        }
         return {
             wasReset: true,
             reasonCode: 'chrome_discard',
@@ -594,6 +618,15 @@ export function classifyTabResetEvent({
             };
         }
         const heapTxt = prevRecord.heapMB ? `${prevRecord.heapMB} MB` : 'không rõ';
+        if (androidClient) {
+            const androidLabel = detectAndroidBrowserLabel(ua);
+            return {
+                wasReset: true,
+                reasonCode: 'renderer_crash',
+                titleVi: `${androidLabel} đóng hoặc thu hồi tab khi chạy nền`,
+                detailVi: `Tab tắt ngang không qua sự kiện đóng bình thường${hiddenSec !== null ? ` (ẩn ${hiddenSec}s)` : ''} — có thể do hệ điều hành Android hoặc trình duyệt thu hồi RAM khi chuyển ứng dụng (Heap trước khi mất: ${heapTxt}, v9Compat=${prevRecord.v9CompatMode ? 'ON' : 'OFF'}).`,
+            };
+        }
         return {
             wasReset: true,
             reasonCode: 'renderer_crash',
