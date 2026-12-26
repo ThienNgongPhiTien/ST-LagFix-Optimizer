@@ -484,14 +484,24 @@ export function installRootScrollLockGuard(prefs = null, {
         return { installed: false, sync() {}, destroy() {} };
     }
     const clientProfile = detectClientProfile(targetWindow, targetWindow?.navigator, targetWindow?.location);
-    const isIosKeyboardOpen = () => {
+    const isMobileClient = Boolean(clientProfile.isIOS || clientProfile.isAndroid || clientProfile.isMobileOrTablet);
+    const isMobileKeyboardOpen = () => {
         const ctrl = targetWindow?.__ST_IOS_THIN_CONTROLLER__ || globalThis.__ST_IOS_THIN_CONTROLLER__;
-        if (typeof ctrl?.isKeyboardOpen === 'function') {
-            return Boolean(ctrl.isKeyboardOpen());
+        if (typeof ctrl?.isKeyboardOpen === 'function' && ctrl.isKeyboardOpen()) {
+            return true;
         }
         const vv = targetWindow?.visualViewport;
         const ih = Number(targetWindow?.innerHeight) || 0;
-        return Boolean(vv && Number.isFinite(vv.height) && ih > 0 && vv.height < (ih - 100));
+        if (vv && Number.isFinite(vv.height) && ih > 0 && (ih - vv.height) >= 100) {
+            return true;
+        }
+        const activeEl = /** @type {any} */ (targetDocument?.activeElement);
+        if (!activeEl) return false;
+        const tag = String(activeEl.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (activeEl.isContentEditable === true) return true;
+        const ce = typeof activeEl.getAttribute === 'function' ? activeEl.getAttribute('contenteditable') : null;
+        return ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false';
     };
     const syncRootClasses = () => {
         const docEl = targetDocument.documentElement;
@@ -499,7 +509,7 @@ export function installRootScrollLockGuard(prefs = null, {
         if (docEl?.classList) {
             const disabled = prefs?.v9CompatMode === true
                 || Boolean(docEl.classList.contains?.('st-v9-compat'))
-                || clientProfile.isIOS;
+                || isMobileClient;
             const allowClip = !disabled && !Boolean(body?.classList?.contains?.('scrollY'));
             if (Boolean(docEl.classList.contains?.('st-root-scroll-clip')) !== allowClip) {
                 docEl.classList.toggle('st-root-scroll-clip', allowClip);
@@ -543,7 +553,7 @@ export function installRootScrollLockGuard(prefs = null, {
     const onScroll = () => {
         syncRootClasses();
         if (prefs?.v9CompatMode === true) return;
-        if (clientProfile.isIOS && isIosKeyboardOpen()) return;
+        if (isMobileClient && isMobileKeyboardOpen()) return;
         const docEl = targetDocument.documentElement;
         const body = targetDocument.body;
         if (docEl?.classList?.contains?.('st-v9-compat')) return;

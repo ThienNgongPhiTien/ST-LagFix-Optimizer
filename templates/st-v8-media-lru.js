@@ -349,7 +349,7 @@ export function resolveMediaLruLimits(env = null) {
         return {
             maxEntries: 20,
             maxBytes: 24 * 1024 * 1024,
-            maxDim: IOS_MEDIA_MAX_DIM_PX,
+            maxDim: 0,
             minBase64Chars: 16384,
             isIosThin: false,
             isUltra: false,

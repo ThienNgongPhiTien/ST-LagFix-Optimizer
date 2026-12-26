@@ -286,7 +286,7 @@ test('V14.2-4 FM3: detectClientProfile & resolveIosThinClientTier distinguish co
     assert.equal(ipadClassic.isLowRamMobile, false, 'Classic iPad UA must NEVER match isLowRamMobile');
     assert.equal(mod.resolveIosThinClientTier('auto', ipadClassic), 'standard');
 
-    // Low-RAM Android (2 GB & 3 GB) -> ultra; 4 GB / 8 GB / unknown -> off
+    // Low-RAM Android (2 GB & 3 GB) -> ultra; 4 GB / 8 GB / high-DPR unknown -> off on Termux local, standard on LAN
     for (const mem of [2, 3]) {
         const lowAndroid = mod.detectClientProfile(
             { isSecureContext: false, screen: { width: 360, height: 780 }, devicePixelRatio: 2 },
@@ -300,14 +300,23 @@ test('V14.2-4 FM3: detectClientProfile & resolveIosThinClientTier distinguish co
         assert.equal(mod.resolveIosThinClientActive('auto', lowAndroid), true);
     }
     for (const mem of [4, 8, undefined]) {
-        const midAndroid = mod.detectClientProfile(
+        const midAndroidLocal = mod.detectClientProfile(
+            { isSecureContext: true, screen: { width: 393, height: 873 }, devicePixelRatio: 3 },
+            { userAgent: UA_ANDROID, platform: 'Linux armv8l', maxTouchPoints: 5, deviceMemory: mem },
+            { hostname: '127.0.0.1' },
+        );
+        assert.equal(midAndroidLocal.isLowRamMobile, false);
+        assert.equal(mod.resolveIosThinClientTier('auto', midAndroidLocal), 'off');
+        assert.equal(mod.resolveIosThinClientActive('auto', midAndroidLocal), false);
+
+        const midAndroidLan = mod.detectClientProfile(
             { isSecureContext: false, screen: { width: 393, height: 873 }, devicePixelRatio: 3 },
             { userAgent: UA_ANDROID, platform: 'Linux armv8l', maxTouchPoints: 5, deviceMemory: mem },
             { hostname: '192.168.1.42' },
         );
-        assert.equal(midAndroid.isLowRamMobile, false);
-        assert.equal(mod.resolveIosThinClientTier('auto', midAndroid), 'off');
-        assert.equal(mod.resolveIosThinClientActive('auto', midAndroid), false);
+        assert.equal(midAndroidLan.isLowRamMobile, false);
+        assert.equal(mod.resolveIosThinClientTier('auto', midAndroidLan), 'standard');
+        assert.equal(mod.resolveIosThinClientActive('auto', midAndroidLan), true);
     }
 
     // PC desktop -> off
