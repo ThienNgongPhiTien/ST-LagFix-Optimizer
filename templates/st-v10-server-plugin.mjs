@@ -1000,7 +1000,7 @@ function computeLanSafeSubnetCidr(octets, prefixLen) {
  * @returns {{ isVirtual: boolean, tag: string, score: number }}
  */
 function classifyPluginLanAdapter(name, octets) {
-    const [a, b] = octets;
+    const [a, b, c, d] = octets;
     const isCgnat = a === 100 && b >= 64 && b <= 127;
     const isRadminIp = a === 26;
     const isDockerBridge = a === 172 && b === 17;
@@ -1043,7 +1043,17 @@ function classifyPluginLanAdapter(name, octets) {
         return { isVirtual: true, tag, score };
     }
 
+    if (/local area connection\*\s*\d+/i.test(name) || (a === 192 && b === 168 && c === 137 && d === 1)) {
+        return { isVirtual: false, tag: 'Điểm phát Wi-Fi', score: 92 };
+    }
+    if (/remote\s*ndis|rndis|usb\s*ethernet|\busb\d+\b|\brndis\d+\b/i.test(name) || (a === 192 && b === 168 && c === 42)) {
+        return { isVirtual: false, tag: 'USB Tethering', score: 102 };
+    }
     const is192 = a === 192 && b === 168;
+    if ((is192 && c === 43) || (a === 172 && b === 20 && c === 10)) {
+        return { isVirtual: false, tag: 'Điểm phát di động', score: is192 ? 98 : 94 };
+    }
+
     const is10 = a === 10;
     const is172Priv = a === 172 && b >= 16 && b <= 31;
 
@@ -1081,7 +1091,7 @@ function classifyPluginLanAdapter(name, octets) {
  * @param {Record<string, any> | (() => Record<string, any>)} [rawIfaces]
  * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[] }}
  */
-function collectLanInterfaces(rawIfaces) {
+export function collectLanInterfaces(rawIfaces) {
     try {
         /** @type {Record<string, any>} */
         const ifaceMap = typeof rawIfaces === 'function'
@@ -2206,6 +2216,10 @@ export async function init(router, deps = {}) {
             const ifaceRes = collectLanInterfaces(deps.rawIfaces);
             const cfg = readLanConfigSummary(serverDirectory, fallbackPort, ifaceRes.primary?.subnetCidr || '');
             const scheme = cfg.sslEnabled ? 'https' : 'http';
+            const envObj = deps.env || process.env;
+            const hostPlatRaw = typeof deps.platform === 'string' && deps.platform ? deps.platform : process.platform;
+            const isAndroidHost = hostPlatRaw === 'android' || Boolean(envObj.TERMUX_VERSION || envObj.ANDROID_ROOT);
+            const hostPlatform = isAndroidHost ? 'android' : hostPlatRaw;
             const urls = ifaceRes.interfaces.map((iface) => ({
                 name: iface.name,
                 address: iface.address,
@@ -2216,6 +2230,7 @@ export async function init(router, deps = {}) {
             }));
             return res.json({
                 ok: true,
+                hostPlatform,
                 listen: cfg.listen,
                 port: cfg.port,
                 sslEnabled: cfg.sslEnabled,

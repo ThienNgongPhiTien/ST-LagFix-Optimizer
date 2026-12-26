@@ -304,6 +304,11 @@ interface LanInterfacesResult {
     error?: string;
 }
 
+interface WindowsFirewallPublicInterface {
+    name: string;
+    interfaceAlias: string;
+}
+
 interface WindowsFirewallStatus {
     supported: boolean;
     networkCategory: 'private' | 'public' | 'domain' | 'unknown';
@@ -314,6 +319,7 @@ interface WindowsFirewallStatus {
     manualAddCmd: string;
     manualRemoveCmd: string;
     platformHint?: string;
+    publicInterfaces?: WindowsFirewallPublicInterface[];
 }
 
 interface WindowsFirewallCommandResult {

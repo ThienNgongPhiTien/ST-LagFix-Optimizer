@@ -110,7 +110,7 @@ function computeSafeSubnetCidr(octets, prefixLen) {
  * @returns {{ isVirtual: boolean, tag: string, score: number }}
  */
 function classifyLanAdapter(name, octets) {
-    const [a, b] = octets;
+    const [a, b, c, d] = octets;
     const isCgnat = a === 100 && b >= 64 && b <= 127;
     const isRadminIp = a === 26;
     const isDockerBridge = a === 172 && b === 17;
@@ -153,7 +153,17 @@ function classifyLanAdapter(name, octets) {
         return { isVirtual: true, tag, score };
     }
 
+    if (/local area connection\*\s*\d+/i.test(name) || (a === 192 && b === 168 && c === 137 && d === 1)) {
+        return { isVirtual: false, tag: 'Điểm phát Wi-Fi', score: 92 };
+    }
+    if (/remote\s*ndis|rndis|usb\s*ethernet|\busb\d+\b|\brndis\d+\b/i.test(name) || (a === 192 && b === 168 && c === 42)) {
+        return { isVirtual: false, tag: 'USB Tethering', score: 102 };
+    }
     const is192 = a === 192 && b === 168;
+    if ((is192 && c === 43) || (a === 172 && b === 20 && c === 10)) {
+        return { isVirtual: false, tag: 'Điểm phát di động', score: is192 ? 98 : 94 };
+    }
+
     const is10 = a === 10;
     const is172Priv = a === 172 && b >= 16 && b <= 31;
 
@@ -323,6 +333,7 @@ function buildReadOnlyFirewallInspectPs(safePort) {
         "$prof = $profiles | Where-Object { $_.IPv4Connectivity -eq 'Internet' } | Select-Object -First 1",
         "if (-not $prof) { $prof = $profiles | Where-Object { $_.IPv4Connectivity -eq 'LocalNetwork' } | Select-Object -First 1 }",
         'if (-not $prof) { $prof = $profiles | Select-Object -First 1 }',
+        "$activeProfiles = @($profiles | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv4Connectivity -eq 'LocalNetwork' } | ForEach-Object { [PSCustomObject]@{ name = [string]$_.Name; interfaceAlias = [string]$_.InterfaceAlias; category = [int]$_.NetworkCategory; connectivity = [string]$_.IPv4Connectivity } })",
         "$managed = @(Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' })",
         '$hasManaged = $managed.Count -gt 0',
         '$matchingPfs = @(Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object {',
@@ -344,7 +355,8 @@ function buildReadOnlyFirewallInspectPs(safePort) {
         "    networkName = if ($prof) { [string]$prof.Name } else { '' }",
         '    hasManagedRule = $hasManaged',
         '    hasPortRule = $hasPort',
-        '} | ConvertTo-Json -Compress',
+        '    profiles = $activeProfiles',
+        '} | ConvertTo-Json -Compress -Depth 3',
     ].join('\n');
 }
 
@@ -381,6 +393,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             manualAddCmd,
             manualRemoveCmd,
             platformHint,
+            publicInterfaces: [],
         };
     }
 
@@ -403,9 +416,17 @@ export async function inspectWindowsFirewall(port, opts = {}) {
                 ruleName: MANAGED_FW_RULE_NAME,
                 manualAddCmd,
                 manualRemoveCmd,
+                publicInterfaces: [],
             };
         }
         const parsed = JSON.parse(trimmed);
+        const rawProfiles = Array.isArray(parsed?.profiles) ? parsed.profiles : [];
+        const publicInterfaces = rawProfiles
+            .filter((/** @type {any} */ p) => p && normalizeNetworkCategory(p.category) === 'public')
+            .map((/** @type {any} */ p) => ({
+                name: String(p.name || ''),
+                interfaceAlias: String(p.interfaceAlias || ''),
+            }));
         return {
             supported: true,
             networkCategory: normalizeNetworkCategory(parsed?.networkCategory),
@@ -415,6 +436,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             ruleName: MANAGED_FW_RULE_NAME,
             manualAddCmd,
             manualRemoveCmd,
+            publicInterfaces,
         };
     } catch {
         return {
@@ -426,6 +448,7 @@ export async function inspectWindowsFirewall(port, opts = {}) {
             ruleName: MANAGED_FW_RULE_NAME,
             manualAddCmd,
             manualRemoveCmd,
+            publicInterfaces: [],
         };
     }
 }
@@ -1177,6 +1200,22 @@ export async function inspectLanSetup(rawStPath, opts = {}) {
             severity: 'high',
             title: 'Mạng Windows đang ở chế độ Public',
             message: 'Windows Firewall chỉ mở cổng cho mạng Private (LocalSubnet). Nếu đây là Wi-Fi ở nhà, hãy chuyển Network Profile sang Private trong Windows Settings; không mở LAN ở Wi-Fi công cộng.',
+        });
+    } else if (
+        firewall.supported
+        && firewall.networkCategory !== 'public'
+        && Array.isArray(firewall.publicInterfaces)
+        && firewall.publicInterfaces.length > 0
+    ) {
+        const ifaceLabels = firewall.publicInterfaces
+            .map((p) => String(p?.interfaceAlias || p?.name || '').trim())
+            .filter(Boolean);
+        const ifaceListText = ifaceLabels.length > 0 ? ifaceLabels.join(', ') : 'LAN / USB Tethering';
+        warnings.push({
+            code: 'public_secondary_nic',
+            severity: 'medium',
+            title: `Card mạng ${ifaceListText} đang ở chế độ Public`,
+            message: `Card mạng ${ifaceListText} đang đặt là Public nên quy tắc Windows Firewall chỉ mở cho Private (LocalSubnet) có thể chặn kết nối LAN hoặc USB Tethering qua card này. Nếu muốn dùng card mạng đó, hãy chuyển sang Private trong Windows Settings.`,
         });
     }
 

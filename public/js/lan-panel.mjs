@@ -68,6 +68,7 @@ import { renderQrSvg } from './qr-svg.mjs';
  *     manualAddCmd: string,
  *     manualRemoveCmd: string,
  *     platformHint: string,
+ *     publicInterfaces: Array<{ name: string, interfaceAlias: string }>,
  *   },
  * }} LanPanelViewModel
  */
@@ -276,6 +277,14 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
     const manualAddCmd = String(fw?.manualAddCmd || '');
     const manualRemoveCmd = String(fw?.manualRemoveCmd || '');
     const platformHint = String(fw?.platformHint || '');
+    const publicInterfaces = Array.isArray(fw?.publicInterfaces)
+        ? fw.publicInterfaces
+            .filter((p) => p && typeof p === 'object')
+            .map((p) => ({
+                name: String(p.name || ''),
+                interfaceAlias: String(p.interfaceAlias || ''),
+            }))
+        : [];
 
     let firewallStatusText = '';
     if (!fwSupported) {
@@ -350,6 +359,18 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
             title: 'Cảnh báo đỏ: Wi-Fi Windows đang ở chế độ Public',
             message: 'Windows Firewall có thể chặn điện thoại khi mạng là Public. Nếu đây là Wi-Fi ở nhà, hãy đổi Network Profile sang Private trong Windows Settings; nếu dùng Wi-Fi công cộng / nhiều người, hãy bật thêm mật khẩu Basic Auth (basicAuthMode).',
         });
+    } else if (fwSupported && publicInterfaces.length > 0) {
+        const ifaceLabels = publicInterfaces
+            .map((p) => String(p.interfaceAlias || p.name || '').trim())
+            .filter(Boolean);
+        const ifaceListText = ifaceLabels.length > 0 ? ifaceLabels.join(', ') : 'LAN / USB Tethering';
+        warningMap.set('public_secondary_nic', {
+            code: 'public_secondary_nic',
+            severity: 'medium',
+            alertClass: 'alert-amber',
+            title: `Card mạng ${ifaceListText} đang ở chế độ Public`,
+            message: `Card mạng ${ifaceListText} đang đặt là Public nên quy tắc Windows Firewall chỉ mở cho Private (LocalSubnet) có thể chặn kết nối LAN hoặc USB Tethering qua card này. Hãy chuyển card mạng này sang Private trong Windows Settings nếu cần dùng.`,
+        });
     }
 
     if (status?.hasLegacyWhitelistTxt) {
@@ -389,6 +410,16 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
             alertClass: 'alert-blue',
             title: 'Nhắc nhẹ ST 1.20+: privateAddressWhitelist cho Ollama / LMStudio nội bộ',
             message: 'Nếu SillyTavern kết nối tới Ollama, LMStudio hoặc ComfyUI chạy trên máy khác trong LAN, hãy kiểm tra privateAddressWhitelist.allowedRanges trong config.yaml để không bị chặn kết nối nội bộ.',
+        });
+    }
+
+    if (/^http:\/\//i.test(activeUrl.trim())) {
+        warningMap.set('http_lan_https_first', {
+            code: 'http_lan_https_first',
+            severity: 'info',
+            alertClass: 'alert-blue',
+            title: 'Mẹo Wi-Fi LAN (HTTP / HTTPS-First)',
+            message: 'Nếu trình duyệt điện thoại tự chuyển sang https:// hoặc báo không bảo mật (HTTPS-First), hãy chọn "Tiếp tục tới trang web (HTTP)" và giữ nguyên địa chỉ http://.',
         });
     }
 
@@ -433,6 +464,7 @@ export function buildLanPanelViewModel(status, selectedAddress = '') {
             manualAddCmd,
             manualRemoveCmd,
             platformHint,
+            publicInterfaces,
         },
     };
 }
@@ -507,6 +539,31 @@ async function copyTextSafe(text, doc) {
 }
 
 /**
+ * @param {LanPanelContext} ctx
+ * @param {LanWarningView[]} warnings
+ * @returns {void}
+ */
+function renderLanWarnings(ctx, warnings) {
+    const warningsEl = ctx.$('lanWarnings');
+    if (!warningsEl) return;
+    warningsEl.textContent = '';
+    const doc = warningsEl.ownerDocument || document;
+    for (const w of warnings) {
+        const card = doc.createElement('div');
+        card.className = `alert ${w.alertClass}`;
+        const body = doc.createElement('div');
+        const titleEl = doc.createElement('strong');
+        titleEl.textContent = w.title;
+        const descEl = doc.createElement('div');
+        descEl.textContent = w.message;
+        body.appendChild(titleEl);
+        if (w.message) body.appendChild(descEl);
+        card.appendChild(body);
+        warningsEl.appendChild(card);
+    }
+}
+
+/**
  * Updates only the active URL display & QR code box when switching adapters locally.
  * @param {LanPanelContext} ctx
  * @param {LanPanelViewModel} vm
@@ -520,6 +577,7 @@ function renderActiveUrlAndQr(ctx, vm) {
         urlEl.textContent = vm.activeUrl || 'Chưa có địa chỉ IP mạng LAN';
     }
     renderQrIntoBox(ctx.$('lanQrBox'), vm.qrSvg, vm.qrError);
+    renderLanWarnings(ctx, vm.warnings);
 }
 
 /**
@@ -575,25 +633,6 @@ function renderLanPanel(ctx, status, selectedAddress = '') {
     }
 
     renderActiveUrlAndQr(ctx, vm);
-
-    const warningsEl = ctx.$('lanWarnings');
-    if (warningsEl) {
-        warningsEl.textContent = '';
-        const doc = warningsEl.ownerDocument || document;
-        for (const w of vm.warnings) {
-            const card = doc.createElement('div');
-            card.className = `alert ${w.alertClass}`;
-            const body = doc.createElement('div');
-            const titleEl = doc.createElement('strong');
-            titleEl.textContent = w.title;
-            const descEl = doc.createElement('div');
-            descEl.textContent = w.message;
-            body.appendChild(titleEl);
-            if (w.message) body.appendChild(descEl);
-            card.appendChild(body);
-            warningsEl.appendChild(card);
-        }
-    }
 
     const fwStatusEl = ctx.$('lanFirewallStatus');
     if (fwStatusEl) {
