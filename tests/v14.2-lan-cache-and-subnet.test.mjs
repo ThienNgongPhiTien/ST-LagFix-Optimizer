@@ -535,3 +535,82 @@ test('V14.2-3 HTTP-LAN static cache: computeStaticCacheControl rules, exclusions
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
+
+test('V14.2-3 HTTP-LAN /img raster cache: serves /img/* rasters with max-age=86400 & no compression while falling through outside /img/', async () => {
+    const { registerV8HttpOptimizer } = await import('../templates/st-v8-http-engine.js');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v142-img-'));
+    try {
+        const pubDir = path.join(tmpRoot, 'public');
+        fs.mkdirSync(path.join(pubDir, 'img'), { recursive: true });
+        fs.mkdirSync(path.join(pubDir, 'characters'), { recursive: true });
+        const pngPayload = Buffer.alloc(4096, 0x41);
+        const webpPayload = Buffer.alloc(4096, 0x42);
+        fs.writeFileSync(path.join(pubDir, 'img', 'bg.png'), pngPayload);
+        fs.writeFileSync(path.join(pubDir, 'img', 'avatar.webp'), webpPayload);
+        fs.writeFileSync(path.join(pubDir, 'characters', 'card.png'), pngPayload);
+
+        /** @type {Function[]} */
+        const middlewares = [];
+        const fakeApp = {
+            get() {},
+            use(/** @type {Function} */ fn) { middlewares.push(fn); },
+        };
+        registerV8HttpOptimizer(fakeApp, { serverDirectory: tmpRoot });
+        const staticMiddleware = middlewares[middlewares.length - 1];
+        assert.equal(typeof staticMiddleware, 'function');
+
+        const invokeStatic = async (/** @type {string} */ url, /** @type {string} */ remoteAddress) => {
+            /** @type {{ statusCode: number, headers: Record<string, string>, ended: boolean, body: Buffer | null }} */
+            const res = {
+                statusCode: 200,
+                headers: {},
+                ended: false,
+                body: null,
+                setHeader(/** @type {string} */ k, /** @type {string} */ v) {
+                    this.headers[String(k).toLowerCase()] = String(v);
+                },
+                vary() {},
+                status(/** @type {number} */ c) { this.statusCode = c; return this; },
+                end(/** @type {Buffer} */ b) { this.ended = true; this.body = b || null; return this; },
+            };
+            let passedNext = false;
+            await staticMiddleware(
+                {
+                    method: 'GET',
+                    originalUrl: url,
+                    url,
+                    headers: { 'accept-encoding': 'zstd, gzip' },
+                    socket: { remoteAddress },
+                },
+                res,
+                () => { passedNext = true; },
+            );
+            return { res, passedNext };
+        };
+
+        for (const ip of ['192.168.1.3', '127.0.0.1']) {
+            const imgRes = await invokeStatic('/img/bg.png', ip);
+            assert.equal(imgRes.passedNext, false, `${ip} /img/bg.png must be served by ramCache`);
+            assert.equal(imgRes.res.headers['cache-control'], 'public, max-age=86400');
+            assert.equal(imgRes.res.headers['content-type'], 'image/png');
+            assert.ok(imgRes.res.headers.etag?.startsWith('W/"'));
+            assert.equal(imgRes.res.headers['content-encoding'], undefined);
+            assert.equal(imgRes.res.body?.length, pngPayload.length);
+        }
+
+        const webpRes = await invokeStatic('/img/avatar.webp', '192.168.1.3');
+        assert.equal(webpRes.passedNext, false);
+        assert.equal(webpRes.res.headers['cache-control'], 'public, max-age=86400');
+        assert.equal(webpRes.res.headers['content-type'], 'image/webp');
+        assert.equal(webpRes.res.headers['content-encoding'], undefined);
+
+        const outsideRes = await invokeStatic('/characters/card.png', '192.168.1.3');
+        assert.equal(outsideRes.passedNext, true, '.png outside /img/ must fall through via next()');
+        assert.equal(outsideRes.res.ended, false);
+
+        const traversalRes = await invokeStatic('/img/%2e%2e/characters/card.png', '192.168.1.3');
+        assert.equal(traversalRes.passedNext, true, 'traversal out of /img/ must fall through/block');
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});

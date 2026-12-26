@@ -31,7 +31,18 @@ const MIME_MAP = {
     '.svg': 'image/svg+xml; charset=utf-8',
 };
 
-const SKIP_COMPRESSED_EXT = new Set(['.woff2']);
+/** @type {Record<string, string>} */
+const IMG_ONLY_MIME_MAP = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.ico': 'image/x-icon',
+    '.avif': 'image/avif',
+};
+
+const SKIP_COMPRESSED_EXT = new Set(['.woff2', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.avif']);
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';
 const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefined
@@ -165,7 +176,7 @@ export function createStaticRamCache({
         if (decoded.includes('\0') || decoded.includes('..')) return null;
 
         const ext = path.extname(decoded).toLowerCase();
-        const contentType = MIME_MAP[ext];
+        const contentType = MIME_MAP[ext] || (/^\/img\//i.test(decoded) ? IMG_ONLY_MIME_MAP[ext] : undefined);
         if (!contentType) return null;
 
         const rel = decoded.replace(/^\/+/, '');

@@ -1293,7 +1293,7 @@ html.st-ios-ultra-lite #chat .mes,
 html.st-ios-ultra-lite #chat .mes *,
 html.st-ios-ultra-lite #chat .mes *::before,
 html.st-ios-ultra-lite #chat .mes *::after,
-html.st-ios-ultra-lite body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(script):not(style):not(link) {
+html.st-ios-ultra-lite body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(#st-v9-perf-hud):not(#st-lag-profiler-host):not(script):not(style):not(link) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
@@ -1302,7 +1302,7 @@ html.st-ios-ultra-lite body > *:not(#top-bar):not(#sheld):not(#send_form):not(.d
 }
 
 /* Opt-in hide decorative floating third-party widgets without affecting SillyTavern/Optimizer core chrome */
-html.st-hide-floating-widgets body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(script):not(style):not(link) {
+html.st-hide-floating-widgets body > *:not(#top-bar):not(#sheld):not(#send_form):not(.drawer):not(.drawer-content):not(.popup):not(dialog):not([id^="st_sb_"]):not(.st-speedboost-box):not(#toast-container):not(#bg1):not(#bg_custom):not(#top-settings-holder):not(#left-nav-panel):not(#right-nav-panel):not(#movingDivs):not(#dialogue_popup):not(#shadow_popup):not(#form_sheld):not(.select2-container):not([data-tippy-root]):not(#st-steady-read-pill):not(#st-v9-perf-hud):not(#st-lag-profiler-host):not(script):not(style):not(link) {
     visibility: hidden !important;
     pointer-events: none !important;
 }

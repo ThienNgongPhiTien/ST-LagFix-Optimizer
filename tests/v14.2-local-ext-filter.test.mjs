@@ -632,3 +632,84 @@ test('V14.2-2 UI isolation, protection warnings, ST-SpeedBoost lock & XSS-safe t
         }
     });
 });
+
+test('V14.2-2 catalog fallback & array guard: 404 on /extensions-bundle falls back to /api/extensions/st-v8-manifests and ignores array metadata', async () => {
+    const uiMod = await import('../extensions/ST-SpeedBoost/local-ext-filter.js');
+
+    await withGlobalRestore(async () => {
+        const prevAvail = globalThis.__ST_V10_PLUGIN_AVAIL__;
+        try {
+            delete globalThis.__ST_V10_PLUGIN_AVAIL__;
+            globalThis.__ST_LOCAL_EXT_SKIPPED__ = [];
+
+            const fetched404 = [];
+            const catalogFallback = await uiMod.loadExtensionCatalog({
+                fetchImpl: async (url) => {
+                    fetched404.push(url);
+                    if (url === '/api/plugins/st-lagfix-server/extensions-bundle') {
+                        return { ok: false, status: 404, async json() { return {}; } };
+                    }
+                    return {
+                        ok: true,
+                        status: 200,
+                        async json() {
+                            return {
+                                ok: true,
+                                extensions: ['regex', 'third-party/my-ext'],
+                                manifests: {
+                                    regex: { display_name: 'Regex' },
+                                    'third-party/my-ext': { display_name: 'My Ext' },
+                                },
+                            };
+                        },
+                    };
+                },
+            });
+            assert.deepEqual(fetched404, [
+                '/api/plugins/st-lagfix-server/extensions-bundle',
+                '/api/extensions/st-v8-manifests',
+            ]);
+            assert.deepEqual(
+                catalogFallback.map((e) => e.name),
+                ['regex', 'third-party/my-ext'],
+            );
+
+            globalThis.__ST_V10_PLUGIN_AVAIL__ = false;
+            const fetchedSkippedPlugin = [];
+            const catalogDirectFallback = await uiMod.loadExtensionCatalog({
+                fetchImpl: async (url) => {
+                    fetchedSkippedPlugin.push(url);
+                    return {
+                        ok: true,
+                        status: 200,
+                        async json() {
+                            return {
+                                ok: true,
+                                manifests: {
+                                    'third-party/direct-ext': { display_name: 'Direct Ext' },
+                                },
+                            };
+                        },
+                    };
+                },
+            });
+            assert.deepEqual(fetchedSkippedPlugin, ['/api/extensions/st-v8-manifests']);
+            assert.deepEqual(catalogDirectFallback.map((e) => e.name), ['third-party/direct-ext']);
+
+            delete globalThis.__ST_V10_PLUGIN_AVAIL__;
+            const bogusCatalog = await uiMod.loadExtensionCatalog({
+                fetchImpl: async () => ({
+                    ok: true,
+                    status: 200,
+                    async json() {
+                        return { ok: true, extensions: ['foo'] };
+                    },
+                }),
+            });
+            assert.deepEqual(bogusCatalog, []);
+        } finally {
+            if (prevAvail === undefined) delete globalThis.__ST_V10_PLUGIN_AVAIL__;
+            else globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
+        }
+    });
+});

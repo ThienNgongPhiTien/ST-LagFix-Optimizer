@@ -16,6 +16,7 @@ export const PROTECTED_CORE_EXT_SLUGS = new Set([
 ]);
 
 const EXT_BUNDLE_URL = '/api/plugins/st-lagfix-server/extensions-bundle';
+const EXT_MANIFESTS_FALLBACK_URL = '/api/extensions/st-v8-manifests';
 
 /**
  * @typedef {{ version: 1, preset: 'off' | 'mobile_slim' | 'custom', disabled: string[], updatedAt: number }} LocalExtFilterConfig
@@ -181,7 +182,7 @@ function extractManifestMap(source) {
 
     for (const [key, val] of Object.entries(manifestsObj)) {
         const name = String(key || '').trim();
-        if (!name || !val || typeof val !== 'object') continue;
+        if (!name || !val || typeof val !== 'object' || Array.isArray(val)) continue;
         map.set(name, val);
     }
 
@@ -324,13 +325,19 @@ export async function loadExtensionCatalog(opts = {}) {
     let manifestMap = new Map();
 
     if (typeof fetchImpl === 'function') {
-        try {
-            const res = await fetchImpl(EXT_BUNDLE_URL, { method: 'GET', cache: 'no-cache' });
-            if (res && res.ok) {
-                const json = await res.json();
-                manifestMap = extractManifestMap(json);
-            }
-        } catch {}
+        const urls = globalThis.__ST_V10_PLUGIN_AVAIL__ === false
+            ? [EXT_MANIFESTS_FALLBACK_URL]
+            : [EXT_BUNDLE_URL, EXT_MANIFESTS_FALLBACK_URL];
+        for (const url of urls) {
+            try {
+                const res = await fetchImpl(url, { method: 'GET', cache: 'no-cache' });
+                if (res && res.ok) {
+                    const json = await res.json();
+                    manifestMap = extractManifestMap(json);
+                    if (manifestMap.size > 0) break;
+                }
+            } catch {}
+        }
     }
 
     return buildCatalogEntries(manifestMap, skippedList);

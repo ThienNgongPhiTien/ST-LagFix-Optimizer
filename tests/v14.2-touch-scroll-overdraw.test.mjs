@@ -448,6 +448,15 @@ test('V14.2-5: style.css Ultra CSS overdraw shield & opt-in floating widget rule
     for (const [fullRule, sel, body] of ultraBlocks) {
         assert.equal(/animation:\s*none/i.test(body), false, `html.st-ios-ultra-lite must NEVER use animation: none (found in ${sel.trim()}: ${fullRule})`);
     }
+    const bodyUltraRule = ultraBlocks.find(([_, sel]) => sel.includes('body > *:not('));
+    assert.ok(bodyUltraRule, 'html.st-ios-ultra-lite must target body > *:not(...)');
+    const [, ultraSelector] = bodyUltraRule;
+    for (const hudExcluded of ['#st-v9-perf-hud', '#st-lag-profiler-host']) {
+        assert.ok(
+            ultraSelector.includes(`:not(${hudExcluded})`),
+            `html.st-ios-ultra-lite must explicitly exclude ${hudExcluded}`,
+        );
+    }
 
     // html.st-hide-floating-widgets rules
     const hideBlocks = [...css.matchAll(/([^{}]*html\.st-hide-floating-widgets[^{}]*)\{([^}]*)\}/g)];
@@ -469,6 +478,8 @@ test('V14.2-5: style.css Ultra CSS overdraw shield & opt-in floating widget rule
         '#bg1',
         '#bg_custom',
         '#top-settings-holder',
+        '#st-v9-perf-hud',
+        '#st-lag-profiler-host',
     ]) {
         assert.ok(
             hideSelector.includes(`:not(${coreExcluded})`),
