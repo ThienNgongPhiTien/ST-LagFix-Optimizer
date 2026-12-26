@@ -53,16 +53,14 @@ test('V14.3.1-QE1: WIN32_DISABLE_QUICKEDIT_PS sets PreserveSig on all 3 P/Invoke
     assert.ok(ps.includes('[Reflection.MethodImplAttributes]::PreserveSig'), 'must reference MethodImplAttributes.PreserveSig');
 
     const psFlagVarMatch = ps.match(/(\$\w+)=\[Reflection\.MethodImplAttributes\]::PreserveSig;/);
-    const preserveSigToken = psFlagVarMatch
-        ? psFlagVarMatch[1].replace('$', '\\$')
-        : '\\[Reflection\\.MethodImplAttributes\\]::PreserveSig';
+    const preserveSigExpr = psFlagVarMatch ? psFlagVarMatch[1] : '[Reflection.MethodImplAttributes]::PreserveSig';
     for (const apiName of ['GetStdHandle', 'GetConsoleMode', 'SetConsoleMode']) {
         const defMatch = ps.match(new RegExp(`(\\$\\w+)=\\$a\\.DefinePInvokeMethod\\('${apiName}','kernel32\\.dll',[^;]+\\);`));
         assert.ok(defMatch, `must capture MethodBuilder for ${apiName}`);
-        const varName = defMatch[1].replace('$', '\\$');
-        assert.match(
-            ps,
-            new RegExp(`${varName}\\.SetImplementationFlags\\(${varName}\\.GetMethodImplementationFlags\\(\\)\\s*-bor\\s*${preserveSigToken}\\)`),
+        const varName = defMatch[1];
+        const expectedFlagCall = `${varName}.SetImplementationFlags(${varName}.GetMethodImplementationFlags() -bor ${preserveSigExpr})`;
+        assert.ok(
+            ps.includes(expectedFlagCall),
             `must call SetImplementationFlags with PreserveSig for ${apiName}`,
         );
     }
