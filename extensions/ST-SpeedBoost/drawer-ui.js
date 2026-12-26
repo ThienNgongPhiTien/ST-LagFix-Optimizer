@@ -11,6 +11,7 @@ import {
 } from './chat-viewport.js';
 import { mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname } from './ios-thin-client.js';
+import { mountLocalExtFilterPanel } from './local-ext-filter.js';
 
 /**
  * Copies diagnostic text to clipboard with an iOS HTTP-LAN compatible fallback when Clipboard API is unavailable.
@@ -243,6 +244,8 @@ export function createDrawerUi(handle = {}) {
                     Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng PC.
                   </span>
                 </div>
+
+                <div id="st_sb_local_ext_filter_root"></div>
 
                 <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
                   <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
@@ -496,6 +499,15 @@ export function createDrawerUi(handle = {}) {
         const lanQrMount = document.getElementById('st_sb_lan_qr_mount');
         if (lanQrMount) {
             mountInStLanQrWidget(lanQrMount);
+        }
+
+        /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
+        let localExtFilterHandle = null;
+        const localExtFilterRoot = document.getElementById('st_sb_local_ext_filter_root');
+        if (localExtFilterRoot) {
+            try {
+                localExtFilterHandle = mountLocalExtFilterPanel(localExtFilterRoot);
+            } catch {}
         }
 
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
@@ -1127,6 +1139,7 @@ export function createDrawerUi(handle = {}) {
                 refreshWiCacheUi();
                 serverRamPanel.refreshServerRamUi();
                 refreshTabForensicsUi();
+                localExtFilterHandle?.refresh?.().catch(() => {});
                 serverRamPanel.syncHostRam();
                 runWiKeywordScan();
                 if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();

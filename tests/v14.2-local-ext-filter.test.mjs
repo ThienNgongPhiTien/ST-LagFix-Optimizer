@@ -2,6 +2,9 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
     LOCAL_EXT_FILTER_STORAGE_KEY,
     PROTECTED_CORE_EXT_SLUGS,
@@ -12,6 +15,9 @@ import {
     normalizeExtensionSlug,
     readLocalExtFilterConfig,
 } from '../templates/st-v8-ext-loader.js';
+import { ST_SPEEDBOOST_FILES } from '../modules/st-workspace.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function createMemoryStorage(initial = {}) {
     const map = new Map(Object.entries(initial));
@@ -290,5 +296,339 @@ test('filtering executes before __ST_V8_DISABLE_EXT_PARALLEL__ serial fallback',
         assert.deepEqual(globalThis.__ST_LOCAL_EXT_SKIPPED__, [
             { name: 'third-party/heavy-theme', displayName: 'Heavy Theme', reason: 'custom', hasInterceptor: false },
         ]);
+    });
+});
+
+class MockDomElement {
+    constructor(tagName, ownerDocument, id = '') {
+        this.tagName = String(tagName || 'div').toUpperCase();
+        this.ownerDocument = ownerDocument;
+        this.id = id;
+        this.children = [];
+        this.parentNode = null;
+        this.attributes = new Map();
+        this.style = {};
+        this.listeners = new Map();
+        this.disabled = false;
+        this.checked = false;
+        this.open = false;
+        this.className = '';
+        this.type = '';
+        this._textContent = '';
+        this._innerHTML = '';
+    }
+
+    get textContent() {
+        if (this.children.length > 0) {
+            return this._textContent + this.children.map((c) => c.textContent).join('');
+        }
+        return this._textContent;
+    }
+
+    set textContent(val) {
+        this.children = [];
+        this._innerHTML = '';
+        this._textContent = String(val ?? '');
+    }
+
+    get innerHTML() {
+        return this._innerHTML;
+    }
+
+    set innerHTML(val) {
+        this.children = [];
+        this._textContent = '';
+        this._innerHTML = String(val ?? '');
+    }
+
+    setAttribute(k, v) {
+        const str = String(v);
+        this.attributes.set(k, str);
+        if (k === 'id') this.id = str;
+        if (k === 'class') this.className = str;
+        if (k === 'type') this.type = str;
+    }
+
+    getAttribute(k) {
+        return this.attributes.get(k) ?? null;
+    }
+
+    appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+    }
+
+    removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) {
+            this.children.splice(idx, 1);
+            child.parentNode = null;
+        }
+        return child;
+    }
+
+    remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+    }
+
+    findById(id) {
+        if (this.id === id) return this;
+        for (const ch of this.children) {
+            const hit = ch.findById(id);
+            if (hit) return hit;
+        }
+        return null;
+    }
+
+    findAll(predicate, out = []) {
+        if (predicate(this)) out.push(this);
+        for (const ch of this.children) ch.findAll(predicate, out);
+        return out;
+    }
+
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+    }
+
+    removeEventListener(type, fn) {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+    }
+
+    async dispatchEvent(type, evt = {}) {
+        const list = [...(this.listeners.get(type) || [])];
+        const eventObj = { type, target: this, currentTarget: this, preventDefault() {}, ...evt };
+        for (const fn of list) {
+            await fn(eventObj);
+        }
+    }
+}
+
+function createMockUiDom() {
+    const doc = {
+        body: null,
+        createElement(tag) {
+            return new MockDomElement(tag, doc);
+        },
+        getElementById(id) {
+            return doc.body ? doc.body.findById(id) : null;
+        },
+    };
+    doc.body = new MockDomElement('body', doc, 'mock_body');
+    const container = new MockDomElement('div', doc, 'st_sb_local_ext_filter_root');
+    doc.body.appendChild(container);
+    return { doc, container };
+}
+
+test('V14.2-2 invariants: workspace registration, line budgets, standalone isolation & drawer-ui wiring', () => {
+    assert.equal(ST_SPEEDBOOST_FILES.includes('local-ext-filter.js'), true);
+
+    const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines < 650, `extensions/ST-SpeedBoost/index.js must stay < 650 lines, got ${indexLines}`);
+
+    const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(patcherLines < 600, `modules/patcher.mjs must stay < 600 lines, got ${patcherLines}`);
+
+    const modPath = path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/local-ext-filter.js');
+    const modSrc = fs.readFileSync(modPath, 'utf8');
+    assert.ok(modSrc.includes('// @ts-check'));
+    assert.ok(modSrc.includes('PolyForm Strict License 1.0.0'));
+    assert.equal(/from\s+['"][^'"]*(?:modules\/|shared-constants\.mjs)/.test(modSrc), false);
+    assert.equal(/saveSettingsDebounced|disabledExtensions|power_user/.test(modSrc), false);
+
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+    assert.ok(drawerSrc.includes("from './local-ext-filter.js'"));
+    assert.ok(drawerSrc.includes('mountLocalExtFilterPanel'));
+    assert.ok(drawerSrc.includes('st_sb_local_ext_filter_root'));
+});
+
+test('V14.2-2 storage & catalog: safe localStorage round-trip and multi-source catalog loading with skipped merge', async () => {
+    const uiMod = await import('../extensions/ST-SpeedBoost/local-ext-filter.js');
+
+    assert.equal(uiMod.LOCAL_EXT_FILTER_STORAGE_KEY, 'st_sb_local_ext_filter_v1');
+    assert.deepEqual([...uiMod.PROTECTED_CORE_EXT_SLUGS], [...PROTECTED_CORE_EXT_SLUGS]);
+    assert.equal(uiMod.normalizeExtensionSlug('third-party/ST-SpeedBoost'), 'st-speedboost');
+
+    assert.deepEqual(uiMod.readLocalExtFilterConfig(null), {
+        version: 1,
+        preset: 'off',
+        disabled: [],
+        updatedAt: 0,
+    });
+    assert.deepEqual(uiMod.readLocalExtFilterConfig(createMemoryStorage({ st_sb_local_ext_filter_v1: '{bad' })), {
+        version: 1,
+        preset: 'off',
+        disabled: [],
+        updatedAt: 0,
+    });
+
+    const throwingStore = {
+        getItem() { throw new Error('blocked'); },
+        setItem() { throw new Error('QuotaExceededError'); },
+    };
+    assert.equal(uiMod.readLocalExtFilterConfig(throwingStore).preset, 'off');
+    assert.equal(uiMod.writeLocalExtFilterConfig({ version: 1, preset: 'mobile_slim', disabled: [], updatedAt: 100 }, throwingStore), false);
+
+    const mem = createMemoryStorage();
+    assert.equal(
+        uiMod.writeLocalExtFilterConfig({ version: 1, preset: 'custom', disabled: ['third-party/neon-theme', 'third-party/ST-SpeedBoost'], updatedAt: 12345 }, mem),
+        true,
+    );
+    assert.deepEqual(uiMod.readLocalExtFilterConfig(mem), {
+        version: 1,
+        preset: 'custom',
+        disabled: ['third-party/neon-theme'],
+        updatedAt: 12345,
+    });
+
+    await withGlobalRestore(async () => {
+        globalThis.__ST_LOCAL_EXT_SKIPPED__ = [
+            { name: 'third-party/skipped-theme', displayName: 'Skipped Theme', reason: 'mobile_slim', hasInterceptor: false },
+        ];
+        const fetchedUrls = [];
+        const catalog = await uiMod.loadExtensionCatalog({
+            fetchImpl: async (url) => {
+                fetchedUrls.push(url);
+                return {
+                    ok: true,
+                    async json() {
+                        return {
+                            ok: true,
+                            manifests: {
+                                regex: { display_name: 'Regex' },
+                                'third-party/ST-SpeedBoost': { display_name: 'ST-SpeedBoost' },
+                                'third-party/card-hook': { display_name: 'Card Hook', generate_interceptor: 'runHook' },
+                            },
+                        };
+                    },
+                };
+            },
+        });
+        assert.deepEqual(fetchedUrls, ['/api/plugins/st-lagfix-server/extensions-bundle']);
+        const byName = new Map(catalog.map((e) => [e.name, e]));
+        assert.equal(byName.get('regex').isBuiltIn, true);
+        assert.equal(byName.get('regex').isCoreProtected, true);
+        assert.equal(byName.get('third-party/ST-SpeedBoost').isCoreProtected, true);
+        assert.equal(byName.get('third-party/card-hook').hasInterceptor, true);
+        assert.equal(byName.get('third-party/skipped-theme').displayName, 'Skipped Theme');
+    });
+});
+
+test('V14.2-2 UI isolation, protection warnings, ST-SpeedBoost lock & XSS-safe textContent rendering', async () => {
+    const uiMod = await import('../extensions/ST-SpeedBoost/local-ext-filter.js');
+
+    await withGlobalRestore(async () => {
+        const prevSave = globalThis.saveSettingsDebounced;
+        const prevSt = globalThis.SillyTavern;
+        let saveCalls = 0;
+        const sharedDisabled = ['third-party/already-pc-disabled'];
+        globalThis.saveSettingsDebounced = () => { saveCalls += 1; };
+        globalThis.SillyTavern = {
+            getContext: () => ({
+                extensionSettings: { disabledExtensions: sharedDisabled },
+                saveSettingsDebounced: () => { saveCalls += 1; },
+            }),
+        };
+
+        try {
+            delete globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__;
+            globalThis.__ST_LOCAL_EXT_SKIPPED__ = [];
+
+            const storage = createMemoryStorage();
+            const { doc, container } = createMockUiDom();
+            const manifests = {
+                regex: { display_name: 'Regex' },
+                'third-party/ST-SpeedBoost': { display_name: 'ST-SpeedBoost' },
+                'third-party/JS-Slash-Runner': { display_name: 'JS-Slash-Runner' },
+                'third-party/card-interceptor': { display_name: 'Card Interceptor', generate_interceptor: 'hookFn' },
+                'third-party/evil-theme': { display_name: '<img src=x onerror=alert(1)>' },
+            };
+
+            const confirmCalls = [];
+            let confirmAnswer = false;
+            const handle = uiMod.mountLocalExtFilterPanel(container, {
+                doc,
+                storage,
+                manifests,
+                confirmFn: (msg) => {
+                    confirmCalls.push(msg);
+                    return confirmAnswer;
+                },
+            });
+
+            assert.ok(doc.getElementById('st_sb_local_ext_loader_warn'), 'Missing loader active flag must render warning banner');
+
+            const reloadBanner = doc.getElementById('st_sb_local_ext_reload_banner');
+            assert.ok(reloadBanner);
+            assert.equal(reloadBanner.style.display, 'none');
+
+            const checkboxes = container.findAll((el) => el.tagName === 'INPUT' && el.type === 'checkbox');
+            const bySlug = new Map(checkboxes.map((cb) => [cb.getAttribute('data-ext-slug'), cb]));
+            assert.equal(bySlug.has('regex'), false, 'Built-in extensions must not appear as toggleable checkboxes');
+
+            const sbCb = bySlug.get('st-speedboost');
+            assert.ok(sbCb);
+            assert.equal(sbCb.checked, true);
+            assert.equal(sbCb.disabled, true);
+
+            const evilSpanText = container.textContent;
+            assert.ok(evilSpanText.includes('<img src=x onerror=alert(1)>'));
+            const injectedImgs = container.findAll((el) => el.tagName === 'IMG');
+            assert.equal(injectedImgs.length, 0, 'Untrusted display_name must never create raw DOM elements');
+            const rawHtmlNodes = container.findAll((el) => typeof el._innerHTML === 'string' && el._innerHTML.includes('<img'));
+            assert.equal(rawHtmlNodes.length, 0, 'Untrusted display_name must never be interpolated into innerHTML');
+
+            const slimBtn = doc.getElementById('st_sb_local_ext_slim_btn');
+            assert.ok(slimBtn);
+            await slimBtn.dispatchEvent('click');
+
+            assert.equal(saveCalls, 0);
+            assert.deepEqual(sharedDisabled, ['third-party/already-pc-disabled']);
+            assert.equal(uiMod.readLocalExtFilterConfig(storage).preset, 'mobile_slim');
+            assert.notEqual(reloadBanner.style.display, 'none');
+
+            const resetBtn = doc.getElementById('st_sb_local_ext_reset_btn');
+            assert.ok(resetBtn);
+            await resetBtn.dispatchEvent('click');
+            assert.equal(uiMod.readLocalExtFilterConfig(storage).preset, 'off');
+            assert.equal(reloadBanner.style.display, 'none');
+
+            const hookCb = bySlug.get('card-interceptor');
+            assert.ok(hookCb);
+            confirmAnswer = false;
+            hookCb.checked = false;
+            await hookCb.dispatchEvent('change');
+            assert.equal(confirmCalls.length, 1);
+            assert.equal(hookCb.checked, true, 'Canceling confirmFn must revert interceptor checkbox');
+            assert.equal(uiMod.readLocalExtFilterConfig(storage).preset, 'off');
+
+            confirmAnswer = true;
+            hookCb.checked = false;
+            await hookCb.dispatchEvent('change');
+            assert.equal(confirmCalls.length, 2);
+            assert.equal(hookCb.checked, false);
+            const customCfg = uiMod.readLocalExtFilterConfig(storage);
+            assert.equal(customCfg.preset, 'custom');
+            assert.deepEqual(customCfg.disabled, ['third-party/card-interceptor']);
+            assert.notEqual(reloadBanner.style.display, 'none');
+            assert.equal(saveCalls, 0);
+            assert.deepEqual(sharedDisabled, ['third-party/already-pc-disabled']);
+
+            globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__ = true;
+            uiMod.mountLocalExtFilterPanel(container, { doc, storage, manifests });
+            assert.equal(doc.getElementById('st_sb_local_ext_loader_warn').style.display, 'none');
+            assert.equal(container.findAll((el) => el.id === 'st_sb_local_ext_slim_btn').length, 1, 'Remounting must be idempotent');
+
+            handle.destroy();
+        } finally {
+            if (prevSave === undefined) delete globalThis.saveSettingsDebounced;
+            else globalThis.saveSettingsDebounced = prevSave;
+            if (prevSt === undefined) delete globalThis.SillyTavern;
+            else globalThis.SillyTavern = prevSt;
+        }
     });
 });
