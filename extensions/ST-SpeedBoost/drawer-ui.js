@@ -10,7 +10,7 @@ import {
     shouldEnableDisplayImageProxy,
 } from './chat-viewport.js';
 import { mountInStLanQrWidget } from './qr-lan-widget.js';
-import { isLoopbackHostname } from './ios-thin-client.js';
+import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel } from './local-ext-filter.js';
 
 /**
@@ -67,6 +67,25 @@ function downloadDiagLog(text) {
 }
 
 /**
+ * @returns {'off' | 'standard' | 'ultra'}
+ */
+function getActiveThinTier() {
+    if (globalThis.__ST_IOS_THIN_TIER__ === 'ultra') return 'ultra';
+    if (globalThis.__ST_IOS_THIN_TIER__ === 'standard') return 'standard';
+    return isIosThinActive() ? 'standard' : 'off';
+}
+
+/**
+ * @returns {number | null}
+ */
+function getActiveThinWiCap() {
+    const tier = getActiveThinTier();
+    if (tier === 'ultra') return 800;
+    if (tier === 'standard') return 1500;
+    return null;
+}
+
+/**
  * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
  * @param {Record<string, any>} [handle]
  * @returns {{ mountNativeDrawer: () => boolean, refreshDrawerAllUi: (msgText?: string) => void }}
@@ -93,12 +112,24 @@ export function createDrawerUi(handle = {}) {
     /** @type {((msgText?: string) => void) | null} */
     let refreshFn = null;
 
+    const getEffectiveWiHw = () => {
+        const baseHw = detectWiCacheHardware();
+        const thinCap = getActiveThinWiCap();
+        if (thinCap === null) return baseHw;
+        return {
+            ...baseHw,
+            recommended: Math.min(baseHw.recommended, thinCap),
+            maxSafe: Math.min(baseHw.maxSafe, thinCap),
+        };
+    };
+
     function mountNativeDrawer() {
         if (document.getElementById('st_speedboost_drawer')) return true;
         const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
         if (!container) return false;
 
-        const wiCacheHw = detectWiCacheHardware();
+        const initThinMode = normalizeIosThinClientMode(prefs.iosThinClient);
+        const wiCacheHw = getEffectiveWiHw();
         const wrap = document.createElement('div');
         wrap.id = 'st_speedboost_drawer';
         wrap.className = 'extension_container';
@@ -235,9 +266,10 @@ export function createDrawerUi(handle = {}) {
                   <label for="st_sb_ios_thin_mode" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
                     <b>📱 Chế độ siêu nhẹ iOS / LAN (Thin Client)</b>
                     <select id="st_sb_ios_thin_mode" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
-                      <option value="auto" ${(prefs.iosThinClient ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (bật trên iOS/iPadOS)</option>
-                      <option value="on" ${prefs.iosThinClient === 'on' ? 'selected' : ''}>Luôn bật (máy này)</option>
-                      <option value="off" ${prefs.iosThinClient === 'off' ? 'selected' : ''}>Tắt (máy này)</option>
+                      <option value="auto" ${initThinMode === 'auto' ? 'selected' : ''}>Tự động (Khuyên dùng)</option>
+                      <option value="standard" ${initThinMode === 'standard' ? 'selected' : ''}>Di động Tiêu chuẩn (Standard)</option>
+                      <option value="ultra" ${initThinMode === 'ultra' ? 'selected' : ''}>Di động Siêu nhẹ 2–3 GB RAM (Ultra)</option>
+                      <option value="off" ${initThinMode === 'off' ? 'selected' : ''}>Tắt (Mặc định PC)</option>
                     </select>
                   </label>
                   <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
@@ -575,6 +607,12 @@ export function createDrawerUi(handle = {}) {
             refreshFn?.();
         });
         bind('st_sb_gpu_lite', 'gpuLiteMode', applyCssModes);
+        const syncThinWiCacheCap = () => {
+            const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
+            const thinCap = getActiveThinWiCap();
+            const effLim = thinCap !== null ? Math.min(rawLim, thinCap) : rawLim;
+            window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+        };
         const syncBgProxyFromDrawer = () => {
             const bgEl = document.getElementById('bg1');
             if (!bgEl) return;
@@ -583,23 +621,27 @@ export function createDrawerUi(handle = {}) {
             const bgActive = pluginAvail
                 && String(imgMode).trim().toLowerCase() !== 'off'
                 && (isIosThinActive() || shouldEnableDisplayImageProxy(imgMode));
-            rewriteBackgroundElementProxy(bgEl, { active: bgActive, maxWidth: 960 });
+            const maxWidth = getActiveThinTier() === 'ultra' ? 640 : 960;
+            rewriteBackgroundElementProxy(bgEl, { active: bgActive, maxWidth });
         };
         const refreshIosThinUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_ios_thin_mode'));
             const hint = document.getElementById('st_sb_ios_thin_hint');
-            const mode = ['auto', 'on', 'off'].includes(String(prefs.iosThinClient || ''))
-                ? String(prefs.iosThinClient)
-                : 'auto';
+            const mode = normalizeIosThinClientMode(prefs.iosThinClient);
             if (sel && sel.value !== mode) sel.value = mode;
             if (hint) {
-                const stateLabel = isIosThinActive() ? 'Đang BẬT trên máy này' : 'Đang TẮT trên máy này';
+                const tier = getActiveThinTier();
+                const stateLabel = tier === 'ultra'
+                    ? 'Đang BẬT mức Siêu nhẹ (Ultra — 2–3 GB RAM) trên máy này'
+                    : (tier === 'standard'
+                        ? 'Đang BẬT mức Tiêu chuẩn (Standard) trên máy này'
+                        : 'Đang TẮT trên máy này');
                 hint.textContent = `${stateLabel}. Chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng PC.`;
             }
         };
         document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
-            const val = /** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto';
-            const mode = ['auto', 'on', 'off'].includes(val) ? val : 'auto';
+            const rawVal = String(/** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto').trim().toLowerCase();
+            const mode = ['auto', 'standard', 'ultra', 'off', 'on'].includes(rawVal) ? rawVal : 'auto';
             prefs.iosThinClient = mode;
             const thinCtrl = handle.iosThinController || globalThis.__ST_IOS_THIN_CONTROLLER__;
             if (typeof thinCtrl?.setMode === 'function') {
@@ -609,10 +651,12 @@ export function createDrawerUi(handle = {}) {
             refreshIosThinUi();
             refreshImgProxyUi();
             syncBgProxyFromDrawer();
+            syncThinWiCacheCap();
             const chatEl = document.getElementById('chat');
             applyLazyChatMedia(chatEl, { prefs });
             syncLazyIframeObservers?.();
             syncOffscreenDehydration?.();
+            refreshWiCacheUi();
         });
         const refreshImgProxyUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_display_img_proxy'));
@@ -917,7 +961,7 @@ export function createDrawerUi(handle = {}) {
 
         function refreshWiCacheUi(warnMsg) {
             if (typeof warnMsg === 'string') activeWiWarnMsg = warnMsg;
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             const bridge = window.__ST_WI_REGEX_CACHE__;
             const tierEl = document.getElementById('st_sb_wi_tier');
             const rangeEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_wi_range'));
@@ -990,7 +1034,7 @@ export function createDrawerUi(handle = {}) {
         }
 
         function applyWiCacheLimit(rawInput, fromTyping = false) {
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             if (fromTyping && String(rawInput ?? '').trim() === '') return;
             const parsed = Math.round(Number(rawInput));
             if (!Number.isFinite(parsed) || parsed < 0) {
@@ -1106,7 +1150,7 @@ export function createDrawerUi(handle = {}) {
         document.getElementById('st_sb_wi_num')?.addEventListener('change', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
         document.getElementById('st_sb_wi_num')?.addEventListener('input', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, true); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
         document.getElementById('st_sb_wi_rec')?.addEventListener('click', () => {
-            const hw = detectWiCacheHardware();
+            const hw = getEffectiveWiHw();
             applyWiCacheLimit(hw.recommended, false);
             if (lastWiScanData) renderWiScanBox(lastWiScanData);
         });
@@ -1152,9 +1196,7 @@ export function createDrawerUi(handle = {}) {
             if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
                 window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
             }
-            const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
-            const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
-            window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+            syncThinWiCacheCap();
             refreshWiCacheUi();
         });
 
@@ -1206,9 +1248,7 @@ export function createDrawerUi(handle = {}) {
         if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
             window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
         }
-        const rawLim = Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended);
-        const effLim = globalThis.__ST_IOS_THIN_CLIENT__ === true ? Math.min(rawLim, 1500) : rawLim;
-        window.__ST_WI_REGEX_CACHE__?.setLimit?.(effLim);
+        syncThinWiCacheCap();
         updateStatsUi();
         refreshFn();
         return true;

@@ -7,12 +7,15 @@ export const IOS_RECOVERY_MAX_BYTES = 64 * 1024;
 
 const PREFS_STORAGE_KEY = 'st_speedboost_prefs_v2';
 const DEFAULT_IOS_CHAT_TRUNCATION = 16;
+const ULTRA_IOS_CHAT_TRUNCATION = 10;
 const DEFAULT_IOS_WI_CACHE_MAX = 1500;
+const ULTRA_IOS_WI_CACHE_MAX = 800;
 const DRAFT_DEBOUNCE_MS = 300;
 const KEYBOARD_OPEN_DELTA_PX = 100;
 
 /**
- * @typedef {'auto' | 'on' | 'off'} IosThinClientMode
+ * @typedef {'auto' | 'standard' | 'ultra' | 'off'} IosThinClientMode
+ * @typedef {'off' | 'standard' | 'ultra'} IosThinClientTier
  * @typedef {{
  *   isIOS: boolean,
  *   isAndroid: boolean,
@@ -20,6 +23,12 @@ const KEYBOARD_OPEN_DELTA_PX = 100;
  *   isLan: boolean,
  *   isSecure: boolean,
  *   isJetsamConstrained: boolean,
+ *   isIPad: boolean,
+ *   isPhoneIOS: boolean,
+ *   minScreenDim: number,
+ *   dpr: number,
+ *   deviceMemory: number,
+ *   isLowRamMobile: boolean,
  * }} ClientProfile
  * @typedef {{
  *   chatKey: string,
@@ -31,7 +40,7 @@ const KEYBOARD_OPEN_DELTA_PX = 100;
  * }} IosRecoveryRecord
  */
 
-/** @type {{ hadIos: boolean, prevIos: any, hadTok: boolean, prevTok: any, hadComp: boolean, prevComp: any, hadTrunc: boolean, prevTrunc: any } | null} */
+/** @type {{ hadIos: boolean, prevIos: any, hadTier: boolean, prevTier: any, hadTok: boolean, prevTok: any, hadComp: boolean, prevComp: any, hadTrunc: boolean, prevTrunc: any } | null} */
 let appliedGlobalsSnapshot = null;
 
 /**
@@ -51,29 +60,77 @@ export function isLoopbackHostname(hostname) {
  * @returns {ClientProfile}
  */
 export function detectClientProfile(win = globalThis, nav = undefined, loc = undefined) {
-    const effNav = nav !== undefined ? nav : (win?.navigator ?? globalThis.navigator);
-    const effLoc = loc !== undefined ? loc : (win?.location ?? globalThis.location);
+    const navFirst = loc === undefined
+        && win
+        && typeof win === 'object'
+        && 'userAgent' in win
+        && !('navigator' in win)
+        && !('screen' in win)
+        && !('isSecureContext' in win);
+    const effWin = navFirst ? (nav !== undefined ? nav : globalThis) : win;
+    const effNav = navFirst ? win : (nav !== undefined ? nav : (effWin?.navigator ?? globalThis.navigator));
+    const effLoc = loc !== undefined ? loc : (effWin?.location ?? globalThis.location);
     const ua = String(effNav?.userAgent || '');
     const platform = String(effNav?.platform || '');
     const maxTouch = Number(effNav?.maxTouchPoints) || 0;
-    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (platform === 'MacIntel' && maxTouch > 1);
+    const isIPad = /iPad/i.test(ua) || (platform === 'MacIntel' && maxTouch > 1);
+    const isPhoneIOS = /iPhone|iPod/i.test(ua) && !isIPad;
+    const isIOS = isPhoneIOS || isIPad;
     const isAndroid = /Android/i.test(ua);
     const isMobileOrTablet = isIOS || isAndroid || /webOS|Mobile/i.test(ua);
     const host = String(effLoc?.hostname || '').trim();
     const isLan = Boolean(host) && !isLoopbackHostname(host);
-    const isSecure = Boolean(win?.isSecureContext);
+    const isSecure = Boolean(effWin?.isSecureContext);
     const isJetsamConstrained = isIOS;
-    return { isIOS, isAndroid, isMobileOrTablet, isLan, isSecure, isJetsamConstrained };
+    const rawW = Number(effWin?.screen?.width) || 0;
+    const rawH = Number(effWin?.screen?.height) || 0;
+    const minScreenDim = Math.min(rawW > 0 ? rawW : 0, rawH > 0 ? rawH : 0);
+    const rawDpr = Number(effWin?.devicePixelRatio);
+    const dpr = (Number.isFinite(rawDpr) && rawDpr > 0) ? rawDpr : 1;
+    const rawMem = Number(effNav?.deviceMemory);
+    const deviceMemory = (Number.isFinite(rawMem) && rawMem > 0) ? rawMem : 0;
+    const isLowRamMobile = (isPhoneIOS && ((minScreenDim > 0 && minScreenDim <= 375) || dpr <= 2))
+        || (isAndroid && deviceMemory > 0 && deviceMemory <= 3);
+    return {
+        isIOS,
+        isAndroid,
+        isMobileOrTablet,
+        isLan,
+        isSecure,
+        isJetsamConstrained,
+        isIPad,
+        isPhoneIOS,
+        minScreenDim,
+        dpr,
+        deviceMemory,
+        isLowRamMobile,
+    };
 }
 
 /**
  * @param {unknown} mode
  * @returns {IosThinClientMode}
  */
-function normalizeThinMode(mode) {
+export function normalizeIosThinClientMode(mode) {
     const raw = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
-    if (raw === 'on' || raw === 'off' || raw === 'auto') return raw;
+    if (raw === 'on' || raw === 'standard') return 'standard';
+    if (raw === 'ultra' || raw === 'off' || raw === 'auto') return raw;
     return 'auto';
+}
+
+/**
+ * @param {unknown} mode
+ * @param {Partial<ClientProfile> | null | undefined} profile
+ * @returns {IosThinClientTier}
+ */
+export function resolveIosThinClientTier(mode, profile) {
+    const norm = normalizeIosThinClientMode(mode);
+    if (norm === 'off') return 'off';
+    if (norm === 'standard') return 'standard';
+    if (norm === 'ultra') return 'ultra';
+    if (profile?.isLowRamMobile) return 'ultra';
+    if (profile?.isIOS) return 'standard';
+    return 'off';
 }
 
 /**
@@ -82,40 +139,45 @@ function normalizeThinMode(mode) {
  * @returns {boolean}
  */
 export function resolveIosThinClientActive(mode, profile) {
-    const norm = normalizeThinMode(mode);
-    if (norm === 'on') return true;
-    if (norm === 'off') return false;
-    return Boolean(profile?.isIOS);
+    return resolveIosThinClientTier(mode, profile) !== 'off';
 }
 
 /**
  * @param {typeof globalThis} g
+ * @param {IosThinClientTier} [tier]
  * @returns {void}
  */
-function capWiRegexCache(g) {
+function capWiRegexCache(g, tier = 'standard') {
     try {
         const wiCache = g.__ST_WI_REGEX_CACHE__;
         if (!wiCache) return;
+        const cap = tier === 'ultra' ? ULTRA_IOS_WI_CACHE_MAX : DEFAULT_IOS_WI_CACHE_MAX;
         if (typeof wiCache.setMaxEntries === 'function') {
-            wiCache.setMaxEntries(DEFAULT_IOS_WI_CACHE_MAX);
+            wiCache.setMaxEntries(cap);
         } else if (typeof wiCache.setLimit === 'function') {
-            wiCache.setLimit(DEFAULT_IOS_WI_CACHE_MAX);
+            wiCache.setLimit(cap);
         }
     } catch {}
 }
 
 /**
- * @param {boolean} active
+ * @param {boolean | IosThinClientTier} activeOrTier
  * @param {Document | null | undefined} [doc]
  * @returns {void}
  */
-export function applyIosThinClientGlobals(active, doc = typeof document !== 'undefined' ? document : null) {
+export function applyIosThinClientGlobals(activeOrTier, doc = typeof document !== 'undefined' ? document : null) {
     const g = globalThis;
-    if (active) {
+    /** @type {IosThinClientTier} */
+    const tier = activeOrTier === true
+        ? 'standard'
+        : (activeOrTier === 'ultra' || activeOrTier === 'standard' ? activeOrTier : 'off');
+    if (tier !== 'off') {
         if (!appliedGlobalsSnapshot || g.__ST_IOS_THIN_CLIENT__ !== true) {
             appliedGlobalsSnapshot = {
                 hadIos: '__ST_IOS_THIN_CLIENT__' in g,
                 prevIos: g.__ST_IOS_THIN_CLIENT__,
+                hadTier: '__ST_IOS_THIN_TIER__' in g,
+                prevTier: g.__ST_IOS_THIN_TIER__,
                 hadTok: '__ST_V12_DISABLE_TOKEN_WORKER__' in g,
                 prevTok: g.__ST_V12_DISABLE_TOKEN_WORKER__,
                 hadComp: '__ST_V12_DISABLE_COMPUTE_WORKER__' in g,
@@ -125,25 +187,29 @@ export function applyIosThinClientGlobals(active, doc = typeof document !== 'und
             };
         }
         g.__ST_IOS_THIN_CLIENT__ = true;
+        g.__ST_IOS_THIN_TIER__ = tier;
         g.__ST_V12_DISABLE_TOKEN_WORKER__ = true;
         g.__ST_V12_DISABLE_COMPUTE_WORKER__ = true;
-        g.__ST_LOCAL_CHAT_TRUNCATION__ = DEFAULT_IOS_CHAT_TRUNCATION;
+        g.__ST_LOCAL_CHAT_TRUNCATION__ = tier === 'ultra' ? ULTRA_IOS_CHAT_TRUNCATION : DEFAULT_IOS_CHAT_TRUNCATION;
         doc?.documentElement?.classList?.add('st-ios-jetsam-guard');
-        capWiRegexCache(g);
+        if (tier === 'ultra') doc?.documentElement?.classList?.add('st-ios-ultra-lite');
+        else doc?.documentElement?.classList?.remove('st-ios-ultra-lite');
+        capWiRegexCache(g, tier);
         return;
     }
+    doc?.documentElement?.classList?.remove('st-ios-jetsam-guard', 'st-ios-ultra-lite');
     if (!appliedGlobalsSnapshot) return;
     const snap = appliedGlobalsSnapshot;
     appliedGlobalsSnapshot = null;
     if (snap.hadIos) g.__ST_IOS_THIN_CLIENT__ = snap.prevIos;
     else delete g.__ST_IOS_THIN_CLIENT__;
+    g.__ST_IOS_THIN_TIER__ = 'off';
     if (snap.hadTok) g.__ST_V12_DISABLE_TOKEN_WORKER__ = snap.prevTok;
     else delete g.__ST_V12_DISABLE_TOKEN_WORKER__;
     if (snap.hadComp) g.__ST_V12_DISABLE_COMPUTE_WORKER__ = snap.prevComp;
     else delete g.__ST_V12_DISABLE_COMPUTE_WORKER__;
     if (snap.hadTrunc) g.__ST_LOCAL_CHAT_TRUNCATION__ = snap.prevTrunc;
     else delete g.__ST_LOCAL_CHAT_TRUNCATION__;
-    doc?.documentElement?.classList?.remove('st-ios-jetsam-guard');
 }
 
 /**
@@ -312,9 +378,10 @@ export function initIosThinClient(opts = {}) {
     const setPrefs = typeof opts.setPrefs === 'function' ? opts.setPrefs : (next) => writeLocalPrefs(storage, next);
 
     const profile = detectClientProfile(win, nav, loc);
-    let mode = normalizeThinMode(getPrefs()?.iosThinClient);
-    let active = resolveIosThinClientActive(mode, profile);
-    applyIosThinClientGlobals(active, doc);
+    let mode = normalizeIosThinClientMode(getPrefs()?.iosThinClient);
+    let tier = resolveIosThinClientTier(mode, profile);
+    let active = tier !== 'off';
+    applyIosThinClientGlobals(tier, doc);
 
     let destroyed = false;
     let vvBound = false;
@@ -562,7 +629,8 @@ export function initIosThinClient(opts = {}) {
             if (!pu || Number(pu.chat_truncation) !== 0) return;
             restorePendingShowMoreTruncation();
             const origVal = pu.chat_truncation;
-            const localChunk = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || DEFAULT_IOS_CHAT_TRUNCATION;
+            const defaultChunk = tier === 'ultra' ? ULTRA_IOS_CHAT_TRUNCATION : DEFAULT_IOS_CHAT_TRUNCATION;
+            const localChunk = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || defaultChunk;
             pu.chat_truncation = localChunk;
             const sched = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
             const fallbackTimer = sched(() => restorePendingShowMoreTruncation(), 0);
@@ -572,7 +640,7 @@ export function initIosThinClient(opts = {}) {
     };
 
     const onWiCacheReady = () => {
-        if (!destroyed && active) capWiRegexCache(globalThis);
+        if (!destroyed && active) capWiRegexCache(globalThis, tier);
     };
 
     const onChatLoaded = () => {
@@ -660,25 +728,27 @@ export function initIosThinClient(opts = {}) {
 
     /**
      * @param {IosThinClientMode | string} nextMode
-     * @returns {{ mode: IosThinClientMode, active: boolean }}
+     * @returns {{ mode: IosThinClientMode, tier: IosThinClientTier, active: boolean }}
      */
     const setMode = (nextMode) => {
-        mode = normalizeThinMode(nextMode);
-        active = resolveIosThinClientActive(mode, profile);
+        mode = normalizeIosThinClientMode(nextMode);
+        tier = resolveIosThinClientTier(mode, profile);
+        active = tier !== 'off';
         const cur = getPrefs();
         const nextPrefs = cur && typeof cur === 'object'
             ? { ...cur, iosThinClient: mode }
             : { iosThinClient: mode };
         try { setPrefs(nextPrefs); } catch {}
-        applyIosThinClientGlobals(active, doc);
+        applyIosThinClientGlobals(tier, doc);
         if (shouldAttachRuntime()) ensureRuntimeListeners();
         else detachRuntimeListeners();
-        return { mode, active };
+        return { mode, tier, active };
     };
 
     const controller = {
         get active() { return active; },
         get mode() { return mode; },
+        get tier() { return tier; },
         profile,
         isKeyboardOpen,
         setMode,
@@ -689,7 +759,7 @@ export function initIosThinClient(opts = {}) {
             if (destroyed) return;
             destroyed = true;
             detachRuntimeListeners();
-            applyIosThinClientGlobals(false, doc);
+            applyIosThinClientGlobals('off', doc);
             if (globalThis.__ST_IOS_THIN_CONTROLLER__ === controller) {
                 delete globalThis.__ST_IOS_THIN_CONTROLLER__;
             }

@@ -6,6 +6,9 @@ const DATA_IMG_RX = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 const IOS_MEDIA_MAX_ENTRIES = 8;
 const IOS_MEDIA_MAX_BYTES = 8 * 1024 * 1024;
 const IOS_MEDIA_MAX_DIM_PX = 1024;
+const ULTRA_MEDIA_MAX_ENTRIES = 4;
+const ULTRA_MEDIA_MAX_BYTES = 4 * 1024 * 1024;
+const ULTRA_MEDIA_MAX_DIM_PX = 768;
 
 /**
  * Checks whether decoded image bytes represent an animated GIF/WebP/APNG or vector SVG that must skip canvas downscale.
@@ -307,7 +310,7 @@ let installedChatChangedHook = false;
 
 /**
  * @param {{ global?: any, navigator?: any } | null} [env]
- * @returns {{ maxEntries: number, maxBytes: number, minBase64Chars: number, isIosThin: boolean, isLowRam: boolean }}
+ * @returns {{ maxEntries: number, maxBytes: number, maxDim: number, minBase64Chars: number, isIosThin: boolean, isUltra: boolean, isLowRam: boolean }}
  */
 export function resolveMediaLruLimits(env = null) {
     const g = env?.global ?? globalThis;
@@ -317,14 +320,28 @@ export function resolveMediaLruLimits(env = null) {
     const platform = nav ? String(nav.platform || '') : '';
     const maxTouch = nav ? (Number(nav.maxTouchPoints) || 0) : 0;
     const isIPadOs = platform === 'MacIntel' && maxTouch > 1;
-    const isIosThin = g?.__ST_IOS_THIN_CLIENT__ === true;
+    const isUltra = g?.__ST_IOS_THIN_TIER__ === 'ultra';
+    const isIosThin = isUltra || g?.__ST_IOS_THIN_CLIENT__ === true || g?.__ST_IOS_THIN_TIER__ === 'standard';
     const isLowRam = isIosThin || (mem > 0 && mem <= 6) || /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || isIPadOs;
+    if (isUltra) {
+        return {
+            maxEntries: ULTRA_MEDIA_MAX_ENTRIES,
+            maxBytes: ULTRA_MEDIA_MAX_BYTES,
+            maxDim: ULTRA_MEDIA_MAX_DIM_PX,
+            minBase64Chars: 16384,
+            isIosThin: true,
+            isUltra: true,
+            isLowRam: true,
+        };
+    }
     if (isIosThin) {
         return {
             maxEntries: IOS_MEDIA_MAX_ENTRIES,
             maxBytes: IOS_MEDIA_MAX_BYTES,
+            maxDim: IOS_MEDIA_MAX_DIM_PX,
             minBase64Chars: 16384,
             isIosThin: true,
+            isUltra: false,
             isLowRam: true,
         };
     }
@@ -332,31 +349,40 @@ export function resolveMediaLruLimits(env = null) {
         return {
             maxEntries: 20,
             maxBytes: 24 * 1024 * 1024,
+            maxDim: IOS_MEDIA_MAX_DIM_PX,
             minBase64Chars: 16384,
             isIosThin: false,
+            isUltra: false,
             isLowRam: true,
         };
     }
     return {
         maxEntries: 48,
         maxBytes: 64 * 1024 * 1024,
+        maxDim: 0,
         minBase64Chars: 16384,
         isIosThin: false,
+        isUltra: false,
         isLowRam: false,
     };
 }
 
 /**
- * Tightens an existing MediaBlobLru instance when iOS Thin-Client activates after initial boot.
+ * Tightens an existing MediaBlobLru instance when mobile Thin-Client activates after initial boot.
  * @param {MediaBlobLru | null | undefined} targetLru
  * @param {((url: string) => void) | null | undefined} [revokeUrlFn]
  * @returns {void}
  */
 function syncIosThinLruCap(targetLru, revokeUrlFn = defaultRevokeBlobUrl) {
-    if (!targetLru || globalThis.__ST_IOS_THIN_CLIENT__ !== true) return;
-    const tightened = targetLru.maxEntries > IOS_MEDIA_MAX_ENTRIES || targetLru.maxBytes > IOS_MEDIA_MAX_BYTES;
-    if (targetLru.maxEntries > IOS_MEDIA_MAX_ENTRIES) targetLru.maxEntries = IOS_MEDIA_MAX_ENTRIES;
-    if (targetLru.maxBytes > IOS_MEDIA_MAX_BYTES) targetLru.maxBytes = IOS_MEDIA_MAX_BYTES;
+    if (!targetLru) return;
+    const isUltra = globalThis.__ST_IOS_THIN_TIER__ === 'ultra';
+    const isIosThin = isUltra || globalThis.__ST_IOS_THIN_CLIENT__ === true || globalThis.__ST_IOS_THIN_TIER__ === 'standard';
+    if (!isIosThin) return;
+    const capEntries = isUltra ? ULTRA_MEDIA_MAX_ENTRIES : IOS_MEDIA_MAX_ENTRIES;
+    const capBytes = isUltra ? ULTRA_MEDIA_MAX_BYTES : IOS_MEDIA_MAX_BYTES;
+    const tightened = targetLru.maxEntries > capEntries || targetLru.maxBytes > capBytes;
+    if (targetLru.maxEntries > capEntries) targetLru.maxEntries = capEntries;
+    if (targetLru.maxBytes > capBytes) targetLru.maxBytes = capBytes;
     if (tightened && (targetLru.entries.size > targetLru.maxEntries || targetLru.totalBytes > targetLru.maxBytes)) {
         targetLru.evictIfNeeded?.(revokeUrlFn);
     }
@@ -559,7 +585,9 @@ export function sweepChatMediaBlobs(
         eager2 = allMes.length > 1 ? allMes[allMes.length - 2] : null;
     }
     const imgs = chatEl.querySelectorAll('img');
-    const isIosThin = globalThis.__ST_IOS_THIN_CLIENT__ === true;
+    const isUltra = globalThis.__ST_IOS_THIN_TIER__ === 'ultra';
+    const isIosThin = isUltra || globalThis.__ST_IOS_THIN_CLIENT__ === true || globalThis.__ST_IOS_THIN_TIER__ === 'standard';
+    const downscaleMaxDim = isUltra ? ULTRA_MEDIA_MAX_DIM_PX : IOS_MEDIA_MAX_DIM_PX;
     let converted = 0;
 
     for (let i = 0; i < imgs.length; i++) {
@@ -580,7 +608,7 @@ export function sweepChatMediaBlobs(
                 img.setAttribute('src', acquired.url);
                 converted++;
                 if (isIosThin && !acquired.animated) {
-                    scheduleIosCanvasDownscale(img, acquired.key, lru, revokeUrl, doc, chatEl);
+                    scheduleIosCanvasDownscale(img, acquired.key, lru, revokeUrl, doc, chatEl, downscaleMaxDim);
                 }
             }
         }

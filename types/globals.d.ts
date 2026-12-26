@@ -96,6 +96,7 @@ interface StLagFixGlobals {
     };
     __ST_PIPELINE_PROFILER__?: Record<string, any>;
     __ST_IOS_THIN_CLIENT__?: boolean;
+    __ST_IOS_THIN_TIER__?: 'off' | 'standard' | 'ultra';
     __ST_LOCAL_CHAT_TRUNCATION__?: number;
     __ST_IOS_EMERGENCY_TRIM__?: () => void;
     __ST_IOS_THIN_CONTROLLER__?: Record<string, any> | null;
@@ -186,6 +187,7 @@ declare var __ST_OBSERVER_COALESCER_V14__: ({ installed?: boolean; flushNow?: ()
 declare var __ST_TAB_RESET_FORENSICS__: ({ installed?: boolean; getReport?: () => Record<string, any>; [key: string]: any }) | undefined;
 declare var __ST_PIPELINE_PROFILER__: Record<string, any> | undefined;
 declare var __ST_IOS_THIN_CLIENT__: boolean | undefined;
+declare var __ST_IOS_THIN_TIER__: 'off' | 'standard' | 'ultra' | undefined;
 declare var __ST_LOCAL_CHAT_TRUNCATION__: number | undefined;
 declare var __ST_IOS_EMERGENCY_TRIM__: (() => void) | undefined;
 declare var __ST_IOS_THIN_CONTROLLER__: Record<string, any> | null | undefined;

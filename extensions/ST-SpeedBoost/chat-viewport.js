@@ -23,6 +23,15 @@ const IOS_IFRAME_UNLOAD_DISTANCE_PX = 1200;
 const IOS_IFRAME_LIFE_MARGIN_PX = 150;
 const IOS_PROXY_MAX_WIDTH = 960;
 
+const ULTRA_DEHYD_MIN_DOM_NODES = 1800;
+const ULTRA_DEHYD_MIN_MES_COUNT = 8;
+const ULTRA_DEHYD_KEEP_RECENT = 4;
+const ULTRA_DEHYD_MIN_DISTANCE_PX = 700;
+const ULTRA_DEHYD_REHYDRATE_MARGIN_PX = 600;
+const ULTRA_IFRAME_MAX_ACTIVE = 1;
+const ULTRA_IFRAME_UNLOAD_DISTANCE_PX = 700;
+const ULTRA_PROXY_MAX_WIDTH = 640;
+
 const IMG_PROXY_SKIP_EXT_RE = /\.(?:gif|apng|mp4|webm|svg|svgz)$/i;
 const BG_CSS_URL_RE = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)$/i;
 const _imgProxyFallbackBound = new WeakSet();
@@ -31,8 +40,32 @@ const _imgProxyOrigSrcMap = new WeakMap();
 /**
  * @returns {boolean}
  */
+export function isIosUltraTier() {
+    return typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_TIER__ === 'ultra';
+}
+
+/**
+ * @returns {boolean}
+ */
 export function isIosThinActive() {
-    return typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true;
+    if (typeof globalThis === 'undefined') return false;
+    return globalThis.__ST_IOS_THIN_CLIENT__ === true
+        || globalThis.__ST_IOS_THIN_TIER__ === 'standard'
+        || globalThis.__ST_IOS_THIN_TIER__ === 'ultra';
+}
+
+/**
+ * @returns {number}
+ */
+function getActiveIosIframeMaxActive() {
+    return isIosUltraTier() ? ULTRA_IFRAME_MAX_ACTIVE : IOS_IFRAME_MAX_ACTIVE;
+}
+
+/**
+ * @returns {number}
+ */
+function getActiveIosIframeUnloadDistance() {
+    return isIosUltraTier() ? ULTRA_IFRAME_UNLOAD_DISTANCE_PX : IOS_IFRAME_UNLOAD_DISTANCE_PX;
 }
 
 /**
@@ -141,17 +174,20 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
     if (pathname.split('/').some((seg) => seg === '..')) return null;
     if (IMG_PROXY_SKIP_EXT_RE.test(pathname)) return null;
 
+    const isUltra = isIosUltraTier();
     const iosThin = isIosThinActive();
+    const iosProxyCap = isUltra ? ULTRA_PROXY_MAX_WIDTH : IOS_PROXY_MAX_WIDTH;
     let targetW;
     if (Number.isFinite(Number(opts.width)) && Number(opts.width) > 0) {
-        const maxW = iosThin ? IOS_PROXY_MAX_WIDTH : 2048;
+        const maxW = iosThin ? iosProxyCap : 2048;
         targetW = Math.max(128, Math.min(maxW, Math.round(Number(opts.width))));
     } else if (iosThin) {
+        const defaultColW = isUltra ? 375 : 430;
         const colW = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
             ? Number(opts.columnWidthPx)
-            : 430;
-        const rawPx = Math.ceil(((colW || 430) * 1.5) / 64) * 64;
-        targetW = Math.max(128, Math.min(IOS_PROXY_MAX_WIDTH, rawPx));
+            : defaultColW;
+        const rawPx = Math.ceil(((colW || defaultColW) * 1.5) / 64) * 64;
+        targetW = Math.max(128, Math.min(iosProxyCap, rawPx));
     } else {
         const colW = Number.isFinite(Number(opts.columnWidthPx)) && Number(opts.columnWidthPx) > 0
             ? Number(opts.columnWidthPx)
@@ -177,7 +213,7 @@ export function buildDisplayProxyUrl(rawSrc, opts = {}) {
  * }} [opts]
  * @returns {{ rewritten: boolean, restored: boolean, proxyUrl: string | null, reason?: string }}
  */
-export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth = IOS_PROXY_MAX_WIDTH, probeImageFn = null } = {}) {
+export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth = undefined, probeImageFn = null } = {}) {
     if (!bgEl || !bgEl.style) {
         return { rewritten: false, restored: false, proxyUrl: null, reason: 'no_element' };
     }
@@ -202,7 +238,33 @@ export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth =
     if (!rawBg || rawBg.toLowerCase() === 'none') {
         return { rewritten: false, restored: false, proxyUrl: null, reason: 'empty' };
     }
-    const match = rawBg.match(BG_CSS_URL_RE);
+    const isUltra = isIosUltraTier();
+    const iosThin = isIosThinActive();
+    const defaultW = isUltra ? ULTRA_PROXY_MAX_WIDTH : IOS_PROXY_MAX_WIDTH;
+    const upperW = iosThin ? defaultW : 2048;
+    const reqW = Number.isFinite(Number(maxWidth)) && Number(maxWidth) > 0 ? Math.round(Number(maxWidth)) : defaultW;
+    const clampedW = Math.max(128, Math.min(upperW, reqW));
+
+    let effectiveRawBg = rawBg;
+    const curMatch = rawBg.match(BG_CSS_URL_RE);
+    if (!curMatch) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'unsupported_css' };
+    }
+    const curUrl = String(curMatch[1] ?? curMatch[2] ?? curMatch[3] ?? '').trim();
+    if (!curUrl) {
+        return { rewritten: false, restored: false, proxyUrl: null, reason: 'already_proxied' };
+    }
+    if (curUrl.includes(IMG_PROXY_ENDPOINT)) {
+        const savedOrig = String(bgEl.dataset?.stOrigBgImage || '').trim();
+        const curWidthMatch = curUrl.match(/[?&]w=(\d+)/);
+        const curW = curWidthMatch ? Number(curWidthMatch[1]) : 0;
+        if (!savedOrig || curW === clampedW) {
+            return { rewritten: false, restored: false, proxyUrl: curUrl, reason: 'already_proxied' };
+        }
+        effectiveRawBg = savedOrig;
+    }
+
+    const match = effectiveRawBg.match(BG_CSS_URL_RE);
     if (!match) {
         return { rewritten: false, restored: false, proxyUrl: null, reason: 'unsupported_css' };
     }
@@ -246,18 +308,15 @@ export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth =
     if (IMG_PROXY_SKIP_EXT_RE.test(pathname)) {
         return { rewritten: false, restored: false, proxyUrl: null, reason: 'skipped_ext' };
     }
-    if (bgEl.dataset?.stBgProxyFailedFor === rawBg) {
+    if (bgEl.dataset?.stBgProxyFailedFor === effectiveRawBg) {
         return { rewritten: false, restored: false, proxyUrl: null, reason: 'previous_probe_failed' };
     }
 
-    const upperW = isIosThinActive() ? IOS_PROXY_MAX_WIDTH : 2048;
-    const reqW = Number.isFinite(Number(maxWidth)) && Number(maxWidth) > 0 ? Math.round(Number(maxWidth)) : IOS_PROXY_MAX_WIDTH;
-    const clampedW = Math.max(128, Math.min(upperW, reqW));
     const proxyUrl = `${IMG_PROXY_ENDPOINT}?src=${encodeURIComponent(pathname)}&w=${clampedW}`;
 
     if (bgEl.dataset) {
-        if (bgEl.dataset.stOrigBgImage !== rawBg) {
-            bgEl.dataset.stOrigBgImage = rawBg;
+        if (bgEl.dataset.stOrigBgImage !== effectiveRawBg) {
+            bgEl.dataset.stOrigBgImage = effectiveRawBg;
         }
         delete bgEl.dataset.stBgProxyFailed;
         delete bgEl.dataset.stBgProxyFailedFor;
@@ -270,7 +329,7 @@ export function rewriteBackgroundElementProxy(bgEl, { active = false, maxWidth =
         settled = true;
         if (bgEl.dataset) {
             bgEl.dataset.stBgProxyFailed = '1';
-            bgEl.dataset.stBgProxyFailedFor = rawBg;
+            bgEl.dataset.stBgProxyFailedFor = effectiveRawBg;
         }
         const curBg = String(bgEl.style?.backgroundImage || '');
         if (curBg.includes(proxyUrl) && bgEl.dataset?.stOrigBgImage) {
@@ -402,7 +461,11 @@ export function applyDisplayImageProxy(scope, opts = {}) {
         if (failed === '1') continue;
 
         if (curSrc.includes(IMG_PROXY_ENDPOINT)) {
-            if (origSrc) attachImgProxyErrorFallback(el, baseOrigin);
+            if (origSrc) {
+                attachImgProxyErrorFallback(el, baseOrigin);
+                const nextProxyUrl = buildDisplayProxyUrl(origSrc, { ...opts, columnWidthPx, origin: baseOrigin });
+                if (nextProxyUrl && curSrc !== nextProxyUrl && !curSrc.endsWith(nextProxyUrl)) el.src = nextProxyUrl;
+            }
             continue;
         }
 
@@ -996,11 +1059,14 @@ export function dehydrateOffscreenMessage(mesEl, state, options = {}) {
  */
 function isHeapPressureHigh(chatEl = null, domNodeCountOverride = undefined) {
     if (isIosThinActive()) {
+        const isUltra = isIosUltraTier();
+        const minDom = isUltra ? ULTRA_DEHYD_MIN_DOM_NODES : IOS_DEHYD_MIN_DOM_NODES;
+        const minMes = isUltra ? ULTRA_DEHYD_MIN_MES_COUNT : IOS_DEHYD_MIN_MES_COUNT;
         const doc = chatEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
         const domNodes = typeof domNodeCountOverride === 'number'
             ? domNodeCountOverride
             : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
-        if (domNodes > IOS_DEHYD_MIN_DOM_NODES) return true;
+        if (domNodes > minDom) return true;
         const targetChat = chatEl || (typeof doc?.getElementById === 'function' ? doc.getElementById('chat') : null);
         const rows = targetChat?.children;
         if (rows) {
@@ -1008,7 +1074,7 @@ function isHeapPressureHigh(chatEl = null, domNodeCountOverride = undefined) {
             for (let i = 0; i < rows.length; i++) {
                 if (rows[i]?.classList?.contains?.('mes')) {
                     mesCount++;
-                    if (mesCount > IOS_DEHYD_MIN_MES_COUNT) return true;
+                    if (mesCount > minMes) return true;
                 }
             }
         }
@@ -1192,23 +1258,28 @@ export function dehydrateOffscreenMessages(chatEl, state, options = {}) {
     for (let i = 0; i < rows.length; i++) {
         if (rows[i]?.classList?.contains?.('mes')) mesList.push(rows[i]);
     }
+    const isUltra = isIosUltraTier();
     const iosThin = isIosThinActive();
     const doc = chatEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const defaultMinDom = isUltra ? ULTRA_DEHYD_MIN_DOM_NODES : (iosThin ? IOS_DEHYD_MIN_DOM_NODES : OFFSCREEN_DEHYD_MIN_DOM_NODES);
+    const defaultMinMes = isUltra ? ULTRA_DEHYD_MIN_MES_COUNT : IOS_DEHYD_MIN_MES_COUNT;
+    const defaultKeepRecent = isUltra ? ULTRA_DEHYD_KEEP_RECENT : (iosThin ? IOS_DEHYD_KEEP_RECENT : OFFSCREEN_DEHYD_KEEP_RECENT);
+    const defaultMinDist = isUltra ? ULTRA_DEHYD_MIN_DISTANCE_PX : (iosThin ? IOS_DEHYD_MIN_DISTANCE_PX : OFFSCREEN_DEHYD_MIN_DISTANCE_PX);
     const minDomNodes = typeof options.minDomNodes === 'number'
         ? options.minDomNodes
-        : (iosThin ? IOS_DEHYD_MIN_DOM_NODES : OFFSCREEN_DEHYD_MIN_DOM_NODES);
+        : defaultMinDom;
     const domNodes = typeof options.domNodeCount === 'number'
         ? options.domNodeCount
         : (typeof doc?.getElementsByTagName === 'function' ? doc.getElementsByTagName('*').length : 0);
-    const iosDeterministicTrigger = iosThin && (domNodes > minDomNodes || mesList.length > IOS_DEHYD_MIN_MES_COUNT);
+    const iosDeterministicTrigger = iosThin && (domNodes > minDomNodes || mesList.length > defaultMinMes);
     if (!options.forceForHeapPressure && !iosDeterministicTrigger && !(domNodes > minDomNodes)) return 0;
 
     const keepRecent = typeof options.keepRecent === 'number'
         ? options.keepRecent
-        : (iosThin ? IOS_DEHYD_KEEP_RECENT : OFFSCREEN_DEHYD_KEEP_RECENT);
+        : defaultKeepRecent;
     const minDistancePx = typeof options.minDistancePx === 'number'
         ? options.minDistancePx
-        : (iosThin ? IOS_DEHYD_MIN_DISTANCE_PX : OFFSCREEN_DEHYD_MIN_DISTANCE_PX);
+        : defaultMinDist;
     const eligibleEnd = Math.max(0, mesList.length - Math.max(0, keepRecent));
     if (eligibleEnd <= 0) return 0;
 
@@ -1439,8 +1510,8 @@ function sortCopyCompat(arr, cmp) {
 function selectIosIframeWinners(
     chatEl,
     {
-        maxActive = IOS_IFRAME_MAX_ACTIVE,
-        unloadDistancePx = IOS_IFRAME_UNLOAD_DISTANCE_PX,
+        maxActive = getActiveIosIframeMaxActive(),
+        unloadDistancePx = getActiveIosIframeUnloadDistance(),
         deferredMaxDistancePx = IOS_IFRAME_LIFE_MARGIN_PX,
         viewportTop = undefined,
         viewportHeight = undefined,
@@ -1595,8 +1666,8 @@ function selectIosIframeWinners(
 export function enforceIosIframeCap(
     chatEl,
     {
-        maxActive = IOS_IFRAME_MAX_ACTIVE,
-        unloadDistancePx = IOS_IFRAME_UNLOAD_DISTANCE_PX,
+        maxActive = getActiveIosIframeMaxActive(),
+        unloadDistancePx = getActiveIosIframeUnloadDistance(),
         viewportTop = undefined,
         viewportHeight = undefined,
         onUnload = null,
@@ -2320,7 +2391,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         ensureBgStyleObserver(bgEl);
         bgProxySyncing = true;
         try {
-            rewriteBackgroundElementProxy(bgEl, { active: isBgProxyActive(), maxWidth: IOS_PROXY_MAX_WIDTH });
+            const bgMaxWidth = isIosUltraTier() ? ULTRA_PROXY_MAX_WIDTH : IOS_PROXY_MAX_WIDTH;
+            rewriteBackgroundElementProxy(bgEl, { active: isBgProxyActive(), maxWidth: bgMaxWidth });
         } finally {
             bgProxySyncing = false;
         }
@@ -2356,8 +2428,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     function enforceIosCapIfActive(chatEl = (typeof document !== 'undefined' ? document.getElementById('chat') : null)) {
         if (!isIosThinActive() || !chatEl) return;
         enforceIosIframeCap(chatEl, {
-            maxActive: IOS_IFRAME_MAX_ACTIVE,
-            unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+            maxActive: getActiveIosIframeMaxActive(),
+            unloadDistancePx: getActiveIosIframeUnloadDistance(),
             onUnload: handleUnloadedIosIframe,
         });
     }
@@ -2369,8 +2441,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         if (!isIosThinActive() || !chatEl) return;
         const margin = deferredMaxDistancePx !== undefined ? deferredMaxDistancePx : getIframeLifeMargin();
         const plan = selectIosIframeWinners(chatEl, {
-            maxActive: IOS_IFRAME_MAX_ACTIVE,
-            unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+            maxActive: getActiveIosIframeMaxActive(),
+            unloadDistancePx: getActiveIosIframeUnloadDistance(),
             deferredMaxDistancePx: allowDeferredRestore ? margin : -1,
             includeDeferred: allowDeferredRestore,
         });
@@ -2400,8 +2472,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         const botLimit = (chatRect && chatRect.height > 0 ? chatRect.bottom : vpH) + margin;
         const iosPlan = iosThin && chatEl
             ? selectIosIframeWinners(chatEl, {
-                maxActive: IOS_IFRAME_MAX_ACTIVE,
-                unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                maxActive: getActiveIosIframeMaxActive(),
+                unloadDistancePx: getActiveIosIframeUnloadDistance(),
                 deferredMaxDistancePx: margin,
                 includeDeferred: true,
             })
@@ -2725,8 +2797,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         );
         const iosPlan = iosThin && chatEl
             ? selectIosIframeWinners(chatEl, {
-                maxActive: IOS_IFRAME_MAX_ACTIVE,
-                unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                maxActive: getActiveIosIframeMaxActive(),
+                unloadDistancePx: getActiveIosIframeUnloadDistance(),
                 deferredMaxDistancePx: isInitialLoadWindow ? -1 : nearMargin,
                 includeDeferred: true,
             })
@@ -3150,8 +3222,8 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
                             }
                             if (!iosPlan) {
                                 iosPlan = selectIosIframeWinners(chatEl, {
-                                    maxActive: IOS_IFRAME_MAX_ACTIVE,
-                                    unloadDistancePx: IOS_IFRAME_UNLOAD_DISTANCE_PX,
+                                    maxActive: getActiveIosIframeMaxActive(),
+                                    unloadDistancePx: getActiveIosIframeUnloadDistance(),
                                     deferredMaxDistancePx: desiredMargin,
                                     includeDeferred: true,
                                 });
@@ -3212,7 +3284,9 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
 
     function ensureDehydrationObserver(chatEl) {
         if (!chatEl || typeof IntersectionObserver === 'undefined') return null;
-        const desiredMargin = isIosThinActive() ? IOS_DEHYD_REHYDRATE_MARGIN_PX : OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX;
+        const desiredMargin = isIosUltraTier()
+            ? ULTRA_DEHYD_REHYDRATE_MARGIN_PX
+            : (isIosThinActive() ? IOS_DEHYD_REHYDRATE_MARGIN_PX : OFFSCREEN_DEHYD_REHYDRATE_MARGIN_PX);
         if (dehydObs && dehydObsRoot === chatEl && dehydObsMargin === desiredMargin) return dehydObs;
         if (dehydObs) {
             try { dehydObs.disconnect(); } catch {}

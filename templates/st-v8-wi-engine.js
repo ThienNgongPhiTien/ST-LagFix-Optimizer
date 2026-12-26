@@ -761,12 +761,18 @@ export function hasWholeWordAscii(haystack, needle) {
 }
 
 const IOS_THIN_REGEX_CACHE_MAX = 1500;
+const ULTRA_THIN_REGEX_CACHE_MAX = 800;
 
 /**
- * @returns {boolean}
+ * @returns {number | null}
  */
-function isIosThinModeActive() {
-    return typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true;
+function getIosThinRegexCacheCap() {
+    if (typeof globalThis === 'undefined') return null;
+    if (globalThis.__ST_IOS_THIN_TIER__ === 'ultra') return ULTRA_THIN_REGEX_CACHE_MAX;
+    if (globalThis.__ST_IOS_THIN_CLIENT__ === true || globalThis.__ST_IOS_THIN_TIER__ === 'standard') {
+        return IOS_THIN_REGEX_CACHE_MAX;
+    }
+    return null;
 }
 
 /**
@@ -828,13 +834,16 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
     /** @type {Map<string, RegExp | null>} */
     const cache = new Map();
     let hw = computeRegexCacheHardware(readSavedHostRamGB());
-    const getEffectiveHw = () => (isIosThinModeActive()
-        ? {
-            ...hw,
-            recommended: Math.min(hw.recommended, IOS_THIN_REGEX_CACHE_MAX),
-            maxSafe: Math.min(hw.maxSafe, IOS_THIN_REGEX_CACHE_MAX),
-        }
-        : { ...hw });
+    const getEffectiveHw = () => {
+        const cap = getIosThinRegexCacheCap();
+        return cap !== null
+            ? {
+                ...hw,
+                recommended: Math.min(hw.recommended, cap),
+                maxSafe: Math.min(hw.maxSafe, cap),
+            }
+            : { ...hw };
+    };
     const initHw = getEffectiveHw();
     let limit = readSavedRegexCacheMax(initHw.maxSafe, initHw.recommended);
     const getEffectiveLimit = () => Math.min(limit, getEffectiveHw().maxSafe);
