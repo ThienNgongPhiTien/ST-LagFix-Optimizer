@@ -1,6 +1,7 @@
 interface StLagFixGlobals {
     __ST_STREAM_ACTIVE__?: boolean;
     __ST_IS_SCROLLING__?: boolean;
+    __ST_HEAVY_SCROLL_BUSY__?: boolean;
     __ST_WAIT_SCROLL_IDLE__?: (maxWaitMs?: number) => Promise<void>;
     __ST_STREAM_SETTLED_HOOKS__?: Set<() => void>;
     __ST_SHIELD_HEAVY_PRE__?: (rootEl?: Element | Document | null) => any;
@@ -123,6 +124,7 @@ interface Performance {
 
 declare var __ST_STREAM_ACTIVE__: boolean | undefined;
 declare var __ST_IS_SCROLLING__: boolean | undefined;
+declare var __ST_HEAVY_SCROLL_BUSY__: boolean | undefined;
 declare var __ST_WAIT_SCROLL_IDLE__: ((maxWaitMs?: number) => Promise<void>) | undefined;
 declare var __ST_STREAM_SETTLED_HOOKS__: Set<() => void> | undefined;
 declare var __ST_SHIELD_HEAVY_PRE__: ((rootEl?: Element | Document | null) => any) | undefined;
