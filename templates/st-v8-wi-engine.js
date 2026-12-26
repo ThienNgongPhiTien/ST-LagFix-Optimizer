@@ -760,13 +760,24 @@ export function hasWholeWordAscii(haystack, needle) {
     return false;
 }
 
+const IOS_THIN_REGEX_CACHE_MAX = 1500;
+
+/**
+ * @returns {boolean}
+ */
+function isIosThinModeActive() {
+    return typeof globalThis !== 'undefined' && globalThis.__ST_IOS_THIN_CLIENT__ === true;
+}
+
 /**
  * @param {number | null} [hostRamGB]
  */
 function computeRegexCacheHardware(hostRamGB = null) {
-    const isMob = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-    const devMemGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);
-    const cpuCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+    const hasNav = typeof navigator !== 'undefined';
+    const isIpadOs = hasNav && navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1;
+    const isMob = hasNav && (/Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || isIpadOs);
+    const devMemGB = (hasNav && Number(navigator.deviceMemory)) || (isMob ? 4 : 8);
+    const cpuCores = (hasNav && Number(navigator.hardwareConcurrency)) || 4;
     const heapLimitMB = (typeof performance !== 'undefined' && performance.memory?.jsHeapSizeLimit)
         ? Math.round(performance.memory.jsHeapSizeLimit / 1048576)
         : (isMob ? 1024 : 4096);
@@ -817,16 +828,26 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
     /** @type {Map<string, RegExp | null>} */
     const cache = new Map();
     let hw = computeRegexCacheHardware(readSavedHostRamGB());
-    let limit = readSavedRegexCacheMax(hw.maxSafe, hw.recommended);
+    const getEffectiveHw = () => (isIosThinModeActive()
+        ? {
+            ...hw,
+            recommended: Math.min(hw.recommended, IOS_THIN_REGEX_CACHE_MAX),
+            maxSafe: Math.min(hw.maxSafe, IOS_THIN_REGEX_CACHE_MAX),
+        }
+        : { ...hw });
+    const initHw = getEffectiveHw();
+    let limit = readSavedRegexCacheMax(initHw.maxSafe, initHw.recommended);
+    const getEffectiveLimit = () => Math.min(limit, getEffectiveHw().maxSafe);
     let hits = 0;
     let misses = 0;
 
     const trim = () => {
-        if (limit <= 0) {
+        const effLimit = getEffectiveLimit();
+        if (effLimit <= 0) {
             cache.clear();
             return;
         }
-        while (cache.size > limit) {
+        while (cache.size > effLimit) {
             const oldestKey = cache.keys().next().value;
             if (oldestKey === undefined) break;
             cache.delete(oldestKey);
@@ -835,11 +856,12 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
 
     const getCachedParsedRegex = (needle) => {
         if (typeof needle !== 'string' || needle.length < 2 || needle.charCodeAt(0) !== 47) return null;
-        if (limit <= 0) return parseRegexFromString(needle);
+        const effLimit = getEffectiveLimit();
+        if (effLimit <= 0) return parseRegexFromString(needle);
         const k = 'r:' + needle;
         if (cache.has(k)) {
             const re = cache.get(k) ?? null;
-            if (cache.size >= limit * 0.9) {
+            if (cache.size >= effLimit * 0.9) {
                 cache.delete(k);
                 cache.set(k, re);
             }
@@ -855,13 +877,14 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
     };
 
     const getCachedWholeWordRegex = (transformed) => {
-        if (limit <= 0) {
+        const effLimit = getEffectiveLimit();
+        if (effLimit <= 0) {
             return new RegExp(`(?:^|\\W)(${escapeRegex(transformed)})(?:$|\\W)`);
         }
         const k = 'w:' + transformed;
         const cachedRe = cache.get(k);
         if (cachedRe) {
-            if (cache.size >= limit * 0.9) {
+            if (cache.size >= effLimit * 0.9) {
                 cache.delete(k);
                 cache.set(k, cachedRe);
             }
@@ -908,37 +931,41 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
     };
 
     const api = {
-        getHardwareProfile: () => ({ ...hw }),
+        getHardwareProfile: () => getEffectiveHw(),
         setHostRamGB(gb) {
             const n = Number(gb);
-            if (!Number.isFinite(n) || n <= 0) return { ...hw };
+            if (!Number.isFinite(n) || n <= 0) return getEffectiveHw();
             hw = computeRegexCacheHardware(n);
-            limit = readSavedRegexCacheMax(hw.maxSafe, Math.max(0, Math.min(hw.maxSafe, limit)));
+            const eff = getEffectiveHw();
+            limit = readSavedRegexCacheMax(eff.maxSafe, Math.max(0, Math.min(eff.maxSafe, limit)));
             trim();
-            return { ...hw };
+            return eff;
         },
-        getLimit: () => limit,
+        getLimit: () => getEffectiveLimit(),
         setLimit(val) {
+            const eff = getEffectiveHw();
             const num = Number(val);
-            const raw = Number.isFinite(num) ? Math.round(num) : hw.recommended;
-            const clamped = raw > hw.maxSafe;
-            limit = Math.max(0, Math.min(hw.maxSafe, raw));
+            const raw = Number.isFinite(num) ? Math.round(num) : eff.recommended;
+            const clamped = raw > eff.maxSafe;
+            limit = Math.max(0, Math.min(eff.maxSafe, raw));
             trim();
-            return { applied: limit, clamped, maxSafe: hw.maxSafe };
+            return { applied: limit, clamped, maxSafe: eff.maxSafe };
         },
         getStats() {
+            const eff = getEffectiveHw();
+            const effLimit = Math.min(limit, eff.maxSafe);
             return {
                 size: cache.size,
-                limit,
+                limit: effLimit,
                 hits,
                 misses,
-                maxSafe: hw.maxSafe,
-                recommended: hw.recommended,
-                tier: hw.tier,
-                hostRamGB: hw.hostRamGB,
-                heapLimitMB: hw.heapLimitMB,
+                maxSafe: eff.maxSafe,
+                recommended: eff.recommended,
+                tier: eff.tier,
+                hostRamGB: eff.hostRamGB,
+                heapLimitMB: eff.heapLimitMB,
                 estCurrentMB: +((cache.size * 0.9) / 1024).toFixed(2),
-                estLimitMB: +((limit * 0.9) / 1024).toFixed(2),
+                estLimitMB: +((effLimit * 0.9) / 1024).toFixed(2),
             };
         },
         clear() {
@@ -1014,7 +1041,8 @@ export function createWiRegexCacheController({ parseRegexFromString, escapeRegex
             const totalRegexKeys = gSum.regexKeys + cardOnlyBooks.reduce((a, r) => a + r.regexKeys, 0) + eSum.regexKeys + emb.regexKeys;
             const uniqueKeys = allUnique.size;
             const estMB = +((uniqueKeys * 0.9) / 1024).toFixed(2);
-            const suggestedLimit = Math.min(hw.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));
+            const eff = getEffectiveHw();
+            const suggestedLimit = Math.min(eff.maxSafe, Math.max(500, Math.ceil((uniqueKeys * 1.25) / 500) * 500));
             return {
                 cardName,
                 global: { books: gSum.books, enabledEntries: gSum.enabledEntries, keys: gSum.keys, uniqueKeys: gSum.uniqueKeys, regexKeys: gSum.regexKeys },

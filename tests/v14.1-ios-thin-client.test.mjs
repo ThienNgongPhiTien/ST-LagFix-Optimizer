@@ -1189,3 +1189,110 @@ test('V14.1-7 invariants: style.css selectors, line budgets, ST_SPEEDBOOST_FILES
     assert.equal(/saveSettingsDebounced/.test(iosSrc), false, 'must never call saveSettingsDebounced');
     assert.equal(/extensionSettings|extension_settings/.test(iosSrc), false, 'must never touch extension_settings');
 });
+
+function testParseRegexFromString(raw) {
+    const m = String(raw).match(/^\/(.+)\/([a-z]*)$/);
+    return m ? new RegExp(m[1], m[2]) : null;
+}
+
+function testEscapeRegex(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function testLoadWorldInfo() {
+    return null;
+}
+
+test('V14.1 final-fix: st-v8-wi-engine detects iPadOS as constrained & clamps WI regex cache <=1500 post-boot on iOS while keeping PC desktop limits', async () => {
+    const { createWiRegexCacheController } = await import('../templates/st-v8-wi-engine.js');
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const prevPerfDesc = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+    const prevLocal = globalThis.localStorage;
+    const prevSession = globalThis.sessionStorage;
+
+    resetIosGlobals();
+    try {
+        globalThis.localStorage = /** @type {any} */ (createMemoryStorage());
+        globalThis.sessionStorage = /** @type {any} */ (createMemoryStorage());
+        Object.defineProperty(globalThis, 'performance', {
+            configurable: true,
+            writable: true,
+            value: { memory: undefined },
+        });
+
+        Object.defineProperty(globalThis, 'navigator', {
+            configurable: true,
+            value: {
+                userAgent: UA_IPADOS_DESKTOP,
+                platform: 'MacIntel',
+                maxTouchPoints: 5,
+                deviceMemory: undefined,
+                hardwareConcurrency: 6,
+            },
+        });
+        const ipadCtrl = createWiRegexCacheController({
+            parseRegexFromString: testParseRegexFromString,
+            escapeRegex: testEscapeRegex,
+            loadWorldInfo: testLoadWorldInfo,
+        });
+        const ipadHw = ipadCtrl.api.getHardwareProfile();
+        assert.equal(ipadHw.isMob, true, 'iPadOS desktop-UA must be detected as mobile/constrained');
+        assert.ok(ipadHw.maxSafe <= 6000, `iPadOS maxSafe must be constrained mobile tier, got ${ipadHw.maxSafe}`);
+        assert.ok(ipadHw.recommended <= 2500, `iPadOS recommended must be constrained mobile tier, got ${ipadHw.recommended}`);
+
+        for (let i = 0; i < 1800; i++) {
+            ipadCtrl.getCachedWholeWordRegex(`kw_${i}`);
+        }
+        assert.equal(ipadCtrl.api.getStats().size, 1800);
+
+        globalThis.__ST_IOS_THIN_CLIENT__ = true;
+        const limitRes = ipadCtrl.api.setLimit(5000);
+        assert.equal(limitRes.applied, 1500, 'setLimit(5000) under iOS thin mode must clamp to 1500');
+        assert.equal(limitRes.clamped, true);
+        assert.equal(limitRes.maxSafe, 1500);
+        assert.equal(ipadCtrl.api.getLimit(), 1500);
+        assert.equal(ipadCtrl.api.getStats().size, 1500, 'setLimit under iOS thin mode must immediately trim existing entries >1500');
+        assert.equal(ipadCtrl.api.getStats().maxSafe, 1500);
+        assert.equal(ipadCtrl.api.getStats().recommended, 1500);
+        assert.equal(ipadCtrl.api.getHardwareProfile().maxSafe, 1500);
+        assert.equal(ipadCtrl.api.getHardwareProfile().recommended, 1500);
+
+        const ramHw = ipadCtrl.api.setHostRamGB(32);
+        assert.equal(ramHw.maxSafe, 1500, 'setHostRamGB(32) under iOS thin mode must keep maxSafe <=1500');
+        assert.equal(ramHw.recommended, 1500);
+        assert.equal(ipadCtrl.api.getLimit(), 1500);
+        assert.equal(ipadCtrl.api.getStats().limit, 1500);
+
+        globalThis.__ST_IOS_THIN_CLIENT__ = false;
+        Object.defineProperty(globalThis, 'navigator', {
+            configurable: true,
+            value: {
+                userAgent: UA_WINDOWS_PC,
+                platform: 'Win32',
+                maxTouchPoints: 0,
+                deviceMemory: 8,
+                hardwareConcurrency: 8,
+            },
+        });
+        const pcCtrl = createWiRegexCacheController({
+            parseRegexFromString: testParseRegexFromString,
+            escapeRegex: testEscapeRegex,
+            loadWorldInfo: testLoadWorldInfo,
+        });
+        const pcRamHw = pcCtrl.api.setHostRamGB(32);
+        assert.equal(pcRamHw.isMob, false);
+        assert.equal(pcRamHw.maxSafe, 80000);
+        assert.equal(pcRamHw.recommended, 10000);
+        const pcLimitRes = pcCtrl.api.setLimit(5000);
+        assert.equal(pcLimitRes.applied, 5000);
+        assert.equal(pcLimitRes.clamped, false);
+        assert.equal(pcCtrl.api.getLimit(), 5000);
+        assert.equal(pcCtrl.api.getStats().maxSafe, 80000);
+    } finally {
+        resetIosGlobals();
+        if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+        if (prevPerfDesc) Object.defineProperty(globalThis, 'performance', prevPerfDesc);
+        globalThis.localStorage = prevLocal;
+        globalThis.sessionStorage = prevSession;
+    }
+});

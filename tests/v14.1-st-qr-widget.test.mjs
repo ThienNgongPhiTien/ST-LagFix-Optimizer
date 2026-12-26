@@ -328,13 +328,15 @@ test('V14.1-5 server GET /lan-info: enforces strict loopback boundary, filters N
             assert.equal(r.jsonBody?.error, 'Loopback only');
         }
 
-        // Loopback WITH x-forwarded-for or x-real-ip -> 403
+        // Loopback WITH x-forwarded-for, x-real-ip, or RFC 7239 Forwarded -> 403
         for (const proxyHeaders of [
             { 'x-forwarded-for': '192.168.1.50' },
             { 'x-forwarded-for': '127.0.0.1' },
             { 'X-Forwarded-For': '192.168.1.50' },
             { 'x-real-ip': '192.168.1.50' },
             { 'X-Real-IP': '10.0.0.2' },
+            { Forwarded: 'for=192.168.1.50' },
+            { forwarded: 'for=127.0.0.1;proto=https' },
         ]) {
             const r = await invokeGet('/lan-info', {
                 socket: { remoteAddress: '127.0.0.1' },

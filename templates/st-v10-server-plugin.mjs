@@ -888,7 +888,7 @@ function hasProxyForwardHeaders(headers) {
     if (!headers || typeof headers !== 'object') return false;
     for (const [key, val] of Object.entries(headers)) {
         const lower = key.toLowerCase();
-        if (lower !== 'x-forwarded-for' && lower !== 'x-real-ip') continue;
+        if (lower !== 'x-forwarded-for' && lower !== 'x-real-ip' && lower !== 'forwarded') continue;
         if (Array.isArray(val)) {
             if (val.some((item) => String(item ?? '').trim().length > 0)) return true;
         } else if (String(val ?? '').trim().length > 0) {

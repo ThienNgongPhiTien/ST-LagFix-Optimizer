@@ -1394,6 +1394,37 @@ function teardownLiveIframe(iframe, info, onUnload = null) {
 }
 
 /**
+ * Stable non-mutating insertion sort fallback for WebKit < 16 lacking `Array.prototype.toSorted`.
+ * @template T
+ * @param {readonly T[]} arr
+ * @param {(a: T, b: T) => number} cmp
+ * @returns {T[]}
+ */
+function insertionSortCopy(arr, cmp) {
+    const out = arr.slice();
+    for (let i = 1; i < out.length; i++) {
+        const cur = out[i];
+        let j = i - 1;
+        while (j >= 0 && cmp(out[j], cur) > 0) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = cur;
+    }
+    return out;
+}
+
+/**
+ * @template T
+ * @param {readonly T[]} arr
+ * @param {(a: T, b: T) => number} cmp
+ * @returns {T[]}
+ */
+function sortCopyCompat(arr, cmp) {
+    return typeof arr.toSorted === 'function' ? arr.toSorted(cmp) : insertionSortCopy(arr, cmp);
+}
+
+/**
  * Computes the deterministic top-`maxActive` winner set across restorable in-chat `.mes iframe` nodes.
  * @param {Element | null | undefined} chatEl
  * @param {{
@@ -1524,16 +1555,17 @@ function selectIosIframeWinners(
 
     winners.add(newestEntry.iframe);
     if (cap > 1) {
-        const others = allCandidates
-            .filter((entry) => {
+        const others = sortCopyCompat(
+            allCandidates.filter((entry) => {
                 if (entry === newestEntry) return false;
                 if (entry.isDeferred) return defDist >= 0 && entry.distancePx <= defDist;
                 return entry.distancePx <= maxDist;
-            })
-            .toSorted((a, b) => (a.distancePx - b.distancePx)
+            }),
+            (a, b) => (a.distancePx - b.distancePx)
                 || (a.centerDist - b.centerDist)
                 || (b.mesIndex - a.mesIndex)
-                || (b.domIndex - a.domIndex));
+                || (b.domIndex - a.domIndex),
+        );
         for (let i = 0; i < others.length && winners.size < cap; i++) {
             winners.add(others[i].iframe);
         }
@@ -2634,7 +2666,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
     }
 
     function tryPreDeferThIframe(iframe, text, meta = null) {
-        if (!prefs.lazyIframes || !iframe || iframe.tagName !== 'IFRAME' || typeof text !== 'string' || text.length <= 200) {
+        if ((!prefs.lazyIframes && !isIosThinActive()) || !iframe || iframe.tagName !== 'IFRAME' || typeof text !== 'string' || text.length <= 200) {
             return false;
         }
         const id = String(iframe.id || iframe.name || '');
@@ -3508,6 +3540,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduleMessageVirtualization();
         scheduleLazyChatMedia();
         syncBackgroundProxy();
+        if (isIosThinActive() && prefs.offscreenDehydration !== false) scheduleOffscreenDehydration();
         if (iframeLifeObs) {
             try { iframeLifeObs.disconnect(); } catch {}
             iframeLifeObs = null;
@@ -3539,6 +3572,7 @@ export function createChatViewportController({ prefs, stats, updateStatsUi }) {
         scheduleMessageVirtualization();
         scheduleLazyChatMedia();
         scheduleChatRescan();
+        if (isIosThinActive() && prefs.offscreenDehydration !== false) scheduleOffscreenDehydration();
     }
 
     function handleLayoutThemeChanged() {

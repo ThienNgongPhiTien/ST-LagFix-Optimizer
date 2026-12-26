@@ -1057,3 +1057,196 @@ test('V14.1-8 fix-round-1: zero iframe restore/teardown thrash loop on stationar
         globalThis.cancelAnimationFrame = prevCaf;
     }
 });
+
+test('V14.1 final-fix: enforceIosIframeCap works cleanly when Array.prototype.toSorted is unavailable (iOS 15 WebKit)', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+    const origToSortedDesc = Object.getOwnPropertyDescriptor(Array.prototype, 'toSorted');
+
+    const tops = [-2200, 620, 290, -800, 1500];
+    const frames = [];
+    const mesList = [];
+    for (let i = 0; i < tops.length; i++) {
+        const iframe = makeMockIframe({
+            id: `ios15-iframe-${i}`,
+            srcdoc: `<section data-ios15="${i}">${'X'.repeat(240)}</section>`,
+            top: tops[i],
+            height: 220,
+            inChat: true,
+        });
+        frames.push(iframe);
+        mesList.push(makeDehydMes({ mesid: i, top: tops[i], height: 240, iframes: [iframe] }));
+    }
+    linkSiblings(mesList);
+    const chatEl = {
+        id: 'chat',
+        children: mesList,
+        getBoundingClientRect: () => ({ top: 0, bottom: 844, height: 844, width: 390 }),
+        querySelectorAll: (sel) => (sel === 'iframe' ? frames : (sel === '.mes' ? mesList : [])),
+    };
+
+    try {
+        // oxlint-disable-next-line eslint/no-extend-native
+        Object.defineProperty(Array.prototype, 'toSorted', {
+            configurable: true,
+            writable: true,
+            value: undefined,
+        });
+        assert.equal(Array.prototype.toSorted, undefined);
+
+        const res = vp.enforceIosIframeCap(/** @type {any} */ (chatEl), {
+            maxActive: 2,
+            unloadDistancePx: 1200,
+            viewportTop: 0,
+            viewportHeight: 844,
+        });
+        assert.equal(res.activeCount, 2, 'must keep newest + closest intersecting iframe without Array.prototype.toSorted');
+        assert.equal(res.unloadedCount, 3);
+        assert.equal(frames[4].dataset.stLazyDeferred, undefined, 'newest iframe must stay active');
+        assert.equal(frames[2].dataset.stLazyDeferred, undefined, 'closest centered iframe (#2, top=290) must stay active');
+        for (const idx of [0, 1, 3]) {
+            assert.equal(frames[idx].dataset.stLazyDeferred, '1', `iframe #${idx} must be unloaded`);
+            assert.equal(frames[idx].getAttribute('src'), 'about:blank');
+        }
+    } finally {
+        if (origToSortedDesc) {
+            // oxlint-disable-next-line eslint/no-extend-native
+            Object.defineProperty(Array.prototype, 'toSorted', origToSortedDesc);
+        }
+    }
+});
+
+test('V14.1 final-fix: tryPreDeferThIframe honors iOS thin mode when lazyIframes=false, and handleChatChanged/onStreamSettled schedule iOS dehydration', async () => {
+    const vp = await import('../extensions/ST-SpeedBoost/chat-viewport.js');
+
+    const prevIos = globalThis.__ST_IOS_THIN_CLIENT__;
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevIO = globalThis.IntersectionObserver;
+    const prevMO = globalThis.MutationObserver;
+    const prevPreDefer = globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+    const prevHooks = globalThis.__ST_STREAM_SETTLED_HOOKS__;
+    const prevPerfDesc = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+
+    try {
+        globalThis.__ST_IOS_THIN_CLIENT__ = true;
+        globalThis.__ST_STREAM_SETTLED_HOOKS__ = new Set();
+        Object.defineProperty(globalThis, 'performance', {
+            configurable: true,
+            writable: true,
+            value: { now: () => 1000, memory: undefined },
+        });
+
+        /** @type {Function[]} */
+        const moCallbacks = [];
+        globalThis.MutationObserver = /** @type {any} */ (class MockMO {
+            constructor(cb) { moCallbacks.push(cb); }
+            observe() {}
+            disconnect() {}
+        });
+        globalThis.IntersectionObserver = /** @type {any} */ (class MockIO {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+        });
+
+        const mesList = [];
+        for (let i = 0; i < 16; i++) {
+            const top = i < 8 ? (-3000 + i * 100) : (i < 10 ? -600 : 100 + (i - 10) * 120);
+            mesList.push(makeDehydMes({ mesid: i, top, height: 200, html: `<p>Msg ${i}</p>` }));
+        }
+        linkSiblings(mesList);
+
+        const chatEl = {
+            id: 'chat',
+            children: mesList,
+            clientWidth: 390,
+            getBoundingClientRect: () => ({ top: 0, bottom: 844, height: 844, width: 390 }),
+            querySelectorAll: (sel) => {
+                if (sel === '.mes') return mesList;
+                if (sel === '.mes[data-st-dehydrated="1"]') return mesList.filter((m) => m.dataset.stDehydrated === '1');
+                return [];
+            },
+            addEventListener() {},
+        };
+
+        const mockWin = {
+            innerHeight: 844,
+            innerWidth: 390,
+            __ST_STREAM_ACTIVE__: false,
+            addEventListener() {},
+        };
+        globalThis.window = /** @type {any} */ (mockWin);
+        globalThis.document = /** @type {any} */ ({
+            documentElement: { classList: makeClassList([]) },
+            getElementById: (id) => (id === 'chat' ? chatEl : null),
+            getElementsByTagName: (tag) => (tag === '*' ? { length: 800 } : []),
+            addEventListener() {},
+            querySelectorAll: () => [],
+        });
+
+        const ctrl = vp.createChatViewportController({
+            prefs: { lazyIframes: false, contentVisibility: false, ultraLiteMode: false, offscreenDehydration: true },
+            stats: { deferredIframes: 0, restoredIframes: 0 },
+        });
+
+        // 1. tryPreDeferThIframe pre-defers older TH iframe on iOS thin mode even when prefs.lazyIframes === false
+        const oldThIframe = makeMockIframe({ id: 'th-old-card', top: -2800, height: 220, inChat: true });
+        oldThIframe._hostMes = mesList[0];
+        const htmlPayload = `<section>TH widget ${'Z'.repeat(240)}</section>`;
+        const preDeferFn = globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+        assert.equal(typeof preDeferFn, 'function');
+        assert.equal(
+            preDeferFn(oldThIframe, htmlPayload, { isMessage: true, mesId: 0 }),
+            true,
+            'tryPreDeferThIframe must pre-defer older TH iframe under iOS thin mode even when prefs.lazyIframes is false',
+        );
+        assert.equal(oldThIframe.dataset.stLazyDeferred, '1');
+        assert.equal(oldThIframe.dataset.stLazySrcdoc, htmlPayload);
+
+        // When iOS thin mode is OFF and prefs.lazyIframes is false, tryPreDeferThIframe stays disabled
+        globalThis.__ST_IOS_THIN_CLIENT__ = false;
+        const pcIframe = makeMockIframe({ id: 'th-pc-card', top: -2800, height: 220, inChat: true });
+        pcIframe._hostMes = mesList[1];
+        assert.equal(preDeferFn(pcIframe, htmlPayload, { isMessage: true, mesId: 1 }), false);
+        assert.equal(pcIframe.dataset.stLazyDeferred, undefined);
+
+        // 2. handleChatChanged schedules iOS offscreen dehydration even when contentVisibility is false
+        globalThis.__ST_IOS_THIN_CLIENT__ = true;
+        ctrl.syncLazyIframeObservers();
+        ctrl.handleChatChanged();
+        await new Promise((r) => setTimeout(r, 350));
+        assert.equal(mesList[0].dataset.stDehydrated, '1', 'handleChatChanged must schedule iOS offscreen dehydration');
+        assert.equal(mesList[15].dataset.stDehydrated, undefined, 'newest turns must stay live');
+
+        // 3. onStreamSettled schedules iOS offscreen dehydration when a new streamed turn pushes an older turn offscreen
+        assert.equal(mesList[8].dataset.stDehydrated, undefined, 'turn 8 starts live within 1200px band');
+        const streamedTurn = makeDehydMes({ mesid: 16, top: 820, height: 200, html: '<p>Streamed reply</p>' });
+        mesList.push(streamedTurn);
+        linkSiblings(mesList);
+        mesList[8].getBoundingClientRect = () => ({ top: -2100, bottom: -1900, height: 200, width: 410 });
+        assert.ok(moCallbacks.length > 0, 'chat MutationObserver must be installed');
+        mockWin.__ST_STREAM_ACTIVE__ = true;
+        for (const cb of moCallbacks) {
+            cb([{ target: chatEl, addedNodes: [streamedTurn], removedNodes: [] }]);
+        }
+        mockWin.__ST_STREAM_ACTIVE__ = false;
+        for (const hook of globalThis.__ST_STREAM_SETTLED_HOOKS__) {
+            hook();
+        }
+        await new Promise((r) => setTimeout(r, 350));
+        assert.equal(mesList[8].dataset.stDehydrated, '1', 'onStreamSettled must schedule iOS offscreen dehydration for newly offscreen turn');
+        assert.equal(streamedTurn.dataset.stDehydrated, undefined, 'newest streamed turn must stay live');
+    } finally {
+        if (prevIos === undefined) delete globalThis.__ST_IOS_THIN_CLIENT__;
+        else globalThis.__ST_IOS_THIN_CLIENT__ = prevIos;
+        if (prevPreDefer === undefined) delete globalThis.__ST_PRE_DEFER_TH_IFRAME__;
+        else globalThis.__ST_PRE_DEFER_TH_IFRAME__ = prevPreDefer;
+        if (prevHooks === undefined) delete globalThis.__ST_STREAM_SETTLED_HOOKS__;
+        else globalThis.__ST_STREAM_SETTLED_HOOKS__ = prevHooks;
+        if (prevPerfDesc) Object.defineProperty(globalThis, 'performance', prevPerfDesc);
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+        globalThis.IntersectionObserver = prevIO;
+        globalThis.MutationObserver = prevMO;
+    }
+});

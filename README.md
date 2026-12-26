@@ -99,11 +99,11 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 
 1. **Thiết lập 1 lần trong ST-LagFix Optimizer trên PC:**
    - Sau khi bấm **Áp Dụng Tối Ưu**, mở mục **Chơi Trên Điện Thoại (LAN + Mã QR)** ở màn hình Optimizer.
-   - Chọn đúng card mạng **Wi-Fi / Ethernet** đang dùng *(tool tự đẩy card ảo/VPN xuống cuối)* rồi bấm **Bật LAN & Cập Nhật `config.yaml`** *(giữ `whitelistMode: true` chỉ mở cho dải mạng nhà, tự sao lưu trước khi sửa; nếu Wi-Fi đang đặt ở chế độ `Public`, tool sẽ cảnh báo để bạn chuyển sang `Private` hoặc bật mật khẩu)*.
+   - Chọn đúng card mạng **Wi-Fi / Ethernet** đang dùng *(tool tự đẩy card ảo/VPN xuống cuối)* rồi bấm **Bật LAN Gia Đình (/24)** *(giữ `whitelistMode: true` chỉ mở cho dải mạng nhà, tự sao lưu trước khi sửa; nếu Wi-Fi đang đặt ở chế độ `Public`, tool sẽ cảnh báo để bạn chuyển sang `Private` hoặc bật mật khẩu)*.
    - Trên Windows, bấm **Mở cổng Firewall (Private LAN)** để cho phép thiết bị trong cùng Wi-Fi nhà kết nối vào cổng SillyTavern *(chỉ mở trên hồ sơ `Private` + `LocalSubnet`)*.
    - Quét trực tiếp **mã QR** hiện trên màn hình bằng camera điện thoại để mở SillyTavern.
 2. **Các lần chơi sau — Quét QR ngay trong SillyTavern:**
-   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở)*.
+   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở)*.
 3. **Chống tràn RAM Safari trên iPhone / iPad (`iOS WebKit Thin-Client`):**
    - Tự động kích hoạt riêng cho iOS/iPadOS *(lưu trong `localStorage` của thiết bị, **tuyệt đối không làm thay đổi cấu hình trên PC**)*: nén ảnh nền `#bg1` & ảnh chat qua `/img-proxy`, rút gọn danh sách card lúc khởi động, hạ ngưỡng truyền tải chat xuống `4 MB`, giữ tối đa `2` `<iframe>` sống trong `#chat`, tắt hiệu ứng blur nặng GPU, tự lưu nháp ô chat + xả RAM khi chuyển app.
    - Người dùng **Android** muốn dùng thêm chế độ tiết kiệm RAM này có thể bật thủ công mục **Thin-Client** ngay trong **⚡ ST-SpeedBoost**.
