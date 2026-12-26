@@ -21,6 +21,14 @@ export {
 
 export const COMPILE_CACHE_DIR_NAME = 'v8_compile_cache';
 
+export const WIN32_DISABLE_QUICKEDIT_PS =
+    "try{$a=[AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'Q'),[Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('M').DefineType('K',[Reflection.TypeAttributes]::Public);$f=[Reflection.MethodAttributes]'Public,Static,PinvokeImpl';$cc=[Reflection.CallingConventions]::Standard;$nc=[Runtime.InteropServices.CallingConvention]::Winapi;$cs=[Runtime.InteropServices.CharSet]::Auto;$ps=[Reflection.MethodImplAttributes]::PreserveSig;$m1=$a.DefinePInvokeMethod('GetStdHandle','kernel32.dll',$f,$cc,[IntPtr],[type[]]@([int]),$nc,$cs);$m1.SetImplementationFlags($m1.GetMethodImplementationFlags() -bor $ps);$m2=$a.DefinePInvokeMethod('GetConsoleMode','kernel32.dll',$f,$cc,[bool],[type[]]@([IntPtr],[uint32].MakeByRefType()),$nc,$cs);$m2.SetImplementationFlags($m2.GetMethodImplementationFlags() -bor $ps);$m3=$a.DefinePInvokeMethod('SetConsoleMode','kernel32.dll',$f,$cc,[bool],[type[]]@([IntPtr],[uint32]),$nc,$cs);$m3.SetImplementationFlags($m3.GetMethodImplementationFlags() -bor $ps);$t=$a.CreateType();$h=$t::GetStdHandle(-10);[uint32]$m=0;if($t::GetConsoleMode($h,[ref]$m)){[void]$t::SetConsoleMode($h,[uint32](($m -band -bnot 64) -bor 128))}}catch{}";
+
+/** @type {readonly [string]} */
+export const WIN32_DISABLE_QUICKEDIT_BAT_LINES = Object.freeze([
+    `if /i not "%ST_LAGFIX_KEEP_QUICKEDIT%"=="1" powershell -NoProfile -NonInteractive -Command "${WIN32_DISABLE_QUICKEDIT_PS}" >nul 2>&1`,
+]);
+
 /**
  * Resolves the shared V8 compile cache directory inside a SillyTavern installation.
  */
@@ -112,6 +120,7 @@ export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096, opts = {})
         'chcp 65001 >nul',
         `title SillyTavern (Fast Node ${ram}MB) - ST-LagFix by Thien Ngong Phi Tien`,
         'pushd "%~dp0"',
+        ...WIN32_DISABLE_QUICKEDIT_BAT_LINES,
         'set NODE_ENV=production',
         `set UV_THREADPOOL_SIZE=${n}`,
         `set NODE_OPTIONS=${nodeOpts}`,
@@ -120,7 +129,7 @@ export function buildStartFastNodeBat(uvThreads = 8, maxRamMB = 4096, opts = {})
         'echo ==============================================================',
         `echo   SillyTavern Fast Mode - Node.js + ${n} luong I/O + Tran RAM ${ram} MB + V8 Compile Cache`,
         'echo   ST-LagFix Optimizer - Tac gia: Thiên Ngỗng Phi Tiên',
-        'echo   [Meo] Khong bam chon chu trong cua so den (tranh tam dung ST)',
+        'echo   [Bao ve] Da tu dong tat QuickEdit CMD/PowerShell (chong treo khi bam cua so den)',
         'echo ==============================================================',
         'node server.js %*',
         'pause',
@@ -294,6 +303,7 @@ export function buildStartBunBat(uvThreads = 8, maxRamMB = 4096) {
         'chcp 65001 >nul',
         `title SillyTavern (Fast Bun ${ram}MB) - ST-LagFix by Thien Ngong Phi Tien`,
         'pushd "%~dp0"',
+        ...WIN32_DISABLE_QUICKEDIT_BAT_LINES,
         'set NODE_ENV=production',
         `set UV_THREADPOOL_SIZE=${n}`,
         `set ST_SERVER_RAM_BUDGET_MB=${ram}`,
@@ -301,7 +311,7 @@ export function buildStartBunBat(uvThreads = 8, maxRamMB = 4096) {
         'echo ==============================================================',
         `echo   SillyTavern Fast Mode - Bun + ${n} luong I/O + Tran RAM ${ram} MB`,
         'echo   ST-LagFix Optimizer - Tac gia: Thiên Ngỗng Phi Tiên',
-        'echo   [Meo] Khong bam chon chu trong cua so den (tranh tam dung ST)',
+        'echo   [Bao ve] Da tu dong tat QuickEdit CMD/PowerShell (chong treo khi bam cua so den)',
         'echo ==============================================================',
         'set "BUN_EXE=%USERPROFILE%\\.bun\\bin\\bun.exe"',
         'if exist "%BUN_EXE%" goto :run_user_bun',
@@ -334,6 +344,7 @@ export function buildUpdateStSafeBat() {
         'chcp 65001 >nul',
         'title Cap nhat SillyTavern An Toan - ST-LagFix by Thien Ngong Phi Tien',
         'pushd "%~dp0"',
+        ...WIN32_DISABLE_QUICKEDIT_BAT_LINES,
         'if not exist ".git" (',
         '    echo [THONG BAO] Thu muc SillyTavern nay khong dung Git (.git).',
         '    echo Hay cap nhat thu cong roi chay lai ST-LagFix Optimizer.',

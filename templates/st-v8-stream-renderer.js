@@ -132,6 +132,77 @@ function shieldHeavyPreIfNeeded(dom, hasPreHint) {
     try { globalThis.__ST_SHIELD_HEAVY_PRE__(dom); } catch {}
 }
 
+/**
+ * @param {any} el
+ * @returns {boolean}
+ */
+function isStreamManagedElement(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (el.classList && typeof el.classList.contains === 'function') {
+        return el.classList.contains('st-v8-stream-block') || el.classList.contains('st-v8-stream-tail');
+    }
+    const cls = typeof el.className === 'string'
+        ? el.className
+        : (typeof el.getAttribute === 'function' ? String(el.getAttribute('class') || '') : '');
+    if (!cls) return false;
+    const tokens = cls.trim().split(/\s+/);
+    return tokens.includes('st-v8-stream-block') || tokens.includes('st-v8-stream-tail');
+}
+
+/**
+ * @param {any} dom
+ * @returns {boolean}
+ */
+function hasLiveNonStreamDomChildren(dom) {
+    if (!dom || typeof dom !== 'object') return false;
+    /** @type {any[]} */
+    const elements = [];
+    if (dom.children && typeof dom.children.length === 'number') {
+        for (let i = 0; i < dom.children.length; i++) {
+            const child = dom.children[i];
+            if (child && (child.nodeType === undefined || child.nodeType === 1)) {
+                elements.push(child);
+            }
+        }
+    } else if (dom.childNodes && typeof dom.childNodes.length === 'number') {
+        for (let i = 0; i < dom.childNodes.length; i++) {
+            const child = dom.childNodes[i];
+            if (child && child.nodeType === 1) {
+                elements.push(child);
+            }
+        }
+    }
+    if (elements.length === 0) return false;
+    for (let i = 0; i < elements.length; i++) {
+        if (!isStreamManagedElement(elements[i])) return true;
+    }
+    return false;
+}
+
+/**
+ * Detects whether an external rewriter has taken over `.mes_text` during streaming.
+ * @param {any} dom
+ * @param {any} [st]
+ * @returns {boolean}
+ */
+export function detectExternalStreamingDomRewrite(dom, st = null) {
+    if (!dom) return false;
+    if (st && st.dom === dom && st.tailEl && st.tailEl.parentNode !== dom && hasLiveNonStreamDomChildren(dom)) {
+        return true;
+    }
+    try {
+        if (typeof dom.querySelector === 'function' && dom.querySelector('.vn-block, [data-vn-processed]')) {
+            return true;
+        }
+    } catch {}
+    try {
+        if (typeof dom.closest === 'function' && dom.closest('.mes')?.dataset?.vnProcessed === '1') {
+            return true;
+        }
+    } catch {}
+    return false;
+}
+
 /** @type {Map<string, any>} */
 const streamStates = new Map();
 
@@ -139,7 +210,15 @@ function syncGlobalStreamActiveFlag() {
     if (typeof globalThis === 'undefined') return;
     const active = streamStates.size > 0;
     const prev = Boolean(globalThis.__ST_STREAM_ACTIVE__);
+    let hasExternalCompat = false;
+    for (const entry of streamStates.values()) {
+        if (entry?.externalDomCompat === true) {
+            hasExternalCompat = true;
+            break;
+        }
+    }
     globalThis.__ST_STREAM_ACTIVE__ = active;
+    globalThis.__ST_STREAM_EXTERNAL_DOM_COMPAT__ = hasExternalCompat;
     if (prev && !active && globalThis.__ST_STREAM_SETTLED_HOOKS__ instanceof Set) {
         for (const fn of globalThis.__ST_STREAM_SETTLED_HOOKS__) {
             try { fn(); } catch {}
@@ -744,6 +823,36 @@ export function flushStreamStateNow(messageId) {
     try {
         if (dom.dataset) dom.dataset.stStreamActive = '1';
 
+        if (!st.externalDomCompat && detectExternalStreamingDomRewrite(dom, st)) {
+            st.externalDomCompat = true;
+            syncGlobalStreamActiveFlag();
+        }
+
+        if (st.externalDomCompat) {
+            st.dom = dom;
+            st.committedTexts = [];
+            st.committedNodes = [];
+            st.tailEl = null;
+            st.lastHeavyBlockSig = '';
+            st.lastPlainTail = null;
+            st.nextAllowedAt = 0;
+            const heldFull = formatTailWithHeavyGuard(processedText, formatFn);
+            let fullTier = /** @type {2 | 3} */ (3);
+            if (!(heldFull.heldKey && heldFull.heldKey === st.lastHeldKey)) {
+                fullTier = applyHtml(dom, heldFull.html, streamFadeIn, applyFadeInFn, setHtmlOpts);
+            }
+            st.holdingHeavyTag = heldFull.heldTag;
+            st.lastHeldKey = heldFull.heldKey;
+            st.lastRenderedText = processedText;
+            return {
+                mode: 'external_compat_sync',
+                tier: fullTier,
+                formattedChars: processedText.length,
+                cooldownMs: 0,
+                holdingTag: heldFull.heldTag,
+            };
+        }
+
         if (st.forceFull) {
             st.dom = dom;
             st.committedTexts = [];
@@ -1060,6 +1169,7 @@ export function renderStreamIncremental({
             lastHeldKey: null,
             prefixResets: 0,
             forceFull: false,
+            externalDomCompat: false,
         };
         streamStates.set(key, st);
         syncGlobalStreamActiveFlag();
@@ -1078,7 +1188,12 @@ export function renderStreamIncremental({
         domPurify,
     };
 
-    if (syncFlush) {
+    if (!st.externalDomCompat && detectExternalStreamingDomRewrite(dom, st)) {
+        st.externalDomCompat = true;
+        syncGlobalStreamActiveFlag();
+    }
+
+    if (syncFlush || st.externalDomCompat) {
         return flushStreamStateNow(key);
     }
 

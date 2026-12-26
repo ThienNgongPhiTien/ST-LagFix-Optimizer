@@ -3,6 +3,7 @@
 /** @satisfies {Readonly<Record<string, string>>} */
 export const ST_GLOBAL_KEYS = Object.freeze({
     STREAM_ACTIVE: '__ST_STREAM_ACTIVE__',
+    STREAM_EXTERNAL_DOM_COMPAT: '__ST_STREAM_EXTERNAL_DOM_COMPAT__',
     IS_SCROLLING: '__ST_IS_SCROLLING__',
     HEAVY_SCROLL_BUSY: '__ST_HEAVY_SCROLL_BUSY__',
     WAIT_SCROLL_IDLE: '__ST_WAIT_SCROLL_IDLE__',
@@ -260,4 +261,5 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     LAUNCHER_MAX_OLD_SPACE_FLAG: '--max-old-space-size=',
     LAUNCHER_MAX_SEMI_SPACE_FLAG: '--max-semi-space-size=',
     LAUNCHER_BUN_HEAP_ENV: 'BUN_JSC_gcMaxHeapSize=',
+    LAUNCHER_QUICKEDIT_GUARD: 'ST_LAGFIX_KEEP_QUICKEDIT',
 });

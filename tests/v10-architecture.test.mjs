@@ -4738,7 +4738,7 @@ test('P164 [v11.8.0 A1 PatchUnit Parity, Structural Adapter & Lorebook 409 Upgra
     assert.equal(inspectorLines < 260, true, `Expected lean core-patch-inspector.mjs (<260 lines), got ${inspectorLines}`);
 
     await withMockStSandbox({ prefix: 'st-p164-insp-' }, async (sb) => {
-        sb.write('Start-Bun.bat', 'set UV_THREADPOOL_SIZE=8\nset ST_SERVER_RAM_BUDGET_MB=4096\nset BUN_JSC_gcMaxHeapSize=4294967296\n');
+        sb.write('Start-Bun.bat', 'if /i not "%ST_LAGFIX_KEEP_QUICKEDIT%"=="1" set "ST_LAGFIX_QUICKEDIT_DISABLED=1"\nset UV_THREADPOOL_SIZE=8\nset ST_SERVER_RAM_BUDGET_MB=4096\nset BUN_JSC_gcMaxHeapSize=4294967296\n');
         const res = inspectCorePatches(sb.root, false, 'win32');
         for (const statusKey of Object.values(PATCH_INSPECTOR_STATUS_KEY)) {
             assert.equal(typeof res[statusKey], 'string', `inspectCorePatches missing status key ${statusKey}`);
