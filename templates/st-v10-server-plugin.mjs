@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -134,58 +135,106 @@ function hasUnsafeSrcChars(str) {
     return false;
 }
 
+/** @typedef {'userImages' | 'backgrounds' | 'characters' | 'avatars'} ImgProxyRootKey */
+/** @typedef {{ userImages?: string, backgrounds?: string, characters?: string, avatars?: string, root?: string }} ImgProxyDirs */
+
+/** @type {ReadonlyArray<{ rawPrefix: string, rootKey: ImgProxyRootKey }>} */
+const IMG_PROXY_ROOT_PREFIXES = Object.freeze([
+    { rawPrefix: '/user/images/', rootKey: 'userImages' },
+    { rawPrefix: '/backgrounds/', rootKey: 'backgrounds' },
+    { rawPrefix: '/characters/', rootKey: 'characters' },
+    { rawPrefix: '/User%20Avatars/', rootKey: 'avatars' },
+    { rawPrefix: '/User Avatars/', rootKey: 'avatars' },
+]);
+
+/** @type {Readonly<Record<ImgProxyRootKey, readonly string[]>>} */
+const IMG_PROXY_ROOT_SUBFOLDERS = Object.freeze({
+    userImages: Object.freeze(['user', 'images']),
+    backgrounds: Object.freeze(['backgrounds']),
+    characters: Object.freeze(['characters']),
+    avatars: Object.freeze(['User Avatars']),
+});
+
 /**
- * Resolves and validates a `/user/images/...` path against traversal and symlink escape.
- * @param {unknown} rawSrc
- * @param {string | null | undefined} userImagesDir
- * @returns {{ ok: true, realTarget: string, ext: string, mime: string, stat: import('node:fs').Stats } | { ok: false, status: number, error: string }}
+ * Resolves and validates a local SillyTavern image path across allowed roots against traversal, symlink escapes, and non-raster extensions.
+ * @param {unknown} srcRaw
+ * @param {string | ImgProxyDirs | null | undefined} dirsOrBaseDir
+ * @returns {{ ok: true, filePath: string, realTarget: string, rootKey: ImgProxyRootKey, relPath: string, ext: string, mime: string, stat: import('node:fs').Stats } | { ok: false, status: number, error: string }}
  */
-function resolveImgProxyTarget(rawSrc, userImagesDir) {
-    if (typeof rawSrc !== 'string' || !rawSrc.trim()) {
+export function resolveProxyImagePath(srcRaw, dirsOrBaseDir) {
+    if (typeof srcRaw !== 'string' || !srcRaw.trim()) {
         return { ok: false, status: 400, error: 'Missing src parameter' };
     }
-    if (hasUnsafeSrcChars(rawSrc)) {
+    if (hasUnsafeSrcChars(srcRaw)) {
         return { ok: false, status: 400, error: 'Invalid characters in src' };
     }
-    let decoded;
+    const trimmed = srcRaw.trim();
+    const matched = IMG_PROXY_ROOT_PREFIXES.find((entry) => trimmed.startsWith(entry.rawPrefix));
+    if (!matched) {
+        return { ok: false, status: 400, error: 'src must be under an allowed local image root' };
+    }
+    const rawRel = trimmed.slice(matched.rawPrefix.length);
+    if (!rawRel || rawRel.startsWith('/')) {
+        return { ok: false, status: 400, error: 'Invalid relative image path' };
+    }
+    for (const rawSeg of rawRel.split('/')) {
+        if (!rawSeg || rawSeg === '.' || rawSeg === '..' || rawSeg.includes(':')) {
+            return { ok: false, status: 403, error: 'Path traversal is not allowed' };
+        }
+    }
+    let decodedRel;
     try {
-        decoded = decodeURIComponent(rawSrc.trim());
+        decodedRel = decodeURIComponent(rawRel);
     } catch {
         return { ok: false, status: 400, error: 'Malformed src encoding' };
     }
-    if (hasUnsafeSrcChars(decoded) || !decoded.startsWith('/user/images/')) {
-        return { ok: false, status: 400, error: 'src must be under /user/images/' };
+    if (hasUnsafeSrcChars(decodedRel)) {
+        return { ok: false, status: 400, error: 'Invalid characters in src' };
     }
-    const relPart = decoded.slice('/user/images/'.length);
-    if (!relPart || relPart.startsWith('/')) {
+    if (!decodedRel || decodedRel.startsWith('/')) {
         return { ok: false, status: 400, error: 'Invalid relative image path' };
     }
-    const segments = relPart.split('/');
+    const segments = decodedRel.split('/');
     for (const seg of segments) {
         if (!seg || seg === '.' || seg === '..' || seg.includes(':')) {
             return { ok: false, status: 403, error: 'Path traversal is not allowed' };
         }
     }
     const ext = path.extname(segments[segments.length - 1]).toLowerCase();
-    const mime = IMG_PROXY_MIME_MAP[ext];
+    const mime = Object.hasOwn(IMG_PROXY_MIME_MAP, ext) ? IMG_PROXY_MIME_MAP[ext] : '';
     if (!mime) {
         return { ok: false, status: 400, error: 'Unsupported image format' };
     }
-    if (!userImagesDir || typeof userImagesDir !== 'string') {
-        return { ok: false, status: 404, error: 'userImages directory unavailable' };
+
+    const { rootKey } = matched;
+    /** @type {string | undefined} */
+    let baseDir;
+    if (typeof dirsOrBaseDir === 'string') {
+        baseDir = rootKey === 'userImages' ? dirsOrBaseDir : undefined;
+    } else if (dirsOrBaseDir && typeof dirsOrBaseDir === 'object') {
+        const direct = dirsOrBaseDir[rootKey];
+        if (typeof direct === 'string' && direct.trim()) {
+            baseDir = direct;
+        } else if (typeof dirsOrBaseDir.root === 'string' && dirsOrBaseDir.root.trim()) {
+            baseDir = path.join(dirsOrBaseDir.root, ...IMG_PROXY_ROOT_SUBFOLDERS[rootKey]);
+        }
+    }
+
+    if (!baseDir || typeof baseDir !== 'string') {
+        return { ok: false, status: 404, error: `${rootKey} directory unavailable` };
     }
     let realBase;
     try {
-        realBase = fs.realpathSync(userImagesDir);
+        realBase = fs.realpathSync(baseDir);
     } catch {
-        return { ok: false, status: 404, error: 'userImages directory not found' };
+        return { ok: false, status: 404, error: `${rootKey} directory not found` };
     }
     const basePrefix = realBase.endsWith(path.sep) ? realBase : `${realBase}${path.sep}`;
     const candidate = path.resolve(realBase, ...segments);
     const normBase = process.platform === 'win32' ? basePrefix.toLowerCase() : basePrefix;
     const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
     if (!normCandidate.startsWith(normBase)) {
-        return { ok: false, status: 403, error: 'Path outside userImages is forbidden' };
+        return { ok: false, status: 403, error: `Path outside ${rootKey} is forbidden` };
     }
     let realTarget;
     try {
@@ -195,10 +244,10 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     }
     const normTarget = process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
     if (!normTarget.startsWith(normBase)) {
-        return { ok: false, status: 403, error: 'Symlink escape outside userImages is forbidden' };
+        return { ok: false, status: 403, error: `Symlink escape outside ${rootKey} is forbidden` };
     }
     const realExt = path.extname(realTarget).toLowerCase();
-    const realMime = IMG_PROXY_MIME_MAP[realExt];
+    const realMime = Object.hasOwn(IMG_PROXY_MIME_MAP, realExt) ? IMG_PROXY_MIME_MAP[realExt] : '';
     if (!realMime) {
         return { ok: false, status: 403, error: 'Resolved target has unsupported image format' };
     }
@@ -211,7 +260,42 @@ function resolveImgProxyTarget(rawSrc, userImagesDir) {
     if (!stat.isFile()) {
         return { ok: false, status: 404, error: 'Target is not a file' };
     }
-    return { ok: true, realTarget, ext: realExt, mime: realMime, stat };
+    return {
+        ok: true,
+        filePath: realTarget,
+        realTarget,
+        rootKey,
+        relPath: segments.join('/'),
+        ext: realExt,
+        mime: realMime,
+        stat,
+    };
+}
+
+/**
+ * Sends an image-proxy response with nosniff, ETag 304 support, and proxy status header.
+ * @param {any} req
+ * @param {any} res
+ * @param {Buffer} buf
+ * @param {string} contentType
+ * @param {string} etag
+ * @param {string} proxyStatus
+ * @returns {number}
+ */
+function sendImgProxyResponse(req, res, buf, contentType, etag, proxyStatus) {
+    res.setHeader?.('X-Content-Type-Options', 'nosniff');
+    res.setHeader?.('Cache-Control', 'private, max-age=3600');
+    res.setHeader?.('ETag', etag);
+    res.setHeader?.('X-ST-Img-Proxy', proxyStatus);
+    const inm = req?.headers?.['if-none-match'];
+    if (typeof inm === 'string' && inm === etag) {
+        if (typeof res.sendStatus === 'function') res.sendStatus(304);
+        else res.status(304).end();
+        return 0;
+    }
+    res.setHeader?.('Content-Type', contentType);
+    res.status(200).end(buf);
+    return buf.length;
 }
 
 /**
@@ -565,6 +649,8 @@ const NUMERIC_FIELDS = [
     'maxLongTaskMs',
     'domNodes',
     'jsHeapMB',
+    'decodedImgMB',
+    'dehydratedMesCount',
     'avgSaveMs',
     'cdnHits',
     'cdnDedups',
@@ -600,13 +686,18 @@ export function sanitizeTelemetrySnapshot(raw = {}) {
         stVersion: typeof src.stVersion === 'string'
             ? src.stVersion.replace(/[^0-9a-zA-Z._-]/g, '').slice(0, 24)
             : '',
+        iosThinActive: Boolean(src.iosThinActive),
     };
     for (const key of NUMERIC_FIELDS) {
         const val = toNonNegFinite(src[key]);
         if (val !== null) {
-            out[key] = (key === 'avgFps' || key === 'p95FrameMs' || key === 'jsHeapMB' || key === 'avgSaveMs')
-                ? +val.toFixed(1)
-                : Math.round(val);
+            if (key === 'decodedImgMB') {
+                out[key] = +val.toFixed(2);
+            } else if (key === 'avgFps' || key === 'p95FrameMs' || key === 'jsHeapMB' || key === 'avgSaveMs') {
+                out[key] = +val.toFixed(1);
+            } else {
+                out[key] = Math.round(val);
+            }
         } else {
             out[key] = null;
         }
@@ -778,6 +869,451 @@ function resolveTelemetryPath(serverDirectory, deps = {}) {
     return path.join(path.resolve(baseData), '_cache', 'st-v10-telemetry.json');
 }
 
+const LAN_VIRTUAL_ADAPTER_RE = /vEthernet|WSL|Hyper-V|VMware|VirtualBox|Docker|Loopback|Npcap|Tailscale|WireGuard|ZeroTier|Radmin|Hamachi|TAP|TUN/i;
+
+/**
+ * @param {unknown} rawAddr
+ * @returns {boolean}
+ */
+function isLoopbackAddress(rawAddr) {
+    const clean = String(rawAddr ?? '').trim().toLowerCase();
+    return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
+}
+
+/**
+ * @param {Record<string, unknown> | null | undefined} headers
+ * @returns {boolean}
+ */
+function hasProxyForwardHeaders(headers) {
+    if (!headers || typeof headers !== 'object') return false;
+    for (const [key, val] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (lower !== 'x-forwarded-for' && lower !== 'x-real-ip' && lower !== 'forwarded') continue;
+        if (Array.isArray(val)) {
+            if (val.some((item) => String(item ?? '').trim().length > 0)) return true;
+        } else if (String(val ?? '').trim().length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Verifies that an incoming HTTP request originated directly from loopback with no proxy forwarding headers.
+ * @param {any} req
+ * @returns {boolean}
+ */
+export function isLoopbackRequest(req) {
+    if (!req || typeof req !== 'object') return false;
+    if (hasProxyForwardHeaders(req.headers)) return false;
+    const socketAddr = String(req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
+    const reqIp = String(req.ip || '').trim();
+    if (!socketAddr && !reqIp) return false;
+    if (socketAddr && !isLoopbackAddress(socketAddr)) return false;
+    if (reqIp && !isLoopbackAddress(reqIp)) return false;
+    return true;
+}
+
+/**
+ * @param {string} ip
+ * @returns {number[] | null}
+ */
+function parseLanIpv4Octets(ip) {
+    const parts = ip.split('.');
+    if (parts.length !== 4) return null;
+    /** @type {number[]} */
+    const octets = [];
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const n = Number(part);
+        if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+        octets.push(n);
+    }
+    return octets;
+}
+
+/**
+ * @param {number[]} octets
+ * @returns {number}
+ */
+function lanIpv4OctetsToUint32(octets) {
+    return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+}
+
+/**
+ * @param {number} num
+ * @returns {string}
+ */
+function lanUint32ToIpv4(num) {
+    const u = num >>> 0;
+    return `${(u >>> 24) & 255}.${(u >>> 16) & 255}.${(u >>> 8) & 255}.${u & 255}`;
+}
+
+/**
+ * @param {string} netmask
+ * @param {string} [cidr]
+ * @returns {number}
+ */
+function computeLanPrefixLength(netmask, cidr) {
+    const maskOctets = netmask ? parseLanIpv4Octets(netmask) : null;
+    if (maskOctets) {
+        let maskInt = lanIpv4OctetsToUint32(maskOctets);
+        let bits = 0;
+        let sawZero = false;
+        for (let i = 0; i < 32; i++) {
+            const highBit = (maskInt & 0x80000000) !== 0;
+            maskInt = (maskInt << 1) >>> 0;
+            if (highBit) {
+                if (sawZero) return 24;
+                bits++;
+            } else {
+                sawZero = true;
+            }
+        }
+        return bits;
+    }
+    if (typeof cidr === 'string') {
+        const m = cidr.match(/\/(\d{1,2})$/);
+        if (m) {
+            const p = Number(m[1]);
+            if (Number.isInteger(p) && p >= 0 && p <= 32) return p;
+        }
+    }
+    return 24;
+}
+
+/**
+ * @param {number[]} octets
+ * @param {number} prefixLen
+ * @returns {string}
+ */
+function computeLanSafeSubnetCidr(octets, prefixLen) {
+    const safePrefix = Math.max(24, Math.min(32, prefixLen));
+    const safeMask = (0xffffffff << (32 - safePrefix)) >>> 0;
+    const netInt = (lanIpv4OctetsToUint32(octets) & safeMask) >>> 0;
+    return `${lanUint32ToIpv4(netInt)}/${safePrefix}`;
+}
+
+/**
+ * @param {string} name
+ * @param {number[]} octets
+ * @returns {{ isVirtual: boolean, tag: string, score: number }}
+ */
+function classifyPluginLanAdapter(name, octets) {
+    const [a, b] = octets;
+    const isCgnat = a === 100 && b >= 64 && b <= 127;
+    const isRadminIp = a === 26;
+    const isDockerBridge = a === 172 && b === 17;
+    const isVirtual = LAN_VIRTUAL_ADAPTER_RE.test(name) || isCgnat || isRadminIp || isDockerBridge;
+
+    if (isVirtual) {
+        let tag = 'VPN / Ảo';
+        let score = 15;
+        if (/Tailscale/i.test(name) || isCgnat) {
+            tag = 'Tailscale / CGNAT';
+            score = 25;
+        } else if (/Radmin/i.test(name) || isRadminIp) {
+            tag = 'Radmin VPN';
+            score = 24;
+        } else if (/ZeroTier/i.test(name)) {
+            tag = 'ZeroTier VPN';
+            score = 23;
+        } else if (/WireGuard/i.test(name)) {
+            tag = 'WireGuard VPN';
+            score = 22;
+        } else if (/Hamachi/i.test(name)) {
+            tag = 'Hamachi VPN';
+            score = 21;
+        } else if (/WSL/i.test(name)) {
+            tag = 'WSL (Ảo)';
+            score = 10;
+        } else if (/Hyper-V|vEthernet/i.test(name)) {
+            tag = 'Hyper-V (Ảo)';
+            score = 10;
+        } else if (/VMware/i.test(name)) {
+            tag = 'VMware (Ảo)';
+            score = 10;
+        } else if (/VirtualBox/i.test(name)) {
+            tag = 'VirtualBox (Ảo)';
+            score = 10;
+        } else if (/Docker/i.test(name) || isDockerBridge) {
+            tag = 'Docker (Ảo)';
+            score = 10;
+        }
+        return { isVirtual: true, tag, score };
+    }
+
+    const is192 = a === 192 && b === 168;
+    const is10 = a === 10;
+    const is172Priv = a === 172 && b >= 16 && b <= 31;
+
+    let score = 50;
+    if (is192) score = 100;
+    else if (is10) score = 90;
+    else if (is172Priv) score = 85;
+
+    let tag = (is192 || is10 || is172Priv) ? 'LAN' : 'Mạng khác';
+    if (/wi-?fi|wlan|wireless|airport/i.test(name)) {
+        tag = 'Wi-Fi';
+        score += 8;
+    } else if (/ethernet|eth\d|lan|en\d|local area/i.test(name)) {
+        tag = 'Ethernet';
+        score += 10;
+    }
+
+    return { isVirtual: false, tag, score };
+}
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   address: string,
+ *   netmask: string,
+ *   cidr: string,
+ *   subnetCidr: string,
+ *   isVirtual: boolean,
+ *   tag: string,
+ *   score: number,
+ * }} PluginLanInterface
+ */
+
+/**
+ * @param {Record<string, any> | (() => Record<string, any>)} [rawIfaces]
+ * @returns {{ primary: PluginLanInterface | null, interfaces: PluginLanInterface[] }}
+ */
+function collectLanInterfaces(rawIfaces) {
+    try {
+        /** @type {Record<string, any>} */
+        const ifaceMap = typeof rawIfaces === 'function'
+            ? rawIfaces()
+            : (rawIfaces !== undefined ? rawIfaces : /** @type {any} */ (os).networkInterfaces());
+        /** @type {PluginLanInterface[]} */
+        const found = [];
+        /** @type {Set<string>} */
+        const seen = new Set();
+
+        for (const [name, entries] of Object.entries(ifaceMap || {})) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+                if (!entry || entry.internal === true) continue;
+                const family = entry.family;
+                if (family !== 'IPv4' && family !== 4) continue;
+                const address = String(entry.address || '').trim();
+                const octets = parseLanIpv4Octets(address);
+                if (!octets) continue;
+                if (octets[0] === 0 || octets[0] === 127) continue;
+                if (octets[0] === 169 && octets[1] === 254) continue;
+
+                const dedupKey = `${name}::${address}`;
+                if (seen.has(dedupKey)) continue;
+                seen.add(dedupKey);
+
+                const netmask = String(entry.netmask || '255.255.255.0').trim() || '255.255.255.0';
+                const prefixLen = computeLanPrefixLength(netmask, typeof entry.cidr === 'string' ? entry.cidr : undefined);
+                const cidr = (typeof entry.cidr === 'string' && entry.cidr.trim())
+                    ? entry.cidr.trim()
+                    : `${address}/${prefixLen}`;
+                const subnetCidr = computeLanSafeSubnetCidr(octets, prefixLen);
+                const cls = classifyPluginLanAdapter(name, octets);
+
+                found.push({
+                    name,
+                    address,
+                    netmask,
+                    cidr,
+                    subnetCidr,
+                    isVirtual: cls.isVirtual,
+                    tag: cls.tag,
+                    score: cls.score,
+                });
+            }
+        }
+
+        found.sort((a, b) => {
+            if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
+            if (b.score !== a.score) return b.score - a.score;
+            return a.name.localeCompare(b.name) || a.address.localeCompare(b.address);
+        });
+
+        const primary = found.find((item) => !item.isVirtual) || found[0] || null;
+        return { primary, interfaces: found };
+    } catch {
+        return { primary: null, interfaces: [] };
+    }
+}
+
+/**
+ * @param {string} line
+ * @returns {string}
+ */
+function stripLanYamlComment(line) {
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle && line[i - 1] !== '\\') {
+            inDouble = !inDouble;
+        } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function unquoteLanYamlScalar(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2) {
+        if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+            return trimmed.slice(1, -1).replace(/\\(["\\])/g, '$1');
+        }
+        if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+            return trimmed.slice(1, -1).replace(/''/g, "'");
+        }
+    }
+    return trimmed;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string[] | null}
+ */
+function parseLanYamlFlowArray(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return [];
+    /** @type {string[]} */
+    const out = [];
+    let buf = '';
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            buf += ch;
+        } else if (ch === '"' && !inSingle && inner[i - 1] !== '\\') {
+            inDouble = !inDouble;
+            buf += ch;
+        } else if (ch === ',' && !inSingle && !inDouble) {
+            const item = unquoteLanYamlScalar(buf);
+            if (item) out.push(item);
+            buf = '';
+        } else {
+            buf += ch;
+        }
+    }
+    const last = unquoteLanYamlScalar(buf);
+    if (last) out.push(last);
+    return out;
+}
+
+/**
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isLoopbackWhitelistEntry(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return true;
+    return s === '::1'
+        || s === '127.0.0.1'
+        || s === '::ffff:127.0.0.1'
+        || s === 'localhost'
+        || s === '127.0.0.0/8'
+        || s === '127.0.0.1/32'
+        || s === '::1/128';
+}
+
+/**
+ * Reads only non-sensitive LAN flags from config.yaml without touching secrets or credentials.
+ * @param {string} serverDirectory
+ * @param {number} fallbackPort
+ * @returns {{ listen: boolean, port: number, sslEnabled: boolean, whitelistMode: boolean, hasLanWhitelist: boolean, hasLegacyWhitelistTxt: boolean }}
+ */
+function readLanConfigSummary(serverDirectory, fallbackPort) {
+    let listen = false;
+    let port = fallbackPort;
+    let sslEnabled = false;
+    let whitelistMode = true;
+    /** @type {string[]} */
+    let whitelist = [];
+    let hasLegacyWhitelistTxt = false;
+
+    try {
+        hasLegacyWhitelistTxt = fs.existsSync(path.join(serverDirectory, 'whitelist.txt'));
+    } catch {}
+
+    try {
+        const cfgPath = path.join(serverDirectory, 'config.yaml');
+        if (fs.existsSync(cfgPath)) {
+            const lines = fs.readFileSync(cfgPath, 'utf8').split(/\r?\n/);
+            let topSection = '';
+            let subSection = '';
+            for (const rawLine of lines) {
+                const stripped = stripLanYamlComment(rawLine);
+                if (!stripped.trim()) continue;
+                const indentMatch = rawLine.match(/^(\s*)/);
+                const indent = indentMatch ? indentMatch[1].length : 0;
+                const listMatch = stripped.trim().match(/^-\s+(.+)$/);
+                if (listMatch) {
+                    const item = unquoteLanYamlScalar(listMatch[1]);
+                    if (topSection === 'whitelist' && !subSection && item) {
+                        whitelist.push(item);
+                    }
+                    continue;
+                }
+                const m = stripped.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+                if (!m) continue;
+                const key = m[1];
+                const rawVal = m[2].trim();
+                const val = unquoteLanYamlScalar(rawVal);
+                const valLower = val.toLowerCase();
+
+                if (indent === 0) {
+                    topSection = key;
+                    subSection = '';
+                    if (key === 'port' && val) {
+                        const parsedPort = Number(val);
+                        if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+                            port = parsedPort;
+                        }
+                    }
+                    if (key === 'listen' && val) listen = valLower === 'true';
+                    if (key === 'whitelistMode' && val) whitelistMode = valLower === 'true';
+                    if (key === 'whitelist' && rawVal) {
+                        const flowItems = parseLanYamlFlowArray(rawVal);
+                        if (flowItems) whitelist = flowItems;
+                    }
+                } else if (indent <= 2) {
+                    if (!rawVal) {
+                        subSection = key;
+                    } else if (topSection === 'ssl' && key === 'enabled') {
+                        sslEnabled = valLower === 'true';
+                    }
+                } else if (!subSection && topSection === 'ssl' && key === 'enabled' && rawVal) {
+                    sslEnabled = valLower === 'true';
+                }
+            }
+        }
+    } catch {}
+
+    const hasLanWhitelist = whitelist.some((entry) => !isLoopbackWhitelistEntry(entry));
+    return {
+        listen,
+        port,
+        sslEnabled,
+        whitelistMode,
+        hasLanWhitelist,
+        hasLegacyWhitelistTxt,
+    };
+}
+
 /**
  * Initializes the zero-core-edit SillyTavern server plugin routes under /api/plugins/st-lagfix-server.
  * @param {{ get: Function, post: Function }} router
@@ -905,16 +1441,26 @@ export async function init(router, deps = {}) {
         return entry;
     };
 
+    const imgProxyStats = {
+        hits: 0,
+        misses: 0,
+        bypasses: 0,
+        errors: 0,
+        bytesIn: 0,
+        bytesOut: 0,
+    };
+
     router.get('/health', (_req, res) => {
         const ramBudgetMB = Number(process.env.ST_SERVER_RAM_BUDGET_MB) || null;
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '14.0.6',
+            version: '14.1.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
             preloadCacheEnabled: Boolean(globalThis.__ST_V10_PRELOAD_CACHE__?.enabled || process.env.NODE_COMPILE_CACHE),
+            imgProxyStats: { ...imgProxyStats },
             routes: [
                 '/health',
                 '/extensions-bundle',
@@ -937,6 +1483,7 @@ export async function init(router, deps = {}) {
                 '/telemetry',
                 '/preconnect-llm',
                 '/img-proxy',
+                '/lan-info',
             ],
         });
     });
@@ -1371,37 +1918,52 @@ export async function init(router, deps = {}) {
         imgProxyCacheBytes += buf.length;
     };
 
+    const defaultDataRoot = deps.dataRoot
+        ? path.resolve(deps.dataRoot)
+        : path.dirname(resolveStDataCacheDir(serverDirectory, null));
+
     /**
      * @param {any} req
-     * @param {any} res
-     * @param {Buffer} buf
-     * @param {string} contentType
-     * @param {string} etag
-     * @param {string} proxyStatus
+     * @returns {ImgProxyDirs}
      */
-    const sendImgProxyResponse = (req, res, buf, contentType, etag, proxyStatus) => {
-        res.setHeader?.('X-Content-Type-Options', 'nosniff');
-        res.setHeader?.('Cache-Control', 'private, max-age=3600');
-        res.setHeader?.('ETag', etag);
-        res.setHeader?.('X-ST-Img-Proxy', proxyStatus);
-        const inm = req?.headers?.['if-none-match'];
-        if (typeof inm === 'string' && inm === etag) {
-            return typeof res.sendStatus === 'function' ? res.sendStatus(304) : res.status(304).end();
-        }
-        res.setHeader?.('Content-Type', contentType);
-        return res.status(200).end(buf);
+    const resolveRequestImgDirs = (req) => {
+        const reqDirs = req?.user?.directories && typeof req.user.directories === 'object'
+            ? req.user.directories
+            : null;
+        const depDirs = deps.userDirs && typeof deps.userDirs === 'object'
+            ? deps.userDirs
+            : null;
+        const fallbackRoot = (typeof reqDirs?.root === 'string' && reqDirs.root.trim())
+            ? reqDirs.root
+            : (!isMultiUser
+                ? ((typeof depDirs?.root === 'string' && depDirs.root.trim())
+                    ? depDirs.root
+                    : path.join(defaultDataRoot, 'default-user'))
+                : undefined);
+        return {
+            root: fallbackRoot,
+            userImages: reqDirs?.userImages || depDirs?.userImages || deps.userImagesDir || undefined,
+            backgrounds: reqDirs?.backgrounds || depDirs?.backgrounds || deps.backgroundsDir || undefined,
+            characters: reqDirs?.characters || depDirs?.characters || deps.charactersDir || undefined,
+            avatars: reqDirs?.avatars || depDirs?.avatars || deps.avatarsDir || undefined,
+        };
     };
 
     router.get('/img-proxy', async (req, res) => {
-        if (!requireMultiUserSession(req, res)) return;
+        res.setHeader?.('X-Content-Type-Options', 'nosniff');
+        if (!requireMultiUserSession(req, res)) {
+            imgProxyStats.errors++;
+            return;
+        }
         try {
-            const userImagesDir = req.user?.directories?.userImages || deps.userImagesDir;
-            const resolved = resolveImgProxyTarget(req.query?.src, userImagesDir);
+            const resolved = resolveProxyImagePath(req.query?.src, resolveRequestImgDirs(req));
             if (!resolved.ok) {
+                imgProxyStats.errors++;
                 return res.status(resolved.status).json({ ok: false, error: resolved.error });
             }
-            const { realTarget, ext, mime, stat } = resolved;
+            const { realTarget, rootKey, relPath, ext, mime, stat } = resolved;
             if (stat.size > IMG_PROXY_MAX_INPUT_BYTES) {
+                imgProxyStats.errors++;
                 return res.status(413).json({ ok: false, error: 'Image too large for display proxy' });
             }
             const targetW = clampProxyWidth(req.query?.w, IMG_PROXY_DEFAULT_WIDTH);
@@ -1411,46 +1973,76 @@ export async function init(router, deps = {}) {
 
             if (IMG_PROXY_ANIMATED_EXTS.has(ext)) {
                 const origBuf = await fs.promises.readFile(realTarget);
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
             if (stat.size < imgProxyMinBytes) {
                 const origBuf = await fs.promises.readFile(realTarget);
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-small');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-small');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
-            const cacheKey = `${realTarget}|${mtimeTrunc}|${stat.size}|${targetW}`;
+            const userScope = String(req.user?.profile?.handle || 'default-user');
+            const cacheKey = `${userScope}:${rootKey}:${relPath}:w${targetW}:${stat.mtimeMs}:${stat.size}`;
             const cached = imgProxyCache.get(cacheKey);
             if (cached) {
                 imgProxyCache.delete(cacheKey);
                 imgProxyCache.set(cacheKey, cached);
-                return sendImgProxyResponse(req, res, cached.buf, 'image/webp', cached.etag, 'hit');
+                const sent = sendImgProxyResponse(req, res, cached.buf, 'image/webp', cached.etag, 'hit');
+                imgProxyStats.hits++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const sharedJob = imgProxyInFlight.get(cacheKey);
             if (sharedJob) {
                 const sharedRes = await sharedJob;
                 if ('unavailable' in sharedRes) {
+                    imgProxyStats.errors++;
                     return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
                 }
-                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                const sent = sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                if (sharedRes.status === 'miss') imgProxyStats.hits++;
+                else imgProxyStats.bypasses++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const origBuf = await fs.promises.readFile(realTarget);
             if (isAnimatedImageBuffer(origBuf, ext)) {
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-animated');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             const recheckedInFlight = imgProxyInFlight.get(cacheKey);
             if (recheckedInFlight) {
                 const sharedRes = await recheckedInFlight;
                 if ('unavailable' in sharedRes) {
+                    imgProxyStats.errors++;
                     return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
                 }
-                return sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                const sent = sendImgProxyResponse(req, res, sharedRes.buf, sharedRes.contentType, sharedRes.etag, sharedRes.status);
+                if (sharedRes.status === 'miss') imgProxyStats.hits++;
+                else imgProxyStats.bypasses++;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             if (imgProxyActiveJobs >= imgProxyMaxConcurrent) {
-                return sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-busy');
+                const sent = sendImgProxyResponse(req, res, origBuf, mime, origEtag, 'bypass-busy');
+                imgProxyStats.bypasses++;
+                imgProxyStats.bytesIn += origBuf.length;
+                imgProxyStats.bytesOut += sent;
+                return;
             }
 
             imgProxyActiveJobs++;
@@ -1489,11 +2081,57 @@ export async function init(router, deps = {}) {
 
             const jobRes = await jobPromise;
             if ('unavailable' in jobRes) {
+                imgProxyStats.errors++;
                 return res.status(501).json({ ok: false, error: 'Image proxy encoder unavailable' });
             }
-            return sendImgProxyResponse(req, res, jobRes.buf, jobRes.contentType, jobRes.etag, jobRes.status);
+            const sent = sendImgProxyResponse(req, res, jobRes.buf, jobRes.contentType, jobRes.etag, jobRes.status);
+            imgProxyStats.bytesIn += origBuf.length;
+            imgProxyStats.bytesOut += sent;
+            if (jobRes.status === 'miss') imgProxyStats.misses++;
+            else imgProxyStats.bypasses++;
+            return;
         } catch (err) {
+            imgProxyStats.errors++;
             return res.status(500).json({ ok: false, error: err?.message || 'Image proxy failed' });
+        }
+    });
+
+    router.get('/lan-info', (req, res) => {
+        res.setHeader?.('Cache-Control', 'no-store');
+        res.setHeader?.('X-Content-Type-Options', 'nosniff');
+        if (!isLoopbackRequest(req)) {
+            return res.status(403).json({ ok: false, error: 'Loopback only' });
+        }
+        try {
+            const rawLocalPort = Number(req?.socket?.localPort);
+            const fallbackPort = (Number.isInteger(rawLocalPort) && rawLocalPort >= 1 && rawLocalPort <= 65535)
+                ? rawLocalPort
+                : 8000;
+            const cfg = readLanConfigSummary(serverDirectory, fallbackPort);
+            const ifaceRes = collectLanInterfaces(deps.rawIfaces);
+            const scheme = cfg.sslEnabled ? 'https' : 'http';
+            const urls = ifaceRes.interfaces.map((iface) => ({
+                name: iface.name,
+                address: iface.address,
+                subnetCidr: iface.subnetCidr,
+                url: `${scheme}://${iface.address}:${cfg.port}`,
+                isVirtual: iface.isVirtual,
+                tag: iface.tag,
+            }));
+            return res.json({
+                ok: true,
+                listen: cfg.listen,
+                port: cfg.port,
+                sslEnabled: cfg.sslEnabled,
+                whitelistMode: cfg.whitelistMode,
+                hasLanWhitelist: cfg.hasLanWhitelist,
+                hasLegacyWhitelistTxt: cfg.hasLegacyWhitelistTxt,
+                primary: ifaceRes.primary,
+                interfaces: ifaceRes.interfaces,
+                urls,
+            });
+        } catch {
+            return res.status(500).json({ ok: false, error: 'Unable to read LAN info' });
         }
     });
 

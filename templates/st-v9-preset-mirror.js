@@ -27,7 +27,15 @@ function clonePresetData(data) {
 /**
  * @param {{ maxEntries?: number, idbBackend?: PresetIdbBackend | null, targetGlobal?: any }} [options]
  */
-export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null, targetGlobal = globalThis } = {}) {
+export function createPresetMirrorStore({ maxEntries, idbBackend = null, targetGlobal = globalThis } = {}) {
+    const explicitMax = Number.isFinite(Number(maxEntries)) && Number(maxEntries) > 0
+        ? Math.floor(Number(maxEntries))
+        : null;
+    const getEffectiveMaxEntries = () => {
+        const isIosThin = targetGlobal?.__ST_IOS_THIN_CLIENT__ === true;
+        if (explicitMax !== null) return isIosThin ? Math.min(explicitMax, 4) : explicitMax;
+        return isIosThin ? 4 : 24;
+    };
     /** @type {Map<string, { etag: string, data: any }>} */
     const ramMap = new Map();
     /** @type {Map<string, string>} */
@@ -46,8 +54,9 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null, ta
      * @param {{ etag: string, data: any }} entry
      */
     const touch = (name, entry) => {
+        const cap = getEffectiveMaxEntries();
         if (ramMap.has(name)) ramMap.delete(name);
-        while (ramMap.size >= maxEntries && ramMap.size > 0) {
+        while (ramMap.size >= cap && ramMap.size > 0) {
             const oldestKey = ramMap.keys().next().value;
             if (oldestKey === undefined) break;
             ramMap.delete(oldestKey);
@@ -159,7 +168,8 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null, ta
                 const records = await idbBackend.getAll();
                 if (!Array.isArray(records)) return ramMap.size;
                 records.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-                for (let i = 0; i < records.length && ramMap.size < maxEntries; i++) {
+                const cap = getEffectiveMaxEntries();
+                for (let i = 0; i < records.length && ramMap.size < cap; i++) {
                     const rec = records[i];
                     if (!rec || !rec.name || !rec.data) continue;
                     const expected = etagIndex.get(rec.name);
@@ -175,7 +185,7 @@ export function createPresetMirrorStore({ maxEntries = 24, idbBackend = null, ta
             } catch {}
             return ramMap.size;
         },
-        getStats: () => ({ ...stats, ramSize: ramMap.size, knownEtags: etagIndex.size }),
+        getStats: () => ({ ...stats, ramSize: ramMap.size, knownEtags: etagIndex.size, maxEntries: getEffectiveMaxEntries() }),
     };
 }
 
@@ -254,7 +264,7 @@ let singletonMirror = null;
 export function installV9PresetMirror() {
     if (singletonMirror) return singletonMirror;
     const idb = openIdbBackend();
-    const store = createPresetMirrorStore({ maxEntries: 24, idbBackend: idb });
+    const store = createPresetMirrorStore({ idbBackend: idb });
     let eventSourceAttached = false;
     /**
      * @param {any} eventSource

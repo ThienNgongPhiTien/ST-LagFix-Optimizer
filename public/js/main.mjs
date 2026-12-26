@@ -15,6 +15,7 @@ import { refreshBrowserGpuPanel, initBrowserPanel } from './browser-panel.mjs';
 import { loadChatImportCharacters, initChatToolsPanel } from './chat-tools-panel.mjs';
 import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews, showConfirm, showToast } from './modals.mjs';
 import { initV10Panels, refreshTelemetrySummary } from './v10-panels.mjs';
+import { initLanPanel, refreshLanPanel } from './lan-panel.mjs';
 
 /**
  * @typedef {object} UiContext
@@ -408,7 +409,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '14.0.6';
+    const latestVer = state.toolVersion || '14.1.0';
     const profilerBadge = $('profilerBadge');
     const btnInstallProfiler = $('btnInstallProfiler');
     const btnRemoveProfiler = $('btnRemoveProfiler');
@@ -489,6 +490,7 @@ function renderScanReport(scan) {
     }
     loadChatImportCharacters(ctx, scan.stPath, scan.userHandle);
     refreshTelemetrySummary(ctx);
+    refreshLanPanel(ctx);
 
     /** @type {string[]} */
     const alerts = [];
@@ -564,7 +566,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '14.0.6')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '14.1.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);
@@ -1425,6 +1427,7 @@ initBrowserPanel(ctx);
 initChatToolsPanel(ctx);
 initModals(ctx);
 initV10Panels(ctx);
+initLanPanel(ctx);
 refreshPermanentBackupViews(ctx);
 
 (async () => {

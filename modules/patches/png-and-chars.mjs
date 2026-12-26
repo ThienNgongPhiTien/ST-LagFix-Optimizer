@@ -423,8 +423,8 @@ export async function applyPngAndCharsPatches(ctx) {
                     '    const afterDlc = dlcSame ? rawJson : rawJson.slice(0, dlcStart) + dlcStr + rawJson.slice(dlcEnd);',
                     '    return csSame ? afterDlc : afterDlc.slice(0, csStart) + csStr + afterDlc.slice(csEnd);',
                     '}',
-                    'async function _stLoadCharsAllBulkV13(files, directories) {',
-                    '    if (!useShallowCharacters || typeof stSqliteStore === \'undefined\' || !stSqliteStore?.available || typeof stSqliteStore.getAllCharShallowBulk !== \'function\') {',
+                    'async function _stLoadCharsAllBulkV13(files, directories, wantThin = false) {',
+                    '    if (wantThin || !useShallowCharacters || typeof stSqliteStore === \'undefined\' || !stSqliteStore?.available || typeof stSqliteStore.getAllCharShallowBulk !== \'function\') {',
                     '        return null;',
                     '    }',
                     '    try {',
@@ -495,7 +495,7 @@ export async function applyPngAndCharsPatches(ctx) {
                     '}\n',
                 ].join('\n');
                 const routeAnchorBulk = `        const files = fs.readdirSync(_stCharDir);`;
-                const routeBulkCall = `${routeAnchorBulk}\n        const _stBulkBuf = await _stLoadCharsAllBulkV13(files, request.user.directories);\n        if (_stBulkBuf) {\n            if (_stCharAllRespCache.size >= 4) _stCharAllRespCache.delete(_stCharAllRespCache.keys().next().value);\n            _stCharAllRespCache.set(_stAllCacheKey, _stBulkBuf);\n            return _stSendCharAllBufFast(request, response, _stBulkBuf);\n        }`;
+                const routeBulkCall = `${routeAnchorBulk}\n        const _stBulkBuf = await _stLoadCharsAllBulkV13(files, request.user.directories, typeof _stWantThinChars !== 'undefined' && _stWantThinChars);\n        if (_stBulkBuf) {\n            if (_stCharAllRespCache.size >= 4) _stCharAllRespCache.delete(_stCharAllRespCache.keys().next().value);\n            _stCharAllRespCache.set(_stAllCacheKey, _stBulkBuf);\n            return _stSendCharAllBufFast(request, response, _stBulkBuf);\n        }`;
                 const allRouteHdr = `router.post('/all', async function (request, response) {`;
                 const workerMarker = `const CARD_WORKER_URL =`;
                 if (out.includes(routeAnchorBulk) && (out.includes(workerMarker) || out.includes(allRouteHdr))) {
@@ -505,6 +505,126 @@ export async function applyPngAndCharsPatches(ctx) {
                         out = out.replace(allRouteHdr, () => `${bulkHelpers}${allRouteHdr}`);
                     }
                     out = out.replace(routeAnchorBulk, () => routeBulkCall);
+                    didChange = true;
+                }
+            }
+
+            if (!out.includes('_stCharAllThinV141')) {
+                const oldCacheKeyLine = "        const _stAllCacheKey = `${request.user?.profile?.handle || 'default'}|${_stCharDir}|${useShallowCharacters ? 1 : 0}|${_stCharDirMtime}|${_stCharAllEpoch}`;";
+                const oldDataLine = '        const data = (await Promise.all(processingPromises)).filter(c => c.name);\n        const _stAllBuf = Buffer.from(JSON.stringify(data), \'utf8\');';
+                const sendFastTail = "    if (isLoopback) {\n        res.statusCode = 200;\n        res.setHeader('Content-Length', buf.length);\n        return res.end(buf);\n    }\n    return res.send(buf);\n}";
+                if (out.includes(oldCacheKeyLine) && out.includes(oldDataLine) && out.includes(sendFastTail)) {
+                    const thinHelpers = [
+                        '',
+                        '// [ST-LagFix v14.1.0] _stCharAllThinV141',
+                        'function _stSlimCreatorNotes(raw) {',
+                        "    if (typeof raw !== 'string' || !raw) return '';",
+                        '    let s = raw;',
+                        '    if (/<style/i.test(s)) {',
+                        "        s = s.replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, ' ');",
+                        '    }',
+                        '    if (/data:image\\//i.test(s)) {',
+                        "        s = s.replace(/data:image\\/[^\"'\\s)>]+/gi, '');",
+                        '    }',
+                        "    if (s.includes('<')) {",
+                        "        s = s.replace(/<[^>]+>/g, ' ');",
+                        '    }',
+                        "    const cleaned = s.replace(/\\s+/g, ' ').trim();",
+                        "    return cleaned.length > 280 ? `${cleaned.slice(0, 279).trimEnd()}…` : cleaned;",
+                        '}',
+                        'function _stSlimThinCharacter(ch) {',
+                        "    if (!ch || typeof ch !== 'object') return ch;",
+                        "    const base = typeof toShallow === 'function'",
+                        '        ? toShallow(ch)',
+                        '        : {',
+                        '            shallow: true,',
+                        '            name: ch.name,',
+                        '            avatar: ch.avatar,',
+                        '            chat: ch.chat,',
+                        '            fav: ch.fav,',
+                        '            date_added: ch.date_added,',
+                        '            create_date: ch.create_date,',
+                        '            date_last_chat: ch.date_last_chat,',
+                        '            chat_size: ch.chat_size,',
+                        '            data_size: ch.data_size,',
+                        '            tags: ch.tags,',
+                        '            data: {',
+                        "                name: ch.data?.name ?? '',",
+                        "                character_version: ch.data?.character_version ?? '',",
+                        "                creator: ch.data?.creator ?? '',",
+                        "                creator_notes: ch.data?.creator_notes ?? '',",
+                        '                tags: ch.data?.tags ?? [],',
+                        '                extensions: {',
+                        '                    fav: ch.data?.extensions?.fav ?? false,',
+                        "                    world: ch.data?.extensions?.world ?? '',",
+                        '                },',
+                        '            },',
+                        '        };',
+                        "    const baseData = (base.data && typeof base.data === 'object') ? base.data : {};",
+                        "    const baseExt = (baseData.extensions && typeof baseData.extensions === 'object') ? baseData.extensions : {};",
+                        '    const out = {',
+                        '        ...base,',
+                        '        shallow: true,',
+                        '        tags: Array.isArray(base.tags) ? [...base.tags] : base.tags,',
+                        '        data: {',
+                        '            ...baseData,',
+                        '            tags: Array.isArray(baseData.tags) ? [...baseData.tags] : baseData.tags,',
+                        "            creator_notes: _stSlimCreatorNotes(baseData.creator_notes ?? ch.data?.creator_notes ?? ''),",
+                        '            extensions: {',
+                        '                fav: baseExt.fav ?? ch.data?.extensions?.fav ?? false,',
+                        "                world: baseExt.world ?? ch.data?.extensions?.world ?? '',",
+                        '            },',
+                        '        },',
+                        '    };',
+                        "    if (ch.extensions && typeof ch.extensions === 'object') {",
+                        '        const topExt = {};',
+                        '        if (ch.extensions.fav !== undefined) topExt.fav = ch.extensions.fav;',
+                        '        if (ch.extensions.world !== undefined) topExt.world = ch.extensions.world;',
+                        '        if (Object.keys(topExt).length > 0) out.extensions = topExt;',
+                        '    }',
+                        "    if (typeof ch.creator_notes === 'string') {",
+                        '        out.creator_notes = _stSlimCreatorNotes(ch.creator_notes);',
+                        '    }',
+                        '    return out;',
+                        '}',
+                    ].join('\n');
+                    out = out.replace(sendFastTail, () => `${sendFastTail}${thinHelpers}`);
+                    out = out.replace(
+                        oldCacheKeyLine,
+                        () => [
+                            "        const _stWantThinChars = request.body?.st_shallow === true || String(request.headers?.['x-st-thin-chars'] || '') === '1';",
+                            "        const _stAllCacheKey = `${request.user?.profile?.handle || 'default'}|${_stCharDir}|${useShallowCharacters ? 1 : 0}|${_stCharDirMtime}|${_stCharAllEpoch}${_stWantThinChars ? ':thin' : ''}`;",
+                        ].join('\n'),
+                    );
+                    const oldBulkSig = 'async function _stLoadCharsAllBulkV13(files, directories) {\n    if (!useShallowCharacters || typeof stSqliteStore === \'undefined\' || !stSqliteStore?.available || typeof stSqliteStore.getAllCharShallowBulk !== \'function\') {';
+                    if (out.includes(oldBulkSig)) {
+                        out = out.replace(
+                            oldBulkSig,
+                            () => 'async function _stLoadCharsAllBulkV13(files, directories, wantThin = false) {\n    if (wantThin || !useShallowCharacters || typeof stSqliteStore === \'undefined\' || !stSqliteStore?.available || typeof stSqliteStore.getAllCharShallowBulk !== \'function\') {',
+                        );
+                    }
+                    const oldBulkCall = '        const _stBulkBuf = await _stLoadCharsAllBulkV13(files, request.user.directories);';
+                    if (out.includes(oldBulkCall)) {
+                        out = out.replace(
+                            oldBulkCall,
+                            () => "        const _stBulkBuf = await _stLoadCharsAllBulkV13(files, request.user.directories, typeof _stWantThinChars !== 'undefined' && _stWantThinChars);",
+                        );
+                    }
+                    const oldProcCall = '        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters }));';
+                    if (out.includes(oldProcCall)) {
+                        out = out.replace(
+                            oldProcCall,
+                            () => '        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters || _stWantThinChars }));',
+                        );
+                    }
+                    out = out.replace(
+                        oldDataLine,
+                        () => [
+                            '        const _stAllRaw = (await Promise.all(processingPromises)).filter(c => c.name);',
+                            '        const data = _stWantThinChars ? _stAllRaw.map(_stSlimThinCharacter) : _stAllRaw;',
+                            "        const _stAllBuf = Buffer.from(JSON.stringify(data), 'utf8');",
+                        ].join('\n'),
+                    );
                     didChange = true;
                 }
             }
@@ -541,8 +661,15 @@ export async function applyPngAndCharsPatches(ctx) {
             } else {
                 const rChars = await patchJsFile(backup, charsPath, (src) => {
                     if (isCoreHookApplied('patch_png_workers', 'src/endpoints/characters.js', src)) return { status: 'already_applied' };
-                    const routeAnchor = `        const pngFiles = files.filter(file => file.endsWith('.png'));\n        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters }));`;
-                    if (!src.includes(routeAnchor)) return { status: 'incompatible' };
+                    const routeAnchorVanilla = `        const pngFiles = files.filter(file => file.endsWith('.png'));\n        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters }));`;
+                    const routeAnchorThin = `        const pngFiles = files.filter(file => file.endsWith('.png'));\n        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters || _stWantThinChars }));`;
+                    const routeAnchor = src.includes(routeAnchorThin)
+                        ? routeAnchorThin
+                        : (src.includes(routeAnchorVanilla) ? routeAnchorVanilla : null);
+                    if (!routeAnchor) return { status: 'incompatible' };
+                    const shallowExpr = routeAnchor === routeAnchorThin
+                        ? 'useShallowCharacters || _stWantThinChars'
+                        : 'useShallowCharacters';
 
                     let out = src;
                     const firstImport = `import path from 'node:path';`;
@@ -569,8 +696,8 @@ export async function applyPngAndCharsPatches(ctx) {
                         out = out.replace(exportRouter, `${helperBlock}${exportRouter}`);
                     }
 
-                    const routeReplacement = `        const pngFiles = files.filter(file => file.endsWith('.png'));\n        await prewarmCharactersMultiCore(pngFiles, request.user.directories);\n        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: useShallowCharacters }));`;
-                    out = out.replace(routeAnchor, routeReplacement);
+                    const routeReplacement = `        const pngFiles = files.filter(file => file.endsWith('.png'));\n        await prewarmCharactersMultiCore(pngFiles, request.user.directories);\n        const processingPromises = pngFiles.map(file => processCharacter(file, request.user.directories, { shallow: ${shallowExpr} }));`;
+                    out = out.replace(routeAnchor, () => routeReplacement);
                     return { status: 'applied', content: out };
                 });
 

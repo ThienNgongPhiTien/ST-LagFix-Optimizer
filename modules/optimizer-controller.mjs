@@ -50,6 +50,7 @@ import {
 import { runDryRunPreflight } from './preflight-engine.mjs';
 import { runSaveSafetyAudit } from './save-safety-auditor.mjs';
 import { readTelemetrySummary, markTelemetryBaseline } from './telemetry-store.mjs';
+import { inspectLanSetup, applyLanSetup, applyWindowsFirewallRule } from './lan-helper.mjs';
 import { TOOL_VERSION } from './logger.mjs';
 import { clampServerRamMB } from './server-ram-policy.mjs';
 import { sendJson, createRouteRegistrar } from './http-route-registrar.mjs';
@@ -142,6 +143,9 @@ export function createOptimizerController(deps = {}) {
         runSaveSafetyAudit: deps.runSaveSafetyAudit || runSaveSafetyAudit,
         readTelemetrySummary: deps.readTelemetrySummary || readTelemetrySummary,
         markTelemetryBaseline: deps.markTelemetryBaseline || markTelemetryBaseline,
+        inspectLanSetup: deps.inspectLanSetup || deps.lanHelper?.inspectLanSetup || inspectLanSetup,
+        applyLanSetup: deps.applyLanSetup || deps.lanHelper?.applyLanSetup || applyLanSetup,
+        applyWindowsFirewallRule: deps.applyWindowsFirewallRule || deps.lanHelper?.applyWindowsFirewallRule || applyWindowsFirewallRule,
         isTcpPortBusy: deps.isTcpPortBusy || isTcpPortBusy,
         existsSync: deps.existsSync || fs.existsSync,
         onShutdown: deps.onShutdown || null,
@@ -1000,10 +1004,76 @@ export function createOptimizerController(deps = {}) {
         });
     }
 
+    function registerLanRoutes(reg) {
+        reg.postJson(
+            '/api/lan/status',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => {
+                const status = await svc.inspectLanSetup(body.stPath);
+                if (!status?.ok) {
+                    return sendJson(res, 400, { ok: false, error: status?.error || 'Không tìm thấy thư mục SillyTavern.' });
+                }
+                return sendJson(res, 200, { ok: true, ...status });
+            },
+        );
+
+        reg.postJson(
+            '/api/lan/apply',
+            { required: ['stPath'], missingError: 'Thiếu đường dẫn SillyTavern.' },
+            async ({ res, body }) => withMutationLock(res, 'cập nhật cấu hình LAN', async () => {
+                const applyRes = await svc.applyLanSetup(body.stPath, body.userHandle || 'default-user', {
+                    listen: body.listen,
+                    whitelistMode: body.whitelistMode,
+                    addWhitelistEntries: body.addWhitelistEntries,
+                    removeWhitelistEntries: body.removeWhitelistEntries,
+                    basicAuthMode: body.basicAuthMode,
+                    basicAuthUsername: body.basicAuthUsername,
+                    basicAuthPassword: body.basicAuthPassword,
+                });
+                logger.info(
+                    'LAN_APPLY',
+                    `Apply (${body.stPath}): ok=${Boolean(applyRes?.ok)} changed=${Boolean(applyRes?.changed)}${applyRes?.backupId ? ` backup=${applyRes.backupId}` : ''}${applyRes?.error ? ` | ${applyRes.error}` : ''}`,
+                );
+                return sendJson(res, applyRes?.ok ? 200 : 400, applyRes);
+            }),
+        );
+
+        reg.postJson(
+            '/api/lan/firewall',
+            { required: ['port', 'action'], missingError: 'Thiếu cổng hoặc hành động Firewall.' },
+            async ({ res, body }) => withMutationLock(res, 'cấu hình Windows Firewall', async () => {
+                const rawPort = body.port;
+                const port = typeof rawPort === 'number'
+                    ? rawPort
+                    : (typeof rawPort === 'string' && /^\d+$/.test(rawPort.trim()) ? Number(rawPort.trim()) : NaN);
+                if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+                    return sendJson(res, 400, {
+                        ok: false,
+                        error: 'Cổng TCP không hợp lệ (chỉ chấp nhận số nguyên từ 1024 đến 65535).',
+                    });
+                }
+                const action = body.action;
+                if (action !== 'add' && action !== 'remove') {
+                    return sendJson(res, 400, {
+                        ok: false,
+                        error: 'Hành động Firewall không hợp lệ (chỉ chấp nhận add hoặc remove).',
+                    });
+                }
+                const fwRes = await svc.applyWindowsFirewallRule(port, action);
+                logger.info(
+                    'LAN_FIREWALL',
+                    `Firewall (${action} port=${port}): ok=${Boolean(fwRes?.ok)}${fwRes?.cancelled ? ' (cancelled)' : ''}${fwRes?.error ? ` | ${fwRes.error}` : ''}`,
+                );
+                return sendJson(res, fwRes?.ok ? 200 : 400, fwRes);
+            }),
+        );
+    }
+
     const registrar = createRouteRegistrar();
     registerCoreAndBackupRoutes(registrar);
     registerChatAndRadarRoutes(registrar);
     registerBrowserAndDiagnosticRoutes(registrar);
+    registerLanRoutes(registrar);
     const routes = registrar.toMap();
 
     const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;

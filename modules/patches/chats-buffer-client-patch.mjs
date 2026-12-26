@@ -470,10 +470,10 @@ function patchGetChatAndSaveChat(src) {
         const oldStockV120 = "        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[characterId].name,\n                file_name: chatName,\n                avatar_url: characters[characterId].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n        data = await response.json();";
         const oldStock = "        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: getRequestHeaders(),\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[this_chid].name,\n                file_name: characters[this_chid].chat,\n                avatar_url: characters[this_chid].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n        const data = await response.json();";
         if (out.includes(oldStockV120)) {
-            out = out.replace(oldStockV120, () => `        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[characterId].name,\n                file_name: chatName,\n                avatar_url: characters[characterId].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n${GET_CHAT_READER_HOOK('chatName')}`);
+            out = out.replace(oldStockV120, () => `        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', ...(globalThis.__ST_IOS_THIN_CLIENT__ === true ? { 'X-ST-Thin': '1' } : {}) },\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[characterId].name,\n                file_name: chatName,\n                avatar_url: characters[characterId].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n${GET_CHAT_READER_HOOK('chatName')}`);
             changed = true;
         } else if (out.includes(oldStock)) {
-            out = out.replace(oldStock, () => `        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[this_chid].name,\n                file_name: characters[this_chid].chat,\n                avatar_url: characters[this_chid].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n        let data;\n${GET_CHAT_READER_HOOK('characters[this_chid]?.chat')}`);
+            out = out.replace(oldStock, () => `        const response = await fetch('/api/chats/get', {\n            method: 'POST',\n            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', ...(globalThis.__ST_IOS_THIN_CLIENT__ === true ? { 'X-ST-Thin': '1' } : {}) },\n            cache: 'no-cache',\n            body: JSON.stringify({\n                ch_name: characters[this_chid].name,\n                file_name: characters[this_chid].chat,\n                avatar_url: characters[this_chid].avatar,\n            }),\n        });\n\n        if (!response.ok) {\n            throw new Error('Chat could not be loaded');\n        }\n\n        let data;\n${GET_CHAT_READER_HOOK('characters[this_chid]?.chat')}`);
             changed = true;
         }
     } else if (out.includes('decoder.decode(value, { stream: true })') && !out.includes('let _stReadBytes = 0;')) {
@@ -862,6 +862,107 @@ function patchPreSendSpeedups(src) {
 }
 
 /**
+ * Patches opt-in thin-client headers on `/api/chats/get` & `/api/characters/all`
+ * and local initial render cap in `printMessages()` without mutating `power_user.chat_truncation`.
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
+function patchThinClientHooks(src) {
+    let out = src;
+    let changed = false;
+
+    const oldGetChatHdr = [
+        "        const response = await fetch('/api/chats/get', {",
+        "            method: 'POST',",
+        "            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },",
+    ].join('\n');
+    if (out.includes(oldGetChatHdr)) {
+        out = out.replace(
+            oldGetChatHdr,
+            () => [
+                "        const response = await fetch('/api/chats/get', {",
+                "            method: 'POST',",
+                "            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', ...(globalThis.__ST_IOS_THIN_CLIENT__ === true ? { 'X-ST-Thin': '1' } : {}) },",
+            ].join('\n'),
+        );
+        changed = true;
+    }
+
+    if (!out.includes('_stThinCharsFetchV141')) {
+        const oldGetCharsFetch = [
+            'export async function getCharacters() {',
+            "    const response = await fetch('/api/characters/all', {",
+            "        method: 'POST',",
+            '        headers: getRequestHeaders(),',
+            '        body: JSON.stringify({}),',
+            '    });',
+        ].join('\n');
+        const newGetCharsFetch = [
+            'export async function getCharacters() {',
+            '    // [ST-LagFix v14.1.0] _stThinCharsFetchV141',
+            "    const response = await fetch('/api/characters/all', {",
+            "        method: 'POST',",
+            "        headers: globalThis.__ST_IOS_THIN_CLIENT__ === true ? { ...getRequestHeaders(), 'X-ST-Thin-Chars': '1' } : getRequestHeaders(),",
+            '        body: JSON.stringify({}),',
+            '    });',
+        ].join('\n');
+        if (out.includes(oldGetCharsFetch)) {
+            out = out.replace(oldGetCharsFetch, () => newGetCharsFetch);
+            changed = true;
+        } else {
+            const fn = findFunctionBlock(out, 'getCharacters');
+            const fetchAnchor = "    const response = await fetch('/api/characters/all', {\n        method: 'POST',\n        headers: getRequestHeaders(),";
+            if (fn && fn.bodyText.includes(fetchAnchor)) {
+                const updatedBody = fn.bodyText.replace(
+                    fetchAnchor,
+                    () => "    // [ST-LagFix v14.1.0] _stThinCharsFetchV141\n    const response = await fetch('/api/characters/all', {\n        method: 'POST',\n        headers: globalThis.__ST_IOS_THIN_CLIENT__ === true ? { ...getRequestHeaders(), 'X-ST-Thin-Chars': '1' } : getRequestHeaders(),",
+                );
+                out = out.slice(0, fn.bodyStart) + updatedBody + out.slice(fn.bodyEnd);
+                changed = true;
+            }
+        }
+    }
+
+    if (!out.includes('_stLocalPrintCapV141')) {
+        const oldPrintHdr = [
+            'export async function printMessages() {',
+            '    let startIndex = 0;',
+            '    let count = power_user.chat_truncation || Number.MAX_SAFE_INTEGER;',
+        ].join('\n');
+        const newPrintHdr = [
+            'export async function printMessages() {',
+            '    let startIndex = 0;',
+            '    let count = power_user.chat_truncation || Number.MAX_SAFE_INTEGER;',
+            '    // [ST-LagFix v14.1.0] _stLocalPrintCapV141',
+            '    const _stLocalCap = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || 0;',
+            '    if (Number.isFinite(_stLocalCap) && _stLocalCap >= 1) count = Math.min(count, Math.floor(_stLocalCap));',
+        ].join('\n');
+        if (out.includes(oldPrintHdr)) {
+            out = out.replace(oldPrintHdr, () => newPrintHdr);
+            changed = true;
+        } else {
+            const fn = findFunctionBlock(out, 'printMessages');
+            const countLine = '    let count = power_user.chat_truncation || Number.MAX_SAFE_INTEGER;';
+            if (fn && fn.bodyText.includes(countLine)) {
+                const updatedBody = fn.bodyText.replace(
+                    countLine,
+                    () => [
+                        countLine,
+                        '    // [ST-LagFix v14.1.0] _stLocalPrintCapV141',
+                        '    const _stLocalCap = Number(globalThis.__ST_LOCAL_CHAT_TRUNCATION__) || 0;',
+                        '    if (Number.isFinite(_stLocalCap) && _stLocalCap >= 1) count = Math.min(count, Math.floor(_stLocalCap));',
+                    ].join('\n'),
+                );
+                out = out.slice(0, fn.bodyStart) + updatedBody + out.slice(fn.bodyEnd);
+                changed = true;
+            }
+        }
+    }
+
+    return { content: out, changed };
+}
+
+/**
  * Patches `public/script.js` with NDJSON streaming chat load, chunked stream save, and integrity shields.
  * @param {{
  *   stPath: string,
@@ -902,6 +1003,7 @@ export async function patchChatsBufferClient(ctx) {
             patchIntegrityAndSwitchGuards,
             applySafeGuardMarkers,
             patchPreSendSpeedups,
+            patchThinClientHooks,
         ]) {
             const res = step(out);
             if (res.changed) {

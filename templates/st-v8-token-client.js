@@ -3,8 +3,16 @@
 // ST-LagFix v8.0.0 Sidecar (S2 Frontend): Cross-Chat Token LRU + Microtask Batch Coalescer + Idle Pre-Warmer
 
 const GLOBAL_LRU_MAX = 20000;
+const IOS_GLOBAL_LRU_MAX = 2000;
 const COALESCE_WINDOW_MS = 4;
 const MAX_CLIENT_BATCH = 250;
+
+/**
+ * @returns {number}
+ */
+export function getGlobalTokenLruMax() {
+    return globalThis.__ST_IOS_THIN_CLIENT__ === true ? IOS_GLOBAL_LRU_MAX : GLOBAL_LRU_MAX;
+}
 
 /**
  * @returns {Promise<void>}
@@ -84,6 +92,7 @@ const _tokWorkerStats = {
  */
 export function shouldEnableTokenWorker(env = null) {
     const g = env?.global ?? globalThis;
+    if (g.__ST_IOS_THIN_CLIENT__ === true) return false;
     if (g.__ST_V12_DISABLE_TOKEN_WORKER__ === true) return false;
     if (g.__ST_V8_DISABLE_TOKEN_BATCH__ === true) return false;
     if (g.__ST_ULTRA_LITE_ACTIVE__ === true) return false;
@@ -95,7 +104,9 @@ export function shouldEnableTokenWorker(env = null) {
 
     const nav = env?.navigator ?? g.navigator;
     const ua = String(nav?.userAgent || '');
-    if (MOBILE_UA_RE.test(ua)) return false;
+    const platform = String(nav?.platform || '');
+    const maxTouch = Number(nav?.maxTouchPoints) || 0;
+    if (MOBILE_UA_RE.test(ua) || (platform === 'MacIntel' && maxTouch > 1)) return false;
 
     const hostRamRaw = env?.hostRamGB ?? g.__ST_HOST_RAM_GB__;
     const hostRamGB = Number(hostRamRaw);
@@ -223,11 +234,14 @@ export function getGlobalTokenLru(key) {
  */
 export function setGlobalTokenLru(key, val) {
     if (!Number.isFinite(val)) return;
+    const maxEntries = getGlobalTokenLruMax();
     if (globalTokenLru.has(key)) {
         globalTokenLru.delete(key);
-    } else if (globalTokenLru.size >= GLOBAL_LRU_MAX) {
+    }
+    while (globalTokenLru.size >= maxEntries && globalTokenLru.size > 0) {
         const oldestKey = globalTokenLru.keys().next().value;
-        if (oldestKey !== undefined) globalTokenLru.delete(oldestKey);
+        if (oldestKey === undefined) break;
+        globalTokenLru.delete(oldestKey);
     }
     globalTokenLru.set(key, val);
 }

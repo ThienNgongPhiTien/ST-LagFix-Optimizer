@@ -188,12 +188,12 @@
   .pill-gray { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.25); }
 
   .path-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  input[type="text"], input[type="number"], input[type="search"], select, textarea {
+  input[type="text"], input[type="password"], input[type="number"], input[type="search"], select, textarea {
     background: var(--bg-input); color: var(--text); border: 1px solid var(--border-control);
     border-radius: 10px; padding: 10px 13px; font: inherit; font-size: 14px;
     min-block-size: 24px;
   }
-  input[type="text"]:focus, input[type="number"]:focus, input[type="search"]:focus, select:focus, textarea:focus {
+  input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus, input[type="search"]:focus, select:focus, textarea:focus {
     border-color: var(--focus-ring);
   }
   textarea {
@@ -222,6 +222,7 @@
   .alert-red { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
   .alert-amber, .alert-yellow { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
   .alert-green { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.4); color: #a7f3d0; }
+  .alert-blue { background: rgba(59, 130, 246, 0.12); border-color: rgba(96, 165, 250, 0.45); color: #bfdbfe; }
 
   .overview-grid { display: grid; grid-template-columns: 200px 1fr; gap: 18px; align-items: center; }
   @media (max-width: 720px) { .overview-grid { grid-template-columns: 1fr; } }
@@ -372,7 +373,7 @@
   .dir-row.is-st { border-color: rgba(16, 185, 129, 0.6); background: rgba(16, 185, 129, 0.1); }
   .js-copy-uri { min-block-size: 26px; padding: 4px 9px !important; }
   @media (pointer: coarse) {
-    button, .autofind-pill, input[type="text"], input[type="number"], input[type="search"], select {
+    button, .autofind-pill, input[type="text"], input[type="password"], input[type="number"], input[type="search"], select {
       min-block-size: 44px;
     }
     .js-copy-uri { min-block-size: 36px; padding: 6px 12px !important; }
@@ -609,6 +610,177 @@
     color: #fff;
   }
   .btn-danger-solid:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
+  .lan-card {
+    border-color: rgba(6, 182, 212, 0.42);
+  }
+  .lan-note {
+    font-size: 12.5px;
+    color: var(--text-dim);
+    line-height: 1.5;
+    margin-bottom: 10px;
+  }
+  .lan-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+  .lan-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 236px;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 720px) {
+    .lan-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .lan-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .lan-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .lan-field label,
+  .lan-field-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #c7d2fe;
+  }
+  .lan-url-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .lan-url-code {
+    flex: 1;
+    min-width: 190px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-control);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-family: Consolas, ui-monospace, SFMono-Regular, monospace;
+    font-size: 13.5px;
+    color: #7dd3fc;
+    word-break: break-all;
+  }
+  .lan-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .lan-auth-box {
+    background: var(--bg-card-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lan-auth-box .lan-note {
+    margin-bottom: 0;
+  }
+  .lan-auth-toggle-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .lan-auth-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+  }
+  .lan-qr-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-card-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    text-align: center;
+  }
+  .lan-qr-box {
+    width: 204px;
+    height: 204px;
+    padding: 10px;
+    background: #ffffff;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  }
+  .lan-qr-box svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .lan-qr-empty {
+    color: #334155;
+    font-size: 12px;
+    line-height: 1.45;
+    padding: 8px;
+    text-align: center;
+  }
+  .lan-qr-caption {
+    font-size: 12px;
+    color: var(--text-dim);
+    line-height: 1.45;
+  }
+  .lan-warning-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .lan-warning-list .alert {
+    margin-bottom: 0;
+    font-size: 12.8px;
+    line-height: 1.5;
+  }
+  .lan-firewall-box {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lan-firewall-box .lan-note {
+    margin-bottom: 0;
+  }
+  .lan-fw-cmd-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .lan-fw-cmd {
+    flex: 1;
+    min-width: 220px;
+    background: #080d1a;
+    border: 1px solid var(--border-control);
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-family: Consolas, ui-monospace, SFMono-Regular, monospace;
+    font-size: 11.8px;
+    color: #cbd5e1;
+    word-break: break-all;
+    display: block;
+  }
   @media (forced-colors: active) {
-    .toast-item, details.tool-group { border: 1px solid CanvasText; }
+    .toast-item, details.tool-group, .lan-qr-panel, .lan-auth-box, .lan-url-code, .lan-fw-cmd { border: 1px solid CanvasText; }
   }

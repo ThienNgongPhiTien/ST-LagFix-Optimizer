@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.0.6` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.1.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -89,6 +89,24 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 **🎬 Video hướng dẫn cài cho Android** *(kênh **Chim cút** — có chỗ nào chưa hiểu cứ ném lên AI cho nó chỉ từng bước)*:
 - YouTube Shorts: https://youtube.com/shorts/n8tRDzUrvjs?feature=share
 - Video đầy đủ: [Hướng dẫn cài ST-LagFix trên Android](https://www.youtube.com/watch?v=n8tRDzUrvjs)
+
+---
+
+### 📱 Trên iPhone / iPad (Chơi qua Wi-Fi LAN từ PC + Mã QR)
+
+> [!TIP]
+> **Không cần cài thêm app hay nhớ địa chỉ IP:** PC chạy SillyTavern gánh toàn bộ phần nặng; **iPhone / iPad / Android** cùng Wi-Fi nhà chỉ cần quét mã QR để chơi mượt mà không chạm vào cấu hình PC.
+
+1. **Thiết lập 1 lần trong ST-LagFix Optimizer trên PC:**
+   - Sau khi bấm **Áp Dụng Tối Ưu**, mở mục **Chơi Trên Điện Thoại (LAN + Mã QR)** ở màn hình Optimizer.
+   - Chọn đúng card mạng **Wi-Fi / Ethernet** đang dùng *(tool tự đẩy card ảo/VPN xuống cuối)* rồi bấm **Bật LAN Gia Đình (/24)** *(giữ `whitelistMode: true` chỉ mở cho dải mạng nhà, tự sao lưu trước khi sửa; nếu Wi-Fi đang đặt ở chế độ `Public`, tool sẽ cảnh báo để bạn chuyển sang `Private` hoặc bật mật khẩu)*.
+   - Trên Windows, bấm **Mở cổng Firewall (Private LAN)** để cho phép thiết bị trong cùng Wi-Fi nhà kết nối vào cổng SillyTavern *(chỉ mở trên hồ sơ `Private` + `LocalSubnet`)*.
+   - Quét trực tiếp **mã QR** hiện trên màn hình bằng camera điện thoại để mở SillyTavern.
+2. **Các lần chơi sau — Quét QR ngay trong SillyTavern:**
+   - Trên PC, mở SillyTavern bằng `Start-Fast-Node.bat` → vào **Extensions → ⚡ ST-SpeedBoost** → bấm **📱 Hiện mã QR cho Điện thoại (LAN)** *(nút này chỉ hiện trên PC, tự cập nhật IP LAN mới nhất mỗi khi mở)*.
+3. **Chống tràn RAM Safari trên iPhone / iPad (`iOS WebKit Thin-Client`):**
+   - Tự động kích hoạt riêng cho iOS/iPadOS *(lưu trong `localStorage` của thiết bị, **tuyệt đối không làm thay đổi cấu hình trên PC**)*: nén ảnh nền `#bg1` & ảnh chat qua `/img-proxy`, rút gọn danh sách card lúc khởi động, hạ ngưỡng truyền tải chat xuống `4 MB`, giữ tối đa `2` `<iframe>` sống trong `#chat`, tắt hiệu ứng blur nặng GPU, tự lưu nháp ô chat + xả RAM khi chuyển app.
+   - Người dùng **Android** muốn dùng thêm chế độ tiết kiệm RAM này có thể bật thủ công mục **Thin-Client** ngay trong **⚡ ST-SpeedBoost**.
 
 ---
 
@@ -182,6 +200,7 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`GLOSSARY.md`**](GLOSSARY.md) — Thuật ngữ kiến trúc nội bộ dành cho người đóng góp code.
 - [**`docs/UI_OPTIMIZATION.md`**](docs/UI_OPTIMIZATION.md) — Kế hoạch & checklist chuẩn hóa UI/UX, Accessibility cho Web UI Optimizer.
 - [**`docs/UPDATE_OPTIMIZATION_1.20.1.md`**](docs/UPDATE_OPTIMIZATION_1.20.1.md) — Lộ trình tối ưu ưu tiên cho SillyTavern `1.20.1+` (`release`).
+- [**`docs/V14.1_LAN_IOS_DESIGN.md`**](docs/V14.1_LAN_IOS_DESIGN.md) — Thiết kế kết nối Wi-Fi LAN + mã QR & chế độ `iOS WebKit Thin-Client` chống tràn RAM Safari.
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---

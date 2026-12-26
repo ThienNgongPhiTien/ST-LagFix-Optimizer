@@ -3,7 +3,8 @@
 export * from './diagnostics-telemetry.js';
 import { installObserverCoalescer } from './observer-coalescer.js';
 import { installMultiTabSync } from './multitab-sync.js';
-export { installMultiTabSync };
+import { detectClientProfile, initIosThinClient } from './ios-thin-client.js';
+export { installMultiTabSync, detectClientProfile, initIosThinClient };
 
 /**
  * Syncs `html.st-no-shadow` from `--shadowWidth` (0/0px) or `body.noShadows` without root `[style*=...]` selectors.
@@ -482,11 +483,23 @@ export function installRootScrollLockGuard(prefs = null, {
     if (!targetWindow || !targetDocument || typeof targetWindow.addEventListener !== 'function') {
         return { installed: false, sync() {}, destroy() {} };
     }
+    const clientProfile = detectClientProfile(targetWindow, targetWindow?.navigator, targetWindow?.location);
+    const isIosKeyboardOpen = () => {
+        const ctrl = targetWindow?.__ST_IOS_THIN_CONTROLLER__ || globalThis.__ST_IOS_THIN_CONTROLLER__;
+        if (typeof ctrl?.isKeyboardOpen === 'function') {
+            return Boolean(ctrl.isKeyboardOpen());
+        }
+        const vv = targetWindow?.visualViewport;
+        const ih = Number(targetWindow?.innerHeight) || 0;
+        return Boolean(vv && Number.isFinite(vv.height) && ih > 0 && vv.height < (ih - 100));
+    };
     const syncRootClasses = () => {
         const docEl = targetDocument.documentElement;
         const body = targetDocument.body;
         if (docEl?.classList) {
-            const disabled = prefs?.v9CompatMode === true || Boolean(docEl.classList.contains?.('st-v9-compat'));
+            const disabled = prefs?.v9CompatMode === true
+                || Boolean(docEl.classList.contains?.('st-v9-compat'))
+                || clientProfile.isIOS;
             const allowClip = !disabled && !Boolean(body?.classList?.contains?.('scrollY'));
             if (Boolean(docEl.classList.contains?.('st-root-scroll-clip')) !== allowClip) {
                 docEl.classList.toggle('st-root-scroll-clip', allowClip);
@@ -530,6 +543,7 @@ export function installRootScrollLockGuard(prefs = null, {
     const onScroll = () => {
         syncRootClasses();
         if (prefs?.v9CompatMode === true) return;
+        if (clientProfile.isIOS && isIosKeyboardOpen()) return;
         const docEl = targetDocument.documentElement;
         const body = targetDocument.body;
         if (docEl?.classList?.contains?.('st-v9-compat')) return;
@@ -568,6 +582,17 @@ export function installThirdPartyRuntimeGuards(prefs = null) {
         win.__ST_SB_3P_GUARDS_V905__ = true;
 
         installConsoleLogShield({ targetConsole: console, targetWindow: window, prefs });
+        initIosThinClient({
+            getPrefs: () => prefs || {},
+            setPrefs: (next) => {
+                if (prefs && next && typeof next === 'object') {
+                    Object.assign(prefs, next);
+                    try { localStorage.setItem('st_speedboost_prefs_v2', JSON.stringify(prefs)); } catch {}
+                }
+            },
+            win,
+            doc: typeof document !== 'undefined' ? document : null,
+        });
         installRootScrollLockGuard(prefs);
         if (prefs?.v9CompatMode !== true && typeof globalThis.document?.addEventListener === 'function') {
             installLlmPreconnectTrigger();
@@ -945,7 +970,8 @@ export function installTabAntiResetGuard({
 
     const nav = targetWindow.navigator || {};
     const ua = String(nav.userAgent || '');
-    const isMobile = /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(ua);
+    const isMobile = /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(ua)
+        || (String(nav.platform || '') === 'MacIntel' && (Number(nav.maxTouchPoints) || 0) > 1);
     const rawMem = nav.deviceMemory;
     const devMem = (rawMem === undefined || rawMem === null) ? NaN : Number(rawMem);
     const isHighRamDesktop = !isMobile && (!Number.isFinite(devMem) || devMem <= 0 || devMem >= 8);
