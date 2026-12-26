@@ -89,6 +89,7 @@ test('V14.3.1-RC1: isWelcomeScreenListener identifies welcome-screen listeners w
     assert.equal(typeof isWelcomeScreenListener, 'function');
 
     assert.equal(isWelcomeScreenListener(welcomeFixtures.openWelcomeScreen), true);
+    assert.equal(isWelcomeScreenListener(welcomeFixtures.openWelcomeScreen.bind(null)), true);
     assert.equal(isWelcomeScreenListener(welcomeFixtures.wrappedArrow), true);
     assert.equal(isWelcomeScreenListener(welcomeFixtures.inlineSendPanel), true);
 
@@ -106,6 +107,7 @@ test('V14.3.1-RC1: isWelcomeScreenListener identifies welcome-screen listeners w
     assert.equal(isWelcomeScreenListener(finalizeInit), false);
     assert.equal(isWelcomeScreenListener(g), false);
     assert.equal(isWelcomeScreenListener(openWelcomeScreenCustom), false);
+    assert.equal(isWelcomeScreenListener(openWelcomeScreenCustom.bind(null)), false);
     assert.equal(isWelcomeScreenListener(throwingToString), false);
     assert.equal(isWelcomeScreenListener(null), false);
     assert.equal(isWelcomeScreenListener(undefined), false);

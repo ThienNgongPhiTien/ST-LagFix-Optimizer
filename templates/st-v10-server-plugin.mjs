@@ -1,6 +1,6 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import dns from 'node:dns';
 import https from 'node:https';
@@ -18,56 +18,6 @@ export const info = {
 };
 
 const TELEMETRY_MAX = 60;
-
-export const WIN32_DISABLE_QUICKEDIT_PS =
-    "try{$a=[AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'Q'),[Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('M').DefineType('K',[Reflection.TypeAttributes]::Public);$f=[Reflection.MethodAttributes]'Public,Static,PinvokeImpl';$cc=[Reflection.CallingConventions]::Standard;$nc=[Runtime.InteropServices.CallingConvention]::Winapi;$cs=[Runtime.InteropServices.CharSet]::Auto;[void]$a.DefinePInvokeMethod('GetStdHandle','kernel32.dll',$f,$cc,[IntPtr],@([int]),$nc,$cs);[void]$a.DefinePInvokeMethod('GetConsoleMode','kernel32.dll',$f,$cc,[bool],@([IntPtr],[uint32].MakeByRefType()),$nc,$cs);[void]$a.DefinePInvokeMethod('SetConsoleMode','kernel32.dll',$f,$cc,[bool],@([IntPtr],[uint32]),$nc,$cs);$t=$a.CreateType();$h=$t::GetStdHandle(-10);[uint32]$m=0;if($t::GetConsoleMode($h,[ref]$m)){[void]$t::SetConsoleMode($h, (($m -band -bnot 64) -bor 128))}}catch{}";
-
-/**
- * Disables Windows console QuickEdit mode on the inherited stdin handle to prevent accidental console clicks from freezing stdout/stderr.
- * @param {{
- *   platform?: string,
- *   stdinIsTTY?: boolean,
- *   env?: Record<string, string | undefined> | NodeJS.ProcessEnv,
- *   spawnFn?: typeof spawn,
- * }} [opts]
- * @returns {{ attempted: boolean, reason: string }}
- */
-export function disableWindowsQuickEdit({
-    platform = process.platform,
-    stdinIsTTY = Boolean(process.stdin?.isTTY),
-    env = process.env,
-    spawnFn = spawn,
-} = {}) {
-    if (platform !== 'win32') return { attempted: false, reason: 'non_windows' };
-    if (!stdinIsTTY) return { attempted: false, reason: 'non_tty' };
-    if (env?.ST_LAGFIX_KEEP_QUICKEDIT === '1') return { attempted: false, reason: 'opt_out' };
-    if (env?.ST_LAGFIX_QUICKEDIT_DISABLED === '1') return { attempted: false, reason: 'already_disabled' };
-    try {
-        const child = spawnFn(
-            'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-Command', WIN32_DISABLE_QUICKEDIT_PS],
-            { stdio: ['inherit', 'ignore', 'ignore'], windowsHide: false },
-        );
-        const timer = setTimeout(() => {
-            try { child?.kill?.(); } catch {}
-        }, 5000);
-        /** @type {any} */ (timer).unref?.();
-        const clearTimer = () => {
-            clearTimeout(timer);
-        };
-        if (typeof child?.once === 'function') {
-            child.once('exit', clearTimer);
-            child.once('error', clearTimer);
-        } else if (typeof child?.on === 'function') {
-            child.on('exit', clearTimer);
-            child.on('error', clearTimer);
-        }
-        child?.unref?.();
-        return { attempted: true, reason: 'spawned' };
-    } catch {
-        return { attempted: false, reason: 'spawn_error' };
-    }
-}
 const AUTO_BASELINE_MAX_BOOT_MS = 30000;
 const WI_INDEX_CACHE_MAX = 8;
 const PRECONNECT_COOLDOWN_MS = 45000;
@@ -1692,15 +1642,6 @@ function readLanConfigSummary(serverDirectory, fallbackPort, primarySubnetCidr =
 export async function init(router, deps = {}) {
     if (!router || typeof router.get !== 'function' || typeof router.post !== 'function') {
         return false;
-    }
-
-    if (deps.disableQuickEdit !== false && deps.skipQuickEditGuard !== true) {
-        disableWindowsQuickEdit({
-            platform: deps.platform ?? process.platform,
-            stdinIsTTY: deps.stdinIsTTY ?? Boolean(process.stdin?.isTTY),
-            env: deps.env ?? process.env,
-            spawnFn: deps.spawnFn ?? spawn,
-        });
     }
 
     const serverDirectory = path.resolve(deps.serverDirectory || resolveDefaultServerDir());

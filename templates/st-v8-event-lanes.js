@@ -66,7 +66,8 @@ export function classifyChatChangedListener(fn) {
 export function isWelcomeScreenListener(fn) {
     if (typeof fn !== 'function') return false;
     try {
-        if (String(fn.name || '') === 'openWelcomeScreen') return true;
+        const name = String(fn.name || '');
+        if (/^(?:bound\s+)?openWelcomeScreen$/.test(name)) return true;
         const snippet = String(fn).slice(0, 600);
         if (WELCOME_SCREEN_RX.test(snippet)) return true;
     } catch {}

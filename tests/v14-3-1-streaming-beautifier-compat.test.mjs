@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { ST_GLOBAL_KEYS } from '../modules/shared-constants.mjs';
 import * as streamRenderer from '../templates/st-v8-stream-renderer.js';
 import { installObserverCoalescer } from '../extensions/ST-SpeedBoost/observer-coalescer.js';
 
-const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1'));
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'area', 'base', 'col', 'embed', 'param', 'source', 'track', 'wbr']);
 
 function escapeHtml(s) {
