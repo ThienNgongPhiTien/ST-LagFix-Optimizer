@@ -310,12 +310,18 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         || globalThis.__ST_IS_SCROLLING__ === true,
     );
 
-    const isBusy = () => Boolean(
-        win.__ST_STREAM_ACTIVE__
-        || win.__ST_IS_SCROLLING__
-        || globalThis.__ST_STREAM_ACTIVE__
-        || globalThis.__ST_IS_SCROLLING__,
+    const isExternalStreamDomCompat = () => Boolean(
+        win.__ST_STREAM_EXTERNAL_DOM_COMPAT__ === true
+        || globalThis.__ST_STREAM_EXTERNAL_DOM_COMPAT__ === true,
     );
+
+    const isBusy = () => {
+        if (isScrolling()) return true;
+        return Boolean(
+            (win.__ST_STREAM_ACTIVE__ || globalThis.__ST_STREAM_ACTIVE__)
+            && !isExternalStreamDomCompat(),
+        );
+    };
 
     const isInputBypassActive = () => !isScrolling() && now() < inputBypassUntil;
 

@@ -3,6 +3,7 @@
 /** @satisfies {Readonly<Record<string, string>>} */
 export const ST_GLOBAL_KEYS = Object.freeze({
     STREAM_ACTIVE: '__ST_STREAM_ACTIVE__',
+    STREAM_EXTERNAL_DOM_COMPAT: '__ST_STREAM_EXTERNAL_DOM_COMPAT__',
     IS_SCROLLING: '__ST_IS_SCROLLING__',
     HEAVY_SCROLL_BUSY: '__ST_HEAVY_SCROLL_BUSY__',
     WAIT_SCROLL_IDLE: '__ST_WAIT_SCROLL_IDLE__',
