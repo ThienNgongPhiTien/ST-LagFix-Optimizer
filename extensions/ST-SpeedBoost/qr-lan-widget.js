@@ -1136,6 +1136,7 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
  *   epoch?: number,
  *   clientCount?: number,
  *   error?: string,
+ *   lastError?: string | null,
  * }} CompanionHostStatusView
  */
 
@@ -1253,7 +1254,7 @@ function describeHostStatus(status) {
         return { text: '● Tab PC khác đã tiếp quản Host', color: '#fbbf24' };
     }
     if (state === 'error') {
-        const detail = String(status?.error || 'Không thể khởi động Host').trim();
+        const detail = String(status?.error || status?.lastError || 'Không thể khởi động Host').trim();
         return { text: `⚠️ ${detail}`, color: '#f87171' };
     }
     return { text: '● Đã tắt', color: '#94a3b8' };
@@ -1300,6 +1301,7 @@ export function createLanQrModal(opts = {}) {
     let reqSeq = 0;
     let userManuallyStopped = false;
     let hostBusy = false;
+    let actionError = '';
 
     /** @type {any} */
     let lanInfo = null;
@@ -1312,6 +1314,8 @@ export function createLanQrModal(opts = {}) {
 
     /** @type {CompanionHostHandle | null} */
     let hostHandle = null;
+    /** @type {Promise<CompanionHostHandle | null> | null} */
+    let hostAcquirePromise = null;
     /** @type {(() => void) | null} */
     let hostUnsub = null;
     /** @type {CompanionHostStatusView | null} */
@@ -1437,32 +1441,48 @@ export function createLanQrModal(opts = {}) {
     const acquireHost = async () => {
         if (hostHandle) return hostHandle;
         if (!ensureCompanionHost) return null;
-        const resolved = await ensureCompanionHost();
-        if (destroyed) return null;
-        if (!resolved || typeof resolved.getStatus !== 'function') return null;
-        hostHandle = resolved;
-        hostStatus = resolved.getStatus();
-        if (typeof resolved.subscribeStatus === 'function') {
-            hostUnsub = resolved.subscribeStatus((nextStatus) => {
-                if (destroyed) return;
-                hostStatus = nextStatus ? { ...nextStatus } : resolved.getStatus();
-                render();
-                emitState();
+        if (hostAcquirePromise) return hostAcquirePromise;
+        const pending = Promise.resolve()
+            .then(() => ensureCompanionHost())
+            .then((resolved) => {
+                if (destroyed) return null;
+                if (!resolved || typeof resolved.getStatus !== 'function') return null;
+                hostHandle = resolved;
+                hostStatus = resolved.getStatus();
+                if (typeof resolved.subscribeStatus === 'function') {
+                    if (hostUnsub) {
+                        try {
+                            hostUnsub();
+                        } catch {}
+                        hostUnsub = null;
+                    }
+                    hostUnsub = resolved.subscribeStatus((nextStatus) => {
+                        if (destroyed) return;
+                        hostStatus = nextStatus ? { ...nextStatus } : resolved.getStatus();
+                        render();
+                        emitState();
+                    });
+                }
+                return hostHandle;
+            })
+            .finally(() => {
+                if (hostAcquirePromise === pending) hostAcquirePromise = null;
             });
-        }
-        return hostHandle;
+        hostAcquirePromise = pending;
+        return pending;
     };
 
     const ensureLiteHostReady = async () => {
         if (destroyed || !modalOpen || currentMode !== 'lite') return;
         if (lanInfoError || !lanInfo || lanInfo.companionLiteSupported !== true) return;
+        if (hostBusy) return;
+        hostBusy = true;
         try {
             const host = await acquireHost();
             if (!host || destroyed) return;
             const st = host.getStatus();
             hostStatus = st;
             if (!userManuallyStopped && st.state === 'idle' && !st.running) {
-                hostBusy = true;
                 hostStatus = { ...st, state: 'starting' };
                 render();
                 try {
@@ -1479,8 +1499,6 @@ export function createLanQrModal(opts = {}) {
                             error: String(err?.message || 'Không thể khởi động PC Host'),
                         };
                     }
-                } finally {
-                    hostBusy = false;
                 }
             }
         } catch (err) {
@@ -1491,6 +1509,8 @@ export function createLanQrModal(opts = {}) {
                     error: String(err?.message || 'Không thể tải module PC Host'),
                 };
             }
+        } finally {
+            hostBusy = false;
         }
         if (!destroyed) {
             render();
@@ -1628,8 +1648,10 @@ export function createLanQrModal(opts = {}) {
                 liteFallbackEl.style.display = 'flex';
                 if (lanInfoError.status === 403) {
                     liteFallbackMsgEl.textContent = '⚠️ Chỉ hiển thị mã QR khi mở SillyTavern trực tiếp trên máy tính (127.0.0.1 / localhost).';
+                    fallbackToFullBtn.style.display = 'none';
                 } else {
                     liteFallbackMsgEl.textContent = '⚠️ Chế độ Lite Companion cần Server Plugin st-lagfix-server và cấu hình enableServerPlugins: true trong config.yaml (sau đó khởi động lại SillyTavern). Bạn có thể cài/bật 1 chạm trong ST-LagFix Optimizer hoặc chuyển sang Giao Diện ST Đầy Đủ (LAN).';
+                    fallbackToFullBtn.style.display = 'inline-flex';
                 }
                 return;
             }
@@ -1639,6 +1661,7 @@ export function createLanQrModal(opts = {}) {
                 bodyEl.style.display = 'none';
                 liteFallbackEl.style.display = 'flex';
                 liteFallbackMsgEl.textContent = '⚠️ Server Plugin st-lagfix-server hiện tại là phiên bản cũ (chưa hỗ trợ Lite Companion). Hãy mở ST-LagFix Optimizer để cập nhật Server Plugin và khởi động lại SillyTavern 1 lần, hoặc dùng tạm Giao Diện ST Đầy Đủ (LAN).';
+                fallbackToFullBtn.style.display = 'inline-flex';
                 return;
             }
 
@@ -1697,6 +1720,13 @@ export function createLanQrModal(opts = {}) {
                 return;
             }
 
+            if (actionError) {
+                errorEl.textContent = actionError;
+                errorEl.style.display = 'block';
+            } else {
+                errorEl.style.display = 'none';
+            }
+
             bodyEl.style.display = 'flex';
             if (st.running && st.pairToken) {
                 const liteUrl = buildLiteCompanionQrUrl(origin, st.pairToken);
@@ -1711,7 +1741,8 @@ export function createLanQrModal(opts = {}) {
                 } else if (needsTakeover) {
                     svgBoxEl.textContent = 'Tab PC khác đang giữ quyền Host — bấm "Chiếm quyền Host" để hiển thị mã QR tại tab này.';
                 } else if (st.state === 'error') {
-                    svgBoxEl.textContent = `Không thể tạo mã QR Lite (${String(st.error || 'lỗi PC Host')}).`;
+                    const errDetail = String(st.error || st.lastError || 'lỗi PC Host').trim();
+                    svgBoxEl.textContent = `Không thể tạo mã QR Lite (${errDetail}).`;
                 } else {
                     svgBoxEl.textContent = 'PC Host đang tắt — bật công tắc PC Host ở trên để tạo mã QR Lite.';
                 }
@@ -1753,6 +1784,7 @@ export function createLanQrModal(opts = {}) {
     const fetchLanInfo = async () => {
         const mySeq = ++reqSeq;
         lanInfoError = null;
+        actionError = '';
         if (refreshBtn) refreshBtn.disabled = true;
 
         if (!fetchFn) {
@@ -1841,6 +1873,7 @@ export function createLanQrModal(opts = {}) {
     const switchMode = async (nextMode) => {
         const normalized = nextMode === 'full' ? 'full' : 'lite';
         currentMode = normalized;
+        actionError = '';
         render();
         emitState();
         if (normalized === 'lite') {
@@ -1873,6 +1906,16 @@ export function createLanQrModal(opts = {}) {
         backdropEl.style.justifyContent = 'center';
         backdropEl.style.padding = '16px';
         backdropEl.style.boxSizing = 'border-box';
+        if (typeof backdropEl.style?.setProperty === 'function') {
+            backdropEl.style.setProperty('--st-cc-bg', '#0b111c');
+            backdropEl.style.setProperty('--st-cc-surface', '#121a29');
+            backdropEl.style.setProperty('--st-cc-surface-elev', '#182336');
+            backdropEl.style.setProperty('--st-cc-border', '#24344d');
+            backdropEl.style.setProperty('--st-cc-text', '#edf2f9');
+            backdropEl.style.setProperty('--st-cc-muted', '#94a6bf');
+            backdropEl.style.setProperty('--st-cc-accent', '#38bdf8');
+            backdropEl.style.setProperty('--st-cc-accent-hover', 'rgba(56, 189, 248, 0.25)');
+        }
 
         const dialog = doc.createElement('div');
         dialog.id = 'st_sb_lan_qr_modal_dialog';
@@ -2339,6 +2382,7 @@ export function createLanQrModal(opts = {}) {
             render();
         });
         hostToggleEl.addEventListener('change', async () => {
+            actionError = '';
             const wantOn = Boolean(hostToggleEl.checked);
             if (!wantOn) {
                 userManuallyStopped = true;
@@ -2378,6 +2422,7 @@ export function createLanQrModal(opts = {}) {
             }
         });
         takeoverBtn.addEventListener('click', async () => {
+            actionError = '';
             userManuallyStopped = false;
             hostBusy = true;
             render();
@@ -2406,17 +2451,21 @@ export function createLanQrModal(opts = {}) {
         pinToggleEl.addEventListener('change', async () => {
             if (!hostHandle) return;
             const pinRequired = Boolean(pinToggleEl.checked);
+            actionError = '';
             hostBusy = true;
             render();
             try {
-                await hostHandle.rotatePairing({ pinRequired });
-                if (!destroyed) hostStatus = hostHandle.getStatus();
+                const res = await hostHandle.rotatePairing({ pinRequired });
+                if (!destroyed) {
+                    hostStatus = hostHandle.getStatus();
+                    if (res && res.ok === false) {
+                        actionError = `⚠️ Không thể đổi cấu hình PIN (${String(res.error || 'yêu cầu thất bại')}).`;
+                    }
+                }
             } catch (err) {
                 if (!destroyed) {
-                    hostStatus = {
-                        ...(hostHandle.getStatus() || { running: false }),
-                        error: String(err?.message || 'Không thể đổi cấu hình PIN'),
-                    };
+                    hostStatus = hostHandle.getStatus();
+                    actionError = `⚠️ Không thể đổi cấu hình PIN (${String(err?.message || 'lỗi không xác định')}).`;
                 }
             } finally {
                 hostBusy = false;
@@ -2428,17 +2477,21 @@ export function createLanQrModal(opts = {}) {
         });
         revokeBtn.addEventListener('click', async () => {
             if (!hostHandle) return;
+            actionError = '';
             hostBusy = true;
             render();
             try {
-                await hostHandle.revokeAll();
-                if (!destroyed) hostStatus = hostHandle.getStatus();
+                const res = await hostHandle.revokeAll();
+                if (!destroyed) {
+                    hostStatus = hostHandle.getStatus();
+                    if (res && res.ok === false) {
+                        actionError = `⚠️ Không thể thu hồi phiên (${String(res.error || 'yêu cầu thất bại')}).`;
+                    }
+                }
             } catch (err) {
                 if (!destroyed) {
-                    hostStatus = {
-                        ...(hostHandle.getStatus() || { running: false }),
-                        error: String(err?.message || 'Không thể thu hồi phiên'),
-                    };
+                    hostStatus = hostHandle.getStatus();
+                    actionError = `⚠️ Không thể thu hồi phiên (${String(err?.message || 'lỗi không xác định')}).`;
                 }
             } finally {
                 hostBusy = false;
@@ -2468,9 +2521,13 @@ export function createLanQrModal(opts = {}) {
         ensureDomMounted();
         if (!backdropEl) return;
 
+        const wasAlreadyOpen = modalOpen;
         currentMode = initialMode === 'full' ? 'full' : 'lite';
-        userManuallyStopped = false;
-        lanInfoLoadedThisOpen = false;
+        actionError = '';
+        if (!wasAlreadyOpen) {
+            userManuallyStopped = false;
+            lanInfoLoadedThisOpen = false;
+        }
         modalOpen = true;
         backdropEl.removeAttribute('hidden');
         backdropEl.style.display = 'flex';
@@ -2505,6 +2562,7 @@ export function createLanQrModal(opts = {}) {
         close();
         destroyed = true;
         reqSeq++;
+        hostAcquirePromise = null;
         if (copyResetTimer) {
             clearTimeout(copyResetTimer);
             copyResetTimer = null;

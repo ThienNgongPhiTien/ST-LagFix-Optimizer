@@ -217,8 +217,18 @@ class MockElement {
         this.parentNode = null;
         /** @type {Map<string, string>} */
         this.attributes = new Map();
-        /** @type {Record<string, string>} */
-        this.style = {};
+        /** @type {Record<string, any>} */
+        this.style = {
+            /** @type {Map<string, string>} */
+            _props: new Map(),
+            setProperty(/** @type {string} */ k, /** @type {string} */ v) {
+                this._props.set(String(k), String(v));
+                this[k] = String(v);
+            },
+            getPropertyValue(/** @type {string} */ k) {
+                return this._props.get(String(k)) ?? '';
+            },
+        };
         /** @type {Map<string, Function[]>} */
         this.listeners = new Map();
         this.disabled = false;
@@ -1046,6 +1056,153 @@ test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, Legacy Plugin, Lis
         assert.ok(urlCode && legacyWarn);
         assert.equal(urlCode.textContent, 'http://203.0.113.55:8123');
         assert.notEqual(legacyWarn.style.display, 'none');
+        modal.destroy();
+    }
+});
+
+test('V15.0-T4-4 (Review Hardening — lastError, Action Errors, CSS Vars, Concurrent Acquire, 403 & Re-entrant Open)', async () => {
+    const sampleLanInfo = {
+        ok: true,
+        hostPlatform: 'win32',
+        listen: true,
+        port: 8000,
+        sslEnabled: false,
+        whitelistMode: true,
+        hasLanWhitelist: true,
+        hasLegacyWhitelistTxt: false,
+        companionLiteSupported: true,
+        enableUserAccounts: false,
+        primary: { name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' },
+        interfaces: [{ name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' }],
+        urls: [{ name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', url: 'http://198.51.100.77:8000', isVirtual: false, tag: 'Wi-Fi' }],
+    };
+
+    // 1. status.lastError parity + rotatePairing/revokeAll { ok: false, error } + --st-cc-* CSS custom properties + re-entrant open()
+    {
+        const env = createMockEnv();
+        const host = createMockHost();
+        let fetchCount = 0;
+
+        host.rotatePairing = async () => ({ ok: false, error: 'CSRF expired' });
+        host.revokeAll = async () => ({ ok: false, error: 'Host offline' });
+
+        const modal = qrWidget.createLanQrModal({
+            doc: env.doc,
+            win: env.win,
+            nav: env.nav,
+            fetchFn: async () => {
+                fetchCount++;
+                return /** @type {any} */ ({ ok: true, status: 200, json: async () => sampleLanInfo });
+            },
+            ensureCompanionHost: async () => host,
+        });
+
+        await modal.open('lite');
+        assert.equal(fetchCount, 1);
+
+        const backdrop = env.doc.getElementById('st_sb_lan_qr_modal_backdrop');
+        assert.ok(backdrop);
+        for (const prop of ['--st-cc-bg', '--st-cc-surface', '--st-cc-surface-elev', '--st-cc-border', '--st-cc-text', '--st-cc-muted', '--st-cc-accent', '--st-cc-accent-hover']) {
+            assert.ok(backdrop.style.getPropertyValue(prop), `Missing CSS custom property ${prop}`);
+        }
+
+        const errorEl = env.doc.getElementById('st_sb_qr_error');
+        const pinToggle = env.doc.getElementById('st_sb_qr_pin_toggle');
+        const revokeBtn = env.doc.getElementById('st_sb_qr_revoke_btn');
+        const statusBadge = env.doc.getElementById('st_sb_qr_host_status');
+        const svgBox = env.doc.getElementById('st_sb_qr_svg_box');
+        assert.ok(errorEl && pinToggle && revokeBtn && statusBadge && svgBox);
+
+        pinToggle.checked = true;
+        await pinToggle.dispatchEvent('change');
+        assert.notEqual(errorEl.style.display, 'none');
+        assert.match(errorEl.textContent, /CSRF expired/);
+
+        await revokeBtn.dispatchEvent('click');
+        assert.notEqual(errorEl.style.display, 'none');
+        assert.match(errorEl.textContent, /Host offline/);
+
+        // Re-entrant open('full') while already open switches mode without redundant /lan-info fetch & clears actionError
+        await modal.open('full');
+        assert.equal(modal.getMode(), 'full');
+        assert.equal(fetchCount, 1, 'Re-entrant open() while already open must not refetch /lan-info');
+        assert.equal(errorEl.style.display, 'none');
+
+        await modal.open('lite');
+        assert.equal(fetchCount, 1);
+
+        // status.lastError fallback when status.error is empty
+        host._setStatus({ state: 'error', running: false, pairToken: '', error: '', lastError: 'SSE stream dropped' });
+        assert.match(statusBadge.textContent, /SSE stream dropped/);
+        assert.match(svgBox.textContent, /SSE stream dropped/);
+
+        modal.destroy();
+    }
+
+    // 2. Concurrent acquireHost() coalescing: ensureCompanionHost & subscribeStatus invoked only once
+    {
+        const env = createMockEnv();
+        const host = createMockHost();
+        let ensureCalls = 0;
+        let subscribeCalls = 0;
+        const origSub = host.subscribeStatus.bind(host);
+        host.subscribeStatus = (cb) => {
+            subscribeCalls++;
+            return origSub(cb);
+        };
+
+        const { promise: deferredHost, resolve: resolveHost } = Promise.withResolvers();
+
+        const modal = qrWidget.createLanQrModal({
+            doc: env.doc,
+            win: env.win,
+            nav: env.nav,
+            fetchFn: async () => /** @type {any} */ ({ ok: true, status: 200, json: async () => sampleLanInfo }),
+            ensureCompanionHost: () => {
+                ensureCalls++;
+                return deferredHost;
+            },
+        });
+
+        const openPromise = modal.open('lite');
+        // Allow fetchLanInfo() to resolve and enter acquireHost()
+        await new Promise((r) => setTimeout(r, 10));
+        const takeoverBtn = env.doc.getElementById('st_sb_qr_takeover_btn');
+        assert.ok(takeoverBtn);
+        const concurrentTakeover = takeoverBtn.dispatchEvent('click');
+
+        resolveHost(host);
+        await Promise.all([openPromise, concurrentTakeover]);
+
+        assert.equal(ensureCalls, 1, 'Concurrent acquireHost() must call ensureCompanionHost only once');
+        assert.equal(subscribeCalls, 1, 'Concurrent acquireHost() must subscribeStatus only once');
+        assert.equal(host._stats().subscriberCount, 1);
+        modal.destroy();
+        assert.equal(host._stats().subscriberCount, 0);
+    }
+
+    // 3. HTTP 403 hides fallbackToFullBtn, while 404 restores inline-flex
+    {
+        const env = createMockEnv();
+        let currentStatus = 403;
+        const modal = qrWidget.createLanQrModal({
+            doc: env.doc,
+            win: env.win,
+            nav: env.nav,
+            fetchFn: async () => /** @type {any} */ ({ ok: false, status: currentStatus, json: async () => ({}) }),
+        });
+
+        await modal.open('lite');
+        const fallbackEl = env.doc.getElementById('st_sb_qr_lite_fallback');
+        const fallbackBtn = env.doc.getElementById('st_sb_qr_fallback_to_full');
+        const refreshBtn = env.doc.getElementById('st_sb_qr_modal_refresh');
+        assert.ok(fallbackEl && fallbackBtn && refreshBtn);
+        assert.notEqual(fallbackEl.style.display, 'none');
+        assert.equal(fallbackBtn.style.display, 'none', '403 loopback error must hide fallbackToFullBtn');
+
+        currentStatus = 404;
+        await refreshBtn.dispatchEvent('click');
+        assert.equal(fallbackBtn.style.display, 'inline-flex', 'Non-403 error must restore fallbackToFullBtn');
         modal.destroy();
     }
 });
