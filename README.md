@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.3.1` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v14.4.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -109,6 +109,11 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
    - **Bảo vệ bàn phím ảo, tự cứu nháp & truyền tải LAN:** Tự bảo vệ khung nhập khi mở bàn phím ảo di động và lưu nháp `#send_textarea` + vị trí cuộn qua `pagehide` trên mọi thiết bị di động *(kể cả Android chạy cục bộ trên Termux `127.0.0.1`)*; bổ sung nén **`gzip`** dự phòng cho luồng chat NDJSON và cache/nén `.wasm` trên HTTP LAN cho trình duyệt Android đời cũ.
    - **Bộ lọc Extension cục bộ theo thiết bị:** Mặc định tắt lúc mới vào; trong **⚡ ST-SpeedBoost** có nút 1 chạm **📱 Bật Chế Độ Siêu Gọn Điện Thoại** và danh sách tích chọn từng extension bên thứ 3 *(bỏ qua tải JS/CSS ngay trên điện thoại trước khi chạy, tự động giữ nguyên 100% extension tích hợp sẵn, nhóm lõi, `generate_interceptor` & phụ thuộc, `0` tác động tới `settings.json` PC)* cùng công tắc **Thu gọn nút nổi ngoài khi đọc** và cache tĩnh HTTP LAN `30s` giảm bão `304` khi tải lại.
 
+### 🎛️ Trung Tâm Điều Khiển ST-LagFix & Bộ Gom Nút Nổi (`v14.4.0`)
+
+- **Ngăn thu gọn 3 nút nhanh + Trung Tâm Điều Khiển 6 Tab:** Mở **Extensions → ⚡ ST-SpeedBoost** giờ chỉ hiện tóm tắt trạng thái, điểm sức khỏe gần nhất *(lưu cache 24 giờ)* và 3 công tắc hay dùng nhất (**Bộ Gom Nút Nổi**, **Chế Độ Siêu Nhẹ Di Động / LAN**, **Đứng Chữ Khi Streaming**); bấm **Mở Trung Tâm Điều Khiển ST-LagFix** để mở bảng 6 Tab (*Tổng Quan, Nút Nổi, Di Động & LAN, Mượt & Hiển Thị, RAM & Cache, Nâng Cao & Log*) theo chuẩn modal trên PC / full-sheet trên di động (`100%` cục bộ, không quét nặng khi chỉ mở ngăn Extensions).
+- **Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`):** Mặc định **TẮT** *(trên di động tự gợi ý 1 chạm khi có `>= 3` nút nổi che khung chat)*; gom gọn nút nổi và pill bên thứ 3 vào **Tay Cầm Mép** *(di động)* hoặc **Nút Tròn FAB** *(PC)* mà **không nhân bản hay di chuyển node DOM gốc**, giữ nguyên 100% sự kiện click, tự nhả khi widget bung popup tại chỗ và hỗ trợ **Danh sách loại trừ** chọn nhanh hoặc nhập tay `#id`/`.class`/từ khóa *(lưu 100% trong `localStorage`, `0` ghi `settings.json`)*.
+
 ---
 
 ## 2. Mỗi khi chơi cần mở file nào? (RẤT QUAN TRỌNG!)
@@ -204,6 +209,7 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`docs/V14.1_LAN_IOS_DESIGN.md`**](docs/V14.1_LAN_IOS_DESIGN.md) — Thiết kế kết nối Wi-Fi LAN + mã QR & chế độ `iOS WebKit Thin-Client` chống tràn RAM Safari.
 - [**`docs/V14.2_LOW_RAM_MOBILE_DESIGN.md`**](docs/V14.2_LOW_RAM_MOBILE_DESIGN.md) — Thiết kế chế độ siêu nhẹ cho máy di động RAM thấp (2–3 GB), bộ lọc extension cục bộ & tăng tốc tải lại HTTP LAN.
 - [**`docs/V14.3_ANDROID_LAN_DESIGN.md`**](docs/V14.3_ANDROID_LAN_DESIGN.md) — Thiết kế hỗ trợ toàn diện Wi-Fi LAN cho Android (máy khách nhiều trình duyệt & máy chủ Termux 11+).
+- [**`docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md`**](docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md) — Thiết kế Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`) & Trung Tâm Điều Khiển ST-LagFix 6 Tab.
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---

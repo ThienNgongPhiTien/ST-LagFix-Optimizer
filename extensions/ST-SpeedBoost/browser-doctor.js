@@ -7,7 +7,119 @@ const _inFlightByWin = new WeakMap();
 
 const SOFTWARE_GPU_RE = /SwiftShader|llvmpipe|Software|Microsoft Basic Render/i;
 const THIRD_PARTY_EXT_RE = /\/scripts\/extensions\/third-party\/([^/?#]+)\/([^?#]*)/i;
+const SELF_DIAG_INVOKER_RE = /st_sb_(?:full_diag_btn|cc_quick_diag)\b/i;
 const REFRESH_TIERS = [60, 75, 90, 120, 144, 165, 240];
+
+export const LAST_DIAG_SCORE_STORAGE_KEY = 'st_sb_last_diag_score_v1';
+export const LAST_DIAG_SCORE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * @param {number} score
+ * @param {boolean} [hasCrit]
+ * @param {boolean} [hasWarn]
+ * @returns {'ok' | 'warn' | 'crit'}
+ */
+function deriveDiagGrade(score, hasCrit = false, hasWarn = false) {
+    if (score < 55 || hasCrit) return 'crit';
+    if (score < 85 || hasWarn) return 'warn';
+    return 'ok';
+}
+
+/**
+ * @param {any} [win]
+ * @returns {Pick<Storage, 'getItem' | 'setItem'> | null}
+ */
+function getSafeLocalStorage(win = null) {
+    if (win && typeof win === 'object') {
+        try {
+            return win.localStorage || null;
+        } catch {
+            return null;
+        }
+    }
+    try {
+        if (typeof window !== 'undefined' && window?.localStorage) {
+            return window.localStorage;
+        }
+    } catch {}
+    try {
+        const desc = typeof globalThis !== 'undefined'
+            ? Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+            : null;
+        if (desc && 'value' in desc && desc.value) {
+            return desc.value;
+        }
+    } catch {}
+    return null;
+}
+
+/**
+ * Reads the 24h cached browser diagnosis score from localStorage.
+ * @param {Pick<Storage, 'getItem'> | null} [storage]
+ * @param {number} [nowMs]
+ * @returns {{ score: number, grade: string, ts: number, stale: boolean } | null}
+ */
+export function readCachedDiagScore(storage = undefined, nowMs = Date.now()) {
+    const store = storage === undefined ? getSafeLocalStorage() : storage;
+    if (!store || typeof store.getItem !== 'function') return null;
+    try {
+        const raw = store.getItem(LAST_DIAG_SCORE_STORAGE_KEY);
+        if (!raw || typeof raw !== 'string') return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        const rawScore = parsed.score;
+        if (typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) {
+            return null;
+        }
+        const rawTs = parsed.ts;
+        if (typeof rawTs !== 'number' || !Number.isFinite(rawTs) || rawTs <= 0) {
+            return null;
+        }
+        const score = Math.round(rawScore);
+        const ts = Math.round(rawTs);
+        const rawGrade = typeof parsed.grade === 'string' ? parsed.grade.trim() : '';
+        const grade = (rawGrade === 'ok' || rawGrade === 'warn' || rawGrade === 'crit')
+            ? rawGrade
+            : deriveDiagGrade(score);
+        const now = (typeof nowMs === 'number' && Number.isFinite(nowMs)) ? nowMs : Date.now();
+        const stale = (ts > now + 60_000) || ((now - ts) >= LAST_DIAG_SCORE_TTL_MS);
+        return { score, grade, ts, stale };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Persists the latest browser diagnosis score into localStorage (best-effort, never throws).
+ * @param {{ score?: number, grade?: string } | null} report
+ * @param {Pick<Storage, 'setItem'> | null} [storage]
+ * @param {number} [nowMs]
+ * @returns {{ score: number, grade: string, ts: number } | null}
+ */
+export function writeCachedDiagScore(report, storage = undefined, nowMs = Date.now()) {
+    if (!report || typeof report !== 'object') return null;
+    const rawScore = report.score;
+    if (typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) {
+        return null;
+    }
+    const store = storage === undefined ? getSafeLocalStorage() : storage;
+    if (!store || typeof store.setItem !== 'function') return null;
+    const score = Math.round(rawScore);
+    const rawGrade = typeof report.grade === 'string' ? report.grade.trim() : '';
+    const grade = (rawGrade === 'ok' || rawGrade === 'warn' || rawGrade === 'crit')
+        ? rawGrade
+        : deriveDiagGrade(score);
+    const ts = (typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0)
+        ? Math.round(nowMs)
+        : Date.now();
+    const payload = { score, grade, ts };
+    try {
+        store.setItem(LAST_DIAG_SCORE_STORAGE_KEY, JSON.stringify(payload));
+        return payload;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * @param {any} val
@@ -902,6 +1014,38 @@ export async function measureLivePerformance({
     /** @type {'loaf' | 'longtask' | 'none'} */
     let observerMode = 'none';
 
+    const yieldBeforeObserve = () => new Promise((resolve) => {
+        let settled = false;
+        /** @type {any} */
+        let timer = null;
+        /** @type {number | null} */
+        let rafId = null;
+        const done = () => {
+            if (settled) return;
+            settled = true;
+            if (timer !== null) { clearT(timer); timer = null; }
+            if (rafId !== null && caf) { try { caf(rafId); } catch {} rafId = null; }
+            resolve(undefined);
+        };
+        if (raf) {
+            timer = setT(done, 100);
+            timer?.unref?.();
+            try {
+                rafId = raf(() => done());
+            } catch {
+                if (timer !== null) { clearT(timer); timer = null; }
+                timer = setT(done, 0);
+                timer?.unref?.();
+            }
+        } else {
+            timer = setT(done, 0);
+            timer?.unref?.();
+        }
+    });
+
+    // Yield one frame so synchronous click-handler work finishes before LoAF attribution starts.
+    await yieldBeforeObserve();
+
     const PO = win?.PerformanceObserver || globalThis.PerformanceObserver;
     if (typeof PO === 'function') {
         const supportsLoaf = Array.isArray(PO.supportedEntryTypes) && PO.supportedEntryTypes.includes('long-animation-frame');
@@ -912,22 +1056,35 @@ export async function measureLivePerformance({
                     for (const e of entries) {
                         const durationMs = round1(Number(e?.duration) || 0);
                         if (durationMs < 50) continue;
-                        const blockingMs = round1(Number(e?.blockingDuration) || 0);
+                        const allScripts = Array.isArray(e?.scripts) ? e.scripts.filter(Boolean) : [];
+                        /** @type {any} */
+                        let rawTopScript = null;
+                        for (const sc of allScripts) {
+                            if (!rawTopScript || (Number(sc.duration) || 0) > (Number(rawTopScript.duration) || 0)) {
+                                rawTopScript = sc;
+                            }
+                        }
+                        const nonSelfScripts = allScripts.filter((/** @type {any} */ sc) => !SELF_DIAG_INVOKER_RE.test(String(sc.invoker || '')));
+                        if (allScripts.length > 0) {
+                            if (nonSelfScripts.length === 0) continue;
+                            const topIsSelf = Boolean(rawTopScript && SELF_DIAG_INVOKER_RE.test(String(rawTopScript.invoker || '')));
+                            const hasSignificantNonSelf = nonSelfScripts.some((/** @type {any} */ sc) => (Number(sc.duration) || 0) >= 50);
+                            if (topIsSelf && !hasSignificantNonSelf) continue;
+                        }
+                        let blockingMs = round1(Number(e?.blockingDuration) || 0);
                         let renderMs = 0;
                         if (Number.isFinite(Number(e?.renderStart)) && Number.isFinite(Number(e?.startTime))) {
                             const endTs = Number(e.startTime) + Number(e.duration || 0);
                             renderMs = round1(Math.max(0, endTs - Number(e.renderStart)));
                         }
+                        /** @type {any} */
                         let topScript = null;
                         let scriptSum = 0;
-                        if (Array.isArray(e?.scripts)) {
-                            for (const sc of e.scripts) {
-                                if (!sc) continue;
-                                const scDur = Number(sc.duration) || 0;
-                                scriptSum += scDur;
-                                if (!topScript || scDur > (Number(topScript.duration) || 0)) {
-                                    topScript = sc;
-                                }
+                        for (const sc of nonSelfScripts) {
+                            const scDur = Number(sc.duration) || 0;
+                            scriptSum += scDur;
+                            if (!topScript || scDur > (Number(topScript.duration) || 0)) {
+                                topScript = sc;
                             }
                         }
                         rawLoaf.push({
@@ -1418,10 +1575,7 @@ export function evaluateBrowserDoctorReport(raw = {}) {
     const score = Math.max(0, Math.min(100, 100 - totalPenalty));
     const hasCrit = sortedFindings.some((f) => f.severity === 'crit');
     const hasWarn = sortedFindings.some((f) => f.severity === 'warn');
-    /** @type {'ok' | 'warn' | 'crit'} */
-    const grade = (score < 55 || hasCrit)
-        ? 'crit'
-        : ((score < 85 || hasWarn) ? 'warn' : 'ok');
+    const grade = deriveDiagGrade(score, hasCrit, hasWarn);
 
     const publicFindings = sortedFindings.map(({ severity, code, title, detail, fix }) => ({
         severity,
@@ -1688,6 +1842,7 @@ export function runFullBrowserDiagnosis({
                 perf,
                 lagSnapshot,
             });
+            writeCachedDiagScore(report, getSafeLocalStorage(win));
             const plainText = formatBrowserDoctorText(report);
             return { ...report, plainText };
         } finally {

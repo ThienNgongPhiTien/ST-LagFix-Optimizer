@@ -1,0 +1,1654 @@
+// @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1'));
+const V14_4_MARKER = '/* === ST-LagFix v14.4 Control Center & Floating Dock === */';
+
+/**
+ * @param {string} css
+ * @returns {string}
+ */
+function extractV144Section(css) {
+    const idx = css.indexOf(V14_4_MARKER);
+    assert.ok(idx >= 0, `style.css must contain delimiter ${V14_4_MARKER}`);
+    return css.slice(idx);
+}
+
+test('V14.4-4: style.css defines Dark Telemetry Cockpit tokens, Control Center, Floating Dock & mobile full-sheet rules', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const section = extractV144Section(css);
+
+    for (const tokenValue of [
+        '#0b111c',
+        '#121a29',
+        '#182336',
+        '#24344d',
+        '#edf2f9',
+        '#94a6bf',
+        '#38bdf8',
+        '#10b981',
+        '#f59e0b',
+        '#ef4444',
+    ]) {
+        assert.ok(section.includes(tokenValue), `v14.4 CSS section must define palette token ${tokenValue}`);
+    }
+
+    for (const selector of [
+        '.st-cc-summary',
+        '.st-cc-mobile-banner',
+        '.st-cc-quick-list',
+        '.st-cc-quick-row',
+        '.st-cc-switch',
+        '.st-cc-open-cta',
+        '.st-cc-backdrop',
+        '.st-cc-modal',
+        '.st-cc-header',
+        '.st-cc-body',
+        '.st-cc-rail',
+        '.st-cc-tablist',
+        '.st-cc-tab',
+        '.st-cc-panels',
+        '.st-cc-panel',
+        '.st-cc-card',
+        '.st-cc-help-grid',
+        '.st-cc-seg-group',
+        '.st-cc-exclude-list',
+        '.st-dock-trigger',
+        '.st-dock-scrim',
+        '.st-dock-panel',
+        '.st-dock-pagination',
+        '.st-dock-badge',
+    ]) {
+        assert.ok(section.includes(selector), `v14.4 CSS section must style ${selector}`);
+    }
+
+    assert.match(section, /body\.st-cc-open\s*\{[^}]*overflow:\s*hidden/);
+    assert.match(section, /\.st-cc-modal\s+select[\s\S]*color-scheme:\s*dark/);
+    assert.match(section, /@media\s*\(\s*max-width:\s*768px\s*\)/);
+    assert.ok(section.includes('var(--st-vv-height, 100dvh)'), 'Mobile full-sheet must use var(--st-vv-height, 100dvh)');
+    assert.ok(section.includes('env(safe-area-inset-bottom'), 'Mobile full-sheet must honor env(safe-area-inset-bottom)');
+    assert.match(section, /min-height:\s*44px/);
+    assert.match(section, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
+    assert.ok(section.includes('html.st-ultra-lite'), 'v14.4 CSS must disable transitions under html.st-ultra-lite');
+    assert.ok(section.includes('html.st-ios-ultra-lite'), 'v14.4 CSS must disable transitions under html.st-ios-ultra-lite');
+
+    const mobileBlockMatch = section.match(/@media\s*\(\s*max-width:\s*768px\s*\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(mobileBlockMatch, 'v14.4 CSS must define @media (max-width: 768px) block');
+    const mobileBlock = mobileBlockMatch[1];
+    assert.match(mobileBlock, /\.st-dock-panel-header\s*\{[^}]*height:\s*45px[^}]*padding:\s*0\s+4px\s+0\s+12px/s);
+    assert.match(mobileBlock, /\.st-dock-pagination[\s\S]*?\.st-dock-pager\s*\{[^}]*height:\s*48px[^}]*padding:\s*0\s+10px/s);
+    assert.ok(
+        section.includes('.st-cc-backdrop *::after'),
+        'reduced-motion / ultra-lite rules must also cover *::before and *::after pseudo-elements',
+    );
+});
+
+test('V14.4-4: FM5 & D3e strict CSS prohibitions hold across v14.4 section and entire style.css', () => {
+    const fullCss = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const section = extractV144Section(fullCss);
+
+    assert.equal(/backdrop-filter/i.test(section), false, 'v14.4 CSS section must have ZERO backdrop-filter');
+    assert.equal(/transition\s*:\s*all\b/i.test(section), false, 'v14.4 CSS section must have ZERO transition: all');
+    assert.equal(/html\s*\[style/i.test(section), false, 'v14.4 CSS section must have ZERO html[style*=...]');
+    assert.equal(/:has\(/i.test(section), false, 'v14.4 CSS section must have ZERO :has(');
+    assert.equal(/\.menu_button\b/.test(section), false, 'v14.4 CSS section must not use .menu_button chrome rules');
+
+    assert.equal(/html[^\s,{]*\[style[*$^]?=/.test(fullCss), false, 'entire style.css must have ZERO html[style*=...]');
+    for (const line of fullCss.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
+        if (trimmed.includes(':has(')) {
+            assert.ok(
+                trimmed.includes(':not(.st-v9-compat)'),
+                `D3e invariant violated: :has( line missing :not(.st-v9-compat): ${trimmed}`,
+            );
+        }
+    }
+});
+
+test('V14.4-4: exact z-index ladder and line-cap invariants hold', () => {
+    const fullCss = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const section = extractV144Section(fullCss);
+
+    assert.match(section, /\.st-dock-trigger[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*9990\b/s);
+    assert.match(section, /\.st-dock-scrim[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*9995\b/s);
+    assert.match(section, /\.st-dock-panel[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*9996\b/s);
+    assert.match(section, /\.st-cc-backdrop[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*10050\b/s);
+
+    const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
+    assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
+});
+
+// ---------------------------------------------------------------------------
+// V14.4-5: Compact Drawer, 3 Quick Toggles, Mobile Banner & 6-Tab Control Center
+// ---------------------------------------------------------------------------
+
+const VOID_HTML_TAGS = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR']);
+
+/** @param {string} key */
+function camelToKebab(key) {
+    return key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+/**
+ * Lightweight mock CSSStyleDeclaration supporting setProperty/getPropertyValue/removeProperty.
+ */
+function createMockStyle() {
+    /** @type {Map<string, { value: string, priority: string }>} */
+    const props = new Map();
+
+    const raw = {
+        get cssText() {
+            return [...props.entries()]
+                .map(([k, v]) => `${k}: ${v.value}${v.priority ? ` !${v.priority}` : ''};`)
+                .join(' ');
+        },
+        set cssText(val) {
+            props.clear();
+            for (const part of String(val ?? '').split(';')) {
+                const idx = part.indexOf(':');
+                if (idx <= 0) continue;
+                const k = part.slice(0, idx).trim().toLowerCase();
+                let v = part.slice(idx + 1).trim();
+                let p = '';
+                if (/!important$/i.test(v)) {
+                    v = v.replace(/!important$/i, '').trim();
+                    p = 'important';
+                }
+                if (k && v) props.set(k, { value: v, priority: p });
+            }
+        },
+        setProperty(name, value, priority = '') {
+            const k = String(name).trim().toLowerCase();
+            if (value == null || value === '') {
+                props.delete(k);
+                return;
+            }
+            props.set(k, { value: String(value), priority: String(priority || '') });
+        },
+        getPropertyValue(name) {
+            return props.get(String(name).trim().toLowerCase())?.value || '';
+        },
+        getPropertyPriority(name) {
+            return props.get(String(name).trim().toLowerCase())?.priority || '';
+        },
+        removeProperty(name) {
+            const k = String(name).trim().toLowerCase();
+            const prev = props.get(k)?.value || '';
+            props.delete(k);
+            return prev;
+        },
+    };
+
+    return new Proxy(raw, {
+        get(target, prop, receiver) {
+            if (typeof prop === 'string' && !(prop in target)) {
+                return props.get(camelToKebab(prop))?.value || '';
+            }
+            return Reflect.get(target, prop, receiver);
+        },
+        set(target, prop, value, receiver) {
+            if (typeof prop === 'string' && !(prop in target)) {
+                const k = camelToKebab(prop);
+                if (value == null || value === '') props.delete(k);
+                else props.set(k, { value: String(value), priority: '' });
+                return true;
+            }
+            return Reflect.set(target, prop, value, receiver);
+        },
+    });
+}
+
+/**
+ * Matches a single simple selector token (e.g. `#id`, `.cls`, `div.cls`, `[data-foo="bar"]`, `input[type="checkbox"]`).
+ * @param {any} el
+ * @param {string} simpleSel
+ * @returns {boolean}
+ */
+function matchesSimpleSelector(el, simpleSel) {
+    if (!el || el.nodeType !== 1) return false;
+    const s = simpleSel.trim();
+    if (!s || s === '*') return true;
+    let rest = s;
+
+    const tagMatch = rest.match(/^[a-zA-Z][a-zA-Z0-9_-]*/);
+    if (tagMatch) {
+        if (String(el.tagName || '').toUpperCase() !== tagMatch[0].toUpperCase()) return false;
+        rest = rest.slice(tagMatch[0].length);
+    }
+
+    while (rest.length > 0) {
+        if (rest.startsWith('#')) {
+            const m = rest.match(/^#([^\s.#[\]:>+~]+)/);
+            if (!m) return false;
+            if (el.id !== m[1]) return false;
+            rest = rest.slice(m[0].length);
+        } else if (rest.startsWith('.')) {
+            const m = rest.match(/^\.([^\s.#[\]:>+~]+)/);
+            if (!m) return false;
+            if (!el.classList.contains(m[1])) return false;
+            rest = rest.slice(m[0].length);
+        } else if (rest.startsWith('[')) {
+            const m = rest.match(/^\[([^\]=~|^$*]+)(?:([~|^$*]?=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/);
+            if (!m) return false;
+            const attrName = m[1].trim();
+            const op = m[2] || '';
+            const expected = m[3] ?? m[4] ?? m[5] ?? '';
+            if (!op) {
+                if (!el.hasAttribute(attrName)) return false;
+            } else {
+                const actual = el.getAttribute(attrName);
+                if (actual === null) return false;
+                if (op === '=' && actual !== expected) return false;
+                if (op === '*=' && !actual.includes(expected)) return false;
+                if (op === '^=' && !actual.startsWith(expected)) return false;
+                if (op === '$=' && !actual.endsWith(expected)) return false;
+            }
+            rest = rest.slice(m[0].length);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Matches comma-separated descendant selectors.
+ * @param {any} el
+ * @param {string} selector
+ * @returns {boolean}
+ */
+function matchesSelector(el, selector) {
+    for (const group of String(selector || '').split(',')) {
+        const parts = group.trim().split(/\s+/).filter(Boolean);
+        if (parts.length === 0) continue;
+        if (!matchesSimpleSelector(el, parts[parts.length - 1])) continue;
+        let ok = true;
+        let cur = el.parentElement;
+        for (let i = parts.length - 2; i >= 0; i--) {
+            let found = false;
+            while (cur) {
+                if (matchesSimpleSelector(cur, parts[i])) {
+                    found = true;
+                    cur = cur.parentElement;
+                    break;
+                }
+                cur = cur.parentElement;
+            }
+            if (!found) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} node
+ * @param {boolean} connected
+ */
+function markConnected(node, connected) {
+    node.isConnected = connected;
+    for (const c of node.children || []) markConnected(c, connected);
+}
+
+/**
+ * @param {any} root
+ * @param {(n: any) => void} visitor
+ */
+function walkDescendants(root, visitor) {
+    for (const c of root?.children || []) {
+        visitor(c);
+        walkDescendants(c, visitor);
+    }
+}
+
+/**
+ * @param {any} root
+ * @param {string} sel
+ * @returns {any}
+ */
+function findFirst(root, sel) {
+    let found = null;
+    const walk = (/** @type {any} */ node) => {
+        for (const c of node?.children || []) {
+            if (found) return;
+            if (matchesSelector(c, sel)) {
+                found = c;
+                return;
+            }
+            walk(c);
+        }
+    };
+    walk(root);
+    return found;
+}
+
+/**
+ * @param {any} root
+ * @param {string} sel
+ * @returns {any[]}
+ */
+function findAll(root, sel) {
+    /** @type {any[]} */
+    const out = [];
+    walkDescendants(root, (c) => {
+        if (matchesSelector(c, sel)) out.push(c);
+    });
+    return out;
+}
+
+/**
+ * @param {any} el
+ */
+function mockGetComputedStyle(el) {
+    const extra = el?._getMockComputed?.() || {};
+    const style = el?.style;
+    const read = (/** @type {string} */ k, /** @type {string} */ def) => style?.getPropertyValue?.(k) || extra[k] || def;
+    return {
+        position: read('position', 'static'),
+        display: read('display', 'block'),
+        visibility: read('visibility', 'visible'),
+        opacity: read('opacity', '1'),
+        pointerEvents: read('pointer-events', 'auto'),
+        transform: read('transform', 'none'),
+        filter: read('filter', 'none'),
+        perspective: read('perspective', 'none'),
+        backdropFilter: read('backdrop-filter', 'none'),
+        contain: read('contain', 'none'),
+        willChange: read('will-change', 'auto'),
+        getPropertyValue(prop) {
+            return read(prop, '');
+        },
+    };
+}
+
+/**
+ * Lightweight mock DOM environment that parses HTML templates into real queryable child nodes
+ * and supports event bubbling, style snapshots, and getBoundingClientRect for Floating Dock.
+ * @param {{ isMobileUa?: boolean, hostname?: string, viewportW?: number, viewportH?: number }} [envOpts]
+ */
+function createIntegrationEnv(envOpts = {}) {
+    const viewportW = envOpts.viewportW ?? (envOpts.isMobileUa ? 390 : 1366);
+    const viewportH = envOpts.viewportH ?? (envOpts.isMobileUa ? 844 : 900);
+    const hostname = envOpts.hostname ?? '127.0.0.1';
+    const isMobileUa = Boolean(envOpts.isMobileUa);
+
+    /** @type {Map<string, string>} */
+    const storageMap = new Map();
+    const localStorage = {
+        getItem: (k) => (storageMap.has(String(k)) ? /** @type {string} */ (storageMap.get(String(k))) : null),
+        setItem: (k, v) => { storageMap.set(String(k), String(v)); },
+        removeItem: (k) => { storageMap.delete(String(k)); },
+        clear: () => { storageMap.clear(); },
+    };
+
+    /** @type {Map<string, Set<Function>>} */
+    const docListeners = new Map();
+    /** @type {Map<string, Set<Function>>} */
+    const winListeners = new Map();
+
+    /** @type {any} */
+    let activeElement = null;
+
+    /**
+     * @param {string} tagName
+     */
+    function createEl(tagName) {
+        const tag = String(tagName || 'div').toUpperCase();
+        /** @type {Map<string, string>} */
+        const attrs = new Map();
+        /** @type {Set<string>} */
+        const classes = new Set();
+        /** @type {Map<string, Array<{ fn: Function, capture: boolean }>>} */
+        const listeners = new Map();
+        /** @type {any[]} */
+        const children = [];
+        const style = createMockStyle();
+        const dataset = new Proxy(/** @type {Record<string, string>} */ ({}), {
+            get(_t, prop) {
+                const k = `data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`;
+                return attrs.get(k);
+            },
+            set(_t, prop, val) {
+                const k = `data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`;
+                attrs.set(k, String(val));
+                return true;
+            },
+        });
+
+        let idVal = '';
+        let hiddenVal = false;
+        let checkedVal = false;
+        let valueVal = '';
+        let textVal = '';
+        let rawHtmlVal = '';
+        let rectVal = { left: 0, top: 0, width: 0, height: 0 };
+        /** @type {Record<string, string>} */
+        let computedExtra = {};
+
+        /** @type {any} */
+        const el = {
+            nodeType: 1,
+            tagName: tag,
+            style,
+            dataset,
+            children,
+            parentNode: null,
+            parentElement: null,
+            isConnected: false,
+            disabled: false,
+            type: '',
+            title: '',
+            get ownerDocument() { return doc; },
+            get firstElementChild() { return children[0] || null; },
+            get options() {
+                return el.querySelectorAll('option');
+            },
+            get id() { return idVal; },
+            set id(v) {
+                idVal = String(v ?? '');
+                if (idVal) attrs.set('id', idVal);
+                else attrs.delete('id');
+            },
+            get hidden() { return hiddenVal; },
+            set hidden(v) {
+                hiddenVal = Boolean(v);
+                if (hiddenVal) attrs.set('hidden', '');
+                else attrs.delete('hidden');
+            },
+            get checked() { return checkedVal; },
+            set checked(v) { checkedVal = Boolean(v); },
+            get value() {
+                if (tag === 'SELECT' && !valueVal) {
+                    const opts = el.querySelectorAll('option');
+                    const selOpt = opts.find((/** @type {any} */ o) => o.hasAttribute('selected')) || opts[0];
+                    return selOpt ? selOpt.value : '';
+                }
+                return valueVal;
+            },
+            set value(v) { valueVal = String(v ?? ''); },
+            get className() { return [...classes].join(' '); },
+            set className(v) {
+                classes.clear();
+                for (const c of String(v ?? '').split(/\s+/).filter(Boolean)) classes.add(c);
+            },
+            classList: {
+                add(...names) { for (const n of names) if (n) classes.add(n); },
+                remove(...names) { for (const n of names) classes.delete(n); },
+                contains(name) { return classes.has(name); },
+                toggle(name, force) {
+                    if (force === true) { classes.add(name); return true; }
+                    if (force === false) { classes.delete(name); return false; }
+                    if (classes.has(name)) { classes.delete(name); return false; }
+                    classes.add(name);
+                    return true;
+                },
+            },
+            get textContent() {
+                if (children.length === 0) return textVal;
+                return textVal + children.map((c) => c.textContent || '').join('');
+            },
+            set textContent(v) {
+                for (const c of children) { c.parentNode = null; c.parentElement = null; c.isConnected = false; }
+                children.length = 0;
+                rawHtmlVal = '';
+                textVal = String(v ?? '');
+            },
+            get innerHTML() { return rawHtmlVal; },
+            set innerHTML(html) {
+                for (const c of children) { c.parentNode = null; c.parentElement = null; c.isConnected = false; }
+                children.length = 0;
+                textVal = '';
+                rawHtmlVal = String(html ?? '');
+                parseHtmlInto(el, rawHtmlVal);
+            },
+            setAttribute(name, val) {
+                const k = String(name);
+                const s = String(val);
+                attrs.set(k, s);
+                if (k === 'id') idVal = s;
+                else if (k === 'class') el.className = s;
+                else if (k === 'hidden') hiddenVal = true;
+                else if (k === 'style') style.cssText = s;
+                else if (k === 'value') valueVal = s;
+                else if (k === 'checked') checkedVal = true;
+                else if (k === 'type') el.type = s;
+                else if (k === 'title') el.title = s;
+            },
+            getAttribute(name) {
+                const k = String(name);
+                if (k === 'class') return el.className || null;
+                if (k === 'id') return idVal || null;
+                return attrs.has(k) ? /** @type {string} */ (attrs.get(k)) : null;
+            },
+            hasAttribute(name) {
+                const k = String(name);
+                if (k === 'id') return Boolean(idVal);
+                if (k === 'hidden') return hiddenVal || attrs.has('hidden');
+                return attrs.has(k);
+            },
+            removeAttribute(name) {
+                const k = String(name);
+                attrs.delete(k);
+                if (k === 'id') idVal = '';
+                if (k === 'hidden') hiddenVal = false;
+            },
+            appendChild(child) {
+                if (!child) return child;
+                if (child.parentNode && child.parentNode !== el) child.parentNode.removeChild?.(child);
+                child.parentNode = el;
+                child.parentElement = el;
+                markConnected(child, el.isConnected);
+                children.push(child);
+                return child;
+            },
+            removeChild(child) {
+                const idx = children.indexOf(child);
+                if (idx >= 0) {
+                    children.splice(idx, 1);
+                    child.parentNode = null;
+                    child.parentElement = null;
+                    markConnected(child, false);
+                }
+                return child;
+            },
+            remove() {
+                el.parentNode?.removeChild?.(el);
+            },
+            contains(node) {
+                let cur = node;
+                while (cur) {
+                    if (cur === el) return true;
+                    cur = cur.parentNode;
+                }
+                return false;
+            },
+            matches(sel) {
+                return matchesSelector(el, sel);
+            },
+            querySelector(sel) {
+                return findFirst(el, sel);
+            },
+            querySelectorAll(sel) {
+                return findAll(el, sel);
+            },
+            getElementsByTagName(t) {
+                const upper = String(t || '').toUpperCase();
+                /** @type {any[]} */
+                const out = [];
+                walkDescendants(el, (n) => {
+                    if (upper === '*' || n.tagName === upper) out.push(n);
+                });
+                return out;
+            },
+            addEventListener(type, fn, opts) {
+                if (typeof fn !== 'function') return;
+                const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+                const list = listeners.get(type) || [];
+                list.push({ fn, capture });
+                listeners.set(type, list);
+            },
+            removeEventListener(type, fn) {
+                const list = listeners.get(type);
+                if (!list) return;
+                const next = list.filter((item) => item.fn !== fn);
+                listeners.set(type, next);
+            },
+            dispatchEvent(evOrType) {
+                const ev = typeof evOrType === 'string'
+                    ? { type: evOrType, bubbles: true, target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} }
+                    : { bubbles: true, preventDefault() {}, stopPropagation() {}, ...evOrType };
+                ev.target = ev.target || el;
+                let stopped = false;
+                const origStop = ev.stopPropagation;
+                ev.stopPropagation = () => { stopped = true; origStop?.(); };
+
+                /** @type {any[]} */
+                const chain = [];
+                let cur = el;
+                while (cur) {
+                    chain.push(cur);
+                    cur = cur.parentNode;
+                }
+                // Bubble from target up to root (enough for click/change/keydown delegation)
+                for (const node of chain) {
+                    if (stopped) break;
+                    const list = node._listeners?.get(ev.type) || [];
+                    ev.currentTarget = node;
+                    for (const item of list.slice()) {
+                        item.fn(ev);
+                        if (stopped) break;
+                    }
+                    if (!ev.bubbles) break;
+                }
+                if (!stopped && ev.bubbles) {
+                    const docSet = docListeners.get(ev.type);
+                    if (docSet) {
+                        ev.currentTarget = doc;
+                        for (const fn of Array.from(docSet)) fn(ev);
+                    }
+                }
+                return true;
+            },
+            click() {
+                if (el.disabled) return;
+                if (tag === 'INPUT' && el.type === 'checkbox') {
+                    el.checked = !el.checked;
+                    el.dispatchEvent({ type: 'change', bubbles: true });
+                }
+                el.dispatchEvent({ type: 'click', bubbles: true });
+            },
+            focus() {
+                activeElement = el;
+            },
+            getBoundingClientRect() {
+                const left = style.getPropertyValue('left');
+                const top = style.getPropertyValue('top');
+                return {
+                    left: left && left.endsWith('px') ? Number.parseFloat(left) : rectVal.left,
+                    top: top && top.endsWith('px') ? Number.parseFloat(top) : rectVal.top,
+                    width: rectVal.width,
+                    height: rectVal.height,
+                    right: (left && left.endsWith('px') ? Number.parseFloat(left) : rectVal.left) + rectVal.width,
+                    bottom: (top && top.endsWith('px') ? Number.parseFloat(top) : rectVal.top) + rectVal.height,
+                };
+            },
+            _setMockRect(r) { rectVal = { ...rectVal, ...r }; },
+            _setMockComputed(c) { computedExtra = { ...computedExtra, ...c }; },
+            _getMockComputed() { return computedExtra; },
+            _listeners: listeners,
+        };
+
+        return el;
+    }
+
+    const HTML_ENTITY_MAP = Object.freeze({
+        '&amp;': '&',
+        '&lt;': '<',
+        '&gt;': '>',
+        '&quot;': '"',
+        '&#39;': "'",
+    });
+
+    /**
+     * @param {string} str
+     * @returns {string}
+     */
+    function decodeHtmlEntities(str) {
+        return String(str).replace(/&(?:amp|lt|gt|quot|#39);/g, (m) => HTML_ENTITY_MAP[m] ?? m);
+    }
+
+    /**
+     * @param {string} ch
+     * @returns {boolean}
+     */
+    function isHtmlWs(ch) {
+        return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+    }
+
+    /**
+     * @param {string} ch
+     * @returns {boolean}
+     */
+    function isTagNameChar(ch) {
+        const code = ch.charCodeAt(0);
+        return (code >= 65 && code <= 90)
+            || (code >= 97 && code <= 122)
+            || (code >= 48 && code <= 57)
+            || ch === ':'
+            || ch === '-';
+    }
+
+    /**
+     * @param {any} node
+     * @param {string} attrStr
+     */
+    function applyRawAttrs(node, attrStr) {
+        let i = 0;
+        const n = attrStr.length;
+        while (i < n) {
+            while (i < n && isHtmlWs(attrStr[i])) i++;
+            if (i >= n) break;
+            if (attrStr[i] === '/' || attrStr[i] === '>') break;
+            const nameStart = i;
+            while (i < n && !isHtmlWs(attrStr[i]) && attrStr[i] !== '=' && attrStr[i] !== '/' && attrStr[i] !== '>') i++;
+            const aName = attrStr.slice(nameStart, i);
+            while (i < n && isHtmlWs(attrStr[i])) i++;
+            let aVal = '';
+            if (i < n && attrStr[i] === '=') {
+                i++;
+                while (i < n && isHtmlWs(attrStr[i])) i++;
+                if (i < n && (attrStr[i] === '"' || attrStr[i] === "'")) {
+                    const quote = attrStr[i++];
+                    const valStart = i;
+                    while (i < n && attrStr[i] !== quote) i++;
+                    aVal = attrStr.slice(valStart, i);
+                    if (i < n) i++;
+                } else {
+                    const valStart = i;
+                    while (i < n && !isHtmlWs(attrStr[i]) && attrStr[i] !== '>') i++;
+                    aVal = attrStr.slice(valStart, i);
+                }
+            }
+            if (aName) node.setAttribute(aName, decodeHtmlEntities(aVal));
+        }
+    }
+
+    /**
+     * @param {any} parent
+     * @param {string} html
+     */
+    function parseHtmlInto(parent, html) {
+        const stack = [parent];
+        const len = html.length;
+        let pos = 0;
+        while (pos < len) {
+            if (html.startsWith('<!--', pos)) {
+                const end = html.indexOf('-->', pos + 4);
+                pos = end === -1 ? len : end + 3;
+                continue;
+            }
+            if (html[pos] === '<') {
+                if (html[pos + 1] === '/') {
+                    const nameStart = pos + 2;
+                    let i = nameStart;
+                    while (i < len && isTagNameChar(html[i])) i++;
+                    const closeTag = html.slice(nameStart, i);
+                    const end = html.indexOf('>', i);
+                    pos = end === -1 ? len : end + 1;
+                    if (closeTag) {
+                        const upper = closeTag.toUpperCase();
+                        for (let s = stack.length - 1; s >= 1; s--) {
+                            if (stack[s].tagName === upper) {
+                                stack.length = s;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                const nextCh = pos + 1 < len ? html[pos + 1] : '';
+                if (nextCh && ((nextCh >= 'a' && nextCh <= 'z') || (nextCh >= 'A' && nextCh <= 'Z'))) {
+                    const nameStart = pos + 1;
+                    let i = nameStart;
+                    while (i < len && isTagNameChar(html[i])) i++;
+                    const openTag = html.slice(nameStart, i);
+                    const attrStart = i;
+                    let quote = '';
+                    while (i < len) {
+                        const ch = html[i];
+                        if (quote) {
+                            if (ch === quote) quote = '';
+                        } else if (ch === '"' || ch === "'") {
+                            quote = ch;
+                        } else if (ch === '>') {
+                            break;
+                        }
+                        i++;
+                    }
+                    let rawAttrs = html.slice(attrStart, i);
+                    let selfClose = false;
+                    const trimmedAttrs = rawAttrs.trimEnd();
+                    if (trimmedAttrs.endsWith('/')) {
+                        selfClose = true;
+                        rawAttrs = trimmedAttrs.slice(0, -1);
+                    }
+                    pos = i < len ? i + 1 : len;
+                    const node = createEl(openTag);
+                    if (rawAttrs) applyRawAttrs(node, rawAttrs);
+                    stack[stack.length - 1].appendChild(node);
+                    if (!selfClose && !VOID_HTML_TAGS.has(node.tagName)) {
+                        stack.push(node);
+                    }
+                    continue;
+                }
+            }
+            const nextLt = html.indexOf('<', pos === 0 || html[pos] !== '<' ? pos : pos + 1);
+            const textEnd = nextLt === -1 ? len : nextLt;
+            const textChunk = html.slice(pos, textEnd);
+            pos = textEnd;
+            if (textChunk) {
+                const cur = stack[stack.length - 1];
+                if (cur && cur !== parent && cur.children.length === 0) {
+                    cur.textContent = (cur.textContent || '') + decodeHtmlEntities(textChunk);
+                }
+            }
+        }
+    }
+
+    const docEl = createEl('html');
+    docEl.isConnected = true;
+    const body = createEl('body');
+    docEl.appendChild(body);
+    const extContainer = createEl('div');
+    extContainer.id = 'extensions_settings2';
+    body.appendChild(extContainer);
+
+    const doc = {
+        documentElement: docEl,
+        body,
+        get activeElement() { return activeElement; },
+        createElement: createEl,
+        getElementById(id) {
+            const target = String(id || '');
+            if (!target) return null;
+            let found = null;
+            walkDescendants(docEl, (n) => {
+                if (!found && n.id === target) found = n;
+            });
+            return found;
+        },
+        querySelector: (sel) => findFirst(docEl, sel),
+        querySelectorAll: (sel) => findAll(docEl, sel),
+        getElementsByTagName: (tag) => docEl.getElementsByTagName(tag),
+        addEventListener(type, fn) {
+            if (typeof fn !== 'function') return;
+            const s = docListeners.get(type) || new Set();
+            s.add(fn);
+            docListeners.set(type, s);
+        },
+        removeEventListener(type, fn) {
+            docListeners.get(type)?.delete(fn);
+        },
+    };
+
+    /** @type {Array<{ url: string, init?: any }>} */
+    const fetchCalls = [];
+    let saveSettingsCalls = 0;
+
+    const win = {
+        innerWidth: viewportW,
+        innerHeight: viewportH,
+        location: { hostname, origin: `http://${hostname}:8000` },
+        navigator: { userAgent: isMobileUa ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+        localStorage,
+        document: doc,
+        getComputedStyle: mockGetComputedStyle,
+        matchMedia: (q) => ({ matches: isMobileUa && String(q).includes('coarse') }),
+        addEventListener(type, fn) {
+            if (typeof fn !== 'function') return;
+            const s = winListeners.get(type) || new Set();
+            s.add(fn);
+            winListeners.set(type, s);
+        },
+        removeEventListener(type, fn) {
+            winListeners.get(type)?.delete(fn);
+        },
+        setTimeout,
+        clearTimeout,
+        SillyTavern: {
+            getContext: () => ({
+                extensionSettings: {},
+                powerUserSettings: {},
+                saveSettingsDebounced() { saveSettingsCalls++; },
+            }),
+        },
+    };
+
+    /**
+     * Appends a mock third-party floating widget directly under `doc.body`.
+     * @param {{ id?: string, className?: string, title?: string, text?: string, width?: number, height?: number, left?: number, top?: number }} wOpts
+     */
+    function addFloatingWidget(wOpts) {
+        const w = createEl('div');
+        if (wOpts.id) w.id = wOpts.id;
+        if (wOpts.className) w.className = wOpts.className;
+        if (wOpts.title) w.setAttribute('title', wOpts.title);
+        if (wOpts.text) w.textContent = wOpts.text;
+        w._setMockComputed({ position: 'fixed', display: 'block', visibility: 'visible', opacity: '1', 'pointer-events': 'auto' });
+        w._setMockRect({
+            left: wOpts.left ?? 16,
+            top: wOpts.top ?? 120,
+            width: wOpts.width ?? 44,
+            height: wOpts.height ?? 44,
+        });
+        body.appendChild(w);
+        return w;
+    }
+
+    const fetchMock = async (url, init) => {
+        fetchCalls.push({ url: String(url), init });
+        if (String(url).includes('host-ram')) {
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => 'application/json' },
+                json: async () => ({ ok: true, host_ram_gb: 16, server_rss_mb: 120, server_budget_mb: 4096 }),
+            };
+        }
+        if (String(url).includes('server-ram-scan')) {
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => 'application/json' },
+                json: async () => ({
+                    ok: true,
+                    chats: { count: 2, mb: 10 },
+                    worlds: { count: 1, mb: 1 },
+                    thumbnails: { count: 5, mb: 2 },
+                    presets: { count: 2, mb: 1 },
+                    total_cacheable_mb: 14,
+                    suggested_budget_mb: 2048,
+                }),
+            };
+        }
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({}),
+        };
+    };
+
+    return {
+        doc,
+        docEl,
+        body,
+        win,
+        localStorage,
+        storageMap,
+        addFloatingWidget,
+        fetchMock,
+        fetchCalls,
+        getSaveSettingsCalls: () => saveSettingsCalls,
+    };
+}
+
+/**
+ * Runs a callback with mocked globals cleanly restored afterwards.
+ * @param {ReturnType<typeof createIntegrationEnv>} env
+ * @param {(helpers: any) => Promise<void> | void} fn
+ */
+async function withIntegrationGlobals(env, fn) {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevStorage = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+    const prevGetCs = globalThis.getComputedStyle;
+    const prevIos = globalThis.__ST_IOS_THIN_CLIENT__;
+    const prevTier = globalThis.__ST_IOS_THIN_TIER__;
+    const prevThinCtrl = globalThis.__ST_IOS_THIN_CONTROLLER__;
+    const prevWiCache = globalThis.__ST_WI_REGEX_CACHE__;
+    try {
+        globalThis.document = /** @type {any} */ (env.doc);
+        globalThis.window = /** @type {any} */ (env.win);
+        globalThis.localStorage = /** @type {any} */ (env.localStorage);
+        globalThis.fetch = /** @type {any} */ (env.fetchMock);
+        globalThis.getComputedStyle = /** @type {any} */ (env.win.getComputedStyle);
+        delete globalThis.__ST_IOS_THIN_CLIENT__;
+        delete globalThis.__ST_IOS_THIN_TIER__;
+        delete globalThis.__ST_IOS_THIN_CONTROLLER__;
+        delete globalThis.__ST_WI_REGEX_CACHE__;
+        await fn(env);
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+        globalThis.localStorage = prevStorage;
+        globalThis.fetch = prevFetch;
+        globalThis.getComputedStyle = prevGetCs;
+        if (prevIos === undefined) delete globalThis.__ST_IOS_THIN_CLIENT__;
+        else globalThis.__ST_IOS_THIN_CLIENT__ = prevIos;
+        if (prevTier === undefined) delete globalThis.__ST_IOS_THIN_TIER__;
+        else globalThis.__ST_IOS_THIN_TIER__ = prevTier;
+        if (prevThinCtrl === undefined) delete globalThis.__ST_IOS_THIN_CONTROLLER__;
+        else globalThis.__ST_IOS_THIN_CONTROLLER__ = prevThinCtrl;
+        if (prevWiCache === undefined) delete globalThis.__ST_WI_REGEX_CACHE__;
+        else globalThis.__ST_WI_REGEX_CACHE__ = prevWiCache;
+    }
+}
+
+function makeDefaultDrawerHandle(env, overrides = {}) {
+    let savePrefsCalls = 0;
+    let steadySyncCalls = 0;
+    const prefs = {
+        contentVisibility: true,
+        smoothGpuBoost: true,
+        lazyIframes: true,
+        offscreenDehydration: true,
+        iosThinClient: 'auto',
+        displayImageProxy: 'auto',
+        streamSteadyRead: false,
+        ultraLiteMode: false,
+        ...overrides.prefs,
+    };
+    const handle = {
+        prefs,
+        stats: {},
+        env: { isMobileUa: Boolean(overrides.isMobileUa), hostRamCacheKey: 'k', toolVersion: overrides.toolVersion || '14.4.0' },
+        hostRam: {
+            detectWiCacheHardware: () => ({ tier: 'PC', recommended: 5000, maxSafe: 25000, heapLimitMB: 4096 }),
+            getHostRamGB: () => null,
+            setHostRamGB() {},
+            getServerRam: () => null,
+            setServerRam() {},
+        },
+        forensics: { getReport: () => null, clearReport() {}, formatLine: () => '' },
+        actions: {
+            savePrefs: () => {
+                savePrefsCalls++;
+                env.localStorage.setItem('st_speedboost_prefs_v2', JSON.stringify(prefs));
+            },
+            applyCssModes() {},
+            syncPerfHud() {},
+            syncV9CompatMode() {},
+            syncRegexEditorObserver() {},
+            syncLazyIframeObservers() {},
+            syncOffscreenDehydration() {},
+            syncStreamSteadyRead: () => { steadySyncCalls++; },
+            installFreeCropHook() {},
+            syncMobileWorldSelect2() {},
+            setUltraLiteMode() {},
+            updateStatsUi() {},
+        },
+        ...overrides.extra,
+    };
+    return {
+        handle,
+        prefs,
+        getSavePrefsCalls: () => savePrefsCalls,
+        getSteadySyncCalls: () => steadySyncCalls,
+    };
+}
+
+test('V14.4-5: resolveQuickThinToggleTarget handles Mobile, LAN, and PC loopback ON/OFF', async () => {
+    const drawerMod = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    assert.equal(typeof drawerMod.resolveQuickThinToggleTarget, 'function', 'resolveQuickThinToggleTarget must be exported');
+
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(false, { isMobileUa: true, hostname: '192.168.1.10' }), 'off');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(false, { isMobileUa: false, hostname: '127.0.0.1' }), 'off');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: true, hostname: '192.168.1.10' }), 'auto');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: true, hostname: '127.0.0.1' }), 'auto');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: false, hostname: '192.168.1.10' }), 'auto');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: false, hostname: '127.0.0.1' }), 'standard');
+    assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: false, hostname: 'localhost' }), 'standard');
+});
+
+test('V14.4-5 (A3): 3 quick toggles stay 2-way synced with Tab 2/3/4 controls with 0 saveSettingsDebounced', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    // Scenario A: PC loopback
+    const pcEnv = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(pcEnv, () => {
+        const setModeCalls = [];
+        globalThis.__ST_IOS_THIN_CONTROLLER__ = {
+            setMode(m) {
+                setModeCalls.push(m);
+                if (m === 'ultra') {
+                    globalThis.__ST_IOS_THIN_CLIENT__ = true;
+                    globalThis.__ST_IOS_THIN_TIER__ = 'ultra';
+                } else if (m === 'standard') {
+                    globalThis.__ST_IOS_THIN_CLIENT__ = true;
+                    globalThis.__ST_IOS_THIN_TIER__ = 'standard';
+                } else {
+                    delete globalThis.__ST_IOS_THIN_CLIENT__;
+                    globalThis.__ST_IOS_THIN_TIER__ = 'off';
+                }
+            },
+        };
+        const ctx = makeDefaultDrawerHandle(pcEnv, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const quickDock = pcEnv.doc.getElementById('st_sb_quick_dock');
+        const tabDock = pcEnv.doc.getElementById('st_sb_dock_enabled');
+        const quickThin = pcEnv.doc.getElementById('st_sb_quick_thin');
+        const quickThinSub = pcEnv.doc.getElementById('st_sb_quick_thin_sub');
+        const tabThinSel = pcEnv.doc.getElementById('st_sb_ios_thin_mode');
+        const quickSteady = pcEnv.doc.getElementById('st_sb_quick_steady');
+        const tabSteady = pcEnv.doc.getElementById('st_sb_stream_steady_read');
+
+        assert.ok(quickDock && tabDock && quickThin && quickThinSub && tabThinSel && quickSteady && tabSteady);
+
+        // 1) Quick Dock <-> Tab 2 Dock
+        quickDock.checked = true;
+        quickDock.dispatchEvent('change');
+        assert.equal(tabDock.checked, true);
+        assert.equal(JSON.parse(pcEnv.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').enabled, true);
+
+        tabDock.checked = false;
+        tabDock.dispatchEvent('change');
+        assert.equal(quickDock.checked, false);
+        assert.equal(JSON.parse(pcEnv.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').enabled, false);
+
+        // 2) Quick Thin on PC loopback -> 'standard' on ON, 'off' on OFF
+        assert.equal(quickThin.checked, false);
+        assert.match(quickThinSub.textContent, /Tự động.*Tắt/i);
+        quickThin.checked = true;
+        quickThin.dispatchEvent('change');
+        assert.equal(ctx.prefs.iosThinClient, 'standard');
+        assert.equal(tabThinSel.value, 'standard');
+        assert.deepEqual(setModeCalls, ['standard']);
+        assert.match(quickThinSub.textContent, /Standard/i);
+
+        tabThinSel.value = 'ultra';
+        tabThinSel.dispatchEvent({ type: 'change', currentTarget: tabThinSel });
+        assert.equal(quickThin.checked, true);
+        assert.match(quickThinSub.textContent, /Ultra/i);
+
+        quickThin.checked = false;
+        quickThin.dispatchEvent('change');
+        assert.equal(ctx.prefs.iosThinClient, 'off');
+        assert.equal(tabThinSel.value, 'off');
+        assert.equal(quickThin.checked, false);
+
+        // 3) Quick Steady <-> Tab 4 Steady
+        quickSteady.checked = true;
+        quickSteady.dispatchEvent('change');
+        assert.equal(ctx.prefs.streamSteadyRead, true);
+        assert.equal(tabSteady.checked, true);
+        assert.equal(ctx.getSteadySyncCalls(), 1);
+
+        tabSteady.checked = false;
+        tabSteady.dispatchEvent('change');
+        assert.equal(ctx.prefs.streamSteadyRead, false);
+        assert.equal(quickSteady.checked, false);
+        assert.equal(ctx.getSteadySyncCalls(), 2);
+
+        assert.equal(pcEnv.getSaveSettingsCalls(), 0, 'Quick toggles must never call saveSettingsDebounced');
+        /** @type {any} */ (ui).destroy?.();
+    });
+
+    // Scenario B: Mobile LAN -> toggling quick Thin ON selects 'auto'
+    const mobEnv = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.20' });
+    await withIntegrationGlobals(mobEnv, () => {
+        const setModeCalls = [];
+        globalThis.__ST_IOS_THIN_CONTROLLER__ = {
+            setMode(m) {
+                setModeCalls.push(m);
+                if (m === 'off') {
+                    delete globalThis.__ST_IOS_THIN_CLIENT__;
+                    globalThis.__ST_IOS_THIN_TIER__ = 'off';
+                } else {
+                    globalThis.__ST_IOS_THIN_CLIENT__ = true;
+                    globalThis.__ST_IOS_THIN_TIER__ = m === 'ultra' ? 'ultra' : 'standard';
+                }
+            },
+        };
+        const ctx = makeDefaultDrawerHandle(mobEnv, { isMobileUa: true, prefs: { iosThinClient: 'off' } });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const quickThin = mobEnv.doc.getElementById('st_sb_quick_thin');
+        const tabThinSel = mobEnv.doc.getElementById('st_sb_ios_thin_mode');
+        assert.equal(quickThin.checked, false);
+
+        quickThin.checked = true;
+        quickThin.dispatchEvent('change');
+        assert.equal(ctx.prefs.iosThinClient, 'auto');
+        assert.equal(tabThinSel.value, 'auto');
+        assert.deepEqual(setModeCalls, ['auto']);
+        assert.equal(quickThin.checked, true);
+        assert.equal(mobEnv.getSaveSettingsCalls(), 0);
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5 (A1): mobile suggestion banner appears when >= 3 floating widgets and 1-tap button enables right-edge handle dock', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.30' });
+    env.addFloatingWidget({ id: 'ext_fab_1', title: 'Widget 1', left: 10, top: 100 });
+    env.addFloatingWidget({ id: 'ext_fab_2', title: 'Widget 2', left: 10, top: 170 });
+    env.addFloatingWidget({ id: 'ext_fab_3', title: 'Widget 3', left: 10, top: 240 });
+
+    await withIntegrationGlobals(env, () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: true });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const banner = env.doc.getElementById('st_sb_mobile_dock_banner');
+        const enableBtn = env.doc.getElementById('st_sb_mobile_dock_enable_btn');
+        assert.ok(banner && enableBtn);
+        assert.notEqual(banner.style.display, 'none', 'Mobile banner must be visible when >= 3 floating widgets and dock is off');
+        assert.match(banner.textContent, /3/);
+
+        enableBtn.click();
+        assert.equal(banner.style.display, 'none', 'Mobile banner must hide after enabling dock');
+        const saved = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.equal(saved.enabled, true);
+        assert.equal(saved.style, 'handle');
+        assert.equal(saved.edge, 'right');
+        assert.equal(env.doc.getElementById('st_sb_quick_dock').checked, true);
+        assert.equal(env.doc.getElementById('st_sb_dock_enabled').checked, true);
+        assert.equal(env.getSaveSettingsCalls(), 0);
+        /** @type {any} */ (ui).destroy?.();
+    });
+
+    // Dismissing mobile banner hides it and persists bannerDismissed: true
+    const dismissEnv = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.31' });
+    dismissEnv.addFloatingWidget({ id: 'ext_d_1', title: 'W1', left: 10, top: 100 });
+    dismissEnv.addFloatingWidget({ id: 'ext_d_2', title: 'W2', left: 10, top: 170 });
+    dismissEnv.addFloatingWidget({ id: 'ext_d_3', title: 'W3', left: 10, top: 240 });
+    await withIntegrationGlobals(dismissEnv, () => {
+        const ctx = makeDefaultDrawerHandle(dismissEnv, { isMobileUa: true });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+        const banner = dismissEnv.doc.getElementById('st_sb_mobile_dock_banner');
+        const dismissBtn = dismissEnv.doc.getElementById('st_sb_mobile_dock_dismiss_btn');
+        assert.notEqual(banner.style.display, 'none');
+        dismissBtn.click();
+        assert.equal(banner.style.display, 'none');
+        const saved = JSON.parse(dismissEnv.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.equal(saved.bannerDismissed, true);
+        assert.equal(saved.enabled, false);
+        assert.equal(dismissEnv.getSaveSettingsCalls(), 0);
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5 (A2 / FM2): Floating Dock and #st_sb_hide_floating_widgets are mutually exclusive including on cold boot', async () => {
+    const { createDrawerUi, HIDE_FLOATING_WIDGETS_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    // Runtime mutual exclusion
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    const w1 = env.addFloatingWidget({ id: 'ext_mutex_w', title: 'Mutex Widget' });
+    await withIntegrationGlobals(env, () => {
+        env.localStorage.setItem(HIDE_FLOATING_WIDGETS_STORAGE_KEY, '1');
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(env.docEl.classList.contains('st-hide-floating-widgets'), true);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const quickDock = env.doc.getElementById('st_sb_quick_dock');
+        const hideCb = env.doc.getElementById('st_sb_hide_floating_widgets');
+        assert.equal(hideCb.checked, true);
+
+        // Enabling Floating Dock disables hide-all & removes class from <html>
+        quickDock.checked = true;
+        quickDock.dispatchEvent('change');
+        assert.equal(hideCb.checked, false);
+        assert.equal(env.docEl.classList.contains('st-hide-floating-widgets'), false);
+        assert.equal(env.storageMap.get(HIDE_FLOATING_WIDGETS_STORAGE_KEY), '0');
+        assert.equal(w1.getAttribute('data-st-dock'), 'parked');
+
+        // Enabling #st_sb_hide_floating_widgets disables Floating Dock & restores widget styles
+        hideCb.checked = true;
+        hideCb.dispatchEvent('change');
+        assert.equal(env.docEl.classList.contains('st-hide-floating-widgets'), true);
+        assert.equal(quickDock.checked, false);
+        assert.equal(env.doc.getElementById('st_sb_dock_enabled').checked, false);
+        assert.equal(JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').enabled, false);
+        assert.equal(w1.getAttribute('data-st-dock'), null);
+        assert.equal(env.getSaveSettingsCalls(), 0);
+        /** @type {any} */ (ui).destroy?.();
+    });
+
+    // Cold-boot conflict guard: both enabled in storage -> Floating Dock wins, hide-all OFF
+    const bootEnv = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    bootEnv.addFloatingWidget({ id: 'ext_boot_w', title: 'Boot Widget' });
+    await withIntegrationGlobals(bootEnv, () => {
+        bootEnv.localStorage.setItem(HIDE_FLOATING_WIDGETS_STORAGE_KEY, '1');
+        bootEnv.localStorage.setItem(FLOATING_DOCK_STORAGE_KEY, JSON.stringify({
+            version: 1,
+            enabled: true,
+            style: 'fab',
+            edge: 'right',
+            edgeYPercent: 56,
+            autoCollapseAfterTap: true,
+            excluded: [],
+            customExcluded: [],
+            bannerDismissed: false,
+            hasConfiguredOnce: true,
+        }));
+        const ctx = makeDefaultDrawerHandle(bootEnv, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(bootEnv.docEl.classList.contains('st-hide-floating-widgets'), false, 'Cold boot must clear st-hide-floating-widgets when Floating Dock is enabled');
+        assert.equal(ui.mountNativeDrawer(), true);
+        assert.equal(bootEnv.doc.getElementById('st_sb_hide_floating_widgets').checked, false);
+        assert.equal(bootEnv.doc.getElementById('st_sb_dock_enabled').checked, true);
+        assert.equal(bootEnv.storageMap.get(HIDE_FLOATING_WIDGETS_STORAGE_KEY), '0');
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5: Tab 2 custom exclusion UI adds, removes, resets customExcluded rules and restores matching parked widgets', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    const quotaWidget = env.addFloatingWidget({ id: 'pg-quota', className: 'pg-badge', title: 'API Quota' });
+    const otherWidget = env.addFloatingWidget({ id: 'other-fab', title: 'Other Tool', top: 200 });
+
+    await withIntegrationGlobals(env, () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        // Enable dock -> both widgets parked
+        const dockCb = env.doc.getElementById('st_sb_dock_enabled');
+        dockCb.checked = true;
+        dockCb.dispatchEvent('change');
+        assert.equal(quotaWidget.getAttribute('data-st-dock'), 'parked');
+        assert.equal(otherWidget.getAttribute('data-st-dock'), 'parked');
+
+        // Enter '#pg-quota' in manual exclusion input & click add
+        const input = env.doc.getElementById('st_sb_dock_custom_exclude_input');
+        const addBtn = env.doc.getElementById('st_sb_dock_custom_exclude_add');
+        const tagsBox = env.doc.getElementById('st_sb_dock_excluded_tags');
+        const resetBtn = env.doc.getElementById('st_sb_dock_reset_excluded');
+        assert.ok(input && addBtn && tagsBox && resetBtn);
+
+        input.value = '#pg-quota';
+        addBtn.click();
+
+        const savedAfterAdd = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.deepEqual(savedAfterAdd.customExcluded, ['#pg-quota']);
+        assert.equal(quotaWidget.getAttribute('data-st-dock'), null, 'Excluded widget #pg-quota must be restored');
+        assert.equal(otherWidget.getAttribute('data-st-dock'), 'parked', 'Non-excluded widget stays parked');
+        assert.match(tagsBox.textContent, /#pg-quota/);
+
+        // Click × remove button on tag -> removes rule and re-parks #pg-quota
+        const removeBtn = tagsBox.querySelector('[data-remove-rule="#pg-quota"]');
+        assert.ok(removeBtn, 'Tag must expose removable × button with data-remove-rule');
+        removeBtn.click();
+        const savedAfterRemove = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.deepEqual(savedAfterRemove.customExcluded, []);
+        assert.equal(quotaWidget.getAttribute('data-st-dock'), 'parked');
+
+        // Add rule again + exclude other widget via 1-tap list, then Reset all
+        input.value = '.pg-badge';
+        addBtn.click();
+        const listToggleBtn = env.doc.getElementById('st_sb_dock_widget_list').querySelector('[data-toggle-fp="id:other-fab"]');
+        assert.ok(listToggleBtn);
+        listToggleBtn.click();
+        assert.equal(otherWidget.getAttribute('data-st-dock'), null);
+
+        resetBtn.click();
+        const savedAfterReset = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.deepEqual(savedAfterReset.customExcluded, []);
+        assert.deepEqual(savedAfterReset.excluded, []);
+        assert.equal(quotaWidget.getAttribute('data-st-dock'), 'parked');
+        assert.equal(otherWidget.getAttribute('data-st-dock'), 'parked');
+
+        // Enter key adds rule, and Tab 2 style/edge/y/keepOpen controls persist cleanly
+        input.value = 'Quota';
+        input.dispatchEvent({ type: 'keydown', key: 'Enter' });
+        assert.deepEqual(JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').customExcluded, ['Quota']);
+
+        env.doc.getElementById('st_sb_dock_style_handle').click();
+        env.doc.getElementById('st_sb_dock_edge_left').click();
+        env.doc.getElementById('st_sb_dock_y_up').click();
+        const keepOpenCb = env.doc.getElementById('st_sb_dock_keep_open');
+        keepOpenCb.checked = true;
+        keepOpenCb.dispatchEvent('change');
+        const cfgFinal = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.equal(cfgFinal.style, 'handle');
+        assert.equal(cfgFinal.edge, 'left');
+        assert.equal(cfgFinal.edgeYPercent, 51);
+        assert.equal(cfgFinal.autoCollapseAfterTap, false);
+        assert.equal(env.doc.getElementById('st_sb_dock_y_val').textContent, '51%');
+
+        assert.equal(env.getSaveSettingsCalls(), 0);
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5 fix-round-1: external #st-steady-read-pill toggle syncs #st_sb_quick_steady on drawer open and max-limit vs duplicate exclusion messages differ', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, prefs: { streamSteadyRead: false } });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const quickSteady = env.doc.getElementById('st_sb_quick_steady');
+        const tabSteady = env.doc.getElementById('st_sb_stream_steady_read');
+        const toggleEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-toggle');
+        const iconEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-icon');
+        assert.ok(quickSteady && tabSteady && toggleEl && iconEl);
+        assert.equal(quickSteady.checked, false);
+        assert.equal(tabSteady.checked, false);
+
+        // Simulate external #st-steady-read-pill toggle (index.js only updates prefs & #st_sb_stream_steady_read)
+        ctx.prefs.streamSteadyRead = true;
+        tabSteady.checked = true;
+        assert.equal(quickSteady.checked, false, 'Precondition: quick toggle is stale before drawer opens');
+
+        iconEl.classList.add('up');
+        toggleEl.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(quickSteady.checked, true, 'Opening Extensions drawer must sync #st_sb_quick_steady from prefs.streamSteadyRead');
+
+        // External flip back to false + opening Control Center Tab 4 (render) syncs both checkboxes
+        ctx.prefs.streamSteadyRead = false;
+        tabSteady.checked = false;
+        env.doc.getElementById('st_sb_open_center_btn').click();
+        env.doc.getElementById('st_sb_cc_tab_render').click();
+        assert.equal(quickSteady.checked, false, 'Opening Control Center / Tab 4 must also sync #st_sb_quick_steady');
+        assert.equal(tabSteady.checked, false);
+
+        // Duplicate vs max-limit (100 rules) distinction in #st_sb_dock_custom_exclude_msg
+        const input = env.doc.getElementById('st_sb_dock_custom_exclude_input');
+        const addBtn = env.doc.getElementById('st_sb_dock_custom_exclude_add');
+        const msgEl = env.doc.getElementById('st_sb_dock_custom_exclude_msg');
+        input.value = '#dup-rule';
+        addBtn.click();
+        input.value = '#dup-rule';
+        addBtn.click();
+        assert.match(msgEl.textContent, /đã có trong danh sách/i);
+
+        // Seed 100 distinct rules and attempt adding a 101st non-duplicate rule
+        const maxRules = Array.from({ length: 100 }, (_, i) => `#rule-${i}`);
+        /** @type {any} */ (ui).destroy?.();
+        env.doc.getElementById('st_speedboost_drawer')?.remove?.();
+        env.localStorage.setItem(FLOATING_DOCK_STORAGE_KEY, JSON.stringify({
+            version: 1,
+            enabled: false,
+            style: 'fab',
+            edge: 'right',
+            edgeYPercent: 56,
+            autoCollapseAfterTap: true,
+            excluded: [],
+            customExcluded: maxRules,
+            bannerDismissed: false,
+            hasConfiguredOnce: true,
+        }));
+
+        const ui2 = createDrawerUi(ctx.handle);
+        assert.equal(ui2.mountNativeDrawer(), true);
+        const input2 = env.doc.getElementById('st_sb_dock_custom_exclude_input');
+        const addBtn2 = env.doc.getElementById('st_sb_dock_custom_exclude_add');
+        const msgEl2 = env.doc.getElementById('st_sb_dock_custom_exclude_msg');
+        input2.value = '#rule-overflow-101';
+        addBtn2.click();
+        assert.match(msgEl2.textContent, /tối đa\s+100/i, 'Max-limit rejection must not be mislabeled as duplicate');
+        assert.equal(/đã có trong danh sách/i.test(msgEl2.textContent), false);
+
+        /** @type {any} */ (ui2).destroy?.();
+    });
+});
+
+test('V14.4-5: lazy tab scans (0 heavy scan on drawer open; Tab 3 triggers localExtFilter, Tab 5 triggers RAM/WI) & cached health badge', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { writeCachedDiagScore } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        writeCachedDiagScore({ score: 91, grade: 'ok' }, env.localStorage, Date.now());
+        let wiScanCalls = 0;
+        const wiCacheStub = {
+            setLimit() {},
+            getStats: () => ({ size: 10, limit: 5000, hits: 5, misses: 1, estCurrentMB: 0.1 }),
+            scanActiveKeywords: async () => {
+                wiScanCalls++;
+                return {
+                    global: { books: [], keys: 0, enabledEntries: 0 },
+                    card: { books: [], keys: 0, enabledEntries: 0 },
+                    extra: { books: [], keys: 0, enabledEntries: 0 },
+                    total: { keys: 0, uniqueKeys: 0, regexKeys: 0, estMB: 0, suggestedLimit: 500 },
+                };
+            },
+        };
+        globalThis.__ST_WI_REGEX_CACHE__ = wiCacheStub;
+        /** @type {any} */ (env.win).__ST_WI_REGEX_CACHE__ = wiCacheStub;
+
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        // Cached score reflected in compact summary and Control Center header badge
+        assert.equal(env.doc.getElementById('st_sb_summary_health').textContent, '91/100');
+        assert.equal(env.doc.getElementById('st_sb_cc_health_badge').textContent, '91/100');
+
+        // Clicking native drawer toggle MUST NOT trigger RAM/WI/localExtFilter scans
+        const toggleEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-toggle');
+        const iconEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-icon');
+        assert.ok(toggleEl && iconEl);
+        iconEl.classList.add('up');
+        toggleEl.click();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.equal(env.fetchCalls.length, 0, 'Opening compact drawer must not trigger network scans');
+        assert.equal(wiScanCalls, 0, 'Opening compact drawer must not trigger WI keyword scan');
+
+        // Open Control Center (defaults to Tab 1 overview) -> still 0 heavy scans
+        env.doc.getElementById('st_sb_open_center_btn').click();
+        await Promise.resolve();
+        assert.equal(env.doc.getElementById('st_sb_center_backdrop').getAttribute('data-open'), '1');
+        assert.equal(env.fetchCalls.length, 0);
+        assert.equal(wiScanCalls, 0);
+
+        // Activate Tab 3 (mobile) -> triggers localExtFilter catalog fetch
+        env.doc.getElementById('st_sb_cc_tab_mobile').click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.ok(
+            env.fetchCalls.some((c) => c.url.includes('ext-bundle') || c.url.includes('extensions')),
+            'Activating Tab 3 must refresh local extension filter catalog',
+        );
+        const ramBeforeTab5 = env.fetchCalls.filter((c) => c.url.includes('host-ram') || c.url.includes('server-ram-scan')).length;
+        assert.equal(ramBeforeTab5, 0, 'Tab 3 must not trigger server RAM scans');
+
+        // Activate Tab 5 (ram) -> triggers host-ram, server-ram-scan & WI keyword scan
+        env.doc.getElementById('st_sb_cc_tab_ram').click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.ok(env.fetchCalls.some((c) => c.url.includes('host-ram')), 'Tab 5 must call syncHostRam');
+        assert.ok(env.fetchCalls.some((c) => c.url.includes('server-ram-scan')), 'Tab 5 must call runServerRamScan');
+        assert.equal(wiScanCalls, 1, 'Tab 5 must call runWiKeywordScan');
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5 (FM4): clicking a Worldbook FTS5 jump item inside #st_sb_wi_fts_res auto-closes Control Center', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const openBtn = env.doc.getElementById('st_sb_open_center_btn');
+        const backdrop = env.doc.getElementById('st_sb_center_backdrop');
+        openBtn.click();
+        env.doc.getElementById('st_sb_cc_tab_ram').click();
+        assert.equal(backdrop.getAttribute('data-open'), '1');
+        assert.equal(/** @type {any} */ (ui).getControlCenter?.().isOpen(), true);
+
+        const ftsRes = env.doc.getElementById('st_sb_wi_fts_res');
+        assert.ok(ftsRes);
+        const ftsItem = env.doc.createElement('div');
+        ftsItem.className = 'st-sb-wi-fts-item';
+        ftsItem.setAttribute('data-book', 'SampleBook');
+        const innerLabel = env.doc.createElement('b');
+        innerLabel.textContent = 'SampleBook';
+        ftsItem.appendChild(innerLabel);
+        ftsRes.appendChild(ftsItem);
+
+        innerLabel.click();
+        assert.equal(backdrop.getAttribute('data-open'), '0', 'Clicking FTS5 result item must close Control Center');
+        assert.equal(/** @type {any} */ (ui).getControlCenter?.().isOpen(), false);
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4-5 (FM3 & contracts): minimal mock DOM safety, static contracts, and protected file caps', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
+
+    assert.equal(/from\s+['"][^'"]*(?:modules\/|shared-constants\.mjs)/.test(drawerSrc), false, 'drawer-ui.js must not import modules/*');
+    assert.equal(/\beval\s*\(|\bnew\s+Function\s*\(/.test(drawerSrc), false, 'drawer-ui.js must not use eval or new Function');
+    assert.equal(drawerSrc.includes('}, 40);'), false);
+    assert.equal(drawerSrc.includes('normalizeDrawerHandle'), false);
+    assert.equal(drawerSrc.includes('enforceIosIframeCap'), false);
+    assert.ok(drawerSrc.includes('queueMicrotask('));
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevStorage = globalThis.localStorage;
+    try {
+        const fakeMount = { children: [], appendChild(el) { this.children.push(el); } };
+        globalThis.document = /** @type {any} */ ({
+            documentElement: { classList: { toggle() {} } },
+            getElementById(id) {
+                return id === 'extensions_settings2' ? fakeMount : null;
+            },
+            createElement() {
+                return { id: '', className: '', innerHTML: '', style: {}, appendChild() {}, querySelector: () => null };
+            },
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        });
+        globalThis.window = /** @type {any} */ ({
+            addEventListener() {},
+            location: { hostname: '127.0.0.1' },
+        });
+        globalThis.localStorage = /** @type {any} */ ({ getItem: () => null, setItem() {} });
+
+        const ui = createDrawerUi({
+            prefs: { iosThinClient: 'auto', displayImageProxy: 'auto' },
+            stats: {},
+            env: { isMobileUa: false, hostRamCacheKey: 'k' },
+            hostRam: {
+                detectWiCacheHardware: () => ({ tier: 'PC', recommended: 5000, maxSafe: 25000, heapLimitMB: 4096 }),
+                getHostRamGB: () => null,
+                setHostRamGB() {},
+                getServerRam: () => null,
+                setServerRam() {},
+            },
+            forensics: { getReport: () => null, clearReport() {}, formatLine: () => '' },
+            actions: {
+                savePrefs() {},
+                applyCssModes() {},
+                syncPerfHud() {},
+                syncV9CompatMode() {},
+                syncRegexEditorObserver() {},
+                syncLazyIframeObservers() {},
+                syncOffscreenDehydration() {},
+                syncStreamSteadyRead() {},
+                installFreeCropHook() {},
+                syncMobileWorldSelect2() {},
+                setUltraLiteMode() {},
+                updateStatsUi() {},
+            },
+        });
+        assert.doesNotThrow(() => {
+            assert.equal(ui.mountNativeDrawer(), true);
+            ui.refreshDrawerAllUi();
+        });
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+        globalThis.localStorage = prevStorage;
+    }
+
+    const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
+    assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
+});
