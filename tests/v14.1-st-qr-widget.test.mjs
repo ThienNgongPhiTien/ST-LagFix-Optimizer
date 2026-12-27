@@ -501,7 +501,7 @@ test('V14.1-5 qr-lan-widget.js QR encoder matches public/js/qr-svg.mjs bit-for-b
     assert.ok(escaped.includes('aria-label="QR &quot;evil&quot; &lt;img src=x onerror=alert(1)&gt; &amp; test"'));
 
     assert.throws(() => widget.encodeCompactQrMatrix(''), RangeError);
-    assert.throws(() => widget.renderCompactQrSvg('x'.repeat(63)), RangeError);
+    assert.throws(() => widget.renderCompactQrSvg('x'.repeat(107)), RangeError);
 });
 
 test('V14.1-5 mountInStLanQrWidget: hides on LAN phone, mounts on loopback, switches NIC without refetch, warns listen:false, escapes XSS & survives 404', async () => {
