@@ -1,6 +1,7 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 
 export const LITE_COMPANION_ROUTES = Object.freeze([
     'lite',
@@ -38,6 +39,7 @@ const MAX_SESSIONS_PER_ROOM = 16;
 const MAX_SMALL_BODY_BYTES = 16 * 1024;
 const MAX_STATE_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 1536 * 1024;
+const MAX_MIRROR_RESP_BYTES = 512 * 1024;
 const MAX_DELTA_BODY_BYTES = 256 * 1024;
 const DELTA_RING_MAX_ENTRIES = 32;
 const DELTA_RING_MAX_BYTES = 256 * 1024;
@@ -56,6 +58,7 @@ const ALLOWED_STATE_FORWARD_KINDS = new Set([
     'chars_resp',
     'chats_resp',
     'cmd_ack',
+    'mirror_resp',
 ]);
 
 const ALLOWED_CMD_TYPES = new Set([
@@ -73,6 +76,10 @@ const ALLOWED_CMD_TYPES = new Set([
     'list_chars',
     'list_chats',
     'ping',
+    'mirror_open',
+    'mirror_act',
+    'mirror_close',
+    'new_chat',
 ]);
 
 /**
@@ -883,6 +890,15 @@ export function createCompanionRelay({
             const html = typeof renderLitePage === 'function'
                 ? renderLitePage({ nonce, version })
                 : defaultRenderLitePage({ nonce, version });
+            const rawAe = req?.headers?.['accept-encoding'];
+            const acceptEncoding = Array.isArray(rawAe) ? rawAe.join(', ') : String(rawAe || '');
+            if (/\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/i.test(acceptEncoding) && typeof res?.end === 'function') {
+                const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 });
+                res.setHeader?.('Vary', 'Accept-Encoding');
+                res.setHeader?.('Content-Encoding', 'gzip');
+                res.setHeader?.('Content-Length', String(gz.length));
+                return res.status(200).end(gz);
+            }
             return res.status(200).end(html);
         });
 
@@ -1020,10 +1036,14 @@ export function createCompanionRelay({
             }
 
             if (ALLOWED_STATE_FORWARD_KINDS.has(kind)) {
+                const serialized = JSON.stringify(body);
+                if (kind === 'mirror_resp' && Buffer.byteLength(serialized, 'utf8') > MAX_MIRROR_RESP_BYTES) {
+                    return res.status(413).json({ ok: false, error: 'Mirror response exceeds 512 KB limit' });
+                }
                 const targetClientId = typeof body.targetClientId === 'string' && body.targetClientId
                     ? body.targetClientId
                     : (typeof body.clientId === 'string' && body.clientId ? body.clientId : '');
-                const frame = `event: ${kind}\ndata: ${JSON.stringify(body)}\n\n`;
+                const frame = `event: ${kind}\ndata: ${serialized}\n\n`;
                 let delivered = 0;
                 for (const conn of room.sseClients.values()) {
                     if (targetClientId && conn.clientId !== targetClientId) continue;
