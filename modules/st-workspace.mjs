@@ -280,6 +280,7 @@ export const ST_SPEEDBOOST_FILES = [
     'ios-thin-client.js',
     'local-ext-filter.js',
     'server-ram-panel.js',
+    'floating-dock.js',
 ];
 
 /**
