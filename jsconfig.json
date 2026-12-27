@@ -24,6 +24,7 @@
     "extensions/ST-SpeedBoost/*.js",
     "templates/st-card-worker.js",
     "templates/st-character-card-parser.js",
+    "templates/st-companion-relay.mjs",
     "templates/st-png-encode.js",
     "templates/st-server-ram-core.js",
     "templates/st-sqlite-store.js",

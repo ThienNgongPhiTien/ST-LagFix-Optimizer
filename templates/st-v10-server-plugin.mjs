@@ -8,6 +8,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createCompanionRelay } from './st-companion-relay.mjs';
+
+/** @type {Set<ReturnType<typeof createCompanionRelay>>} */
+const activeCompanionRelays = new Set();
 
 export const info = {
     id: 'st-lagfix-server',
@@ -1803,6 +1807,18 @@ export async function init(router, deps = {}) {
                 '/preconnect-llm',
                 '/img-proxy',
                 '/lan-info',
+                '/lite',
+                '/lite-pair',
+                '/lite-stream',
+                '/lite-cmd',
+                '/lite-media',
+                '/lite-host-register',
+                '/lite-host-events',
+                '/lite-host-state',
+                '/lite-host-delta',
+                '/lite-host-media',
+                '/lite-host-rotate',
+                '/lite-host-revoke',
             ],
         });
     });
@@ -2471,11 +2487,23 @@ export async function init(router, deps = {}) {
                 primary: ifaceRes.primary,
                 interfaces: ifaceRes.interfaces,
                 urls,
+                companionLiteSupported: true,
+                enableUserAccounts: isMultiUser,
             });
         } catch {
             return res.status(500).json({ ok: false, error: 'Unable to read LAN info' });
         }
     });
+
+    const companionRelay = createCompanionRelay({
+        isMultiUser,
+        loadJimp: loadImgProxyJimp,
+        renderLitePage: typeof deps.renderLitePage === 'function' ? deps.renderLitePage : null,
+        nowFn: typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now(),
+        version: typeof deps.version === 'string' ? deps.version : '15.0.0',
+    });
+    companionRelay.mount(router);
+    activeCompanionRelays.add(companionRelay);
 
     return true;
 }
@@ -2484,5 +2512,9 @@ export async function init(router, deps = {}) {
  * @returns {Promise<boolean>}
  */
 export async function exit() {
+    for (const relay of activeCompanionRelays) {
+        try { relay.dispose(); } catch {}
+    }
+    activeCompanionRelays.clear();
     return true;
 }
