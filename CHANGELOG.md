@@ -4,12 +4,15 @@
 
 ---
 
-## [14.4.1] - 2026-12-27 — Sửa Lỗi Mất Thẻ PNG Siêu Nặng (`tEXt` > 32 MB) Sau Khi Cập Nhật Nóng
+## [14.4.1] - 2026-12-27 — Sửa Lỗi Mất Thẻ PNG Siêu Nặng (`tEXt` > 32 MB) & Kẹt Cache Bản Cập Nhật Trên Fetch Shield / CDN Cache
 
 - **Bỏ giới hạn cứng `MAX_TEXT_CHUNK_BYTES = 32 MB` ở bộ đọc PNG dạng luồng ([templates/st-character-card-parser.js](templates/st-character-card-parser.js), [templates/st-card-worker.js](templates/st-card-worker.js)):**
   - **Nguyên nhân:** Với các thẻ nhân vật dung lượng lớn (đặc biệt thẻ remote sau khi bấm cập nhật nóng có kèm ảnh/script/worldbook nhúng làm mỗi chunk `tEXt` `chara` và `ccv3` vượt `32 MB`), đường đọc streaming (`fileSize >= 4 MB`) trước đây bỏ qua cả hai chunk khiến `parse()` báo lỗi `No PNG metadata.` và danh sách thẻ `/api/characters/all` không hiển thị thẻ sau khi tải lại trang (**dữ liệu thẻ gốc trên ổ cứng không hề bị xóa**).
   - **Cách sửa:** Xác minh toàn bộ CRC32 từng chunk qua bộ đệm `256 KB`, chỉ ghi nhận vị trí (`dataStart`, `length`, `nulIdx`) của chunk `ccv3`/`chara`, rồi sau khi qua `IEND` mới cấp phát đúng **1 bộ đệm duy nhất** cho chunk thắng cuộc (`ccv3` ưu tiên hơn `chara`). Vừa đọc trọn thẻ PNG `> 32 MB` (hợp lệ theo `crcEnd <= fileSize`), vừa giữ kiểm tra `0x00` và CRC32 đầy đủ, đồng thời giảm khoảng ~50% đỉnh RAM cấp phát khi đọc thẻ có cả `chara` và `ccv3`.
-- **Kiểm thử hồi quy (`tests/v13-render-guard-and-png-stream.test.mjs`):** Bổ sung bài test `A2 regression (v14.4.1)` cho thẻ PNG `> 64 MB` có cả `chara` và `ccv3` đều `> 32 MB`, thẻ chỉ có `chara` `> 32 MB`, byte `0x00` lỗi và CRC lỗi trên cả `parse()`, `readPngCardJson()` lẫn `Worker(st-card-worker.js)`.
+- **Sửa lỗi kẹt bản cập nhật cũ trên Fetch Shield & CDN Cache ([templates/st-v9-fetch-shield.js](templates/st-v9-fetch-shield.js), [templates/st-v9-cdn-cache.js](templates/st-v9-cdn-cache.js), [templates/st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**
+  - **Nguyên nhân:** Yêu cầu kiểm tra cập nhật từ script thẻ remote gắn tham số phá cache (`?t=...`, `?_=`...) hoặc `{ cache: 'no-store' }` vẫn bị chuyển qua proxy `/ext-cache`, mất cờ `no-store` và bị đóng dấu `Cache-Control: public, max-age=86400` cùng chế độ `stale-while-revalidate` 24 giờ — khiến trình duyệt trả lặp bản `channels.json` / `manifest.json` cũ trong 1–2 ngày.
+  - **Cách sửa:** Bổ sung `shouldBypassCdnProxy()` để đi thẳng ra mạng gốc (giữ nguyên query & `cache`) khi có `cache: 'no-store' | 'no-cache' | 'reload'`, header `Cache-Control`/`Pragma` chống cache hoặc tham số phá cache; bổ sung `isMutableCdnUrl()` chuyển sang **Network-First** (RAM ngắn `30s`, chỉ fallback đĩa khi mạng lỗi) và trả **`Cache-Control: no-store`** cho các tệp manifest/channels/release và nhánh GitHub/jsDelivr đang trượt (trong khi vẫn giữ cache 24 giờ cho HuggingFace, npm và tag/SHA cố định).
+- **Kiểm thử hồi quy (`tests/v13-render-guard-and-png-stream.test.mjs`, `tests/frontend-sidecars.test.mjs`):** Bổ sung bài test `A2 regression (v14.4.1)` cho thẻ PNG `> 64 MB` (`chara` & `ccv3` đều `> 32 MB`) và `P195 [v14.4.1 Fetch Shield & Mutable CDN Cache Freshness]`.
 
 ## [14.4.0] - 2026-12-27 — Bộ Gom Nút Nổi Tiện Ích & Trung Tâm Điều Khiển ST-LagFix
 

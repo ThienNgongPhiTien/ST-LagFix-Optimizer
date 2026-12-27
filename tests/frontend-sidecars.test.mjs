@@ -6219,3 +6219,166 @@ test('D3e: style.css gates :has rules behind :not(.st-v9-compat), drawer-ui drop
         if (prevScreen === undefined) delete globalThis.screen; else globalThis.screen = prevScreen;
     }
 });
+
+test('P195 [v14.4.1 Fetch Shield & Mutable CDN Cache Freshness]: bypasses no-store/cache-busters, serves mutable manifests network-first with Cache-Control: no-store, and preserves 24h immutable cache', async () => {
+    const crypto = await import('node:crypto');
+    const os = await import('node:os');
+    const {
+        isMutableCdnUrl,
+        shouldBypassCdnProxy,
+        shouldProxyExternalGet,
+        installV9FetchShield,
+    } = await import('../templates/st-v9-fetch-shield.js?p195=1');
+    const {
+        createCdnCacheStore,
+        createCdnCacheRequestHandler,
+    } = await import('../templates/st-v9-cdn-cache.js');
+
+    const channelsUrl = 'https://raw.githubusercontent.com/owner/repo/main/channels.json';
+    const jsdMainManifest = 'https://cdn.jsdelivr.net/gh/owner/repo@main/manifest.json';
+    const jsdMainBundle = 'https://cdn.jsdelivr.net/gh/owner/repo@main/dist/bundle.js';
+    const jsdTagBundle = 'https://cdn.jsdelivr.net/gh/owner/repo@v7.11.37/dist/bundle.js';
+    const jsdShaBundle = 'https://cdn.jsdelivr.net/gh/owner/repo@1a2b3c4/dist/bundle.js';
+    const npmUrl = 'https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js';
+    const hfUrl = 'https://huggingface.co/Xenova/t5-small/resolve/main/tokenizer.json';
+    const rawShaFile = 'https://raw.githubusercontent.com/owner/repo/0123456789abcdef0123456789abcdef01234567/dist/bundle.js';
+
+    assert.equal(isMutableCdnUrl(channelsUrl), true);
+    assert.equal(isMutableCdnUrl(jsdMainManifest), true);
+    assert.equal(isMutableCdnUrl(jsdMainBundle), true);
+    assert.equal(isMutableCdnUrl('https://cdn.jsdelivr.net/gh/owner/repo@v7.11.37/release.json'), true);
+    assert.equal(isMutableCdnUrl('https://cdn.jsdelivr.net/gh/owner/repo/dist/bundle.js'), true);
+    assert.equal(isMutableCdnUrl(jsdTagBundle), false);
+    assert.equal(isMutableCdnUrl(jsdShaBundle), false);
+    assert.equal(isMutableCdnUrl(rawShaFile), false);
+    assert.equal(isMutableCdnUrl(npmUrl), false);
+    assert.equal(isMutableCdnUrl(hfUrl), false);
+
+    assert.equal(shouldBypassCdnProxy(channelsUrl, { cache: 'no-store' }), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, { cache: 'reload' }), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, { cache: 'no-cache' }), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, { headers: { 'Cache-Control': 'no-cache' } }), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, { headers: new Headers({ pragma: 'no-cache' }) }), true);
+    assert.equal(shouldBypassCdnProxy(`${channelsUrl}?t=1798390000`, {}), true);
+    assert.equal(shouldBypassCdnProxy(`${channelsUrl}?_=abc123`, {}), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, {}, { cache: 'no-store' }), true);
+    assert.equal(shouldBypassCdnProxy(channelsUrl, {}), false);
+
+    assert.equal(shouldProxyExternalGet(channelsUrl, 'GET', { cache: 'no-store' }), false);
+    assert.equal(shouldProxyExternalGet(`${channelsUrl}?t=123456`, 'GET'), false);
+    assert.equal(shouldProxyExternalGet(channelsUrl, 'GET'), true);
+
+    const prevWin = globalThis.window;
+    const prevTel = globalThis.__ST_V9_TELEMETRY__;
+    const prevAvail = globalThis.__ST_V10_PLUGIN_AVAIL__;
+    try {
+        const calls = [];
+        const mockOrigFetch = async (input, init) => {
+            calls.push({ input, init });
+            return new Response('{"v":"7.11.37"}', { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+        globalThis.__ST_V10_PLUGIN_AVAIL__ = true;
+        globalThis.__ST_V9_TELEMETRY__ = { cdnHits: 0, cdnDedups: 0, cdnFallbacks: 0, abortedSwitches: 0 };
+        globalThis.window = { fetch: mockOrigFetch };
+        assert.equal(installV9FetchShield(), true);
+
+        const bustedUrl = `${channelsUrl}?t=29973166`;
+        await globalThis.window.fetch(bustedUrl, { method: 'GET', cache: 'no-store' });
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].input, bustedUrl, 'cache-busted URL must bypass proxy intact');
+        assert.equal(calls[0].init?.cache, 'no-store');
+
+        calls.length = 0;
+        await globalThis.window.fetch(channelsUrl, { method: 'GET' });
+        assert.equal(calls.length, 1);
+        assert.ok(String(calls[0].input).includes('/ext-cache?url='), 'plain mutable GET still uses proxy');
+        assert.equal(calls[0].init?.cache, 'no-store', 'mutable proxy fetch must pass cache: no-store');
+
+        calls.length = 0;
+        await globalThis.window.fetch(hfUrl, { method: 'GET' });
+        assert.equal(calls.length, 1);
+        assert.ok(String(calls[0].input).includes('/ext-cache?url='));
+        assert.equal(calls[0].init?.cache, undefined, 'immutable asset proxy fetch omits cache: no-store');
+    } finally {
+        if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+        if (prevTel === undefined) delete globalThis.__ST_V9_TELEMETRY__; else globalThis.__ST_V9_TELEMETRY__ = prevTel;
+        if (prevAvail === undefined) delete globalThis.__ST_V10_PLUGIN_AVAIL__; else globalThis.__ST_V10_PLUGIN_AVAIL__ = prevAvail;
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-p195-cdn-'));
+    try {
+        const writeStaleDisk = (url, bodyStr, ageMs) => {
+            const key = crypto.createHash('sha1').update(url, 'utf8').digest('hex');
+            fs.writeFileSync(path.join(tmpDir, `${key}.bin`), bodyStr, 'utf8');
+            fs.writeFileSync(path.join(tmpDir, `${key}.meta.json`), JSON.stringify({
+                url,
+                contentType: 'application/json',
+                fetchedAt: Date.now() - ageMs,
+                size: Buffer.byteLength(bodyStr),
+            }), 'utf8');
+        };
+
+        const staleAge = 48 * 3600 * 1000;
+        writeStaleDisk(channelsUrl, '{"v":"7.11.32"}', staleAge);
+        writeStaleDisk(hfUrl, '{"tokenizer":"cached"}', 1000);
+
+        const store = createCdnCacheStore({ cacheDir: tmpDir, mutableTtlMs: 80 });
+        let upstreamCount = 0;
+        const freshFetch = async () => {
+            upstreamCount++;
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => 'application/json' },
+                arrayBuffer: async () => Buffer.from('{"v":"7.11.37"}', 'utf8'),
+            };
+        };
+
+        const r1 = await store.getOrFetch(channelsUrl, freshFetch);
+        assert.equal(r1.source, 'network', 'mutable URL must fetch fresh network data even when stale disk entry exists');
+        assert.equal(r1.mutable, true);
+        assert.equal(r1.buf.toString('utf8'), '{"v":"7.11.37"}');
+        assert.equal(upstreamCount, 1);
+
+        const r2 = await store.getOrFetch(channelsUrl, freshFetch);
+        assert.equal(r2.source, 'ram', 'within mutableTtlMs window should hit RAM');
+        assert.equal(upstreamCount, 1);
+
+        await new Promise((r) => setTimeout(r, 110));
+        const failingFetch = async () => { throw new Error('offline'); };
+        const r3 = await store.getOrFetch(channelsUrl, failingFetch);
+        assert.equal(r3.source, 'stale-fallback', 'must fall back to cached copy only when upstream fails');
+        assert.equal(r3.buf.toString('utf8'), '{"v":"7.11.37"}');
+
+        const hfRes = await store.getOrFetch(hfUrl, freshFetch);
+        assert.equal(hfRes.source, 'disk', 'immutable HuggingFace tokenizer keeps 24h disk cache');
+        assert.equal(hfRes.mutable, false);
+        assert.equal(upstreamCount, 1);
+
+        const callHandler = async (targetUrl, reqOverrides = {}) => {
+            const headers = {};
+            const handler = createCdnCacheRequestHandler({
+                getOrFetch: async (_u, _f, o) => ({
+                    ok: true,
+                    source: o?.forceRefresh ? 'network' : 'ram',
+                    mutable: isMutableCdnUrl(targetUrl),
+                    contentType: 'application/json',
+                    buf: Buffer.from('{}'),
+                }),
+            });
+            await handler(
+                { method: 'GET', query: { url: targetUrl, ...(reqOverrides.query || {}) }, headers: reqOverrides.headers || {} },
+                { setHeader(k, v) { headers[k] = v; }, status() { return { end() {}, json() {} }; } },
+            );
+            return headers;
+        };
+
+        assert.equal((await callHandler(channelsUrl))['Cache-Control'], 'no-store');
+        assert.equal((await callHandler(jsdMainManifest))['Cache-Control'], 'no-store');
+        assert.equal((await callHandler(jsdTagBundle))['Cache-Control'], 'public, max-age=86400');
+        assert.equal((await callHandler(npmUrl))['Cache-Control'], 'public, max-age=86400');
+        assert.equal((await callHandler(npmUrl, { query: { nocache: '1' } }))['Cache-Control'], 'no-store');
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
