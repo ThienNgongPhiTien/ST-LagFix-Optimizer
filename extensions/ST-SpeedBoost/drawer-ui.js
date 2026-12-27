@@ -313,6 +313,8 @@ export function createDrawerUi(handle = {}) {
     let floatingDock = null;
     /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
     let localExtFilterHandle = null;
+    /** @type {ReturnType<typeof mountInStLanQrWidget> | null} */
+    let lanQrHandle = null;
     /** @type {(() => void) | null} */
     let cleanupFn = null;
 
@@ -1032,20 +1034,26 @@ export function createDrawerUi(handle = {}) {
             onQuickDiagClick: () => {
                 document.getElementById('st_sb_full_diag_btn')?.click();
             },
+            onOpenChange: (isOpen) => {
+                if (isOpen) {
+                    syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
+                    syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
+                }
+            },
             onTabActivate: (tabId) => {
                 if (tabId === 'overview') {
                     updateStatsUi?.();
                     refreshScrollWarnUi();
                     refreshCachedHealthUi();
                 } else if (tabId === 'dock') {
-                    if (floatingDock) {
-                        const snap = floatingDock.rescan();
-                        renderDockUi(snap);
-                    }
+                    floatingDock?.rescan();
                 } else if (tabId === 'mobile') {
                     ensureLocalExtFilterMounted(true);
                     refreshIosThinUi();
                     refreshImgProxyUi();
+                } else if (tabId === 'render') {
+                    syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
+                    syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
                 } else if (tabId === 'ram') {
                     serverRamPanel.refreshServerRamUi();
                     refreshWiCacheUi();
@@ -1062,7 +1070,7 @@ export function createDrawerUi(handle = {}) {
 
         const lanQrMount = document.getElementById('st_sb_lan_qr_mount');
         if (lanQrMount) {
-            mountInStLanQrWidget(lanQrMount);
+            lanQrHandle = mountInStLanQrWidget(lanQrMount);
         }
 
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
@@ -1282,11 +1290,16 @@ export function createDrawerUi(handle = {}) {
             if (res.added) {
                 input.value = '';
                 showCustomExcludeMsg(`Đã thêm "${res.normalized}" vào danh sách không gom.`);
-                renderDockUi(floatingDock.getState());
             } else if (!res.normalized) {
                 showCustomExcludeMsg('Vui lòng nhập #id, .class hoặc từ khóa tên nút.');
             } else {
-                showCustomExcludeMsg(`Mục "${res.normalized}" đã có trong danh sách loại trừ.`);
+                const currentRules = floatingDock.getConfig().customExcluded;
+                const isDup = currentRules.some((r) => r.toLowerCase() === res.normalized.toLowerCase());
+                if (isDup) {
+                    showCustomExcludeMsg(`Mục "${res.normalized}" đã có trong danh sách loại trừ.`);
+                } else {
+                    showCustomExcludeMsg(`Đã đạt giới hạn tối đa ${currentRules.length} mục loại trừ thủ công.`);
+                }
             }
         };
 
@@ -1340,7 +1353,7 @@ export function createDrawerUi(handle = {}) {
             if (cb) floatingDock?.setAutoCollapseAfterTap(!cb.checked);
         });
         document.getElementById('st_sb_dock_rescan')?.addEventListener('click', () => {
-            if (floatingDock) renderDockUi(floatingDock.rescan());
+            floatingDock?.rescan();
         });
         document.getElementById('st_sb_dock_custom_exclude_add')?.addEventListener('click', submitCustomExclusion);
         document.getElementById('st_sb_dock_custom_exclude_input')?.addEventListener('keydown', (ev) => {
@@ -1353,7 +1366,6 @@ export function createDrawerUi(handle = {}) {
             if (!floatingDock) return;
             floatingDock.resetExcluded();
             showCustomExcludeMsg('Đã xóa toàn bộ danh sách loại trừ.');
-            renderDockUi(floatingDock.getState());
         });
 
         /**
@@ -2031,11 +2043,13 @@ export function createDrawerUi(handle = {}) {
                 if (!isOpen) return;
                 refreshSummaryUi();
                 refreshIosThinUi();
+                syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
+                syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
                 refreshCachedHealthUi();
                 if (floatingDock) {
                     const dockCfg = floatingDock.getConfig();
-                    if (detectMobileDockEnv() && !dockCfg.enabled && !dockCfg.bannerDismissed) {
-                        renderDockUi(floatingDock.rescan());
+                    if (detectMobileDockEnv() && !dockCfg.enabled && !dockCfg.bannerDismissed && document?.body) {
+                        floatingDock.rescan();
                     } else {
                         renderDockUi(floatingDock.getState());
                     }
@@ -2060,13 +2074,13 @@ export function createDrawerUi(handle = {}) {
         /** @type {any} */
         let mobileBannerTimer = null;
         if (detectMobileDockEnv() && floatingDock && !floatingDock.getConfig().enabled && !floatingDock.getConfig().bannerDismissed && document?.body) {
-            renderDockUi(floatingDock.rescan());
+            floatingDock.rescan();
             mobileBannerTimer = setTimeout(() => {
                 mobileBannerTimer = null;
                 if (!floatingDock) return;
                 const cfg = floatingDock.getConfig();
                 if (!cfg.enabled && !cfg.bannerDismissed) {
-                    renderDockUi(floatingDock.rescan());
+                    floatingDock.rescan();
                 }
             }, 1200);
             mobileBannerTimer?.unref?.();
@@ -2132,6 +2146,8 @@ export function createDrawerUi(handle = {}) {
             window.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
             localExtFilterHandle?.destroy?.();
             localExtFilterHandle = null;
+            lanQrHandle?.destroy?.();
+            lanQrHandle = null;
             floatingDock?.destroy?.();
             floatingDock = null;
             controlCenter?.destroy?.();

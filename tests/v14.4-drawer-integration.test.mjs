@@ -1293,6 +1293,84 @@ test('V14.4-5: Tab 2 custom exclusion UI adds, removes, resets customExcluded ru
     });
 });
 
+test('V14.4-5 fix-round-1: external #st-steady-read-pill toggle syncs #st_sb_quick_steady on drawer open and max-limit vs duplicate exclusion messages differ', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, prefs: { streamSteadyRead: false } });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const quickSteady = env.doc.getElementById('st_sb_quick_steady');
+        const tabSteady = env.doc.getElementById('st_sb_stream_steady_read');
+        const toggleEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-toggle');
+        const iconEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-icon');
+        assert.ok(quickSteady && tabSteady && toggleEl && iconEl);
+        assert.equal(quickSteady.checked, false);
+        assert.equal(tabSteady.checked, false);
+
+        // Simulate external #st-steady-read-pill toggle (index.js only updates prefs & #st_sb_stream_steady_read)
+        ctx.prefs.streamSteadyRead = true;
+        tabSteady.checked = true;
+        assert.equal(quickSteady.checked, false, 'Precondition: quick toggle is stale before drawer opens');
+
+        iconEl.classList.add('up');
+        toggleEl.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(quickSteady.checked, true, 'Opening Extensions drawer must sync #st_sb_quick_steady from prefs.streamSteadyRead');
+
+        // External flip back to false + opening Control Center Tab 4 (render) syncs both checkboxes
+        ctx.prefs.streamSteadyRead = false;
+        tabSteady.checked = false;
+        env.doc.getElementById('st_sb_open_center_btn').click();
+        env.doc.getElementById('st_sb_cc_tab_render').click();
+        assert.equal(quickSteady.checked, false, 'Opening Control Center / Tab 4 must also sync #st_sb_quick_steady');
+        assert.equal(tabSteady.checked, false);
+
+        // Duplicate vs max-limit (100 rules) distinction in #st_sb_dock_custom_exclude_msg
+        const input = env.doc.getElementById('st_sb_dock_custom_exclude_input');
+        const addBtn = env.doc.getElementById('st_sb_dock_custom_exclude_add');
+        const msgEl = env.doc.getElementById('st_sb_dock_custom_exclude_msg');
+        input.value = '#dup-rule';
+        addBtn.click();
+        input.value = '#dup-rule';
+        addBtn.click();
+        assert.match(msgEl.textContent, /đã có trong danh sách/i);
+
+        // Seed 100 distinct rules and attempt adding a 101st non-duplicate rule
+        const maxRules = Array.from({ length: 100 }, (_, i) => `#rule-${i}`);
+        /** @type {any} */ (ui).destroy?.();
+        env.doc.getElementById('st_speedboost_drawer')?.remove?.();
+        env.localStorage.setItem(FLOATING_DOCK_STORAGE_KEY, JSON.stringify({
+            version: 1,
+            enabled: false,
+            style: 'fab',
+            edge: 'right',
+            edgeYPercent: 56,
+            autoCollapseAfterTap: true,
+            excluded: [],
+            customExcluded: maxRules,
+            bannerDismissed: false,
+            hasConfiguredOnce: true,
+        }));
+
+        const ui2 = createDrawerUi(ctx.handle);
+        assert.equal(ui2.mountNativeDrawer(), true);
+        const input2 = env.doc.getElementById('st_sb_dock_custom_exclude_input');
+        const addBtn2 = env.doc.getElementById('st_sb_dock_custom_exclude_add');
+        const msgEl2 = env.doc.getElementById('st_sb_dock_custom_exclude_msg');
+        input2.value = '#rule-overflow-101';
+        addBtn2.click();
+        assert.match(msgEl2.textContent, /tối đa\s+100/i, 'Max-limit rejection must not be mislabeled as duplicate');
+        assert.equal(/đã có trong danh sách/i.test(msgEl2.textContent), false);
+
+        /** @type {any} */ (ui2).destroy?.();
+    });
+});
+
 test('V14.4-5: lazy tab scans (0 heavy scan on drawer open; Tab 3 triggers localExtFilter, Tab 5 triggers RAM/WI) & cached health badge', async () => {
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
     const { writeCachedDiagScore } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
