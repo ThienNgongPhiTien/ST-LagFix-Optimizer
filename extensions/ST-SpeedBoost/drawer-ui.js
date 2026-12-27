@@ -2,7 +2,12 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import { createServerRamPanelController } from './server-ram-panel.js';
 import { analyzeLagDiagnosis, renderLagDoctorHtml } from './lag-doctor.js';
-import { runFullBrowserDiagnosis, renderBrowserDoctorHtml } from './browser-doctor.js';
+import {
+    runFullBrowserDiagnosis,
+    renderBrowserDoctorHtml,
+    readCachedDiagScore,
+    writeCachedDiagScore,
+} from './browser-doctor.js';
 import {
     applyLazyChatMedia,
     isIosThinActive,
@@ -12,6 +17,18 @@ import {
 import { mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel } from './local-ext-filter.js';
+import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
+import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
+
+const SVG_LIGHTNING = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+const SVG_TAB_OVERVIEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+const SVG_TAB_DOCK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+const SVG_TAB_MOBILE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+const SVG_TAB_RENDER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
+const SVG_TAB_RAM = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>';
+const SVG_TAB_ADVANCED = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+
+const HEALTH_TONE_CLASSES = ['is-ok', 'is-warn', 'is-danger', 'is-idle'];
 
 /**
  * Copies diagnostic text to clipboard with an iOS HTTP-LAN compatible fallback when Clipboard API is unavailable.
@@ -47,11 +64,15 @@ export async function copyDiagText(text, env = {}) {
     }
 }
 
+/** @param {number} n */
+function pad2(n) {
+    return String(n).padStart(2, '0');
+}
+
 /** @param {string} text */
 function downloadDiagLog(text) {
     const now = new Date();
-    const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
-    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -77,6 +98,35 @@ function getSafeLocalStorage() {
     } catch {
         return null;
     }
+}
+
+/**
+ * @returns {string}
+ */
+function getActiveHostname() {
+    try {
+        if (typeof window !== 'undefined' && typeof window?.location?.hostname === 'string') {
+            return window.location.hostname;
+        }
+        if (typeof location !== 'undefined' && typeof location.hostname === 'string') {
+            return location.hostname;
+        }
+    } catch {}
+    return '';
+}
+
+/**
+ * Resolves the target mode for the compact drawer's quick Thin-Client toggle.
+ * @param {boolean} checked
+ * @param {{ isMobileUa?: boolean, hostname?: string }} [opts]
+ * @returns {'auto' | 'standard' | 'off'}
+ */
+export function resolveQuickThinToggleTarget(checked, opts = {}) {
+    if (!checked) return 'off';
+    const isMob = Boolean(opts?.isMobileUa);
+    const host = opts?.hostname !== undefined ? String(opts.hostname || '') : getActiveHostname();
+    if (isMob || !isLoopbackHostname(host)) return 'auto';
+    return 'standard';
 }
 
 /**
@@ -139,9 +189,101 @@ function getActiveThinWiCap() {
 }
 
 /**
- * Creates the native SillyTavern settings drawer UI controller for ST-SpeedBoost.
+ * @param {any} val
+ * @returns {string}
+ */
+function escHtml(val) {
+    return String(val ?? '').replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+    }[c] || c));
+}
+
+/**
+ * @param {any} el
+ * @param {string} name
+ * @param {string} value
+ */
+function safeSetAttr(el, name, value) {
+    try {
+        if (typeof el?.setAttribute === 'function') el.setAttribute(name, value);
+    } catch {}
+}
+
+/** @param {string} msg */
+function showCustomExcludeMsg(msg) {
+    const el = document.getElementById('st_sb_dock_custom_exclude_msg');
+    if (!el) return;
+    if (!msg) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+    }
+    el.style.display = 'block';
+    el.textContent = msg;
+}
+
+/**
+ * @param {string} id
+ * @param {boolean} active
+ */
+function setSegButtonActive(id, active) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList?.toggle?.('is-active', active);
+    safeSetAttr(btn, 'aria-pressed', active ? 'true' : 'false');
+}
+
+/** @param {boolean} checked */
+function syncHideCbUi(checked) {
+    const hideEl = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_hide_floating_widgets'));
+    if (hideEl) hideEl.checked = Boolean(checked);
+}
+
+/**
+ * @param {string} id
+ * @param {unknown} val
+ */
+function syncCheckboxChecked(id, val) {
+    const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id));
+    if (el) el.checked = Boolean(val);
+}
+
+function runLagDoctorUi() {
+    const box = document.getElementById('st_sb_lag_doctor_box');
+    if (!box) return;
+    const snap = window.__ST_LAG_PROFILER__?.getDiagnosisSnapshot?.() || {
+        preSendTraces: window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [],
+        tokenWorkerStats: typeof globalThis.__ST_V12_TOKEN_WORKER_STATS__ === 'function' ? globalThis.__ST_V12_TOKEN_WORKER_STATS__() : null,
+        iframeStats: globalThis.__ST_V9_IFRAME_SCHED_STATS__ || null,
+        domStats: {
+            heapMB: performance?.memory?.usedJSHeapSize ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : 0,
+            domCount: document.getElementsByTagName('*').length,
+            iframeCount: document.getElementsByTagName('iframe').length,
+        },
+    };
+    const diag = analyzeLagDiagnosis({
+        ...snap,
+        sqliteStats: window.__ST_SQLITE_STATS__ || snap.sqliteStats || null,
+        wasmStats: window.__ST_V12_WASM_BRIDGE__?.getStats?.() || snap.wasmStats || null,
+    });
+    box.style.display = 'block';
+    box.innerHTML = renderLagDoctorHtml(diag);
+}
+
+/** @param {Array<{ name: string }> | null | undefined} books */
+function fmtWiScanBooks(books) {
+    if (!books || !books.length) return '';
+    const names = books.slice(0, 3).map((b) => escHtml(b.name)).join(', ');
+    return books.length > 3 ? ` <span class="st-sb-wi-scan-books">(${names} +${books.length - 3} cuốn)</span>` : ` <span class="st-sb-wi-scan-books">(${names})</span>`;
+}
+
+/**
+ * Creates the native SillyTavern settings drawer & Control Center UI controller for ST-SpeedBoost.
  * @param {Record<string, any>} [handle]
- * @returns {{ mountNativeDrawer: () => boolean, refreshDrawerAllUi: (msgText?: string) => void }}
  */
 export function createDrawerUi(handle = {}) {
     const { prefs, stats: _stats, env, hostRam, forensics, actions } = handle;
@@ -162,15 +304,55 @@ export function createDrawerUi(handle = {}) {
         setUltraLiteMode,
         updateStatsUi,
     } = actions;
+
     /** @type {((msgText?: string) => void) | null} */
     let refreshFn = null;
+    /** @type {ReturnType<typeof createControlCenterShell> | null} */
+    let controlCenter = null;
+    /** @type {ReturnType<typeof createFloatingDockController> | null} */
+    let floatingDock = null;
+    /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
+    let localExtFilterHandle = null;
+    /** @type {(() => void) | null} */
+    let cleanupFn = null;
+
+    /** @param {boolean} shouldRefreshExisting */
+    const ensureLocalExtFilterMounted = (shouldRefreshExisting) => {
+        if (!localExtFilterHandle) {
+            const root = document.getElementById('st_sb_local_ext_filter_root');
+            if (root) {
+                try {
+                    localExtFilterHandle = mountLocalExtFilterPanel(root);
+                } catch {}
+            }
+        } else if (shouldRefreshExisting) {
+            localExtFilterHandle.refresh?.().catch(() => {});
+        }
+    };
+
+    const detectMobileDockEnv = () => {
+        if (isMobileUa) return true;
+        try {
+            if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+                return Boolean(window.matchMedia('(pointer: coarse)')?.matches);
+            }
+        } catch {}
+        return false;
+    };
 
     const syncHideFloatingWidgetsFromStorage = () => {
-        const enabled = readHideFloatingWidgetsPref(prefs);
-        if (prefs && typeof prefs === 'object') prefs.hideFloatingWidgets = enabled;
-        try {
-            document?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', enabled);
-        } catch {}
+        const storage = getSafeLocalStorage();
+        const dockCfg = readFloatingDockConfig(storage, { isMobile: detectMobileDockEnv() });
+        let enabled = readHideFloatingWidgetsPref(prefs, storage);
+        if (dockCfg.enabled && enabled) {
+            applyHideFloatingWidgetsPref(false, prefs, document, storage);
+            enabled = false;
+        } else {
+            if (prefs && typeof prefs === 'object') prefs.hideFloatingWidgets = enabled;
+            try {
+                document?.documentElement?.classList?.toggle?.('st-hide-floating-widgets', enabled);
+            } catch {}
+        }
         return enabled;
     };
     syncHideFloatingWidgetsFromStorage();
@@ -194,424 +376,693 @@ export function createDrawerUi(handle = {}) {
         const initThinMode = normalizeIosThinClientMode(prefs.iosThinClient);
         const initHideFloatingWidgets = syncHideFloatingWidgetsFromStorage();
         const wiCacheHw = getEffectiveWiHw();
+        const resolvedVersion = String(
+            env?.toolVersion
+            || (typeof globalThis !== 'undefined' ? globalThis.__ST_SB_LOADED_VERSION__ : '')
+            || '',
+        ).trim();
+        const drawerTitle = resolvedVersion
+            ? `ST-SpeedBoost ${resolvedVersion.startsWith('v') ? resolvedVersion : `v${resolvedVersion}`}`
+            : 'ST-SpeedBoost • ST-LagFix';
+
         const wrap = document.createElement('div');
         wrap.id = 'st_speedboost_drawer';
         wrap.className = 'extension_container';
         wrap.innerHTML = `
           <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-              <b>⚡ ST-SpeedBoost (Tối Ưu Mượt &amp; LagLog)</b>
+              <b>${escHtml(drawerTitle)}</b>
               <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
-              <div class="st-speedboost-box">
-                <div class="st-sb-ultralite ${prefs.ultraLiteMode ? 'is-active' : ''}" id="st_sb_ultralite_box">
-                  <div class="st-sb-ultralite-head">
-                    <b>🥔 Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)</b>
-                    <span class="st-sb-ul-pill ${prefs.ultraLiteMode ? 'is-on' : ''}" id="st_sb_ul_pill">${prefs.ultraLiteMode ? '🟢 ĐANG BẬT' : '⚪ ĐANG TẮT'}</span>
-                  </div>
-                  <span class="st-speedboost-hint" style="margin-top:0;">
-                    Bỏ ảnh nền nặng (vẫn giữ màu rìa 2 bên chính văn), giới hạn <b>12 tin/chat</b> + <b>Render Depth = 1</b> + chỉ giữ <b>1 iframe mới nhất</b>, và tắt <code>EjsTemplate.compile_workers</code> chống treo 0% CPU (giữ nguyên 100% chat &amp; MVU; tắt đi sẽ khôi phục lại nguyên cài đặt cũ).
-                  </span>
-                  <div class="st-sb-ultralite-actions">
-                    <button type="button" class="menu_button st-sb-ul-toggle" id="st_sb_ul_toggle">${prefs.ultraLiteMode ? '🔌 Tắt Chế Độ Siêu Đơn Giản' : '🥔 Bật Chế Độ Siêu Đơn Giản'}</button>
-                  </div>
-                  <div class="st-sb-ul-msg" id="st_sb_ul_msg" style="display:none;"></div>
+              <div class="st-speedboost-box st-cc-summary">
+                <div class="st-cc-summary-head">
+                  <span class="st-cc-summary-meta" id="st_sb_summary_mode">Chế độ: PC Tiêu chuẩn</span>
+                  <span class="st-cc-health-badge is-idle" id="st_sb_summary_health">Chưa đo</span>
                 </div>
 
-                <div class="st-sb-fulldiag" id="st_sb_full_diag_wrap" style="margin:6px 0; padding:8px 10px; border-radius:8px; border:1px solid rgba(56,189,248,0.42); background:rgba(14,116,144,0.14); display:flex; flex-direction:column; gap:6px;">
-                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                    <b>🩺 Chẩn Đoán Tổng Thể Trình Duyệt</b>
-                    <button type="button" class="menu_button" id="st_sb_full_diag_btn" style="width:auto; margin:0; padding:5px 12px; font-size:0.86em; font-weight:600; border:1px solid rgba(56,189,248,0.65); background:rgba(56,189,248,0.2); color:#e0f2fe;">🩺 Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)</button>
+                <div class="st-cc-mobile-banner" id="st_sb_mobile_dock_banner" style="display:none;">
+                  <span class="st-cc-mobile-banner-text" id="st_sb_mobile_dock_banner_text">Phát hiện nhiều nút nổi đang che khung đọc.</span>
+                  <div class="st-cc-mobile-banner-actions">
+                    <button type="button" class="st-cc-btn-primary" id="st_sb_mobile_dock_enable_btn">Bật Gom Ngay</button>
+                    <button type="button" class="st-cc-btn-ghost" id="st_sb_mobile_dock_dismiss_btn">Ẩn</button>
                   </div>
-                  <span class="st-speedboost-hint" style="margin-top:0;">
-                    Đo nhanh ~2.5 giây: GPU, hiệu ứng CSS mờ/mask, FPS đứng yên &amp; cuộn thực tế, script LoAF gây khựng, DOM/iframe, RAM &amp; kiểm tra tab cũ. 100% không đọc hay lưu nội dung chat, prompt hoặc API key.
-                  </span>
-                  <div id="st_sb_full_diag_status" style="display:none; font-size:12px; color:#bae6fd;"></div>
-                  <div id="st_sb_full_diag_box" style="display:none; padding:8px 9px; border-radius:6px; background:rgba(15,23,42,0.58); border:1px solid rgba(148,163,184,0.3); font-size:11.5px; line-height:1.45;"></div>
                 </div>
 
-                <div id="st_sb_lan_qr_mount" style="display:none;"></div>
-
-                <div class="st-sb-scroll-warn" id="st_sb_scroll_warn_box" style="display:none;">
-                  <div class="st-sb-scroll-warn-text" id="st_sb_scroll_warn_text"></div>
-                  <button type="button" class="menu_button st-sb-scroll-restore-btn" id="st_sb_restore_scroll_btn">⚡ Bật lại cấu hình mượt mặc định</button>
-                </div>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_save_guard" ${prefs.saveSettingsGuard ? 'checked' : ''} />
-                  <span>
-                    <b>Chống spam lưu settings trùng (An toàn 100%)</b>
-                    <span class="st-speedboost-hint">Bỏ qua các lệnh POST /api/settings/save gửi trùng trong 15 giây (không bao giờ chặn đổi API/Preset), cắt khựng ~165ms lúc mở thẻ.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_cv_auto" ${prefs.contentVisibility ? 'checked' : ''} />
-                  <span>
-                    <b>Cuộn mượt <code>content-visibility: auto</code> (Đo cao chuẩn 0 nhảy)</b>
-                    <span class="st-speedboost-hint">Tự động đo chiều cao thực tế từng tin nhắn cũ và chỉ kích hoạt khi khung chat dài (&gt; 12 tin), giúp cuộn mượt mà không nhảy vị trí hay giật khung hình trên chat ngắn/vừa.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_smooth_gpu" ${prefs.smoothGpuBoost !== false ? 'checked' : ''} />
-                  <span>
-                    <b>🚀 Mượt GPU chuẩn Siêu Đơn Giản (Giữ 100% giao diện &amp; vòng xoay Card)</b>
-                    <span class="st-speedboost-hint">Tắt <code>backdrop-filter</code>, bóng đổ và transition thừa trên khung UI SillyTavern (giữ nguyên hiệu ứng GPU xoay vòng của card/extension, hình nền &amp; màu rìa 2 bên — chỉ tắt toàn bộ animation khi bật Siêu Đơn Giản).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_charlist_boost" ${prefs.charListBoost ? 'checked' : ''} />
-                  <span>
-                    <b>Tăng tốc danh sách thẻ nhân vật (Cuộn mượt &amp; tải lười ảnh bìa)</b>
-                    <span class="st-speedboost-hint">Dùng <code>contain: layout style</code> + <code>loading="lazy"</code> cho danh sách 100–500 thẻ, mở bảng chọn thẻ tức thì &amp; nhẹ RAM/GPU (0 ảnh hưởng chat hay API).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_regex_boost" ${prefs.regexEditorBoost ? 'checked' : ''} />
-                  <span>
-                    <b>Mở rộng &amp; chống đơ khung sửa Regex / Script (Dịch giả &amp; Base64)</b>
-                    <span class="st-speedboost-hint">Mở rộng khung Replace With &amp; Script, tự thu gọn Base64, chế độ Siêu Nhẹ + Tìm/Thay &amp; Xuất/Nạp .txt cho file nặng 1–4MB (tự khôi phục 100% nguyên bản khi Lưu).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_wb_ui" ${prefs.worldbookUiBoost ? 'checked' : ''} />
-                  <span>
-                    <b>Worldbook Turbo: Mở Entry tức thì (500–1000/page) &amp; Hiện FULL tên Entry</b>
-                    <span class="st-speedboost-hint">Cô lập layout từng Entry (chống đứng hình 5s khi mở Entry trong trang 500–1000 mục), tắt lớp GPU grayscale đè 500 mục tắt, đọc trọn tên Entry dài &amp; giới hạn khung Active World(s) 160px.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_free_crop" ${prefs.freeCropAvatar ? 'checked' : ''} />
-                  <span>
-                    <b>Cắt ảnh thẻ tự do — Free Crop (Không khóa 2:3 &amp; giữ nét gốc)</b>
-                    <span class="st-speedboost-hint">Cho phép kéo khung cắt ảnh đại diện mọi tỷ lệ tự do và không tự ép resize nhỏ ảnh (rất ngon cho người làm card &amp; dịch card).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_mobile_wb_s2" ${prefs.mobileWorldSelect2 ? 'checked' : ''} />
-                  <span>
-                    <b>Ép khung Active World(s) kiểu PC (<code>select2</code>) trên Mobile</b>
-                    <span class="st-speedboost-hint">Bật hộp chọn thẻ tag có tìm kiếm + bấm nhảy nhanh sang Lorebook trên điện thoại (trên PC mặc định ST đã có sẵn nên không ảnh hưởng).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_lazy_iframe" ${prefs.lazyIframes ? 'checked' : ''} />
-                  <span>
-                    <b>Dựng lười <code>&lt;iframe&gt;</code> ngoài màn hình (Bật khi gặp thẻ nặng)</b>
-                    <span class="st-speedboost-hint">Luôn giữ 2 tin nhắn mới nhất chạy bình thường; chỉ dựng iframe tin cũ khi bạn cuộn tới. Bỏ tick sẽ khôi phục ngay toàn bộ iframe.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_offscreen_dehyd" ${prefs.offscreenDehydration !== false ? 'checked' : ''} />
-                  <span>
-                    <b>Rút ruột DOM/ảnh tin cũ ngoài màn hình (Giảm RAM, 0 nhảy cuộn)</b>
-                    <span class="st-speedboost-hint">Chỉ chạy khi chat &gt; 12.000 nút DOM (hoặc Heap cao); giữ nguyên 25 tin mới nhất, khung đang sửa và vùng ±2.500 px quanh màn hình. Không đụng <code>chat[]</code>, tự khôi phục khi cuộn lại / sửa / tìm kiếm.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_gpu_lite" ${prefs.gpuLiteMode ? 'checked' : ''} />
-                  <span>
-                    <b>Chế độ Lite giảm tải GPU (Laptop yếu / Điện thoại / Edge khựng bóng đổ)</b>
-                    <span class="st-speedboost-hint">Mặc định TẮT trên PC. Khi bật sẽ tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ (<code>box-shadow</code>, <code>text-shadow</code>, <code>filter: drop-shadow</code>) bên trong <code>#chat</code> và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
-                  </span>
-                </label>
-
-                <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
-                  <label for="st_sb_ios_thin_mode" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
-                    <b>📱 Chế độ siêu nhẹ Di động / LAN (iOS &amp; Android)</b>
-                    <select id="st_sb_ios_thin_mode" title="Chế độ siêu nhẹ iOS / LAN (Thin Client)" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
-                      <option value="auto" ${initThinMode === 'auto' ? 'selected' : ''}>Tự động (Khuyên dùng)</option>
-                      <option value="standard" ${initThinMode === 'standard' ? 'selected' : ''}>Di động Tiêu chuẩn (Standard)</option>
-                      <option value="ultra" ${initThinMode === 'ultra' ? 'selected' : ''}>Di động Siêu nhẹ 2–3 GB RAM (Ultra)</option>
-                      <option value="off" ${initThinMode === 'off' ? 'selected' : ''}>Tắt (Mặc định PC)</option>
-                    </select>
-                  </label>
-                  <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
-                    Tối ưu cho cả iOS &amp; Android qua LAN (tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
-                  </span>
-                </div>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_hide_floating_widgets" ${initHideFloatingWidgets ? 'checked' : ''} />
-                  <span>
-                    <b>Thu gọn nút nổi ngoài khi đọc</b>
-                    <span class="st-speedboost-hint">Ẩn các nút/linh vật nổi trang trí bên ngoài khung chat trên thiết bị này để giảm vẽ lại &amp; tránh che chữ (chỉ lưu <code>localStorage</code>, không sửa <code>settings.json</code>).</span>
-                  </span>
-                </label>
-
-                <div id="st_sb_local_ext_filter_root"></div>
-
-                <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:4px;">
-                  <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
-                    <b>🖼️ Proxy thu nhỏ ảnh WebP khi hiển thị (Giảm băng thông Wi-Fi &amp; VRAM)</b>
-                    <select id="st_sb_display_img_proxy" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:3px 8px; font-size:12px;">
-                      <option value="auto" ${(prefs.displayImageProxy ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (Chỉ Android / LAN — PC tắt)</option>
-                      <option value="off" ${prefs.displayImageProxy === 'off' ? 'selected' : ''}>Tắt (100% ảnh gốc)</option>
-                      <option value="on" ${prefs.displayImageProxy === 'on' ? 'selected' : ''}>Bật thủ công (Mọi thiết bị)</option>
-                    </select>
-                  </label>
-                  <span class="st-speedboost-hint" id="st_sb_img_proxy_hint" style="margin-top:0;">
-                    Mặc định TẮT trên PC (<code>127.0.0.1</code> / <code>localhost</code>), chỉ tự bật trên Android hoặc truy cập qua LAN. Không bao giờ sửa file ảnh gốc, bỏ qua ảnh động GIF/APNG/WebP, bấm ảnh vẫn mở bản gốc full-res.
-                  </span>
-                </div>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_pause_anim_scroll" ${prefs.pauseAnimOnScroll ? 'checked' : ''} />
-                  <span>
-                    <b>⏸️ Tạm dừng animation lặp khi đang cuộn (Bật để nhẹ máy / giảm tải vẽ)</b>
-                    <span class="st-speedboost-hint">Mặc định TẮT (animation vẫn chạy bình thường khi cuộn). Khi bật sẽ tạm dừng các hiệu ứng xoay/nhấp nháy lặp vô hạn (kể cả trong Shadow DOM &amp; iframe) lúc bạn đang cuộn và tự chạy lại khi dừng tay — giúp giảm tải GPU/Paint trên thẻ nặng.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_stream_steady_read" ${prefs.streamSteadyRead ? 'checked' : ''} />
-                  <span>
-                    <b>📌 Đứng chữ khi đang streaming (Đọc mượt không bị nhảy dòng)</b>
-                    <span class="st-speedboost-hint">Mặc định TẮT (0 tốn CPU khi tắt). Khi bật sẽ giữ nguyên vị trí đoạn chữ bạn đang đọc lúc AI đang viết và hiện nút nhỏ <code>📌 Đứng chữ</code> + <code>↓ Xuống cuối</code>; tự nhường nếu bạn đang cài script rời <code>ST-Stream-Steady-Read</code>.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_compute_worker" ${prefs.computeWorker !== false ? 'checked' : ''} />
-                  <span>
-                    <b>🧵 Worker nền tính toán (World Info, chỉ mục kho Card &amp; băm Save)</b>
-                    <span class="st-speedboost-hint">Đẩy việc nặng sang Web Worker (&lt;3 MB RAM, chạy cả PC &amp; Android) để gõ tìm thẻ và cuộn luôn mượt.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_worker_tokenizer" ${(prefs.workerTokenizer !== false && !prefs.ultraLiteMode) ? 'checked' : ''} />
-                  <span>
-                    <b>⚡ Đếm Token mọi model tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
-                    <span class="st-speedboost-hint">Hỗ trợ GPT/o1/o3, Gemini/Gemma, Claude, DeepSeek, Llama3, Qwen2, Mistral (tải lười LRU tối đa 1 model đang dùng, tự giải phóng khi đổi model). Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_wasm_core" ${prefs.wasmCore !== false ? 'checked' : ''} />
-                  <span>
-                    <b>🦀 Nhân Toán Học Rust WASM (xxHash3, Aho-Corasick, HTML &amp; Tiếng Việt — 0 quyền hệ thống)</b>
-                    <span class="st-speedboost-hint">Tăng tốc băm Save/Settings (RAM cố định &lt;2 MB), quét World Info &amp; tiền lọc Regex, tách khung streaming HTML và tìm thẻ tiếng Việt không dấu. Tự lùi về JS thuần nếu tắt hoặc không nạp được.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
-                  <span>
-                    <b>🛡️ Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
-                    <span class="st-speedboost-hint">Giữ lớp chặn ngoài cùng kể cả khi script khác (như <code>App Terminal Debug</code>, <code>kaiz-collection</code>) nạp sau và bọc đè <code>console.log</code>. Cắt gọn chuỗi &gt; 256 KB (và log WorldBook <code>st-chatu8-BREAK</code> &gt; 50 KB) trước khi bị nhân bản vào RAM.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_tab_ram_warn" ${prefs.tabRamWarn !== false ? 'checked' : ''} />
-                  <span>
-                    <b>⚠️ Cảnh báo sớm khi RAM tab sắp chạm trần (~2.6 GB / 65%)</b>
-                    <span class="st-speedboost-hint">Nhắc nhẹ để bạn lưu chat và F5 trước khi trình duyệt Edge/Chrome tự đóng tab với lỗi <code>Out of Memory</code> (không tự reload).</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_perf_hud" ${prefs.perfHud ? 'checked' : ''} />
-                  <span>
-                    <b>⚡ Hiện HUD Đo Độ Mượt Native (&lt;0.3ms, thay ST-Pipeline-Profiler)</b>
-                    <span class="st-speedboost-hint">Hiện bảng nhỏ góc màn hình theo dõi FPS thực tế, LongTask, DOM, Heap MB &amp; bộ đếm CDN Shield mà không monkey-patch lõi JS.</span>
-                  </span>
-                </label>
-
-                <label class="st-speedboost-row">
-                  <input type="checkbox" id="st_sb_v9_compat" ${prefs.v9CompatMode ? 'checked' : ''} />
-                  <span>
-                    <b>🧪 Chế độ Tương thích v9 (Chống Reset Tab Chrome)</b>
-                    <span class="st-speedboost-hint">Mặc định TẮT. Bật để tắt Telemetry nền, WebLock giữ tab &amp; quy tắc CSS <code>:has</code> của v10+ — giúp test trực tiếp xem Chrome còn tự reset tab khi Alt-Tab không (tải lại ST sau khi đổi để áp dụng toàn phần).</span>
-                  </span>
-                </label>
-                <div id="st_sb_v9_compat_hint" style="display:none; margin:2px 0 8px; padding:6px 9px; border-radius:6px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); font-size:12px; color:#bae6fd;"></div>
-
-                <div id="st_sb_tab_forensics_box" style="margin:6px 0 10px; padding:8px 10px; border-radius:8px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:12px;">
-                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-                    <b>📦 Hộp đen chẩn đoán Reset Tab</b>
-                    <div style="display:flex; gap:6px;">
-                      <button type="button" class="menu_button" id="st_sb_tf_copy" style="padding:2px 8px; font-size:11.5px;">📋 Chép mã chẩn đoán</button>
-                      <button type="button" class="menu_button" id="st_sb_tf_clear" style="padding:2px 8px; font-size:11.5px;">🧹 Xóa cảnh báo</button>
-                    </div>
-                  </div>
-                  <div id="st_sb_tf_body" style="line-height:1.45;"></div>
-                </div>
-                <div id="st_sb_profiler_warn" style="display:none; margin:4px 0 8px; padding:7px 9px; border-radius:6px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); font-size:12px; color:#fde68a;"></div>
-
-                <div class="st-speedboost-stats" id="st-speedboost-stats"></div>
-
-                <div class="st-sb-wicache" id="st_sb_wicache_box">
-                  <div class="st-sb-wicache-head">
-                    <div class="st-sb-wicache-title-row">
-                      <b>🧠 Cache Từ Khóa World Info (RegExp LRU)</b>
-                      <button type="button" class="st-sb-wi-help-btn" id="st_sb_wi_help_btn" aria-expanded="false" title="Xem giải thích tác dụng & cách dùng">❓ Giải thích</button>
-                    </div>
-                    <span class="st-sb-wicache-tier" id="st_sb_wi_tier"></span>
-                  </div>
-                  <div class="st-sb-wi-help-box" id="st_sb_wi_help_box">
-                    <b>Hướng dẫn nhanh — Cache Từ Khóa World Info là gì?</b>
-                    <ul>
-                      <li><b>🎯 Tác dụng (Áp dụng cho CẢ Worldbook toàn cục lẫn Lorebook thẻ nhân vật):</b> Mỗi lượt gửi tin, SillyTavern phải quét hàng trăm/hàng nghìn từ khóa từ <b>Worldbook toàn cục, Lorebook của thẻ nhân vật hiện tại, Lorebook gắn thêm &amp; Chat Lorebook</b> qua bộ lọc <code>RegExp</code>. Bật cache giúp nhớ sẵn bộ lọc đã biên dịch để lượt sau dùng ngay (<b>nhanh hơn ~4×</b>), giảm khựng rõ rệt khi dùng nhiều Lorebook nặng.</li>
-                      <li><b>🛡️ Có tốn VRAM hay làm AI bỏ sót từ khóa không?</b> <b>Không!</b> Chỉ dùng <b>RAM thường</b> (<code>0 MB VRAM</code>), không đụng API/Proxy và luôn reset <code>lastIndex = 0</code> nên giữ chuẩn <b>100% độ chính xác</b> (kể cả regex cờ <code>/g</code>, <code>/y</code>).</li>
-                      <li><b>🎚️ Nên kéo mức bao nhiêu?</b> Bấm nút <b>📊 Quét từ khóa</b> bên dưới để xem đúng tổng số từ khóa của <b>Worldbook + Lorebook thẻ đang mở</b> rồi đặt lớn hơn con số đó là đạt 100% tốc độ! Bình thường bấm <b>Đề xuất</b> (<code>5.000–10.000</code>) là dư dùng; bật siêu nhiều Lorebook khổng lồ thì kéo lên tới <code>80.000</code>; đặt về <b><code>0</code></b> để tắt hoàn toàn.<br><i>Mẹo:</i> Số bạn chọn chỉ là <b>giới hạn tối đa</b> — thực tế chỉ ăn RAM đúng bằng số từ khóa đã quét qua (lúc chưa mở chat tốn <code>0 KB</code>).</li>
-                      <li><b>🖥️ Vì sao máy 32 GB / 64 GB RAM vẫn có trần tối đa?</b> Trình duyệt Chrome/Edge giới hạn <b>mỗi tab tối đa ~4 GB JS Heap</b> (bất kể máy bạn gắn bao nhiêu RAM vật lý). Khóa trần an toàn giúp tránh phình Heap / giật bộ dọn rác (GC) làm đơ tab SillyTavern.</li>
-                    </ul>
-                  </div>
-                  <div class="st-sb-wicache-ctrl">
-                    <input type="range" id="st_sb_wi_range" min="0" max="${wiCacheHw.maxSafe}" step="500" value="${Math.max(0, Math.min(wiCacheHw.maxSafe, Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended)))}" />
-                    <input type="number" id="st_sb_wi_num" class="text_pole" min="0" max="${wiCacheHw.maxSafe}" step="100" value="${Math.max(0, Math.min(wiCacheHw.maxSafe, Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended)))}" />
-                    <button type="button" class="menu_button" id="st_sb_wi_rec" title="Đặt về mức đề xuất tối ưu theo cấu hình máy">Đề xuất</button>
-                    <button type="button" class="menu_button" id="st_sb_wi_scan_btn" title="Đếm tổng số từ khóa trong Worldbook toàn cục + Lorebook thẻ hiện tại">📊 Quét</button>
-                    <button type="button" class="menu_button" id="st_sb_wi_clear" title="Xóa bộ nhớ cache RegExp hiện tại">Xóa</button>
-                  </div>
-                  <div class="st-sb-wicache-warn" id="st_sb_wi_warn"></div>
-                  <div class="st-sb-wicache-ram" id="st_sb_wi_ram"></div>
-                  <div class="st-sb-wi-scan" id="st_sb_wi_scan_box"></div>
-                </div>
-
-                <div class="st-sb-wicache st-sb-srvram" id="st_sb_srvram_box">
-                  <div class="st-sb-wicache-head">
-                    <div class="st-sb-wicache-title-row">
-                      <b>🖥️ Trần RAM &amp; 5 Kho Cache Server ST</b>
-                      <button type="button" class="st-sb-wi-help-btn" id="st_sb_srv_help_btn" aria-expanded="false" title="Xem giải thích RAM Server & 5 kho cache">❓ Giải thích</button>
-                    </div>
-                    <span class="st-sb-wicache-tier" id="st_sb_srv_tier">Đang đọc cấu hình Server ST...</span>
-                  </div>
-                  <div class="st-sb-wi-help-box" id="st_sb_srv_help_box">
-                    <b>Hướng dẫn nhanh — Trần RAM &amp; 5 Kho Cache Server ST là gì?</b>
-                    <ul>
-                      <li><b>🖥️ Khác gì với Cache Từ Khóa ở trên?</b> Cache Từ Khóa nằm trong <b>tab trình duyệt</b> (bị Chrome/Edge khóa trần ~4 GB), còn <b>5 kho Cache Server</b> (Hot Chat, Worldbook, Thumbnail, OpenAI Presets, Tokenizer) nằm <b>100% trên tiến trình Node.js / Bun</b> (RAM thường của máy, <b>0 MB trình duyệt, 0 MB VRAM</b>) nên máy 16–32 GB kéo thoải mái lên 8–16 GB!</li>
-                      <li><b>⚡ Bấm "💾 Áp dụng" có cần tắt mở lại ST không?</b> <b>Cả 5 kho RAM Cache (kéo tổng hoặc kéo riêng từng kho) đổi hạn mức NGAY LẬP TỨC</b> không cần khởi động lại, và tự lưu bền vững (<code>st-server-ram.json</code> + đồng bộ file khởi động <code>.bat</code> / <code>.command</code> / <code>.sh</code>) dùng chung cho cả Node lẫn Bun! Kéo một kho bất kỳ về <b><code>0</code></b> để tắt riêng kho đó.</li>
-                      <li><b>📊 Nên đặt mức bao nhiêu?</b> Bấm <b>📊 Quét kho</b> để đo đúng dung lượng thật kho Chat, Worldbook, Thumbnail &amp; Preset trên đĩa, rồi bấm <b>⚡ Chia vừa khít 100% từng kho</b> — bạn có thể dồn RAM cho kho Chat lớn mà giữ Thumbnail/Preset gọn nhẹ, không cần kéo trần tổng quá cao!</li>
-                    </ul>
-                  </div>
-                  <div class="st-sb-wicache-ctrl">
-                    <input type="range" id="st_sb_srv_range" min="1024" max="16384" step="512" value="6144" />
-                    <input type="number" id="st_sb_srv_num" class="text_pole" min="512" max="24576" step="512" value="6144" />
-                    <button type="button" class="menu_button st-sb-srv-apply-btn" id="st_sb_srv_apply" title="Áp dụng ngay cho 5 kho RAM Cache & đồng bộ file khởi động (.bat / .command / .sh)">💾 Áp dụng</button>
-                    <button type="button" class="menu_button" id="st_sb_srv_rec" title="Đặt về mức đề xuất & tự chia đều theo RAM máy">Đề xuất</button>
-                    <button type="button" class="menu_button" id="st_sb_srv_scan_btn" title="Quét dung lượng thực tế kho Chat, Worldbook, Thumbnail & Preset trên đĩa">📊 Quét kho</button>
-                    <button type="button" class="menu_button" id="st_sb_srv_clear" title="Giải phóng ngay toàn bộ 5 kho RAM Cache trên Server ST">🧹 Xóa</button>
-                  </div>
-                  <div class="st-sb-wicache-warn" id="st_sb_srv_warn"></div>
-                  <div class="st-sb-wicache-ram" id="st_sb_srv_info"></div>
-                  <div class="st-sb-srv-mode-bar" id="st_sb_srv_mode_bar" style="display:none;">
-                    <span id="st_sb_srv_mode_label">🔄 Tự chia 5 kho theo Trần RAM</span>
-                    <button type="button" class="st-sb-srv-auto-btn" id="st_sb_srv_auto_btn" style="display:none;" title="Đưa cả 5 kho về tự chia tỷ lệ theo Trần RAM tổng">🔄 Tự chia đều</button>
-                  </div>
-                  <div class="st-sb-srv-cache-list" id="st_sb_srv_caches_box" style="display:none;">
-                    <div class="st-sb-srv-cache-row">
-                      <div id="st_sb_c_chats_s"></div>
-                      <div class="st-sb-srv-cache-ctrl">
-                        <input type="range" id="st_sb_c_chats_r" min="0" max="4096" step="64" value="1536" />
-                        <input type="number" id="st_sb_c_chats_n" class="text_pole" min="0" max="4096" step="64" value="1536" />
-                        <span class="st-sb-srv-unit">MB</span>
-                      </div>
-                    </div>
-                    <div class="st-sb-srv-cache-row">
-                      <div id="st_sb_c_wi_s"></div>
-                      <div class="st-sb-srv-cache-ctrl">
-                        <input type="range" id="st_sb_c_wi_r" min="0" max="1500" step="10" value="492" />
-                        <input type="number" id="st_sb_c_wi_n" class="text_pole" min="0" max="1500" step="10" value="492" />
-                        <span class="st-sb-srv-unit">cuốn</span>
-                      </div>
-                    </div>
-                    <div class="st-sb-srv-cache-row">
-                      <div id="st_sb_c_thumb_s"></div>
-                      <div class="st-sb-srv-cache-ctrl">
-                        <input type="range" id="st_sb_c_thumb_r" min="0" max="512" step="8" value="246" />
-                        <input type="number" id="st_sb_c_thumb_n" class="text_pole" min="0" max="512" step="8" value="246" />
-                        <span class="st-sb-srv-unit">MB</span>
-                      </div>
-                    </div>
-                    <div class="st-sb-srv-cache-row">
-                      <div id="st_sb_c_preset_s"></div>
-                      <div class="st-sb-srv-cache-ctrl">
-                        <input type="range" id="st_sb_c_preset_r" min="0" max="1024" step="16" value="369" />
-                        <input type="number" id="st_sb_c_preset_n" class="text_pole" min="0" max="1024" step="16" value="369" />
-                        <span class="st-sb-srv-unit">MB</span>
-                      </div>
-                    </div>
-                    <div class="st-sb-srv-cache-row">
-                      <div id="st_sb_c_tok_s"></div>
-                      <div class="st-sb-srv-cache-ctrl">
-                        <input type="range" id="st_sb_c_tok_r" min="0" max="100000" step="2000" value="36864" />
-                        <input type="number" id="st_sb_c_tok_n" class="text_pole" min="0" max="100000" step="2000" value="36864" />
-                        <span class="st-sb-srv-unit">mục</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="st-sb-wicache-ram" id="st_sb_srv_summary"></div>
-                  <div class="st-sb-wicache-ram" id="st_sb_sqlite_summary" style="display:none;margin-top:6px;"></div>
-                  <div class="st-sb-wi-scan" id="st_sb_wi_fts_box" style="display:none;margin-top:6px;">
-                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                      <input type="text" id="st_sb_wi_fts_q" class="text_pole" placeholder="🔍 Tìm xuyên toàn bộ Worldbook (FTS5 + chuỗi con)..." style="flex:1;min-width:160px;margin:0;padding:4px 8px;font-size:12px;" />
-                      <button type="button" class="menu_button" id="st_sb_wi_fts_btn" style="margin:0;padding:4px 10px;font-size:12px;">🔍 Tìm WB</button>
-                    </div>
-                    <div id="st_sb_wi_fts_res" style="margin-top:6px;max-height:220px;overflow-y:auto;font-size:12px;"></div>
-                  </div>
-                  <div class="st-sb-wi-scan" id="st_sb_vault_box" style="display:none;margin-top:6px;"></div>
-                  <div class="st-sb-wi-scan" id="st_sb_srv_scan_box"></div>
-                </div>
-
-                <div class="st-sb-laglog" id="st_sb_laglog_box">
-                  <label class="st-speedboost-row">
-                    <input type="checkbox" id="st_sb_lag_enabled" ${prefs.lagProfilerEnabled === true ? 'checked' : ''} />
-                    <span>
-                      <b>Bật bộ ghi chẩn đoán LagLog (Tắt sẵn để 0 tốn CPU nền)</b>
-                      <span class="st-speedboost-hint">Mặc định TẮT để không chạy observer nền. Bật tick khi bạn cần đo &amp; tải file <code>.log</code> chẩn đoán đơ ≥500ms.</span>
+                <div class="st-cc-quick-list">
+                  <label class="st-cc-quick-row" for="st_sb_quick_dock">
+                    <span class="st-cc-quick-info">
+                      <span class="st-cc-quick-title">Bộ Gom Nút Nổi</span>
+                      <span class="st-cc-quick-sub" id="st_sb_quick_dock_sub">Đang tắt • Giữ nút nổi gốc</span>
+                    </span>
+                    <span class="st-cc-switch">
+                      <input type="checkbox" id="st_sb_quick_dock" />
+                      <span class="st-cc-switch-slider"></span>
                     </span>
                   </label>
-                  <div class="st-sb-laglog-status" id="st_sb_laglog_status"></div>
-                  <div class="st-sb-laglog-btns" id="st_sb_laglog_btns">
-                    <button type="button" class="menu_button" id="st_sb_ll_open">📊 Xem chi tiết LagLog</button>
-                    <button type="button" class="menu_button" id="st_sb_ll_download">⬇️ Tải Log (.log)</button>
-                    <button type="button" class="menu_button" id="st_sb_ll_reset">🔄 Ghi lại</button>
-                  </div>
-                  <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
-                  <label class="st-speedboost-row" style="margin-top:8px;">
-                    <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
-                    <span>
-                      <b>⏱️ Soi độ trễ trước khi gửi (PreSendTracer)</b>
-                      <span class="st-speedboost-hint">Mặc định TẮT (0 listener nền, 0 lưu nội dung chat/prompt). Khi bật sẽ đo chi tiết 10 lượt gửi gần nhất (Lưu chat / World Info / Token / Regex / Prompt / Listeners / Chờ backend).</span>
+
+                  <label class="st-cc-quick-row" for="st_sb_quick_thin">
+                    <span class="st-cc-quick-info">
+                      <span class="st-cc-quick-title">Chế Độ Siêu Nhẹ Di Động / LAN</span>
+                      <span class="st-cc-quick-sub" id="st_sb_quick_thin_sub">Tự động (Tắt trên PC)</span>
+                    </span>
+                    <span class="st-cc-switch">
+                      <input type="checkbox" id="st_sb_quick_thin" />
+                      <span class="st-cc-switch-slider"></span>
                     </span>
                   </label>
-                  <div id="st_sb_presend_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
-                  <div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap;">
-                    <button type="button" class="menu_button" id="st_sb_lag_doctor_btn" style="padding:3px 9px;font-size:12px;">🩺 Khám Nhanh Thủ Phạm Lag</button>
-                  </div>
-                  <div id="st_sb_lag_doctor_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
+
+                  <label class="st-cc-quick-row" for="st_sb_quick_steady">
+                    <span class="st-cc-quick-info">
+                      <span class="st-cc-quick-title">Đứng Chữ Khi Streaming</span>
+                      <span class="st-cc-quick-sub" id="st_sb_quick_steady_sub">Giữ nguyên đoạn đang đọc lúc AI viết</span>
+                    </span>
+                    <span class="st-cc-switch">
+                      <input type="checkbox" id="st_sb_quick_steady" ${prefs.streamSteadyRead ? 'checked' : ''} />
+                      <span class="st-cc-switch-slider"></span>
+                    </span>
+                  </label>
                 </div>
+
+                <button type="button" class="st-cc-open-cta" id="st_sb_open_center_btn">
+                  ${SVG_LIGHTNING}
+                  <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
+                </button>
               </div>
             </div>
           </div>
         `;
         container.appendChild(wrap);
 
+        const overviewTabHtml = `
+          <div class="st-cc-card">
+            <div class="st-sb-fulldiag" id="st_sb_full_diag_wrap" style="margin:0; padding:10px 12px; border-radius:8px; border:1px solid rgba(56,189,248,0.42); background:rgba(14,116,144,0.14); display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <b class="st-cc-card-title">Chẩn Đoán Tổng Thể Trình Duyệt</b>
+                <button type="button" class="st-cc-btn-primary" id="st_sb_full_diag_btn">Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)</button>
+              </div>
+              <div class="st-cc-help-grid">
+                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Đo nhanh ~2.5 giây: GPU, hiệu ứng CSS mờ/mask, FPS đứng yên &amp; cuộn thực tế, script LoAF gây khựng, DOM/iframe, RAM &amp; kiểm tra tab cũ.</span></div>
+                <div class="st-cc-help-row"><strong>Khi nào nên dùng:</strong><span>Khi thấy SillyTavern giật, lag hoặc muốn gửi báo cáo kỹ thuật gọn sạch (100% không đọc nội dung chat, prompt hay API key).</span></div>
+                <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Không thay đổi giao diện hay cài đặt chat của bạn.</span></div>
+              </div>
+              <div id="st_sb_full_diag_status" style="display:none; font-size:12px; color:#bae6fd;"></div>
+              <div id="st_sb_full_diag_box" style="display:none; padding:8px 9px; border-radius:6px; background:rgba(15,23,42,0.58); border:1px solid rgba(148,163,184,0.3); font-size:11.5px; line-height:1.45;"></div>
+            </div>
+          </div>
+
+          <div class="st-cc-card">
+            <div class="st-sb-ultralite ${prefs.ultraLiteMode ? 'is-active' : ''}" id="st_sb_ultralite_box">
+              <div class="st-sb-ultralite-head">
+                <b>Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)</b>
+                <span class="st-sb-ul-pill ${prefs.ultraLiteMode ? 'is-on' : ''}" id="st_sb_ul_pill">${prefs.ultraLiteMode ? 'ĐANG BẬT' : 'ĐANG TẮT'}</span>
+              </div>
+              <div class="st-cc-help-grid">
+                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Giới hạn <b>12 tin/chat</b>, <b>Render Depth = 1</b>, giữ <b>1 iframe mới nhất</b> và tắt <code>EjsTemplate.compile_workers</code> chống treo 0% CPU.</span></div>
+                <div class="st-cc-help-row"><strong>Khi nào nên bật:</strong><span>Máy RAM 4–8 GB hoặc thẻ nhân vật có quá nhiều iframe/animation gây đứng tab.</span></div>
+                <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Bỏ ảnh nền nặng (giữ màu rìa 2 bên chính văn) và tắt animation; tắt đi sẽ khôi phục 100% cài đặt cũ.</span></div>
+              </div>
+              <div class="st-sb-ultralite-actions">
+                <button type="button" class="st-cc-btn-primary st-sb-ul-toggle" id="st_sb_ul_toggle">${prefs.ultraLiteMode ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản'}</button>
+              </div>
+              <div class="st-sb-ul-msg" id="st_sb_ul_msg" style="display:none;"></div>
+            </div>
+          </div>
+
+          <div class="st-sb-scroll-warn" id="st_sb_scroll_warn_box" style="display:none;">
+            <div class="st-sb-scroll-warn-text" id="st_sb_scroll_warn_text"></div>
+            <button type="button" class="st-cc-btn-primary st-sb-scroll-restore-btn" id="st_sb_restore_scroll_btn">Bật lại cấu hình mượt mặc định</button>
+          </div>
+          <div id="st_sb_profiler_warn" style="display:none; margin:4px 0; padding:8px 10px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); font-size:12px; color:#fde68a;"></div>
+
+          <div class="st-cc-card">
+            <div class="st-cc-card-head">
+              <h3 class="st-cc-card-title">Thống Kê Trực Tiếp &amp; Khám Nhanh</h3>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_lag_doctor_btn">Khám Nhanh Thủ Phạm Lag</button>
+            </div>
+            <div class="st-speedboost-stats" id="st-speedboost-stats"></div>
+            <div id="st_sb_lag_doctor_box" style="display:none; margin-top:4px; padding:8px 10px; border-radius:8px; background:rgba(15,23,42,0.55); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
+          </div>
+        `;
+
+        const dockTabHtml = `
+          <div class="st-cc-card">
+            <div class="st-cc-card-head">
+              <h3 class="st-cc-card-title">Bộ Gom Nút Nổi Tiện Ích</h3>
+              <label class="st-cc-switch" aria-label="Bật hoặc tắt Bộ Gom Nút Nổi">
+                <input type="checkbox" id="st_sb_dock_enabled" />
+                <span class="st-cc-switch-slider"></span>
+              </label>
+            </div>
+            <div class="st-cc-help-grid">
+              <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Gom gọn các nút nổi bên thứ 3 vào một khay mở ra khi cần mà giữ nguyên 100% node DOM và sự kiện gốc.</span></div>
+              <div class="st-cc-help-row"><strong>Khi nào nên bật:</strong><span>Khi dùng nhiều extension trên điện thoại hoặc PC có 3+ nút nổi che chữ khung chat.</span></div>
+              <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Ẩn tạm các nút nổi rải rác vào 1 nút FAB / tay cầm mép màn hình (chỉ lưu cục bộ trong <code>localStorage</code>).</span></div>
+            </div>
+
+            <div class="st-cc-row">
+              <span class="st-cc-row-label">Kiểu hiển thị</span>
+              <div class="st-cc-seg-group" role="group" aria-label="Kiểu hiển thị Bộ Gom Nút Nổi">
+                <button type="button" class="st-cc-seg-btn" id="st_sb_dock_style_fab" aria-pressed="false">Nút Tròn FAB</button>
+                <button type="button" class="st-cc-seg-btn" id="st_sb_dock_style_handle" aria-pressed="false">Tay Cầm Mép</button>
+              </div>
+            </div>
+
+            <div class="st-cc-row">
+              <span class="st-cc-row-label">Vị trí mép màn hình (Khuyên dùng Mép Phải trên iOS để tránh đụng vuốt quay lại)</span>
+              <div class="st-cc-seg-group" role="group" aria-label="Chọn mép màn hình">
+                <button type="button" class="st-cc-seg-btn" id="st_sb_dock_edge_left" aria-pressed="false">Mép Trái</button>
+                <button type="button" class="st-cc-seg-btn" id="st_sb_dock_edge_right" aria-pressed="false">Mép Phải</button>
+              </div>
+            </div>
+
+            <div class="st-cc-row">
+              <span class="st-cc-row-label">Độ cao theo mép dọc: <strong id="st_sb_dock_y_val">56%</strong></span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1; justify-content:flex-end;">
+                <button type="button" class="st-cc-btn-ghost" id="st_sb_dock_y_up">Lên (-5%)</button>
+                <input type="range" id="st_sb_dock_y_range" min="12" max="82" step="1" value="56" style="flex:1; min-width:110px; max-width:220px;" />
+                <button type="button" class="st-cc-btn-ghost" id="st_sb_dock_y_down">Xuống (+5%)</button>
+              </div>
+            </div>
+
+            <label class="st-cc-row" for="st_sb_dock_keep_open" style="cursor:pointer;">
+              <span class="st-cc-row-label">Giữ ngăn mở sau khi bấm icon (mặc định tự thu gọn sau khi chạm)</span>
+              <span class="st-cc-switch">
+                <input type="checkbox" id="st_sb_dock_keep_open" />
+                <span class="st-cc-switch-slider"></span>
+              </span>
+            </label>
+
+            <div class="st-cc-row">
+              <span class="st-cc-card-desc">Bấm quét lại nếu có extension bên thứ 3 tải trễ sau khi đổi thẻ nhân vật.</span>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_dock_rescan">Quét lại nút nổi</button>
+            </div>
+          </div>
+
+          <div class="st-cc-card">
+            <div class="st-cc-card-head">
+              <h3 class="st-cc-card-title">Danh sách loại trừ (Không gom)</h3>
+              <button type="button" class="st-cc-btn-danger" id="st_sb_dock_reset_excluded">Đặt lại loại trừ</button>
+            </div>
+            <div class="st-cc-card-desc">Bấm 1 chạm để giữ riêng một nút nổi bên ngoài khay, hoặc nhập thủ công <code>#id</code>, <code>.class</code> hay tên nút để tự loại trừ cả các nút tải trễ.</div>
+
+            <div class="st-cc-exclude-list" id="st_sb_dock_widget_list"></div>
+
+            <div class="st-cc-input-row">
+              <input type="text" class="st-cc-input" id="st_sb_dock_custom_exclude_input" placeholder="Nhập #id, .class hoặc tên nút (vd: #pg-quota, .my-fab, Quota)..." />
+              <button type="button" class="st-cc-btn-primary" id="st_sb_dock_custom_exclude_add">Thêm vào loại trừ</button>
+            </div>
+            <div class="st-cc-card-desc" id="st_sb_dock_custom_exclude_msg" style="display:none;"></div>
+            <div class="st-cc-exclude-tags" id="st_sb_dock_excluded_tags"></div>
+          </div>
+
+          <div class="st-cc-card">
+            <div class="st-cc-card-head">
+              <h3 class="st-cc-card-title">Chế độ ẩn toàn bộ (Tùy chọn cũ)</h3>
+            </div>
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_hide_floating_widgets" ${initHideFloatingWidgets ? 'checked' : ''} />
+              <span>
+                <b>Thu gọn nút nổi ngoài khi đọc</b>
+                <span class="st-speedboost-hint">Ẩn hoàn toàn các nút/linh vật nổi trang trí bên ngoài khung chat trên thiết bị này (loại trừ lẫn nhau với Bộ Gom Nút Nổi: bật mục này sẽ tự tắt Bộ Gom và ngược lại; chỉ lưu <code>localStorage</code>, không sửa <code>settings.json</code>).</span>
+              </span>
+            </label>
+          </div>
+        `;
+
+        const mobileTabHtml = `
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Kết Nối Điện Thoại Qua Wi-Fi LAN</h3>
+            <div id="st_sb_lan_qr_mount" style="display:none;"></div>
+            <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>).</div>
+          </div>
+
+          <div class="st-cc-card">
+            <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+              <label for="st_sb_ios_thin_mode" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
+                <b>Chế độ siêu nhẹ Di động / LAN (iOS &amp; Android)</b>
+                <select id="st_sb_ios_thin_mode" title="Chế độ siêu nhẹ iOS / LAN (Thin Client)" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:4px 8px; font-size:12px;">
+                  <option value="auto" ${initThinMode === 'auto' ? 'selected' : ''}>Tự động (Khuyên dùng)</option>
+                  <option value="standard" ${initThinMode === 'standard' ? 'selected' : ''}>Di động Tiêu chuẩn (Standard)</option>
+                  <option value="ultra" ${initThinMode === 'ultra' ? 'selected' : ''}>Di động Siêu nhẹ 2–3 GB RAM (Ultra)</option>
+                  <option value="off" ${initThinMode === 'off' ? 'selected' : ''}>Tắt (Mặc định PC)</option>
+                </select>
+              </label>
+              <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
+                Tối ưu cho cả iOS &amp; Android qua LAN (tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
+              </span>
+            </div>
+
+            <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+              <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
+                <b>Proxy thu nhỏ ảnh WebP khi hiển thị (Giảm băng thông Wi-Fi &amp; VRAM)</b>
+                <select id="st_sb_display_img_proxy" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:4px 8px; font-size:12px;">
+                  <option value="auto" ${(prefs.displayImageProxy ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (Chỉ Android / LAN — PC tắt)</option>
+                  <option value="off" ${prefs.displayImageProxy === 'off' ? 'selected' : ''}>Tắt (100% ảnh gốc)</option>
+                  <option value="on" ${prefs.displayImageProxy === 'on' ? 'selected' : ''}>Bật thủ công (Mọi thiết bị)</option>
+                </select>
+              </label>
+              <span class="st-speedboost-hint" id="st_sb_img_proxy_hint" style="margin-top:0;">
+                Mặc định TẮT trên PC (<code>127.0.0.1</code> / <code>localhost</code>), chỉ tự bật trên Android hoặc truy cập qua LAN. Không bao giờ sửa file ảnh gốc, bỏ qua ảnh động GIF/APNG/WebP, bấm ảnh vẫn mở bản gốc full-res.
+              </span>
+            </div>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_mobile_wb_s2" ${prefs.mobileWorldSelect2 ? 'checked' : ''} />
+              <span>
+                <b>Ép khung Active World(s) kiểu PC (<code>select2</code>) trên Mobile</b>
+                <span class="st-speedboost-hint">Bật hộp chọn thẻ tag có tìm kiếm + bấm nhảy nhanh sang Lorebook trên điện thoại (trên PC mặc định ST đã có sẵn nên không ảnh hưởng).</span>
+              </span>
+            </label>
+          </div>
+
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ Trên Thiết Bị Này</h3>
+            <div id="st_sb_local_ext_filter_root"></div>
+          </div>
+        `;
+
+        const renderTabHtml = `
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Đọc Chat &amp; Giảm Tải GPU / Cuộn</h3>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_stream_steady_read" ${prefs.streamSteadyRead ? 'checked' : ''} />
+              <span>
+                <b>Đứng chữ khi đang streaming (Đọc mượt không bị nhảy dòng)</b>
+                <span class="st-speedboost-hint">Mặc định TẮT (0 tốn CPU khi tắt). Khi bật sẽ giữ nguyên vị trí đoạn chữ bạn đang đọc lúc AI đang viết và hiện nút nhỏ <code>Đứng chữ</code> + <code>Xuống cuối</code>; tự nhường nếu bạn đang cài script rời <code>ST-Stream-Steady-Read</code>.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_cv_auto" ${prefs.contentVisibility ? 'checked' : ''} />
+              <span>
+                <b>Cuộn mượt <code>content-visibility: auto</code> (Đo cao chuẩn 0 nhảy)</b>
+                <span class="st-speedboost-hint">Tự động đo chiều cao thực tế từng tin nhắn cũ và chỉ kích hoạt khi khung chat dài (&gt; 12 tin), giúp cuộn mượt mà không nhảy vị trí hay giật khung hình trên chat ngắn/vừa.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_smooth_gpu" ${prefs.smoothGpuBoost !== false ? 'checked' : ''} />
+              <span>
+                <b>Mượt GPU chuẩn Siêu Đơn Giản (Giữ 100% giao diện &amp; vòng xoay Card)</b>
+                <span class="st-speedboost-hint">Tắt <code>backdrop-filter</code>, bóng đổ và transition thừa trên khung UI SillyTavern (giữ nguyên hiệu ứng GPU xoay vòng của card/extension, hình nền &amp; màu rìa 2 bên — chỉ tắt toàn bộ animation khi bật Siêu Đơn Giản).</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_gpu_lite" ${prefs.gpuLiteMode ? 'checked' : ''} />
+              <span>
+                <b>Chế độ Lite giảm tải GPU (Laptop yếu / Điện thoại / Edge khựng bóng đổ)</b>
+                <span class="st-speedboost-hint">Mặc định TẮT trên PC. Khi bật sẽ tắt hiệu ứng mờ <code>backdrop-filter</code>, bóng đổ (<code>box-shadow</code>, <code>text-shadow</code>, <code>filter: drop-shadow</code>) bên trong <code>#chat</code> và bộ lọc SVG <code>feTurbulence</code> nặng GPU.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_pause_anim_scroll" ${prefs.pauseAnimOnScroll ? 'checked' : ''} />
+              <span>
+                <b>Tạm dừng animation lặp khi đang cuộn (Bật để nhẹ máy / giảm tải vẽ)</b>
+                <span class="st-speedboost-hint">Mặc định TẮT (animation vẫn chạy bình thường khi cuộn). Khi bật sẽ tạm dừng các hiệu ứng xoay/nhấp nháy lặp vô hạn (kể cả trong Shadow DOM &amp; iframe) lúc bạn đang cuộn và tự chạy lại khi dừng tay — giúp giảm tải GPU/Paint trên thẻ nặng.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_lazy_iframe" ${prefs.lazyIframes ? 'checked' : ''} />
+              <span>
+                <b>Dựng lười <code>&lt;iframe&gt;</code> ngoài màn hình (Bật khi gặp thẻ nặng)</b>
+                <span class="st-speedboost-hint">Luôn giữ 2 tin nhắn mới nhất chạy bình thường; chỉ dựng iframe tin cũ khi bạn cuộn tới. Bỏ tick sẽ khôi phục ngay toàn bộ iframe.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_offscreen_dehyd" ${prefs.offscreenDehydration !== false ? 'checked' : ''} />
+              <span>
+                <b>Rút ruột DOM/ảnh tin cũ ngoài màn hình (Giảm RAM, 0 nhảy cuộn)</b>
+                <span class="st-speedboost-hint">Chỉ chạy khi chat &gt; 12.000 nút DOM (hoặc Heap cao); giữ nguyên 25 tin mới nhất, khung đang sửa và vùng ±2.500 px quanh màn hình. Không đụng <code>chat[]</code>, tự khôi phục khi cuộn lại / sửa / tìm kiếm.</span>
+              </span>
+            </label>
+          </div>
+
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Danh Sách Thẻ, Worldbook &amp; Trình Soạn Thảo</h3>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_charlist_boost" ${prefs.charListBoost ? 'checked' : ''} />
+              <span>
+                <b>Tăng tốc danh sách thẻ nhân vật (Cuộn mượt &amp; tải lười ảnh bìa)</b>
+                <span class="st-speedboost-hint">Dùng <code>contain: layout style</code> + <code>loading="lazy"</code> cho danh sách 100–500 thẻ, mở bảng chọn thẻ tức thì &amp; nhẹ RAM/GPU (0 ảnh hưởng chat hay API).</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_wb_ui" ${prefs.worldbookUiBoost ? 'checked' : ''} />
+              <span>
+                <b>Worldbook Turbo: Mở Entry tức thì (500–1000/page) &amp; Hiện FULL tên Entry</b>
+                <span class="st-speedboost-hint">Cô lập layout từng Entry (chống đứng hình 5s khi mở Entry trong trang 500–1000 mục), tắt lớp GPU grayscale đè 500 mục tắt, đọc trọn tên Entry dài &amp; giới hạn khung Active World(s) 160px.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_regex_boost" ${prefs.regexEditorBoost ? 'checked' : ''} />
+              <span>
+                <b>Mở rộng &amp; chống đơ khung sửa Regex / Script (Dịch giả &amp; Base64)</b>
+                <span class="st-speedboost-hint">Mở rộng khung Replace With &amp; Script, tự thu gọn Base64, chế độ Siêu Nhẹ + Tìm/Thay &amp; Xuất/Nạp .txt cho file nặng 1–4MB (tự khôi phục 100% nguyên bản khi Lưu).</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_free_crop" ${prefs.freeCropAvatar ? 'checked' : ''} />
+              <span>
+                <b>Cắt ảnh thẻ tự do — Free Crop (Không khóa 2:3 &amp; giữ nét gốc)</b>
+                <span class="st-speedboost-hint">Cho phép kéo khung cắt ảnh đại diện mọi tỷ lệ tự do và không tự ép resize nhỏ ảnh (rất ngon cho người làm card &amp; dịch card).</span>
+              </span>
+            </label>
+          </div>
+        `;
+
+        const ramTabHtml = `
+          <div class="st-sb-wicache st-sb-srvram" id="st_sb_srvram_box">
+            <div class="st-sb-wicache-head">
+              <div class="st-sb-wicache-title-row">
+                <b>Trần RAM &amp; 5 Kho Cache Server ST</b>
+                <button type="button" class="st-sb-wi-help-btn" id="st_sb_srv_help_btn" aria-expanded="false" title="Xem giải thích RAM Server & 5 kho cache">Giải thích</button>
+              </div>
+              <span class="st-sb-wicache-tier" id="st_sb_srv_tier">Đang đọc cấu hình Server ST...</span>
+            </div>
+            <div class="st-sb-wi-help-box" id="st_sb_srv_help_box">
+              <b>Hướng dẫn nhanh — Trần RAM &amp; 5 Kho Cache Server ST là gì?</b>
+              <ul>
+                <li><b>Khác gì với Cache Từ Khóa ở dưới?</b> Cache Từ Khóa nằm trong <b>tab trình duyệt</b> (bị Chrome/Edge khóa trần ~4 GB), còn <b>5 kho Cache Server</b> (Hot Chat, Worldbook, Thumbnail, OpenAI Presets, Tokenizer) nằm <b>100% trên tiến trình Node.js / Bun</b> (RAM thường của máy, <b>0 MB trình duyệt, 0 MB VRAM</b>) nên máy 16–32 GB kéo thoải mái lên 8–16 GB!</li>
+                <li><b>Bấm "Áp dụng" có cần tắt mở lại ST không?</b> <b>Cả 5 kho RAM Cache đổi hạn mức NGAY LẬP TỨC</b> không cần khởi động lại, và tự lưu bền vững (<code>st-server-ram.json</code> + đồng bộ file khởi động <code>.bat</code> / <code>.command</code> / <code>.sh</code>) dùng chung cho cả Node lẫn Bun! Kéo một kho bất kỳ về <b><code>0</code></b> để tắt riêng kho đó.</li>
+                <li><b>Nên đặt mức bao nhiêu?</b> Bấm <b>Quét kho</b> để đo đúng dung lượng thật kho Chat, Worldbook, Thumbnail &amp; Preset trên đĩa, rồi bấm <b>Chia vừa khít 100% từng kho</b>.</li>
+              </ul>
+            </div>
+            <div class="st-sb-wicache-ctrl">
+              <input type="range" id="st_sb_srv_range" min="1024" max="16384" step="512" value="6144" />
+              <input type="number" id="st_sb_srv_num" class="text_pole" min="512" max="24576" step="512" value="6144" />
+              <button type="button" class="st-cc-btn-primary st-sb-srv-apply-btn" id="st_sb_srv_apply" title="Áp dụng ngay cho 5 kho RAM Cache & đồng bộ file khởi động (.bat / .command / .sh)">Áp dụng</button>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_srv_rec" title="Đặt về mức đề xuất & tự chia đều theo RAM máy">Đề xuất</button>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_srv_scan_btn" title="Quét dung lượng thực tế kho Chat, Worldbook, Thumbnail & Preset trên đĩa">Quét kho</button>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_srv_clear" title="Giải phóng ngay toàn bộ 5 kho RAM Cache trên Server ST">Xóa</button>
+            </div>
+            <div class="st-sb-wicache-warn" id="st_sb_srv_warn"></div>
+            <div class="st-sb-wicache-ram" id="st_sb_srv_info"></div>
+            <div class="st-sb-srv-mode-bar" id="st_sb_srv_mode_bar" style="display:none;">
+              <span id="st_sb_srv_mode_label">Tự chia 5 kho theo Trần RAM</span>
+              <button type="button" class="st-sb-srv-auto-btn" id="st_sb_srv_auto_btn" style="display:none;" title="Đưa cả 5 kho về tự chia tỷ lệ theo Trần RAM tổng">Tự chia đều</button>
+            </div>
+            <div class="st-sb-srv-cache-list" id="st_sb_srv_caches_box" style="display:none;">
+              <div class="st-sb-srv-cache-row">
+                <div id="st_sb_c_chats_s"></div>
+                <div class="st-sb-srv-cache-ctrl">
+                  <input type="range" id="st_sb_c_chats_r" min="0" max="4096" step="64" value="1536" />
+                  <input type="number" id="st_sb_c_chats_n" class="text_pole" min="0" max="4096" step="64" value="1536" />
+                  <span class="st-sb-srv-unit">MB</span>
+                </div>
+              </div>
+              <div class="st-sb-srv-cache-row">
+                <div id="st_sb_c_wi_s"></div>
+                <div class="st-sb-srv-cache-ctrl">
+                  <input type="range" id="st_sb_c_wi_r" min="0" max="1500" step="10" value="492" />
+                  <input type="number" id="st_sb_c_wi_n" class="text_pole" min="0" max="1500" step="10" value="492" />
+                  <span class="st-sb-srv-unit">cuốn</span>
+                </div>
+              </div>
+              <div class="st-sb-srv-cache-row">
+                <div id="st_sb_c_thumb_s"></div>
+                <div class="st-sb-srv-cache-ctrl">
+                  <input type="range" id="st_sb_c_thumb_r" min="0" max="512" step="8" value="246" />
+                  <input type="number" id="st_sb_c_thumb_n" class="text_pole" min="0" max="512" step="8" value="246" />
+                  <span class="st-sb-srv-unit">MB</span>
+                </div>
+              </div>
+              <div class="st-sb-srv-cache-row">
+                <div id="st_sb_c_preset_s"></div>
+                <div class="st-sb-srv-cache-ctrl">
+                  <input type="range" id="st_sb_c_preset_r" min="0" max="1024" step="16" value="369" />
+                  <input type="number" id="st_sb_c_preset_n" class="text_pole" min="0" max="1024" step="16" value="369" />
+                  <span class="st-sb-srv-unit">MB</span>
+                </div>
+              </div>
+              <div class="st-sb-srv-cache-row">
+                <div id="st_sb_c_tok_s"></div>
+                <div class="st-sb-srv-cache-ctrl">
+                  <input type="range" id="st_sb_c_tok_r" min="0" max="100000" step="2000" value="36864" />
+                  <input type="number" id="st_sb_c_tok_n" class="text_pole" min="0" max="100000" step="2000" value="36864" />
+                  <span class="st-sb-srv-unit">mục</span>
+                </div>
+              </div>
+            </div>
+            <div class="st-sb-wicache-ram" id="st_sb_srv_summary"></div>
+            <div class="st-sb-wicache-ram" id="st_sb_sqlite_summary" style="display:none;margin-top:6px;"></div>
+            <div class="st-sb-wi-scan" id="st_sb_wi_fts_box" style="display:none;margin-top:6px;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input type="text" id="st_sb_wi_fts_q" class="st-cc-input text_pole" placeholder="Tìm xuyên toàn bộ Worldbook (FTS5 + chuỗi con)..." style="flex:1;min-width:160px;margin:0;padding:4px 8px;font-size:12px;" />
+                <button type="button" class="st-cc-btn-primary" id="st_sb_wi_fts_btn" style="margin:0;padding:4px 10px;font-size:12px;">Tìm WB</button>
+              </div>
+              <div id="st_sb_wi_fts_res" style="margin-top:6px;max-height:220px;overflow-y:auto;font-size:12px;"></div>
+            </div>
+            <div class="st-sb-wi-scan" id="st_sb_vault_box" style="display:none;margin-top:6px;"></div>
+            <div class="st-sb-wi-scan" id="st_sb_srv_scan_box"></div>
+          </div>
+
+          <div class="st-sb-wicache" id="st_sb_wicache_box">
+            <div class="st-sb-wicache-head">
+              <div class="st-sb-wicache-title-row">
+                <b>Cache Từ Khóa World Info (RegExp LRU)</b>
+                <button type="button" class="st-sb-wi-help-btn" id="st_sb_wi_help_btn" aria-expanded="false" title="Xem giải thích tác dụng & cách dùng">Giải thích</button>
+              </div>
+              <span class="st-sb-wicache-tier" id="st_sb_wi_tier"></span>
+            </div>
+            <div class="st-sb-wi-help-box" id="st_sb_wi_help_box">
+              <b>Hướng dẫn nhanh — Cache Từ Khóa World Info là gì?</b>
+              <ul>
+                <li><b>Tác dụng:</b> Nhớ sẵn bộ lọc <code>RegExp</code> đã biên dịch cho Worldbook toàn cục, Lorebook thẻ nhân vật &amp; Chat Lorebook giúp quét nhanh hơn ~4×.</li>
+                <li><b>An toàn:</b> Chỉ dùng RAM thường (<code>0 MB VRAM</code>), luôn reset <code>lastIndex = 0</code> giữ chuẩn 100% độ chính xác.</li>
+                <li><b>Trần an toàn:</b> Khóa trần theo trần ~4 GB JS Heap mỗi tab Chrome/Edge để tránh giật GC.</li>
+              </ul>
+            </div>
+            <div class="st-sb-wicache-ctrl">
+              <input type="range" id="st_sb_wi_range" min="0" max="${wiCacheHw.maxSafe}" step="500" value="${Math.max(0, Math.min(wiCacheHw.maxSafe, Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended)))}" />
+              <input type="number" id="st_sb_wi_num" class="text_pole" min="0" max="${wiCacheHw.maxSafe}" step="100" value="${Math.max(0, Math.min(wiCacheHw.maxSafe, Number(prefs.wiRegexCacheMax ?? wiCacheHw.recommended)))}" />
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_wi_rec" title="Đặt về mức đề xuất tối ưu theo cấu hình máy">Đề xuất</button>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_wi_scan_btn" title="Đếm tổng số từ khóa trong Worldbook toàn cục + Lorebook thẻ hiện tại">Quét</button>
+              <button type="button" class="st-cc-btn-ghost" id="st_sb_wi_clear" title="Xóa bộ nhớ cache RegExp hiện tại">Xóa</button>
+            </div>
+            <div class="st-sb-wicache-warn" id="st_sb_wi_warn"></div>
+            <div class="st-sb-wicache-ram" id="st_sb_wi_ram"></div>
+            <div class="st-sb-wi-scan" id="st_sb_wi_scan_box"></div>
+          </div>
+
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Bảo Vệ RAM Tab Trình Duyệt</h3>
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_tab_ram_warn" ${prefs.tabRamWarn !== false ? 'checked' : ''} />
+              <span>
+                <b>Cảnh báo sớm khi RAM tab sắp chạm trần (~2.6 GB / 65%)</b>
+                <span class="st-speedboost-hint">Nhắc nhẹ để bạn lưu chat và F5 trước khi trình duyệt Edge/Chrome tự đóng tab với lỗi <code>Out of Memory</code> (không tự reload).</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_console_guard" ${prefs.consoleLogGuard !== false ? 'checked' : ''} />
+              <span>
+                <b>Chặn <code>console.log</code> khổng lồ (Chống tràn RAM 4 GB tab)</b>
+                <span class="st-speedboost-hint">Giữ lớp chặn ngoài cùng kể cả khi script khác nạp sau và bọc đè <code>console.log</code>. Cắt gọn chuỗi &gt; 256 KB trước khi bị nhân bản vào RAM.</span>
+              </span>
+            </label>
+          </div>
+        `;
+
+        const advancedTabHtml = `
+          <div class="st-cc-card">
+            <h3 class="st-cc-card-title">Lõi Tính Toán, Bảo Vệ Save &amp; Tương Thích</h3>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_save_guard" ${prefs.saveSettingsGuard ? 'checked' : ''} />
+              <span>
+                <b>Chống spam lưu settings trùng (An toàn 100%)</b>
+                <span class="st-speedboost-hint">Bỏ qua các lệnh POST /api/settings/save gửi trùng trong 15 giây (không bao giờ chặn đổi API/Preset), cắt khựng ~165ms lúc mở thẻ.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_compute_worker" ${prefs.computeWorker !== false ? 'checked' : ''} />
+              <span>
+                <b>Worker nền tính toán (World Info, chỉ mục kho Card &amp; băm Save)</b>
+                <span class="st-speedboost-hint">Đẩy việc nặng sang Web Worker (&lt;3 MB RAM, chạy cả PC &amp; Android) để gõ tìm thẻ và cuộn luôn mượt.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_worker_tokenizer" ${(prefs.workerTokenizer !== false && !prefs.ultraLiteMode) ? 'checked' : ''} />
+              <span>
+                <b>Đếm Token mọi model tại chỗ bằng WASM sẵn của ST (Web Worker, 0 vòng mạng)</b>
+                <span class="st-speedboost-hint">Hỗ trợ GPT/o1/o3, Gemini/Gemma, Claude, DeepSeek, Llama3, Qwen2, Mistral (tải lười LRU tối đa 1 model đang dùng, tự giải phóng khi đổi model). Tự bật trên PC ≥8 GB RAM (tắt trên điện thoại / Ultra-Lite).</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_wasm_core" ${prefs.wasmCore !== false ? 'checked' : ''} />
+              <span>
+                <b>Nhân Toán Học Rust WASM (xxHash3, Aho-Corasick, HTML &amp; Tiếng Việt — 0 quyền hệ thống)</b>
+                <span class="st-speedboost-hint">Tăng tốc băm Save/Settings (RAM cố định &lt;2 MB), quét World Info &amp; tiền lọc Regex, tách khung streaming HTML và tìm thẻ tiếng Việt không dấu. Tự lùi về JS thuần nếu tắt hoặc không nạp được.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_perf_hud" ${prefs.perfHud ? 'checked' : ''} />
+              <span>
+                <b>Hiện HUD Đo Độ Mượt Native (&lt;0.3ms, thay ST-Pipeline-Profiler)</b>
+                <span class="st-speedboost-hint">Hiện bảng nhỏ góc màn hình theo dõi FPS thực tế, LongTask, DOM, Heap MB &amp; bộ đếm CDN Shield mà không monkey-patch lõi JS.</span>
+              </span>
+            </label>
+
+            <label class="st-speedboost-row">
+              <input type="checkbox" id="st_sb_v9_compat" ${prefs.v9CompatMode ? 'checked' : ''} />
+              <span>
+                <b>Chế độ Tương thích v9 (Chống Reset Tab Chrome)</b>
+                <span class="st-speedboost-hint">Mặc định TẮT. Bật để tắt Telemetry nền, WebLock giữ tab &amp; quy tắc CSS <code>:has</code> của v10+ — giúp test trực tiếp xem Chrome còn tự reset tab khi Alt-Tab không (tải lại ST sau khi đổi để áp dụng toàn phần).</span>
+              </span>
+            </label>
+            <div id="st_sb_v9_compat_hint" style="display:none; margin:2px 0 4px; padding:6px 9px; border-radius:6px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); font-size:12px; color:#bae6fd;"></div>
+          </div>
+
+          <div class="st-cc-card">
+            <div id="st_sb_tab_forensics_box" style="padding:8px 10px; border-radius:8px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:12px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                <b>Hộp đen chẩn đoán Reset Tab</b>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="st-cc-btn-ghost" id="st_sb_tf_copy" style="min-height:30px; padding:3px 9px; font-size:11.5px;">Chép mã chẩn đoán</button>
+                  <button type="button" class="st-cc-btn-ghost" id="st_sb_tf_clear" style="min-height:30px; padding:3px 9px; font-size:11.5px;">Xóa cảnh báo</button>
+                </div>
+              </div>
+              <div id="st_sb_tf_body" style="line-height:1.45;"></div>
+            </div>
+
+            <div class="st-sb-laglog" id="st_sb_laglog_box">
+              <label class="st-speedboost-row">
+                <input type="checkbox" id="st_sb_lag_enabled" ${prefs.lagProfilerEnabled === true ? 'checked' : ''} />
+                <span>
+                  <b>Bật bộ ghi chẩn đoán LagLog (Tắt sẵn để 0 tốn CPU nền)</b>
+                  <span class="st-speedboost-hint">Mặc định TẮT để không chạy observer nền. Bật tick khi bạn cần đo &amp; tải file <code>.log</code> chẩn đoán đơ ≥500ms.</span>
+                </span>
+              </label>
+              <div class="st-sb-laglog-status" id="st_sb_laglog_status"></div>
+              <div class="st-sb-laglog-btns" id="st_sb_laglog_btns">
+                <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_open">Xem chi tiết LagLog</button>
+                <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_download">Tải Log (.log)</button>
+                <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_reset">Ghi lại</button>
+              </div>
+              <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
+              <label class="st-speedboost-row" style="margin-top:8px;">
+                <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
+                <span>
+                  <b>Soi độ trễ trước khi gửi (PreSendTracer)</b>
+                  <span class="st-speedboost-hint">Mặc định TẮT (0 listener nền, 0 lưu nội dung chat/prompt). Khi bật sẽ đo chi tiết 10 lượt gửi gần nhất (Lưu chat / World Info / Token / Regex / Prompt / Listeners / Chờ backend).</span>
+                </span>
+              </label>
+              <div id="st_sb_presend_box" style="display:none; margin-top:4px; padding:7px 9px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.28); font-size:11.5px; line-height:1.45;"></div>
+            </div>
+          </div>
+        `;
+
+        /** @type {Record<string, { id: string, label: string, shortLabel: string, iconSvg: string, html: string }>} */
+        const tabSpecMap = {
+            overview: { id: 'overview', label: 'Tổng Quan', shortLabel: 'Tổng Quan', iconSvg: SVG_TAB_OVERVIEW, html: overviewTabHtml },
+            dock: { id: 'dock', label: 'Nút Nổi', shortLabel: 'Nút Nổi', iconSvg: SVG_TAB_DOCK, html: dockTabHtml },
+            mobile: { id: 'mobile', label: 'Di Động & LAN', shortLabel: 'Di Động', iconSvg: SVG_TAB_MOBILE, html: mobileTabHtml },
+            render: { id: 'render', label: 'Mượt & Hiển Thị', shortLabel: 'Hiển Thị', iconSvg: SVG_TAB_RENDER, html: renderTabHtml },
+            ram: { id: 'ram', label: 'RAM & Cache', shortLabel: 'RAM', iconSvg: SVG_TAB_RAM, html: ramTabHtml },
+            advanced: { id: 'advanced', label: 'Nâng Cao & Log', shortLabel: 'Nâng Cao', iconSvg: SVG_TAB_ADVANCED, html: advancedTabHtml },
+        };
+        const tabs = CONTROL_CENTER_TAB_IDS.map((id) => tabSpecMap[id]);
+
+        /** @param {{ score: number | null, stale?: boolean } | null} info */
+        const syncHealthBadges = (info) => {
+            controlCenter?.updateHealthBadge(info);
+            const sumEl = document.getElementById('st_sb_summary_health');
+            if (!sumEl) return;
+            for (const cls of HEALTH_TONE_CLASSES) sumEl.classList?.remove?.(cls);
+            if (!info || info.score == null || !Number.isFinite(Number(info.score))) {
+                sumEl.textContent = 'Chưa đo';
+                sumEl.classList?.add?.('is-idle');
+                return;
+            }
+            const score = Math.max(0, Math.min(100, Math.round(Number(info.score))));
+            sumEl.textContent = info.stale ? `${score}/100 (cũ)` : `${score}/100`;
+            if (score >= 80) sumEl.classList?.add?.('is-ok');
+            else if (score >= 55) sumEl.classList?.add?.('is-warn');
+            else sumEl.classList?.add?.('is-danger');
+        };
+
+        const refreshCachedHealthUi = () => {
+            if (lastFullDiagReport && Number.isFinite(Number(lastFullDiagReport.score))) {
+                syncHealthBadges({ score: lastFullDiagReport.score, stale: false });
+                return;
+            }
+            const cached = readCachedDiagScore(getSafeLocalStorage());
+            syncHealthBadges(cached ? { score: cached.score, stale: cached.stale } : null);
+        };
+
+        const refreshSummaryUi = () => {
+            const modeEl = document.getElementById('st_sb_summary_mode');
+            if (!modeEl) return;
+            const tier = getActiveThinTier();
+            if (prefs.ultraLiteMode) {
+                modeEl.textContent = 'Chế độ: Siêu Đơn Giản (Máy yếu)';
+            } else if (tier === 'ultra') {
+                modeEl.textContent = 'Chế độ: Di động Ultra';
+            } else if (tier === 'standard') {
+                modeEl.textContent = 'Chế độ: Di động Standard';
+            } else {
+                modeEl.textContent = 'Chế độ: PC Tiêu chuẩn';
+            }
+        };
+
+        /** @type {Record<string, any> | null} */
+        let lastFullDiagReport = null;
+        let fullDiagRunning = false;
+
+        controlCenter = createControlCenterShell({
+            doc: document,
+            win: window,
+            version: resolvedVersion,
+            tabs,
+            onQuickDiagClick: () => {
+                document.getElementById('st_sb_full_diag_btn')?.click();
+            },
+            onTabActivate: (tabId) => {
+                if (tabId === 'overview') {
+                    updateStatsUi?.();
+                    refreshScrollWarnUi();
+                    refreshCachedHealthUi();
+                } else if (tabId === 'dock') {
+                    if (floatingDock) {
+                        const snap = floatingDock.rescan();
+                        renderDockUi(snap);
+                    }
+                } else if (tabId === 'mobile') {
+                    ensureLocalExtFilterMounted(true);
+                    refreshIosThinUi();
+                    refreshImgProxyUi();
+                } else if (tabId === 'ram') {
+                    serverRamPanel.refreshServerRamUi();
+                    refreshWiCacheUi();
+                    serverRamPanel.syncHostRam();
+                    runWiKeywordScan();
+                    if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
+                } else if (tabId === 'advanced') {
+                    refreshLagLogUi();
+                    refreshPreSendUi();
+                    refreshTabForensicsUi();
+                }
+            },
+        });
+
         const lanQrMount = document.getElementById('st_sb_lan_qr_mount');
         if (lanQrMount) {
             mountInStLanQrWidget(lanQrMount);
-        }
-
-        /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
-        let localExtFilterHandle = null;
-        const localExtFilterRoot = document.getElementById('st_sb_local_ext_filter_root');
-        if (localExtFilterRoot) {
-            try {
-                localExtFilterHandle = mountLocalExtFilterPanel(localExtFilterRoot);
-            } catch {}
         }
 
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
@@ -640,6 +1091,270 @@ export function createDrawerUi(handle = {}) {
             box.style.display = 'flex';
             textEl.textContent = `⚠️ Hồ sơ trình duyệt này đang TẮT: ${disabled.join(', ')} — dễ giật hơn hồ sơ mặc định khi cuộn thẻ nặng hoặc chat dài.`;
         };
+
+        /**
+         * @param {ReturnType<NonNullable<typeof floatingDock>['getState']>} state
+         */
+        const renderDockUi = (state) => {
+            if (!state) return;
+            const cfg = state.config;
+            const quickDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_dock'));
+            const tabDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_enabled'));
+            const quickDockSub = document.getElementById('st_sb_quick_dock_sub');
+            if (quickDock) quickDock.checked = cfg.enabled;
+            if (tabDock) tabDock.checked = cfg.enabled;
+            if (quickDockSub) {
+                const styleLabel = cfg.style === 'handle' ? 'Tay cầm mép' : 'Nút tròn FAB';
+                if (cfg.enabled) {
+                    quickDockSub.textContent = `Đang bật • Đã gom ${state.dockedCount} nút (${styleLabel})`;
+                } else if (state.totalDetected > 0) {
+                    quickDockSub.textContent = `Đang tắt • Phát hiện ${state.totalDetected} nút nổi`;
+                } else {
+                    quickDockSub.textContent = 'Đang tắt • Giữ nút nổi gốc';
+                }
+            }
+
+            controlCenter?.updateTabBadge('dock', cfg.enabled && state.dockedCount > 0 ? String(state.dockedCount) : '');
+
+            const bannerEl = document.getElementById('st_sb_mobile_dock_banner');
+            const bannerTextEl = document.getElementById('st_sb_mobile_dock_banner_text');
+            if (bannerEl) {
+                if (state.shouldShowMobileBanner) {
+                    bannerEl.style.display = 'flex';
+                    if (bannerTextEl) {
+                        bannerTextEl.textContent = `Phát hiện ${state.totalDetected} nút nổi đang che màn hình — gom gọn vào tay cầm mép phải?`;
+                    }
+                } else {
+                    bannerEl.style.display = 'none';
+                }
+            }
+
+            setSegButtonActive('st_sb_dock_style_fab', cfg.style === 'fab');
+            setSegButtonActive('st_sb_dock_style_handle', cfg.style === 'handle');
+            setSegButtonActive('st_sb_dock_edge_left', cfg.edge === 'left');
+            setSegButtonActive('st_sb_dock_edge_right', cfg.edge === 'right');
+
+            const yRange = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_y_range'));
+            const yVal = document.getElementById('st_sb_dock_y_val');
+            if (yRange && Number(yRange.value) !== cfg.edgeYPercent) yRange.value = String(cfg.edgeYPercent);
+            if (yVal) yVal.textContent = `${cfg.edgeYPercent}%`;
+
+            const keepOpenCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_keep_open'));
+            if (keepOpenCb) keepOpenCb.checked = cfg.autoCollapseAfterTap === false;
+
+            const widgetListEl = document.getElementById('st_sb_dock_widget_list');
+            if (widgetListEl && typeof document.createElement === 'function') {
+                widgetListEl.textContent = '';
+                if (!state.widgets.length) {
+                    const emptyEl = document.createElement('div');
+                    emptyEl.className = 'st-cc-card-desc';
+                    emptyEl.textContent = 'Chưa phát hiện nút nổi nào trên màn hình hiện tại.';
+                    widgetListEl.appendChild(emptyEl);
+                } else {
+                    for (const w of state.widgets) {
+                        const row = document.createElement('div');
+                        row.className = 'st-cc-exclude-item';
+
+                        const infoWrap = document.createElement('div');
+                        infoWrap.style.minWidth = '0';
+                        infoWrap.style.flex = '1';
+
+                        const titleEl = document.createElement('div');
+                        titleEl.style.fontWeight = '600';
+                        titleEl.textContent = w.label;
+
+                        const metaParts = [];
+                        if (w.id) metaParts.push(`#${w.id}`);
+                        const firstClass = String(w.className || '').trim().split(/\s+/).find(Boolean);
+                        if (firstClass) metaParts.push(`.${firstClass}`);
+                        metaParts.push(`${w.width}×${w.height}px`);
+                        if (w.excludedBy === 'rule' && w.matchedRule) {
+                            metaParts.push(`Khớp luật: ${w.matchedRule}`);
+                        }
+                        const metaEl = document.createElement('div');
+                        metaEl.className = 'st-cc-card-desc';
+                        metaEl.textContent = metaParts.join(' • ');
+
+                        infoWrap.appendChild(titleEl);
+                        infoWrap.appendChild(metaEl);
+
+                        const actBtn = document.createElement('button');
+                        safeSetAttr(actBtn, 'type', 'button');
+                        if (w.excludedBy === 'rule' && w.matchedRule) {
+                            actBtn.className = 'st-cc-btn-ghost';
+                            safeSetAttr(actBtn, 'data-unlink-rule', w.matchedRule);
+                            actBtn.textContent = 'Bỏ luật loại trừ';
+                            actBtn.addEventListener?.('click', () => {
+                                floatingDock?.removeCustomExclusion(w.matchedRule || '');
+                            });
+                        } else {
+                            actBtn.className = w.excluded ? 'st-cc-btn-primary' : 'st-cc-btn-ghost';
+                            safeSetAttr(actBtn, 'data-toggle-fp', w.fingerprint);
+                            safeSetAttr(actBtn, 'data-excluded', w.excluded ? '1' : '0');
+                            actBtn.textContent = w.excluded ? 'Đang giữ nổi' : 'Loại trừ';
+                            actBtn.addEventListener?.('click', () => {
+                                floatingDock?.setWidgetExcluded(w.fingerprint, !w.excluded);
+                            });
+                        }
+
+                        row.appendChild(infoWrap);
+                        row.appendChild(actBtn);
+                        widgetListEl.appendChild(row);
+                    }
+                }
+            }
+
+            const tagsEl = document.getElementById('st_sb_dock_excluded_tags');
+            if (tagsEl && typeof document.createElement === 'function') {
+                tagsEl.textContent = '';
+                const widgetByFp = new Map(state.widgets.map((w) => [w.fingerprint, w]));
+                const hasAny = cfg.customExcluded.length > 0 || cfg.excluded.length > 0;
+                if (!hasAny) {
+                    const emptyTag = document.createElement('span');
+                    emptyTag.className = 'st-cc-card-desc';
+                    emptyTag.textContent = 'Chưa có mục loại trừ nào.';
+                    tagsEl.appendChild(emptyTag);
+                } else {
+                    for (const rule of cfg.customExcluded) {
+                        const tag = document.createElement('span');
+                        tag.className = 'st-cc-exclude-tag';
+                        const txt = document.createElement('span');
+                        txt.textContent = rule;
+                        const rmBtn = document.createElement('button');
+                        rmBtn.className = 'st-cc-btn-ghost';
+                        rmBtn.style.minHeight = '22px';
+                        rmBtn.style.padding = '0 6px';
+                        safeSetAttr(rmBtn, 'type', 'button');
+                        safeSetAttr(rmBtn, 'data-remove-rule', rule);
+                        safeSetAttr(rmBtn, 'aria-label', `Xóa loại trừ ${rule}`);
+                        rmBtn.textContent = '×';
+                        rmBtn.addEventListener?.('click', () => {
+                            floatingDock?.removeCustomExclusion(rule);
+                        });
+                        tag.appendChild(txt);
+                        tag.appendChild(rmBtn);
+                        tagsEl.appendChild(tag);
+                    }
+                    for (const fp of cfg.excluded) {
+                        const matched = widgetByFp.get(fp);
+                        const labelText = matched ? `${matched.label} (${fp})` : fp;
+                        const tag = document.createElement('span');
+                        tag.className = 'st-cc-exclude-tag';
+                        const txt = document.createElement('span');
+                        txt.textContent = labelText;
+                        const rmBtn = document.createElement('button');
+                        rmBtn.className = 'st-cc-btn-ghost';
+                        rmBtn.style.minHeight = '22px';
+                        rmBtn.style.padding = '0 6px';
+                        safeSetAttr(rmBtn, 'type', 'button');
+                        safeSetAttr(rmBtn, 'data-remove-fp', fp);
+                        safeSetAttr(rmBtn, 'aria-label', `Bỏ loại trừ ${labelText}`);
+                        rmBtn.textContent = '×';
+                        rmBtn.addEventListener?.('click', () => {
+                            floatingDock?.setWidgetExcluded(fp, false);
+                        });
+                        tag.appendChild(txt);
+                        tag.appendChild(rmBtn);
+                        tagsEl.appendChild(tag);
+                    }
+                }
+            }
+        };
+
+        floatingDock = createFloatingDockController({
+            win: window,
+            doc: document,
+            storage: getSafeLocalStorage(),
+            isMobile: detectMobileDockEnv(),
+            onBeforeEnable: () => {
+                applyHideFloatingWidgetsPref(false, prefs, document);
+                syncHideCbUi(false);
+            },
+            onStateChange: (snap) => {
+                renderDockUi(snap);
+            },
+        });
+
+        const submitCustomExclusion = () => {
+            const input = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_custom_exclude_input'));
+            if (!input || !floatingDock) return;
+            const res = floatingDock.addCustomExclusion(input.value);
+            if (res.added) {
+                input.value = '';
+                showCustomExcludeMsg(`Đã thêm "${res.normalized}" vào danh sách không gom.`);
+                renderDockUi(floatingDock.getState());
+            } else if (!res.normalized) {
+                showCustomExcludeMsg('Vui lòng nhập #id, .class hoặc từ khóa tên nút.');
+            } else {
+                showCustomExcludeMsg(`Mục "${res.normalized}" đã có trong danh sách loại trừ.`);
+            }
+        };
+
+        document.getElementById('st_sb_open_center_btn')?.addEventListener('click', (ev) => {
+            controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_open_center_btn'));
+        });
+        document.getElementById('st_sb_quick_dock')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_dock'));
+            if (cb) floatingDock?.setEnabled(cb.checked);
+        });
+        document.getElementById('st_sb_dock_enabled')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_dock_enabled'));
+            if (cb) floatingDock?.setEnabled(cb.checked);
+        });
+        document.getElementById('st_sb_mobile_dock_enable_btn')?.addEventListener('click', () => {
+            floatingDock?.setEnabled(true);
+        });
+        document.getElementById('st_sb_mobile_dock_dismiss_btn')?.addEventListener('click', () => {
+            floatingDock?.dismissMobileBanner();
+        });
+        document.getElementById('st_sb_dock_style_fab')?.addEventListener('click', () => {
+            floatingDock?.setStyle('fab');
+        });
+        document.getElementById('st_sb_dock_style_handle')?.addEventListener('click', () => {
+            floatingDock?.setStyle('handle');
+        });
+        document.getElementById('st_sb_dock_edge_left')?.addEventListener('click', () => {
+            floatingDock?.setEdge('left');
+        });
+        document.getElementById('st_sb_dock_edge_right')?.addEventListener('click', () => {
+            floatingDock?.setEdge('right');
+        });
+        document.getElementById('st_sb_dock_y_range')?.addEventListener('input', (ev) => {
+            const v = Number(/** @type {HTMLInputElement | null} */ (ev.currentTarget || ev.target)?.value);
+            if (Number.isFinite(v)) floatingDock?.setEdgeYPercent(v);
+        });
+        document.getElementById('st_sb_dock_y_range')?.addEventListener('change', (ev) => {
+            const v = Number(/** @type {HTMLInputElement | null} */ (ev.currentTarget || ev.target)?.value);
+            if (Number.isFinite(v)) floatingDock?.setEdgeYPercent(v);
+        });
+        document.getElementById('st_sb_dock_y_up')?.addEventListener('click', () => {
+            if (!floatingDock) return;
+            floatingDock.setEdgeYPercent(floatingDock.getConfig().edgeYPercent - 5);
+        });
+        document.getElementById('st_sb_dock_y_down')?.addEventListener('click', () => {
+            if (!floatingDock) return;
+            floatingDock.setEdgeYPercent(floatingDock.getConfig().edgeYPercent + 5);
+        });
+        document.getElementById('st_sb_dock_keep_open')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_dock_keep_open'));
+            if (cb) floatingDock?.setAutoCollapseAfterTap(!cb.checked);
+        });
+        document.getElementById('st_sb_dock_rescan')?.addEventListener('click', () => {
+            if (floatingDock) renderDockUi(floatingDock.rescan());
+        });
+        document.getElementById('st_sb_dock_custom_exclude_add')?.addEventListener('click', submitCustomExclusion);
+        document.getElementById('st_sb_dock_custom_exclude_input')?.addEventListener('keydown', (ev) => {
+            if (ev?.key === 'Enter') {
+                ev.preventDefault?.();
+                submitCustomExclusion();
+            }
+        });
+        document.getElementById('st_sb_dock_reset_excluded')?.addEventListener('click', () => {
+            if (!floatingDock) return;
+            floatingDock.resetExcluded();
+            showCustomExcludeMsg('Đã xóa toàn bộ danh sách loại trừ.');
+            renderDockUi(floatingDock.getState());
+        });
 
         /**
          * @param {string} id
@@ -699,10 +1414,12 @@ export function createDrawerUi(handle = {}) {
         const refreshIosThinUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_ios_thin_mode'));
             const hint = document.getElementById('st_sb_ios_thin_hint');
+            const quickThin = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_thin'));
+            const quickThinSub = document.getElementById('st_sb_quick_thin_sub');
             const mode = normalizeIosThinClientMode(prefs.iosThinClient);
+            const tier = getActiveThinTier();
             if (sel && sel.value !== mode) sel.value = mode;
             if (hint) {
-                const tier = getActiveThinTier();
                 const stateLabel = tier === 'ultra'
                     ? 'Đang BẬT mức Siêu nhẹ (Ultra — 2–3 GB RAM) trên máy này'
                     : (tier === 'standard'
@@ -710,10 +1427,35 @@ export function createDrawerUi(handle = {}) {
                         : 'Đang TẮT trên máy này');
                 hint.textContent = `${stateLabel}. Áp dụng cho iOS & Android qua LAN; chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng máy chủ.`;
             }
+
+            let quickChecked = false;
+            let quickSub = 'Đang tắt';
+            if (mode === 'ultra') {
+                quickChecked = true;
+                quickSub = 'Di động Siêu nhẹ (Ultra)';
+            } else if (mode === 'standard') {
+                quickChecked = true;
+                quickSub = 'Di động Tiêu chuẩn (Standard)';
+            } else if (mode === 'auto') {
+                if (tier === 'ultra') {
+                    quickChecked = true;
+                    quickSub = 'Tự động (Đang bật: Ultra)';
+                } else if (tier === 'standard') {
+                    quickChecked = true;
+                    quickSub = 'Tự động (Đang bật: Standard)';
+                } else {
+                    quickChecked = false;
+                    quickSub = 'Tự động (Tắt trên PC)';
+                }
+            }
+            if (quickThin) quickThin.checked = quickChecked;
+            if (quickThinSub) quickThinSub.textContent = quickSub;
         };
-        document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
-            const rawVal = String(/** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto').trim().toLowerCase();
-            const mode = ['auto', 'standard', 'ultra', 'off', 'on'].includes(rawVal) ? rawVal : 'auto';
+
+        /** @param {string} rawVal */
+        const applyIosThinMode = (rawVal) => {
+            const cleaned = String(rawVal || 'auto').trim().toLowerCase();
+            const mode = ['auto', 'standard', 'ultra', 'off', 'on'].includes(cleaned) ? cleaned : 'auto';
             prefs.iosThinClient = mode;
             const thinCtrl = handle.iosThinController || globalThis.__ST_IOS_THIN_CONTROLLER__;
             if (typeof thinCtrl?.setMode === 'function') {
@@ -729,15 +1471,35 @@ export function createDrawerUi(handle = {}) {
             syncLazyIframeObservers?.();
             syncOffscreenDehydration?.();
             refreshWiCacheUi();
+            refreshSummaryUi();
+        };
+
+        document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
+            const val = /** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto';
+            applyIosThinMode(val);
         });
+        document.getElementById('st_sb_quick_thin')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_thin'));
+            if (!cb) return;
+            const target = resolveQuickThinToggleTarget(cb.checked, {
+                isMobileUa: Boolean(isMobileUa),
+                hostname: getActiveHostname(),
+            });
+            applyIosThinMode(target);
+        });
+
         const hideFloatingCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_hide_floating_widgets'));
         if (hideFloatingCb) {
             hideFloatingCb.checked = initHideFloatingWidgets;
             hideFloatingCb.addEventListener('change', () => {
+                if (hideFloatingCb.checked) {
+                    floatingDock?.setEnabled(false);
+                }
                 applyHideFloatingWidgetsPref(hideFloatingCb.checked, prefs, document);
                 savePrefs?.();
             });
         }
+
         const refreshImgProxyUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_display_img_proxy'));
             const hint = document.getElementById('st_sb_img_proxy_hint');
@@ -762,8 +1524,27 @@ export function createDrawerUi(handle = {}) {
             syncBgProxyFromDrawer();
             applyLazyChatMedia(document.getElementById('chat'), { prefs });
         });
+
         bind('st_sb_pause_anim_scroll', 'pauseAnimOnScroll', applyCssModes);
-        bind('st_sb_stream_steady_read', 'streamSteadyRead', () => syncStreamSteadyRead?.());
+        /** @param {boolean} nextChecked */
+        const syncSteadyReadFromUi = (nextChecked) => {
+            prefs.streamSteadyRead = Boolean(nextChecked);
+            const tabCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_stream_steady_read'));
+            const quickCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_steady'));
+            if (tabCb && tabCb.checked !== prefs.streamSteadyRead) tabCb.checked = prefs.streamSteadyRead;
+            if (quickCb && quickCb.checked !== prefs.streamSteadyRead) quickCb.checked = prefs.streamSteadyRead;
+            savePrefs();
+            syncStreamSteadyRead?.();
+        };
+        document.getElementById('st_sb_stream_steady_read')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_stream_steady_read'));
+            if (cb) syncSteadyReadFromUi(cb.checked);
+        });
+        document.getElementById('st_sb_quick_steady')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_steady'));
+            if (cb) syncSteadyReadFromUi(cb.checked);
+        });
+
         bind('st_sb_compute_worker', 'computeWorker', () => {
             globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__ = prefs.computeWorker === false;
         });
@@ -820,10 +1601,9 @@ export function createDrawerUi(handle = {}) {
             const heapPart = rep.prevHeapMB || rep.currentHeapMB
                 ? `Heap: trước ${rep.prevHeapMB ?? '?'} MB • nay ${rep.currentHeapMB ?? '?'} MB`
                 : 'Heap: n/a';
-            const escFn = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-            body.innerHTML = `<div style="color:${pillColor}; font-weight:600;">${rep.wasReset ? '⚠️ ' : '🟢 '}${escFn(rep.titleVi)}</div>`
-                + `<div style="opacity:0.9; margin-top:2px;">${escFn(rep.detailVi)}</div>`
-                + `<div style="opacity:0.75; margin-top:3px;">wasDiscarded: <code>${rep.wasDiscarded ? 'true' : 'false'}</code> • nav: <code>${escFn(rep.navType)}</code> • ${escFn(heapPart)} • v9Compat: <code>${rep.v9CompatMode ? 'ON' : 'OFF'}</code></div>`;
+            body.innerHTML = `<div style="color:${pillColor}; font-weight:600;">${rep.wasReset ? '⚠️ ' : '🟢 '}${escHtml(rep.titleVi)}</div>`
+                + `<div style="opacity:0.9; margin-top:2px;">${escHtml(rep.detailVi)}</div>`
+                + `<div style="opacity:0.75; margin-top:3px;">wasDiscarded: <code>${rep.wasDiscarded ? 'true' : 'false'}</code> • nav: <code>${escHtml(rep.navType)}</code> • ${escHtml(heapPart)} • v9Compat: <code>${rep.v9CompatMode ? 'ON' : 'OFF'}</code></div>`;
         }
 
         document.getElementById('st_sb_tf_copy')?.addEventListener('click', async () => {
@@ -832,8 +1612,8 @@ export function createDrawerUi(handle = {}) {
             const btn = document.getElementById('st_sb_tf_copy');
             const ok = await copyDiagText(line);
             if (btn) {
-                btn.textContent = ok ? '✅ Đã chép!' : '⚠️ Không thể chép';
-                setTimeout(() => { btn.textContent = '📋 Chép mã chẩn đoán'; }, 1800);
+                btn.textContent = ok ? 'Đã chép!' : 'Không thể chép';
+                setTimeout(() => { btn.textContent = 'Chép mã chẩn đoán'; }, 1800);
             }
         });
         document.getElementById('st_sb_tf_clear')?.addEventListener('click', () => {
@@ -866,7 +1646,7 @@ export function createDrawerUi(handle = {}) {
                 if (hdrBadge) hdrBadge.style.display = 'none';
                 btnsEl.style.display = 'none';
                 if (hintEl) hintEl.style.display = 'none';
-                statusEl.innerHTML = '<span style="opacity:0.75;">📡 <b>LagLog:</b> Chưa cài bộ ghi ST-LagProfiler (cài từ tool ST-LagFix Optimizer nếu cần đo nguyên nhân lag).</span>';
+                statusEl.innerHTML = '<span style="opacity:0.75;"><b>LagLog:</b> Chưa cài bộ ghi ST-LagProfiler (cài từ tool ST-LagFix Optimizer nếu cần đo nguyên nhân lag).</span>';
                 return;
             }
 
@@ -884,7 +1664,7 @@ export function createDrawerUi(handle = {}) {
                 if (prefs.ultraLiteMode && !enabled) {
                     hdrBadge.style.display = 'inline-block';
                     hdrBadge.classList.remove('is-hot');
-                    hdrBadge.textContent = '🥔 Siêu Đơn Giản';
+                    hdrBadge.textContent = 'Siêu Đơn Giản';
                 } else if (!enabled) {
                     hdrBadge.style.display = 'none';
                 } else {
@@ -893,17 +1673,17 @@ export function createDrawerUi(handle = {}) {
                     hdrBadge.classList.toggle('is-hot', hot);
                     hdrBadge.textContent = hot
                         ? `${s.realFreezeCount} đơ (${(s.maxFreezeMs / 1000).toFixed(1)}s)`
-                        : (prefs.ultraLiteMode ? '🥔 Siêu Đơn Giản • Mượt' : 'Mượt');
+                        : (prefs.ultraLiteMode ? 'Siêu Đơn Giản • Mượt' : 'Mượt');
                 }
             }
 
             const stateStr = !enabled
-                ? '<span style="color:#94a3b8;"><b>⏸️ Đang tạm tắt ghi</b></span>'
+                ? '<span style="color:#94a3b8;"><b>Đang tạm tắt ghi</b></span>'
                 : (s.realFreezeCount > 0
-                    ? `<span style="color:#fca5a5;"><b>🔴 ${s.realFreezeCount} đợt đơ</b> (nặng nhất ${(s.maxFreezeMs / 1000).toFixed(1)}s)</span>`
-                    : `<span style="color:#6ee7b7;"><b>🟢 Mượt</b> (0 đợt đơ ≥500ms)</span>`);
+                    ? `<span style="color:#fca5a5;"><b>${s.realFreezeCount} đợt đơ</b> (nặng nhất ${(s.maxFreezeMs / 1000).toFixed(1)}s)</span>`
+                    : '<span style="color:#6ee7b7;"><b>Mượt</b> (0 đợt đơ ≥500ms)</span>');
             const heapStr = s.heapMB ? ` • Heap ${s.heapMB} MB` : '';
-            statusEl.innerHTML = `📡 <b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
+            statusEl.innerHTML = `<b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
             refreshPreSendUi();
         }
 
@@ -919,22 +1699,21 @@ export function createDrawerUi(handle = {}) {
             }
             box.style.display = 'block';
             if (!traces.length) {
-                box.innerHTML = '⏱️ <b>PreSendTracer đang BẬT:</b> Hãy gửi 1 tin nhắn để xem chi tiết thời gian từng bước (không ghi nội dung chat).';
+                box.innerHTML = '<b>PreSendTracer đang BẬT:</b> Hãy gửi 1 tin nhắn để xem chi tiết thời gian từng bước (không ghi nội dung chat).';
                 return;
             }
             const last = traces[traces.length - 1];
             const st = last.stages || {};
-            const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-            const topSc = (last.slowScripts || []).slice(0, 3).map((x) => `${x.durMs}ms ${esc(x.fn)} @ ${esc(x.url)}`).join('<br>');
+            const topSc = (last.slowScripts || []).slice(0, 3).map((x) => `${x.durMs}ms ${escHtml(x.fn)} @ ${escHtml(x.url)}`).join('<br>');
             const feSec = ((Number(st.frontendMs) || Math.max(0, (Number(st.totalMs) || 0) - (Number(st.backendWait) || 0))) / 1000).toFixed(2);
             const beSec = ((Number(st.backendWait) || 0) / 1000).toFixed(2);
             const totSec = ((Number(st.totalMs) || 0) / 1000).toFixed(2);
-            const tokCallersHtml = (last.tokenCallers || []).slice(0, 4).map((c) => `${esc(c.caller)} (${c.count} req / ${c.ms} ms)`).join(' • ');
+            const tokCallersHtml = (last.tokenCallers || []).slice(0, 4).map((c) => `${escHtml(c.caller)} (${c.count} req / ${c.ms} ms)`).join(' • ');
             const postTok = last.postSendApis?.tokenizers;
             const postTokHtml = postTok?.count > 0
                 ? `<div style="margin-top:2px;opacity:0.85;">Token chạy nền sau khi gửi (không chặn gửi): <b>${postTok.ms} ms</b> (${postTok.count} req)</div>`
                 : '';
-            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>⏱️ Trước khi gửi (Frontend): ${feSec}s • Chờ AI (Backend): ${beSec}s</b><button type="button" class="menu_button" id="st_sb_presend_clear" style="padding:1px 7px;font-size:11px;">🧹 Xóa</button></div>`
+            box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;"><b>Trước khi gửi (Frontend): ${feSec}s • Chờ AI (Backend): ${beSec}s</b><button type="button" class="st-cc-btn-ghost" id="st_sb_presend_clear" style="min-height:24px;padding:1px 7px;font-size:11px;">Xóa</button></div>`
                 + `<div style="opacity:0.85;margin-bottom:2px;">Tổng lượt (${traces.length}/10): <b>${totSec}s</b></div>`
                 + `<div>Lưu chat: <b>${st.saveChat} ms</b> (${last.apis?.saveChat?.count ?? 0}) • WI: <b>${st.worldinfo} ms</b> (${last.apis?.worldinfo?.count ?? 0}) • Token: <b>${st.tokenizers} ms</b> (${last.apis?.tokenizers?.count ?? 0})</div>`
                 + `<div>Regex: <b>${st.regex} ms</b> • Prompt: <b>${st.promptAssembly} ms</b> • Listeners: <b>${st.listeners} ms</b></div>`
@@ -957,32 +1736,7 @@ export function createDrawerUi(handle = {}) {
             window.__ST_LAG_PROFILER__?.reset?.();
             refreshLagLogUi();
         });
-        const runLagDoctorUi = () => {
-            const box = document.getElementById('st_sb_lag_doctor_box');
-            if (!box) return;
-            const snap = window.__ST_LAG_PROFILER__?.getDiagnosisSnapshot?.() || {
-                preSendTraces: window.__ST_LAG_PROFILER__?.getPreSendTraces?.() || [],
-                tokenWorkerStats: typeof globalThis.__ST_V12_TOKEN_WORKER_STATS__ === 'function' ? globalThis.__ST_V12_TOKEN_WORKER_STATS__() : null,
-                iframeStats: globalThis.__ST_V9_IFRAME_SCHED_STATS__ || null,
-                domStats: {
-                    heapMB: performance?.memory?.usedJSHeapSize ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : 0,
-                    domCount: document.getElementsByTagName('*').length,
-                    iframeCount: document.getElementsByTagName('iframe').length,
-                },
-            };
-            const diag = analyzeLagDiagnosis({
-                ...snap,
-                sqliteStats: window.__ST_SQLITE_STATS__ || snap.sqliteStats || null,
-                wasmStats: window.__ST_V12_WASM_BRIDGE__?.getStats?.() || snap.wasmStats || null,
-            });
-            box.style.display = 'block';
-            box.innerHTML = renderLagDoctorHtml(diag);
-        };
         document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', runLagDoctorUi);
-
-        /** @type {Record<string, any> | null} */
-        let lastFullDiagReport = null;
-        let fullDiagRunning = false;
 
         const fullDiagBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('st_sb_full_diag_btn'));
         fullDiagBtn?.addEventListener('click', async () => {
@@ -1005,6 +1759,8 @@ export function createDrawerUi(handle = {}) {
                     },
                 });
                 lastFullDiagReport = report;
+                writeCachedDiagScore(report, getSafeLocalStorage());
+                syncHealthBadges({ score: report.score, stale: false });
                 if (statusEl) {
                     statusEl.textContent = `✅ Hoàn tất chẩn đoán — Điểm sức khỏe: ${report.score}/100`;
                 }
@@ -1037,7 +1793,6 @@ export function createDrawerUi(handle = {}) {
 
         let activeWiWarnMsg = '';
         let lastWiClampAt = 0;
-        const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
         function refreshWiCacheUi(warnMsg) {
             if (typeof warnMsg === 'string') activeWiWarnMsg = warnMsg;
@@ -1075,7 +1830,7 @@ export function createDrawerUi(handle = {}) {
 
             let html = '';
             if (curLimit === 0) {
-                html += `<div>• <b>Trạng thái:</b> Đang TẮT cache từ khóa (0 MB RAM thường, 0 MB VRAM — biên dịch lại mỗi lượt).</div>`;
+                html += '<div>• <b>Trạng thái:</b> Đang TẮT cache từ khóa (0 MB RAM thường, 0 MB VRAM — biên dịch lại mỗi lượt).</div>';
             } else {
                 let cmpPart = '';
                 if (heapUsedMB && estMaxMB > 0) {
@@ -1108,7 +1863,7 @@ export function createDrawerUi(handle = {}) {
                 const curLabel = st.estCurrentMB >= 1 ? `${st.estCurrentMB.toFixed(2)} MB` : `${Math.round(st.size * 0.9)} KB`;
                 html += `<div>• <b>Đang lưu thực tế:</b> <b>${st.size.toLocaleString('vi-VN')} / ${st.limit.toLocaleString('vi-VN')}</b> từ khóa (~${curLabel}) • Trúng cache: <b>${st.hits.toLocaleString('vi-VN')}</b> lần${totalCalls > 0 ? ` (${hitRate}%)` : ''}.</div>`;
             } else {
-                html += `<div style="color:#fcd34d;">• <b>Lưu ý:</b> Chạy lại ST-LagFix Optimizer (v1.3.1+) để bật bộ cache RegExp trong <code>world-info.js</code>.</div>`;
+                html += '<div style="color:#fcd34d;">• <b>Lưu ý:</b> Chạy lại ST-LagFix Optimizer (v1.3.1+) để bật bộ cache RegExp trong <code>world-info.js</code>.</div>';
             }
             ramEl.innerHTML = html;
         }
@@ -1150,42 +1905,37 @@ export function createDrawerUi(handle = {}) {
             const box = document.getElementById('st_sb_wi_scan_box');
             if (!box) return;
             if (!res) {
-                box.innerHTML = `<span style="opacity:0.78;">📊 Bấm <b>📊 Quét</b> để đếm tổng từ khóa của <b>Worldbook toàn cục</b> + <b>Lorebook thẻ nhân vật hiện tại</b>.</span>`;
+                box.innerHTML = '<span style="opacity:0.78;">Bấm <b>Quét</b> để đếm tổng từ khóa của <b>Worldbook toàn cục</b> + <b>Lorebook thẻ nhân vật hiện tại</b>.</span>';
                 return;
             }
             const curLimit = Math.max(0, Number(prefs.wiRegexCacheMax ?? detectWiCacheHardware().recommended));
-            const fmtBooks = (books) => {
-                if (!books || !books.length) return '';
-                const names = books.slice(0, 3).map((b) => escHtml(b.name)).join(', ');
-                return books.length > 3 ? ` <span class="st-sb-wi-scan-books">(${names} +${books.length - 3} cuốn)</span>` : ` <span class="st-sb-wi-scan-books">(${names})</span>`;
-            };
             const g = res.global;
             const c = res.card;
             const e = res.extra;
             const tot = res.total;
             const lines = [];
-            lines.push(`<div>📖 <b>Worldbook toàn cục (${g.books.length} cuốn):</b> <b>${g.keys.toLocaleString('vi-VN')}</b> từ khóa (${g.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtBooks(g.books)}</div>`);
+            lines.push(`<div><b>Worldbook toàn cục (${g.books.length} cuốn):</b> <b>${g.keys.toLocaleString('vi-VN')}</b> từ khóa (${g.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtWiScanBooks(g.books)}</div>`);
             if (res.cardName) {
                 const cardLabel = c.embeddedOnly ? 'Lorebook nhúng trong thẻ' : `${c.books.length} cuốn gắn thẻ`;
-                lines.push(`<div>🃏 <b>Thẻ hiện tại (${escHtml(res.cardName)} — ${cardLabel}):</b> <b>${c.keys.toLocaleString('vi-VN')}</b> từ khóa (${c.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtBooks(c.books)}</div>`);
+                lines.push(`<div><b>Thẻ hiện tại (${escHtml(res.cardName)} — ${cardLabel}):</b> <b>${c.keys.toLocaleString('vi-VN')}</b> từ khóa (${c.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtWiScanBooks(c.books)}</div>`);
             } else {
-                lines.push(`<div>🃏 <b>Thẻ hiện tại:</b> <span style="opacity:0.75;">Chưa mở thẻ nhân vật nào (mở 1 chat rồi bấm 📊 Quét lại).</span></div>`);
+                lines.push('<div><b>Thẻ hiện tại:</b> <span style="opacity:0.75;">Chưa mở thẻ nhân vật nào (mở 1 chat rồi bấm Quét lại).</span></div>');
             }
             if (e && e.books.length > 0) {
-                lines.push(`<div>💬 <b>Chat / Persona Lorebook (${e.books.length} cuốn):</b> <b>${e.keys.toLocaleString('vi-VN')}</b> từ khóa (${e.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtBooks(e.books)}</div>`);
+                lines.push(`<div><b>Chat / Persona Lorebook (${e.books.length} cuốn):</b> <b>${e.keys.toLocaleString('vi-VN')}</b> từ khóa (${e.enabledEntries.toLocaleString('vi-VN')} mục bật)${fmtWiScanBooks(e.books)}</div>`);
             }
             const estLabel = tot.estMB >= 1 ? `${tot.estMB.toFixed(2)} MB` : `${Math.round(tot.uniqueKeys * 0.9)} KB`;
             let fitHtml = '';
             if (tot.uniqueKeys === 0) {
-                fitHtml = `<span style="color:#94a3b8;">(chưa bật Lorebook nào)</span>`;
+                fitHtml = '<span style="color:#94a3b8;">(chưa bật Lorebook nào)</span>';
             } else if (curLimit === 0) {
-                fitHtml = `<span style="color:#fcd34d;">⚠️ Cache đang TẮT</span> <button type="button" class="st-sb-wi-fit-btn" data-fit="${tot.suggestedLimit}">⚡ Bật vừa đủ (${tot.suggestedLimit.toLocaleString('vi-VN')})</button>`;
+                fitHtml = `<span style="color:#fcd34d;">Cache đang TẮT</span> <button type="button" class="st-sb-wi-fit-btn" data-fit="${tot.suggestedLimit}">Bật vừa đủ (${tot.suggestedLimit.toLocaleString('vi-VN')})</button>`;
             } else if (curLimit >= tot.uniqueKeys) {
-                fitHtml = `<span style="color:#6ee7b7;">✅ Mức đặt ${curLimit.toLocaleString('vi-VN')} đã đủ chứa 100%!</span>`;
+                fitHtml = `<span style="color:#6ee7b7;">Mức đặt ${curLimit.toLocaleString('vi-VN')} đã đủ chứa 100%!</span>`;
             } else {
-                fitHtml = `<span style="color:#fcd34d;">⚠️ Thiếu (đang đặt ${curLimit.toLocaleString('vi-VN')})</span> <button type="button" class="st-sb-wi-fit-btn" data-fit="${tot.suggestedLimit}">⚡ Đặt vừa đủ (${tot.suggestedLimit.toLocaleString('vi-VN')})</button>`;
+                fitHtml = `<span style="color:#fcd34d;">Thiếu (đang đặt ${curLimit.toLocaleString('vi-VN')})</span> <button type="button" class="st-sb-wi-fit-btn" data-fit="${tot.suggestedLimit}">Đặt vừa đủ (${tot.suggestedLimit.toLocaleString('vi-VN')})</button>`;
             }
-            lines.push(`<div>📌 <b>Tổng cần quét mỗi lượt:</b> <b>${tot.keys.toLocaleString('vi-VN')}</b> từ khóa (<b>${tot.uniqueKeys.toLocaleString('vi-VN')}</b> duy nhất${tot.regexKeys > 0 ? `, ${tot.regexKeys.toLocaleString('vi-VN')} /regex/` : ''} • ~<b>${estLabel} RAM</b>) — ${fitHtml}</div>`);
+            lines.push(`<div><b>Tổng cần quét mỗi lượt:</b> <b>${tot.keys.toLocaleString('vi-VN')}</b> từ khóa (<b>${tot.uniqueKeys.toLocaleString('vi-VN')}</b> duy nhất${tot.regexKeys > 0 ? `, ${tot.regexKeys.toLocaleString('vi-VN')} /regex/` : ''} • ~<b>${estLabel} RAM</b>) — ${fitHtml}</div>`);
             box.innerHTML = lines.join('');
             box.querySelector('.st-sb-wi-fit-btn')?.addEventListener('click', (ev) => {
                 const targetVal = Number(/** @type {Element | null} */ (ev.currentTarget)?.getAttribute('data-fit'));
@@ -1200,17 +1950,17 @@ export function createDrawerUi(handle = {}) {
             const box = document.getElementById('st_sb_wi_scan_box');
             const bridge = window.__ST_WI_REGEX_CACHE__;
             if (!bridge || typeof bridge.scanActiveKeywords !== 'function') {
-                if (box) box.innerHTML = `<span style="color:#fcd34d;">⚠️ Hãy chạy ST-LagFix Optimizer v1.4.0+ &amp; tải lại ST để bật bộ đếm từ khóa Worldbook + Lorebook thẻ.</span>`;
+                if (box) box.innerHTML = '<span style="color:#fcd34d;">Hãy chạy ST-LagFix Optimizer v1.4.0+ &amp; tải lại ST để bật bộ đếm từ khóa Worldbook + Lorebook thẻ.</span>';
                 return;
             }
             if (wiScanInFlight) return;
             wiScanInFlight = true;
-            if (box) box.innerHTML = `<span style="opacity:0.8;">⏳ Đang đếm từ khóa Worldbook toàn cục &amp; Lorebook thẻ hiện tại...</span>`;
+            if (box) box.innerHTML = '<span style="opacity:0.8;">Đang đếm từ khóa Worldbook toàn cục &amp; Lorebook thẻ hiện tại...</span>';
             try {
                 lastWiScanData = await bridge.scanActiveKeywords();
                 renderWiScanBox(lastWiScanData);
             } catch (err) {
-                if (box) box.innerHTML = `<span style="color:#fca5a5;">❌ Không quét được từ khóa: ${escHtml(err?.message || err)}</span>`;
+                if (box) box.innerHTML = `<span style="color:#fca5a5;">Không quét được từ khóa: ${escHtml(err?.message || err)}</span>`;
             } finally {
                 wiScanInFlight = false;
             }
@@ -1223,7 +1973,7 @@ export function createDrawerUi(handle = {}) {
             const open = box.classList.toggle('is-open');
             btn.classList.toggle('is-open', open);
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-            btn.textContent = open ? '✖ Đóng giải thích' : '❓ Giải thích';
+            btn.textContent = open ? 'Đóng giải thích' : 'Giải thích';
         });
         document.getElementById('st_sb_wi_scan_btn')?.addEventListener('click', () => runWiKeywordScan());
         document.getElementById('st_sb_wi_range')?.addEventListener('input', (e) => { applyWiCacheLimit(/** @type {HTMLInputElement | null} */ (e.target)?.value, false); if (lastWiScanData) renderWiScanBox(lastWiScanData); });
@@ -1249,8 +1999,28 @@ export function createDrawerUi(handle = {}) {
             onServerRamSynced: () => refreshWiCacheUi(),
         });
         serverRamPanel.bind();
-        serverRamPanel.syncHostRam();
 
+        const wiFtsResEl = document.getElementById('st_sb_wi_fts_res');
+        wiFtsResEl?.addEventListener('click', (ev) => {
+            let cur = /** @type {any} */ (ev?.target);
+            let steps = 0;
+            while (cur && cur !== wiFtsResEl && steps < 16) {
+                steps++;
+                const tag = String(cur.tagName || '').toUpperCase();
+                const isJump = tag === 'BUTTON'
+                    || cur.classList?.contains?.('st-sb-wi-fts-item')
+                    || cur.classList?.contains?.('st-sb-wi-jump')
+                    || (typeof cur.hasAttribute === 'function' && (cur.hasAttribute('data-book') || cur.hasAttribute('data-wi-jump')))
+                    || (typeof cur.getAttribute === 'function' && (cur.getAttribute('data-book') != null || cur.getAttribute('data-wi-jump') != null));
+                if (isJump) {
+                    controlCenter?.close();
+                    break;
+                }
+                cur = cur.parentElement ?? cur.parentNode ?? null;
+            }
+        });
+
+        // Native drawer toggle only refreshes lightweight summary/toggles; heavy scans stay lazy inside Tab 3/5.
         wrap.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
             queueMicrotask(() => {
                 const icon = wrap.querySelector('.inline-drawer-header .inline-drawer-icon');
@@ -1259,26 +2029,50 @@ export function createDrawerUi(handle = {}) {
                     ? (icon.classList.contains('up') || icon.classList.contains('fa-circle-chevron-up'))
                     : Boolean(content && content.style.display !== 'none' && getComputedStyle(content).display !== 'none');
                 if (!isOpen) return;
-                refreshLagLogUi();
-                refreshWiCacheUi();
-                serverRamPanel.refreshServerRamUi();
-                refreshTabForensicsUi();
-                localExtFilterHandle?.refresh?.().catch(() => {});
-                serverRamPanel.syncHostRam();
-                runWiKeywordScan();
-                if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
+                refreshSummaryUi();
+                refreshIosThinUi();
+                refreshCachedHealthUi();
+                if (floatingDock) {
+                    const dockCfg = floatingDock.getConfig();
+                    if (detectMobileDockEnv() && !dockCfg.enabled && !dockCfg.bannerDismissed) {
+                        renderDockUi(floatingDock.rescan());
+                    } else {
+                        renderDockUi(floatingDock.getState());
+                    }
+                }
             });
         });
+
         renderWiScanBox(null);
-        window.addEventListener('st-lag-profiler-ready', refreshLagLogUi);
-        window.addEventListener('st-wi-cache-ready', () => {
+
+        const onLagProfilerReady = () => refreshLagLogUi();
+        const onWiCacheReady = () => {
             const gb = getHostRamGB();
-            if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
+            if (gb && isLoopbackHostname(getActiveHostname())) {
                 window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
             }
             syncThinWiCacheCap();
             refreshWiCacheUi();
-        });
+        };
+        window.addEventListener('st-lag-profiler-ready', onLagProfilerReady);
+        window.addEventListener('st-wi-cache-ready', onWiCacheReady);
+
+        /** @type {any} */
+        let mobileBannerTimer = null;
+        if (detectMobileDockEnv() && floatingDock && !floatingDock.getConfig().enabled && !floatingDock.getConfig().bannerDismissed && document?.body) {
+            renderDockUi(floatingDock.rescan());
+            mobileBannerTimer = setTimeout(() => {
+                mobileBannerTimer = null;
+                if (!floatingDock) return;
+                const cfg = floatingDock.getConfig();
+                if (!cfg.enabled && !cfg.bannerDismissed) {
+                    renderDockUi(floatingDock.rescan());
+                }
+            }, 1200);
+            mobileBannerTimer?.unref?.();
+        } else if (floatingDock) {
+            renderDockUi(floatingDock.getState());
+        }
 
         document.getElementById('st_sb_ul_toggle')?.addEventListener('click', () => {
             setUltraLiteMode(!prefs.ultraLiteMode, { syncStSettings: true });
@@ -1292,30 +2086,32 @@ export function createDrawerUi(handle = {}) {
             if (box) box.classList.toggle('is-active', !!prefs.ultraLiteMode);
             if (pill) {
                 pill.classList.toggle('is-on', !!prefs.ultraLiteMode);
-                pill.textContent = prefs.ultraLiteMode ? '🟢 ĐANG BẬT' : '⚪ ĐANG TẮT';
+                pill.textContent = prefs.ultraLiteMode ? 'ĐANG BẬT' : 'ĐANG TẮT';
             }
-            if (btn) btn.textContent = prefs.ultraLiteMode ? '🔌 Tắt Chế Độ Siêu Đơn Giản' : '🥔 Bật Chế Độ Siêu Đơn Giản';
+            if (btn) btn.textContent = prefs.ultraLiteMode ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản';
             if (msgEl && msgText) {
                 msgEl.textContent = msgText;
                 msgEl.style.display = 'block';
             }
-            const syncCb = (id, val) => { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); if (el) el.checked = !!val; };
-            syncCb('st_sb_cv_auto', prefs.contentVisibility);
-            syncCb('st_sb_smooth_gpu', prefs.smoothGpuBoost !== false);
-            syncCb('st_sb_charlist_boost', prefs.charListBoost);
-            syncCb('st_sb_regex_boost', prefs.regexEditorBoost);
-            syncCb('st_sb_wb_ui', prefs.worldbookUiBoost);
-            syncCb('st_sb_lazy_iframe', prefs.lazyIframes);
-            syncCb('st_sb_offscreen_dehyd', prefs.offscreenDehydration !== false);
-            syncCb('st_sb_gpu_lite', prefs.gpuLiteMode);
-            syncCb('st_sb_compute_worker', prefs.computeWorker !== false);
-            syncCb('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);
-            syncCb('st_sb_console_guard', prefs.consoleLogGuard !== false);
-            syncCb('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
-            syncCb('st_sb_v9_compat', prefs.v9CompatMode);
-            syncCb('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
-            syncCb('st_sb_presend_tracer', prefs.preSendTracer === true);
-            syncCb('st_sb_hide_floating_widgets', syncHideFloatingWidgetsFromStorage());
+            syncCheckboxChecked('st_sb_cv_auto', prefs.contentVisibility);
+            syncCheckboxChecked('st_sb_smooth_gpu', prefs.smoothGpuBoost !== false);
+            syncCheckboxChecked('st_sb_charlist_boost', prefs.charListBoost);
+            syncCheckboxChecked('st_sb_regex_boost', prefs.regexEditorBoost);
+            syncCheckboxChecked('st_sb_wb_ui', prefs.worldbookUiBoost);
+            syncCheckboxChecked('st_sb_lazy_iframe', prefs.lazyIframes);
+            syncCheckboxChecked('st_sb_offscreen_dehyd', prefs.offscreenDehydration !== false);
+            syncCheckboxChecked('st_sb_gpu_lite', prefs.gpuLiteMode);
+            syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
+            syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
+            syncCheckboxChecked('st_sb_compute_worker', prefs.computeWorker !== false);
+            syncCheckboxChecked('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);
+            syncCheckboxChecked('st_sb_console_guard', prefs.consoleLogGuard !== false);
+            syncCheckboxChecked('st_sb_tab_ram_warn', prefs.tabRamWarn !== false);
+            syncCheckboxChecked('st_sb_v9_compat', prefs.v9CompatMode);
+            syncCheckboxChecked('st_sb_lag_enabled', prefs.lagProfilerEnabled === true);
+            syncCheckboxChecked('st_sb_presend_tracer', prefs.preSendTracer === true);
+            syncCheckboxChecked('st_sb_hide_floating_widgets', syncHideFloatingWidgetsFromStorage());
+            refreshSummaryUi();
             refreshIosThinUi();
             refreshImgProxyUi();
             refreshScrollWarnUi();
@@ -1323,10 +2119,27 @@ export function createDrawerUi(handle = {}) {
             refreshPreSendUi();
             refreshWiCacheUi();
             refreshTabForensicsUi();
+            refreshCachedHealthUi();
+            if (floatingDock) renderDockUi(floatingDock.getState());
+        };
+
+        cleanupFn = () => {
+            if (mobileBannerTimer !== null) {
+                clearTimeout(mobileBannerTimer);
+                mobileBannerTimer = null;
+            }
+            window.removeEventListener?.('st-lag-profiler-ready', onLagProfilerReady);
+            window.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
+            localExtFilterHandle?.destroy?.();
+            localExtFilterHandle = null;
+            floatingDock?.destroy?.();
+            floatingDock = null;
+            controlCenter?.destroy?.();
+            controlCenter = null;
         };
 
         const gb = getHostRamGB();
-        if (gb && isLoopbackHostname(typeof location !== 'undefined' ? location.hostname : '')) {
+        if (gb && isLoopbackHostname(getActiveHostname())) {
             window.__ST_WI_REGEX_CACHE__?.setHostRamGB?.(gb);
         }
         syncThinWiCacheCap();
@@ -1338,5 +2151,11 @@ export function createDrawerUi(handle = {}) {
     return {
         mountNativeDrawer,
         refreshDrawerAllUi: (msgText = '') => refreshFn?.(msgText),
+        getControlCenter: () => controlCenter,
+        getFloatingDock: () => floatingDock,
+        destroy: () => {
+            cleanupFn?.();
+            cleanupFn = null;
+        },
     };
 }
