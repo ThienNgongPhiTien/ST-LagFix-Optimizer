@@ -9,7 +9,6 @@ const hasNativeCrc32 = typeof zlib.crc32 === 'function';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 const STREAM_THRESHOLD_BYTES = 4 * 1024 * 1024;
 const SCRATCH_SIZE = 256 * 1024;
-const MAX_TEXT_CHUNK_BYTES = 32 * 1024 * 1024;
 /** @type {((buf: Uint8Array, prevCrc?: number) => number) | null} */
 let fallbackCrc32 = null;
 if (!hasNativeCrc32) {
@@ -120,8 +119,10 @@ function readPngCardJsonStreaming(fd, fileSize, work) {
     let pos = 8;
     let ended = false;
     let firstChunk = true;
-    let ccv3Data = null;
-    let charaData = null;
+    /** @type {{ dataStart: number, length: number, nulIdx: number } | null} */
+    let ccv3Loc = null;
+    /** @type {{ dataStart: number, length: number, nulIdx: number } | null} */
+    let charaLoc = null;
     const tailBuf = Buffer.allocUnsafe(4);
 
     while (pos < fileSize) {
@@ -148,37 +149,31 @@ function readPngCardJsonStreaming(fd, fileSize, work) {
         let crc = updateCrc32(hdr.subarray(4, 8), 0);
         if (crc < 0) return null;
 
-        if (isText && !ccv3Data && length > 0 && length <= MAX_TEXT_CHUNK_BYTES) {
-            const chunkData = Buffer.allocUnsafe(length);
-            if (readExactSync(fd, chunkData, 0, length, dataStart) !== length) return null;
-            crc = updateCrc32(chunkData, crc);
-            if (crc < 0 || readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) return null;
-            if (tailBuf.readUInt32BE(0) !== crc) return null;
-
-            const nulIdx = chunkData.indexOf(0);
-            if (nulIdx !== -1 && chunkData.indexOf(0, nulIdx + 1) === -1) {
-                const kw = chunkData.toString('latin1', 0, nulIdx).toLowerCase();
-                if (kw === 'ccv3') {
-                    ccv3Data = chunkData.toString('latin1', nulIdx + 1);
-                } else if (!charaData && kw === 'chara') {
-                    charaData = chunkData.toString('latin1', nulIdx + 1);
+        let remaining = length;
+        let curPos = dataStart;
+        while (remaining > 0) {
+            const toRead = Math.min(work.length, remaining);
+            const got = readExactSync(fd, work, 0, toRead, curPos);
+            if (got !== toRead) return null;
+            const slice = got === work.length ? work : work.subarray(0, got);
+            if (isText && !ccv3Loc && curPos === dataStart) {
+                const nulIdx = slice.indexOf(0);
+                if (nulIdx > 0) {
+                    const kw = slice.toString('latin1', 0, nulIdx).toLowerCase();
+                    if (kw === 'ccv3') {
+                        ccv3Loc = { dataStart, length, nulIdx };
+                    } else if (!charaLoc && kw === 'chara') {
+                        charaLoc = { dataStart, length, nulIdx };
+                    }
                 }
             }
-        } else {
-            let remaining = length;
-            let curPos = dataStart;
-            while (remaining > 0) {
-                const toRead = Math.min(work.length, remaining);
-                const got = readExactSync(fd, work, 0, toRead, curPos);
-                if (got !== toRead) return null;
-                crc = updateCrc32(got === work.length ? work : work.subarray(0, got), crc);
-                if (crc < 0) return null;
-                curPos += got;
-                remaining -= got;
-            }
-            if (readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) return null;
-            if (tailBuf.readUInt32BE(0) !== crc) return null;
+            crc = updateCrc32(slice, crc);
+            if (crc < 0) return null;
+            curPos += got;
+            remaining -= got;
         }
+        if (readExactSync(fd, tailBuf, 0, 4, dataEnd) !== 4) return null;
+        if (tailBuf.readUInt32BE(0) !== crc) return null;
 
         pos = crcEnd;
         if (isIend) {
@@ -188,9 +183,15 @@ function readPngCardJsonStreaming(fd, fileSize, work) {
     }
 
     if (!ended) return null;
-    const rawB64 = ccv3Data || charaData;
-    if (!rawB64) return null;
-    return Buffer.from(rawB64, 'base64').toString('utf8');
+    const targetLoc = ccv3Loc || charaLoc;
+    if (!targetLoc) return null;
+    const valStart = targetLoc.dataStart + targetLoc.nulIdx + 1;
+    const valLen = targetLoc.length - (targetLoc.nulIdx + 1);
+    if (valLen === 0) return null;
+    const payloadBuf = Buffer.allocUnsafe(valLen);
+    if (readExactSync(fd, payloadBuf, 0, valLen, valStart) !== valLen) return null;
+    if (payloadBuf.indexOf(0) !== -1) return null;
+    return Buffer.from(payloadBuf.toString('latin1'), 'base64').toString('utf8');
 }
 
 /**

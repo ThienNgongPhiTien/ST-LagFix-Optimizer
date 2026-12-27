@@ -570,6 +570,73 @@ test('A2: streaming PNG reader matches buffer parser byte-for-byte on <4MB, >=4M
     }
 });
 
+test('A2 regression (v14.4.1): streaming PNG reader & card worker handle >32MB chara/ccv3 tEXt chunks with 100% parity', async () => {
+    const tmpDir = makeTmpDir('st-v1441-png-');
+    const parserEnv = await loadCardParserSandbox();
+    try {
+        const scratch = Buffer.allocUnsafe(256 * 1024);
+        const hugePad = 'A'.repeat(25 * 1024 * 1024);
+        const makeHeavyCard = ({ ccv3 = true, chara = true, label = 'Heavy', corruptCrc = false, embedNul = false } = {}) => {
+            const chunks = [{ name: 'IHDR', data: makeIhdr() }];
+            chunks.push({ name: 'IDAT', data: crypto.randomBytes(64 * 1024) });
+            if (chara) {
+                const v2 = JSON.stringify({ spec: 'chara_card_v2', name: `${label}_V2`, data: { note: hugePad } });
+                chunks.push({ name: 'tEXt', data: makeTextChunkData('chara', Buffer.from(v2).toString('base64')) });
+            }
+            if (ccv3) {
+                const v3 = JSON.stringify({ spec: 'chara_card_v3', spec_version: '3.0', name: `${label}_V3`, data: { note: hugePad } });
+                const td = makeTextChunkData('ccv3', Buffer.from(v3).toString('base64'));
+                if (embedNul) td[td.length - 4] = 0;
+                chunks.push({ name: 'tEXt', data: td });
+            }
+            chunks.push({ name: 'IEND', data: Buffer.alloc(0) });
+            const buf = encode(chunks);
+            if (corruptCrc) {
+                buf[buf.length - 30] ^= 0xFF;
+            }
+            return buf;
+        };
+
+        const dualPath = path.join(tmpDir, 'dual_over_32mb.png');
+        const dualBuf = makeHeavyCard({ ccv3: true, chara: true, label: 'Dual' });
+        assert.ok(dualBuf.length > 64 * MB, `Expected dual PNG > 64MB, got ${dualBuf.length}`);
+        fs.writeFileSync(dualPath, dualBuf);
+        const dualRef = parserEnv.mod.read(dualBuf);
+        assert.equal(await parserEnv.mod.parse(dualPath, 'png'), dualRef);
+        assert.equal(readPngCardJson(dualPath, scratch), dualRef);
+        const workerOut = await new Promise((resolve, reject) => {
+            const w = new Worker(path.join(ROOT_DIR, 'templates/st-card-worker.js'), {
+                workerData: { items: [{ cacheKey: 'dual', filePath: dualPath }] },
+            });
+            w.once('message', resolve);
+            w.once('error', reject);
+            w.once('exit', (code) => { if (code !== 0) reject(new Error(`worker exit ${code}`)); });
+        });
+        assert.equal(workerOut.length, 1);
+        assert.equal(workerOut[0].json, dualRef);
+
+        const charaOnlyPath = path.join(tmpDir, 'chara_only_over_32mb.png');
+        const charaBuf = makeHeavyCard({ ccv3: false, chara: true, label: 'CharaOnly' });
+        fs.writeFileSync(charaOnlyPath, charaBuf);
+        const charaRef = parserEnv.mod.read(charaBuf);
+        assert.equal(await parserEnv.mod.parse(charaOnlyPath, 'png'), charaRef);
+        assert.equal(readPngCardJson(charaOnlyPath, scratch), charaRef);
+
+        const nulPath = path.join(tmpDir, 'ccv3_nul_over_32mb.png');
+        fs.writeFileSync(nulPath, makeHeavyCard({ ccv3: true, chara: false, label: 'Nul', embedNul: true }));
+        assert.equal(readPngCardJson(nulPath, scratch), null);
+        await assert.rejects(() => parserEnv.mod.parse(nulPath, 'png'), /Invalid NULL character found/);
+
+        const crcPath = path.join(tmpDir, 'ccv3_badcrc_over_32mb.png');
+        fs.writeFileSync(crcPath, makeHeavyCard({ ccv3: true, chara: false, label: 'BadCrc', corruptCrc: true }));
+        assert.equal(readPngCardJson(crcPath, scratch), null);
+        await assert.rejects(() => parserEnv.mod.parse(crcPath, 'png'), /CRC for "tEXt" header is invalid/);
+    } finally {
+        parserEnv.cleanup();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
 test('A2 standalone boundary: PNG templates never import modules/shared-constants.mjs', () => {
     for (const rel of ['templates/st-png-encode.js', 'templates/st-card-worker.js', 'templates/st-character-card-parser.js']) {
         const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');

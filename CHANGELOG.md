@@ -4,6 +4,13 @@
 
 ---
 
+## [14.4.1] - 2026-12-27 — Sửa Lỗi Mất Thẻ PNG Siêu Nặng (`tEXt` > 32 MB) Sau Khi Cập Nhật Nóng
+
+- **Bỏ giới hạn cứng `MAX_TEXT_CHUNK_BYTES = 32 MB` ở bộ đọc PNG dạng luồng ([templates/st-character-card-parser.js](templates/st-character-card-parser.js), [templates/st-card-worker.js](templates/st-card-worker.js)):**
+  - **Nguyên nhân:** Với các thẻ nhân vật dung lượng lớn (đặc biệt thẻ remote sau khi bấm cập nhật nóng có kèm ảnh/script/worldbook nhúng làm mỗi chunk `tEXt` `chara` và `ccv3` vượt `32 MB`), đường đọc streaming (`fileSize >= 4 MB`) trước đây bỏ qua cả hai chunk khiến `parse()` báo lỗi `No PNG metadata.` và danh sách thẻ `/api/characters/all` không hiển thị thẻ sau khi tải lại trang (**dữ liệu thẻ gốc trên ổ cứng không hề bị xóa**).
+  - **Cách sửa:** Xác minh toàn bộ CRC32 từng chunk qua bộ đệm `256 KB`, chỉ ghi nhận vị trí (`dataStart`, `length`, `nulIdx`) của chunk `ccv3`/`chara`, rồi sau khi qua `IEND` mới cấp phát đúng **1 bộ đệm duy nhất** cho chunk thắng cuộc (`ccv3` ưu tiên hơn `chara`). Vừa đọc trọn thẻ PNG `> 32 MB` (hợp lệ theo `crcEnd <= fileSize`), vừa giữ kiểm tra `0x00` và CRC32 đầy đủ, đồng thời giảm khoảng ~50% đỉnh RAM cấp phát khi đọc thẻ có cả `chara` và `ccv3`.
+- **Kiểm thử hồi quy (`tests/v13-render-guard-and-png-stream.test.mjs`):** Bổ sung bài test `A2 regression (v14.4.1)` cho thẻ PNG `> 64 MB` có cả `chara` và `ccv3` đều `> 32 MB`, thẻ chỉ có `chara` `> 32 MB`, byte `0x00` lỗi và CRC lỗi trên cả `parse()`, `readPngCardJson()` lẫn `Worker(st-card-worker.js)`.
+
 ## [14.4.0] - 2026-12-27 — Bộ Gom Nút Nổi Tiện Ích & Trung Tâm Điều Khiển ST-LagFix
 
 > Bản phát hành tập trung giải phóng khung đọc trên điện thoại và PC nhiều extension với **Bộ Gom Nút Nổi Tiện Ích (Hardened Zero-Reparenting v2)** và tổ chức lại toàn bộ bảng `⚡ ST-SpeedBoost` thành **Trung Tâm Điều Khiển ST-LagFix (Dark Telemetry Cockpit 6 Tab)** kèm ngăn Extensions thu gọn 3 nút nhanh. Giữ nguyên **`0 npm install`**, giấy phép `PolyForm Strict License 1.0.0`, **`100%` từng byte prompt gửi AI**, `SAVE-SAFETY-INVARIANTS.md`, `extensions/ST-SpeedBoost/index.js` (`648/650` dòng), `modules/patcher.mjs` (`598/600` dòng) và `extensions/ST-SpeedBoost/server-ram-panel.js` (`0` dòng thay đổi).
