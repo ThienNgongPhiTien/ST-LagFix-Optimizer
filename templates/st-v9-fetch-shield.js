@@ -25,6 +25,109 @@ export const ALLOWED_CDN_HOSTS = new Set([
 ]);
 
 const CACHE_BUSTER_PARAMS = new Set(['t', '_', 'cb', 'ts', 'rand', 'nocache', 'cachebust']);
+const MUTABLE_MANIFEST_PATH_RE = /(?:\/|^)(?:channels|manifest|release|releases|version|versions|latest|update|updates)\.json(?:\/raw)?$/i;
+const COMMIT_SHA_40_RE = /^[0-9a-f]{40}$/i;
+const COMMIT_SHA_SHORT_RE = /^[0-9a-f]{7,40}$/i;
+const SEMVER_TAG_RE = /^v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9a-z.-]+)?$/i;
+const BYPASS_CACHE_MODES = new Set(['no-store', 'no-cache', 'reload']);
+const BYPASS_CACHE_CTRL_RE = /\b(?:no-store|no-cache|max-age=0)\b/i;
+const BYPASS_PRAGMA_RE = /\bno-cache\b/i;
+
+/**
+ * @param {unknown} rawHeaders
+ * @param {string} targetName
+ * @returns {string}
+ */
+function readHeaderValue(rawHeaders, targetName) {
+    if (!rawHeaders || typeof rawHeaders !== 'object') return '';
+    const lower = targetName.toLowerCase();
+    if (typeof /** @type {any} */ (rawHeaders).get === 'function') {
+        try {
+            return String(/** @type {any} */ (rawHeaders).get(lower) || '');
+        } catch {
+            return '';
+        }
+    }
+    if (Array.isArray(rawHeaders)) {
+        for (const pair of rawHeaders) {
+            if (Array.isArray(pair) && pair.length >= 2 && String(pair[0] || '').toLowerCase() === lower) {
+                return String(pair[1] || '');
+            }
+        }
+        return '';
+    }
+    for (const [k, v] of Object.entries(rawHeaders)) {
+        if (String(k || '').toLowerCase() === lower) {
+            return String(v ?? '');
+        }
+    }
+    return '';
+}
+
+/**
+ * Classifies whether an upstream CDN URL points to a mutable manifest, version file, or moving branch ref.
+ * HuggingFace model/tokenizer assets remain immutable to preserve large offline cache hits.
+ * @param {string} rawUrl
+ * @returns {boolean}
+ */
+export function isMutableCdnUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl) return false;
+    try {
+        const u = new URL(rawUrl);
+        const host = u.hostname.toLowerCase();
+        if (host === 'huggingface.co') return false;
+        if (MUTABLE_MANIFEST_PATH_RE.test(u.pathname)) return true;
+
+        if (host === 'raw.githubusercontent.com') {
+            const parts = u.pathname.split('/').filter(Boolean);
+            const ref = parts[2] || '';
+            if (!ref) return true;
+            return !COMMIT_SHA_40_RE.test(ref) && !SEMVER_TAG_RE.test(ref);
+        }
+
+        if (host.endsWith('.jsdelivr.net') && u.pathname.startsWith('/gh/')) {
+            const parts = u.pathname.split('/').filter(Boolean);
+            const repoSpec = parts[2] || '';
+            const atIdx = repoSpec.indexOf('@');
+            if (atIdx < 0) return true;
+            const ref = repoSpec.slice(atIdx + 1);
+            if (!ref) return true;
+            return !SEMVER_TAG_RE.test(ref) && !COMMIT_SHA_SHORT_RE.test(ref);
+        }
+
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * @param {string} urlStr
+ * @param {RequestInit | undefined} [init]
+ * @param {RequestInfo | URL | undefined} [input]
+ * @returns {boolean}
+ */
+export function shouldBypassCdnProxy(urlStr, init = undefined, input = undefined) {
+    const reqObj = (input && typeof input === 'object' && !(input instanceof URL)) ? /** @type {any} */ (input) : null;
+    const cacheMode = String(init?.cache || reqObj?.cache || '').trim().toLowerCase();
+    if (BYPASS_CACHE_MODES.has(cacheMode)) return true;
+
+    const cc = readHeaderValue(init?.headers, 'cache-control') || readHeaderValue(reqObj?.headers, 'cache-control');
+    if (cc && BYPASS_CACHE_CTRL_RE.test(cc)) return true;
+    const pragma = readHeaderValue(init?.headers, 'pragma') || readHeaderValue(reqObj?.headers, 'pragma');
+    if (pragma && BYPASS_PRAGMA_RE.test(pragma)) return true;
+
+    if (typeof urlStr === 'string' && urlStr.includes('?')) {
+        try {
+            const u = new URL(urlStr);
+            for (const k of u.searchParams.keys()) {
+                if (CACHE_BUSTER_PARAMS.has(k.toLowerCase())) return true;
+            }
+        } catch {}
+    }
+
+    return false;
+}
 
 /**
  * @param {string} rawUrl
@@ -56,11 +159,14 @@ export const normalizeCacheUrl = normalizeCdnCacheUrl;
 /**
  * @param {string} urlStr
  * @param {string} [method]
+ * @param {RequestInit | undefined} [init]
+ * @param {RequestInfo | URL | undefined} [input]
  * @returns {boolean}
  */
-export function shouldProxyExternalGet(urlStr, method = 'GET') {
+export function shouldProxyExternalGet(urlStr, method = 'GET', init = undefined, input = undefined) {
     if (String(method || 'GET').toUpperCase() !== 'GET') return false;
     if (typeof urlStr !== 'string' || !urlStr.startsWith('https://')) return false;
+    if (shouldBypassCdnProxy(urlStr, init, input)) return false;
     for (let i = 0; i < PROXY_RULES.length; i++) {
         if (PROXY_RULES[i].test(urlStr)) return true;
     }
@@ -107,11 +213,14 @@ export function installV9FetchShield() {
 
         const job = (async () => {
             const encodedUrl = encodeURIComponent(canonicalUrl);
+            const reqOpts = isMutableCdnUrl(canonicalUrl)
+                ? { method: 'GET', cache: /** @type {RequestCache} */ ('no-store') }
+                : { method: 'GET' };
             try {
                 const res = await fetchPluginFirst(
                     `/api/plugins/st-lagfix-server/ext-cache?url=${encodedUrl}`,
                     `/api/st-v9/ext-cache?url=${encodedUrl}`,
-                    { method: 'GET' },
+                    reqOpts,
                     { fetchFn: origFetch, checkOk: (r) => Boolean(r && r.ok) },
                 );
                 if (res && res.ok) {
@@ -141,7 +250,7 @@ export function installV9FetchShield() {
             return origFetch(input, init);
         }
         const method = init?.method || (typeof input === 'object' && /** @type {any} */ (input)?.method) || 'GET';
-        if (!shouldProxyExternalGet(urlStr, method)) {
+        if (!shouldProxyExternalGet(urlStr, method, init, input)) {
             return origFetch(input, init);
         }
         return proxyCdnFetch(input, init, urlStr);

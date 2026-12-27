@@ -20,6 +20,10 @@ const sharedCdnUrlMod = await (async () => {
 export const ALLOWED_CDN_HOSTS = sharedCdnUrlMod.ALLOWED_CDN_HOSTS;
 /** @type {(rawUrl: string) => string} */
 export const normalizeCdnCacheUrl = sharedCdnUrlMod.normalizeCdnCacheUrl;
+/** @type {(rawUrl: string) => boolean} */
+export const isMutableCdnUrl = typeof sharedCdnUrlMod.isMutableCdnUrl === 'function'
+    ? sharedCdnUrlMod.isMutableCdnUrl
+    : () => false;
 
 const MAX_REDIRECT_HOPS = 5;
 const SAFE_PROXY_MIME_SET = new Set([
@@ -114,6 +118,7 @@ export function validateCacheableUrl(rawUrl) {
  *   maxDiskBytes?: number,
  *   maxFileBytes?: number,
  *   ttlMs?: number,
+ *   mutableTtlMs?: number,
  *   fetchTimeoutMs?: number,
  * }} [options]
  */
@@ -123,6 +128,7 @@ export function createCdnCacheStore({
     maxDiskBytes = 128 * 1024 * 1024,
     maxFileBytes = 16 * 1024 * 1024,
     ttlMs = 24 * 3600 * 1000,
+    mutableTtlMs = 30 * 1000,
     fetchTimeoutMs = 15000,
 } = {}) {
     const ram = new Map();
@@ -273,15 +279,43 @@ export function createCdnCacheStore({
         return entry;
     }
 
-    async function getOrFetch(rawUrl, fetchFn = globalThis.fetch) {
+    async function getOrFetch(rawUrl, fetchFn = globalThis.fetch, opts = {}) {
         const safeUrl = validateCacheableUrl(rawUrl);
         if (!safeUrl) return { ok: false, status: 400, error: 'Host not allowlisted' };
 
         const canonicalUrl = normalizeCdnCacheUrl(safeUrl);
+        const mutable = isMutableCdnUrl(canonicalUrl);
+        const forceRefresh = Boolean(opts?.forceRefresh);
         const key = typeof crypto.hash === 'function'
             ? crypto.hash('sha1', canonicalUrl, 'hex')
             : crypto.createHash('sha1').update(canonicalUrl, 'utf8').digest('hex');
         const now = Date.now();
+
+        if (mutable) {
+            const ramHit = ram.get(key);
+            if (!forceRefresh && ramHit && (now - ramHit.fetchedAt) < mutableTtlMs) {
+                ram.delete(key);
+                ram.set(key, ramHit);
+                return { ok: true, source: 'ram', contentType: ramHit.contentType, buf: ramHit.buf, mutable: true };
+            }
+            let job = inFlight.get(key);
+            if (!job) {
+                job = fetchAndStore(safeUrl, key, fetchFn).finally(() => {
+                    if (inFlight.get(key) === job) inFlight.delete(key);
+                });
+                inFlight.set(key, job);
+            }
+            try {
+                const fresh = await job;
+                return { ok: true, source: 'network', contentType: fresh.contentType, buf: fresh.buf, mutable: true };
+            } catch (err) {
+                const fallback = ramHit || await readDiskAsync(key);
+                if (fallback) {
+                    return { ok: true, source: 'stale-fallback', contentType: fallback.contentType, buf: fallback.buf, mutable: true };
+                }
+                throw err;
+            }
+        }
 
         const ramHit = ram.get(key);
         if (ramHit) {
@@ -291,7 +325,7 @@ export function createCdnCacheStore({
                 const bg = fetchAndStore(safeUrl, key, fetchFn).catch(() => {}).finally(() => inFlight.delete(key));
                 inFlight.set(key, bg);
             }
-            return { ok: true, source: 'ram', contentType: ramHit.contentType, buf: ramHit.buf };
+            return { ok: true, source: 'ram', contentType: ramHit.contentType, buf: ramHit.buf, mutable: false };
         }
 
         const diskHit = await readDiskAsync(key);
@@ -301,7 +335,7 @@ export function createCdnCacheStore({
                 const bg = fetchAndStore(safeUrl, key, fetchFn).catch(() => {}).finally(() => inFlight.delete(key));
                 inFlight.set(key, bg);
             }
-            return { ok: true, source: 'disk', contentType: diskHit.contentType, buf: diskHit.buf };
+            return { ok: true, source: 'disk', contentType: diskHit.contentType, buf: diskHit.buf, mutable: false };
         }
 
         let job = inFlight.get(key);
@@ -312,7 +346,7 @@ export function createCdnCacheStore({
             inFlight.set(key, job);
         }
         const fresh = await job;
-        return { ok: true, source: 'network', contentType: fresh.contentType, buf: fresh.buf };
+        return { ok: true, source: 'network', contentType: fresh.contentType, buf: fresh.buf, mutable: false };
     }
 
     return {
@@ -395,7 +429,7 @@ export function getSharedCdnCacheStore(opts = {}) {
 }
 
 /**
- * @param {{ getOrFetch: (rawUrl: string) => Promise<Record<string, any>> }} store
+ * @param {{ getOrFetch: (rawUrl: string, fetchFn?: any, opts?: { forceRefresh?: boolean }) => Promise<Record<string, any>> }} store
  * @param {{ cacheHeader?: string, parseBody?: ((req: any) => Promise<Record<string, any>>) | null }} [options]
  * @returns {(req: any, res: any, _next?: any) => Promise<any>}
  */
@@ -407,14 +441,20 @@ export function createCdnCacheRequestHandler(store, { cacheHeader = 'X-ST-V9-Cac
                 const body = await parseBody(req);
                 rawUrl = String(body?.url || '');
             }
-            const out = await store.getOrFetch(rawUrl);
+            const forceRefresh = req.query?.nocache === '1'
+                || req.query?.refresh === '1'
+                || /\b(?:no-store|no-cache|max-age=0)\b/i.test(String(req.headers?.['cache-control'] || ''));
+            const out = forceRefresh
+                ? await store.getOrFetch(rawUrl, globalThis.fetch, { forceRefresh: true })
+                : await store.getOrFetch(rawUrl);
             if (!out.ok) {
                 return res.status(out.status || 400).json({ error: out.error });
             }
+            const isNoStore = Boolean(out.mutable) || isMutableCdnUrl(rawUrl) || forceRefresh;
             res.setHeader?.('Content-Type', sanitizeProxyContentType(out.contentType));
             res.setHeader?.('X-Content-Type-Options', 'nosniff');
             res.setHeader?.('Content-Security-Policy', 'sandbox');
-            res.setHeader?.('Cache-Control', 'public, max-age=86400');
+            res.setHeader?.('Cache-Control', isNoStore ? 'no-store' : 'public, max-age=86400');
             res.setHeader?.(cacheHeader, out.source);
             return res.status(200).end(out.buf);
         } catch (err) {

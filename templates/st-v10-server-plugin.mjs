@@ -1774,7 +1774,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '14.4.0',
+            version: '14.4.1',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -1890,17 +1890,24 @@ export async function init(router, deps = {}) {
                     const body = await ensureBodyParsed(req);
                     rawUrl = String(body?.url || '');
                 }
-                const out = await cdnStore.getOrFetch(rawUrl);
+                const forceRefresh = req.query?.nocache === '1'
+                    || req.query?.refresh === '1'
+                    || /\b(?:no-store|no-cache|max-age=0)\b/i.test(String(req.headers?.['cache-control'] || ''));
+                const out = forceRefresh
+                    ? await cdnStore.getOrFetch(rawUrl, globalThis.fetch, { forceRefresh: true })
+                    : await cdnStore.getOrFetch(rawUrl);
                 if (!out.ok) {
                     return res.status(out.status || 400).json({ error: out.error });
                 }
                 const safeMime = typeof cdnCacheMod?.sanitizeProxyContentType === 'function'
                     ? cdnCacheMod.sanitizeProxyContentType(out.contentType)
                     : 'application/octet-stream';
+                const isMutable = typeof cdnCacheMod?.isMutableCdnUrl === 'function' && cdnCacheMod.isMutableCdnUrl(rawUrl);
+                const isNoStore = Boolean(out.mutable) || isMutable || forceRefresh;
                 res.setHeader?.('Content-Type', safeMime);
                 res.setHeader?.('X-Content-Type-Options', 'nosniff');
                 res.setHeader?.('Content-Security-Policy', 'sandbox');
-                res.setHeader?.('Cache-Control', 'public, max-age=86400');
+                res.setHeader?.('Cache-Control', isNoStore ? 'no-store' : 'public, max-age=86400');
                 res.setHeader?.('X-ST-V10-Plugin-Cache', out.source);
                 return res.status(200).end(out.buf);
             } catch (err) {
