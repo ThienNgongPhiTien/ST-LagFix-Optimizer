@@ -1624,7 +1624,7 @@ async function main() {
         recordGate(
             'G1',
             'App Shell Size & Zero External Requests',
-            assetBytes < LITE_UI_MAX_BYTES && externalRequests.length === 0,
+            assetBytes < LITE_UI_MAX_BYTES && externalRequests.length === 0 && imageStats.total >= 10 && imageStats.loaded === imageStats.total,
             `assetBytes=${assetBytes} (< ${LITE_UI_MAX_BYTES}), externalReqs=${externalRequests.length}, imagesLoaded=${imageStats.loaded}/${imageStats.total} (proxy=${imageStats.proxyCount}, media=${imageStats.mediaCount})`,
             { note: 'Full ST multi-MB bundle' },
             { assetBytes, maxBytes: LITE_UI_MAX_BYTES, externalRequests: externalRequests.length, imageStats },
@@ -2122,7 +2122,8 @@ async function main() {
         // Revoke active mobilePage session -> immediate close & Pairing sheet
         await pcPage.evaluate(async () => await /** @type {any} */ (globalThis).__PC_HOST__.revokeAll());
         await mobilePage.waitForSelector('#lt_pair_sheet.is-open', { timeout: 8000 });
-        const revokedOk = true;
+        await mobilePage.waitForSelector('#lt_status_dot[data-state="offline"]', { state: 'attached', timeout: 5000 });
+        const revokedOk = await mobilePage.evaluate(() => Boolean(/** @type {any} */ (globalThis).document.querySelector('#lt_status_dot[data-state="offline"]')));
 
         // Re-pair mobilePage via manual token input, then stop PC Host -> Offline status & 503 HOST_OFFLINE
         const rePair = await pcPage.evaluate(async () => await /** @type {any} */ (globalThis).__PC_HOST__.rotatePairing({ pinRequired: false }));

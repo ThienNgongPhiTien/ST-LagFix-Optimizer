@@ -2,7 +2,7 @@
 
 > **Tác giả:** `@Thiên Ngỗng Phi Tiên`  
 > **Người đóng góp:** `@Hệ Hệ Hệ`  
-> **Phiên bản hiện tại:** `v14.5.1` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
+> **Phiên bản hiện tại:** `v15.0.0` · **Giấy phép:** [`PolyForm Strict 1.0.0`](LICENSE) · <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/test.yml/badge.svg" alt="Tests" height="20" /></a> <a href="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml"><img src="https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" height="20" /></a>  
 > [**⬇️ Tải `.zip` mới nhất (Releases)**](https://github.com/ThienNgongPhiTien/ST-LagFix-Optimizer/releases/latest) · [**📜 Lịch sử cập nhật (`CHANGELOG.md`)**](CHANGELOG.md) · [**🛡️ Bảo mật (`SECURITY.md`)**](SECURITY.md) · [**🤝 Đóng góp (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 > [!CAUTION]
@@ -114,6 +114,12 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 - **Ngăn thu gọn 3 nút nhanh + Trung Tâm Điều Khiển 6 Tab:** Mở **Extensions → ⚡ ST-SpeedBoost** giờ chỉ hiện tóm tắt trạng thái, điểm sức khỏe gần nhất *(lưu cache 24 giờ)* và 3 công tắc hay dùng nhất (**Bộ Gom Nút Nổi**, **Chế Độ Siêu Nhẹ Di Động / LAN**, **Đứng Chữ Khi Streaming**); bấm **Mở Trung Tâm Điều Khiển ST-LagFix** để mở bảng 6 Tab (*Tổng Quan, Nút Nổi, Di Động & LAN, Mượt & Hiển Thị, RAM & Cache, Nâng Cao & Log*) theo chuẩn modal trên PC / full-sheet trên di động (`100%` cục bộ, không quét nặng khi chỉ mở ngăn Extensions).
 - **Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`):** Mặc định **TẮT** *(trên di động tự gợi ý 1 chạm khi có `>= 3` nút nổi che khung chat)*; gom gọn nút nổi và pill bên thứ 3 vào **Tay Cầm Mép** *(di động)* hoặc **Nút Tròn FAB** *(PC)* mà **không nhân bản hay di chuyển node DOM gốc**, giữ nguyên 100% sự kiện click, tự nhả khi widget bung popup tại chỗ và hỗ trợ **Danh sách loại trừ** chọn nhanh hoặc nhập tay `#id`/`.class`/từ khóa *(lưu 100% trong `localStorage`, `0` ghi `settings.json`)*.
 
+### 📱 Mobile Lite Companion (`/lite`) & Nút Mã QR Điện Thoại 1 Chạm (`v15.0.0`)
+
+- **PC Tab Gánh Lõi + Trang `/lite` siêu nhẹ (`~52 KB`, `< 60 KB`):** Mở SillyTavern trên tab PC để giữ nguyên **100%** hook Prompt Template/EJS, JS-Slash-Runner/MVU, Regex, World Info và lưu file chat JSONL gốc; điện thoại (Safari iOS / Android qua Wi-Fi LAN) quét QR mở `/lite` (`0` iframe sống, `< 800` nút DOM, cuộn chạm `60 FPS`, gõ tiếng Việt IME + tự lưu nháp, xem bảng chỉ số MVU HTML thuần, thanh Quick Reply / nút chọn cốt truyện, Đổi Thẻ / Đổi Chat, Swipe / Tạo lại / Sửa / Xóa tin cuối an toàn).
+- **Nút 📱 Mã QR Điện Thoại 1 Chạm & Popup QR 2 Chế Độ:** Nằm ngay trong hộp thu gọn `ST-SpeedBoost` trên PC (`localhost`); hỗ trợ quét vào thẳng bằng token ngắn hạn (`#t=` → cookie `HttpOnly`, không lưu vào `access.log`), tùy chọn mã PIN 6 số, 1 chạm thu hồi mọi thiết bị và chuyển nhanh giữa **QR Lite Companion** và **QR ST Đầy Đủ**.
+- **LagLog Tự Giữ Log Qua F5:** Khi đang bật LagLog / PreSendTracer, log tự giữ qua lần tải lại trang (tối đa `220 KB` / 24 giờ, `0` listener khi tắt); bấm **Ghi lại** để xóa sạch bắt đầu phiên đo mới.
+
 ---
 
 ## 2. Mỗi khi chơi cần mở file nào? (RẤT QUAN TRỌNG!)
@@ -210,6 +216,7 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`docs/V14.2_LOW_RAM_MOBILE_DESIGN.md`**](docs/V14.2_LOW_RAM_MOBILE_DESIGN.md) — Thiết kế chế độ siêu nhẹ cho máy di động RAM thấp (2–3 GB), bộ lọc extension cục bộ & tăng tốc tải lại HTTP LAN.
 - [**`docs/V14.3_ANDROID_LAN_DESIGN.md`**](docs/V14.3_ANDROID_LAN_DESIGN.md) — Thiết kế hỗ trợ toàn diện Wi-Fi LAN cho Android (máy khách nhiều trình duyệt & máy chủ Termux 11+).
 - [**`docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md`**](docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md) — Thiết kế Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`) & Trung Tâm Điều Khiển ST-LagFix 6 Tab.
+- [**`docs/V15.0_LITE_COMPANION_DESIGN.md`**](docs/V15.0_LITE_COMPANION_DESIGN.md) — Thiết kế Mobile Lite Companion (`/lite`), Cầu Nối PC Host & Popup Mã QR Điện Thoại 1 Chạm.
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---
