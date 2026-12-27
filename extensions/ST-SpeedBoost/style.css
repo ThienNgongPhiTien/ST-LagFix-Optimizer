@@ -2353,6 +2353,19 @@ body.st-cc-open {
         min-width: 44px;
     }
 
+    .st-dock-panel-header {
+        height: 45px;
+        min-height: 45px;
+        padding: 0 4px 0 12px;
+    }
+
+    .st-dock-pagination,
+    .st-dock-pager {
+        height: 48px;
+        min-height: 48px;
+        padding: 0 10px;
+    }
+
     .st-cc-panels {
         padding: 12px;
         padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
@@ -2375,19 +2388,37 @@ body.st-cc-open {
 /* Reduced Motion & Ultra-Lite Modes */
 @media (prefers-reduced-motion: reduce) {
     .st-cc-summary *,
+    .st-cc-summary *::before,
+    .st-cc-summary *::after,
     .st-cc-backdrop *,
-    .st-dock-root * {
+    .st-cc-backdrop *::before,
+    .st-cc-backdrop *::after,
+    .st-dock-root *,
+    .st-dock-root *::before,
+    .st-dock-root *::after {
         transition-duration: 0.001ms !important;
         animation-duration: 0.001ms !important;
     }
 }
 
 html.st-ultra-lite .st-cc-summary *,
+html.st-ultra-lite .st-cc-summary *::before,
+html.st-ultra-lite .st-cc-summary *::after,
 html.st-ultra-lite .st-cc-backdrop *,
+html.st-ultra-lite .st-cc-backdrop *::before,
+html.st-ultra-lite .st-cc-backdrop *::after,
 html.st-ultra-lite .st-dock-root *,
+html.st-ultra-lite .st-dock-root *::before,
+html.st-ultra-lite .st-dock-root *::after,
 html.st-ios-ultra-lite .st-cc-summary *,
+html.st-ios-ultra-lite .st-cc-summary *::before,
+html.st-ios-ultra-lite .st-cc-summary *::after,
 html.st-ios-ultra-lite .st-cc-backdrop *,
-html.st-ios-ultra-lite .st-dock-root * {
+html.st-ios-ultra-lite .st-cc-backdrop *::before,
+html.st-ios-ultra-lite .st-cc-backdrop *::after,
+html.st-ios-ultra-lite .st-dock-root *,
+html.st-ios-ultra-lite .st-dock-root *::before,
+html.st-ios-ultra-lite .st-dock-root *::after {
     transition-duration: 0.001ms !important;
     animation-duration: 0.001ms !important;
 }

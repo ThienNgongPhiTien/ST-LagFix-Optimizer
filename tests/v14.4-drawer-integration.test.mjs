@@ -75,6 +75,16 @@ test('V14.4-4: style.css defines Dark Telemetry Cockpit tokens, Control Center, 
     assert.match(section, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
     assert.ok(section.includes('html.st-ultra-lite'), 'v14.4 CSS must disable transitions under html.st-ultra-lite');
     assert.ok(section.includes('html.st-ios-ultra-lite'), 'v14.4 CSS must disable transitions under html.st-ios-ultra-lite');
+
+    const mobileBlockMatch = section.match(/@media\s*\(\s*max-width:\s*768px\s*\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(mobileBlockMatch, 'v14.4 CSS must define @media (max-width: 768px) block');
+    const mobileBlock = mobileBlockMatch[1];
+    assert.match(mobileBlock, /\.st-dock-panel-header\s*\{[^}]*height:\s*45px[^}]*padding:\s*0\s+4px\s+0\s+12px/s);
+    assert.match(mobileBlock, /\.st-dock-pagination[\s\S]*?\.st-dock-pager\s*\{[^}]*height:\s*48px[^}]*padding:\s*0\s+10px/s);
+    assert.ok(
+        section.includes('.st-cc-backdrop *::after'),
+        'reduced-motion / ultra-lite rules must also cover *::before and *::after pseudo-elements',
+    );
 });
 
 test('V14.4-4: FM5 & D3e strict CSS prohibitions hold across v14.4 section and entire style.css', () => {
