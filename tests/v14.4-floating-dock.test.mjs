@@ -1166,3 +1166,188 @@ test('V14.4-1.5: Auto-collapse, child-popup release & shrink re-dock, layout vie
     assert.equal(iconA.getAttribute('data-st-dock'), 'parked');
     coldCtrl.destroy();
 });
+
+// ---------------------------------------------------------------------------
+// 6. Additive: customExcluded rules (matchesCustomExclusionRule, add/remove/reset,
+//    malformed selectors, live restore & late-widget skip)
+// ---------------------------------------------------------------------------
+test('V14.4-1.6: customExcluded rules match #id/.class/keyword safely, restore live parked widgets & skip late widgets', async () => {
+    const {
+        FLOATING_DOCK_STORAGE_KEY,
+        readFloatingDockConfig,
+        writeFloatingDockConfig,
+        matchesCustomExclusionRule,
+        createFloatingDockController,
+    } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    // Config defaults, trimming, case-insensitive dedupe, 120-char & 100-entry caps
+    const emptyCfg = readFloatingDockConfig(null, { isMobile: false });
+    assert.deepEqual(emptyCfg.customExcluded, []);
+
+    const manyRules = ['  #Alpha  ', '#alpha', '', '   ', '.BetaBtn', '.betabtn', 'x'.repeat(160)];
+    for (let i = 0; i < 120; i++) manyRules.push(`rule-${i}`);
+    const sanitized = writeFloatingDockConfig({ customExcluded: manyRules }, null);
+    assert.equal(sanitized.customExcluded.length, 100);
+    assert.equal(sanitized.customExcluded[0], '#Alpha');
+    assert.equal(sanitized.customExcluded[1], '.BetaBtn');
+    assert.equal(sanitized.customExcluded[2].length, 120);
+
+    // matchesCustomExclusionRule: #id, .class, plain keyword & malformed selectors throwing SyntaxError
+    const pgWidget = makeFixedWidget({
+        id: 'PgQuotaBtn',
+        classes: ['pg-quota-pill', 'ext-pill'],
+        title: 'PG Quota Monitor',
+        textContent: 'PG Quota 80%',
+        attrs: { 'data-ext': 'pg-quota' },
+    });
+    // Simulate real browser Element.prototype.matches throwing SyntaxError on malformed selectors
+    const origMatches = pgWidget.matches.bind(pgWidget);
+    pgWidget.matches = (sel) => {
+        if (sel.includes('===') || sel.includes('###') || sel.includes(':bad(')) {
+            throw new SyntaxError(`Invalid selector: ${sel}`);
+        }
+        return origMatches(sel);
+    };
+
+    assert.equal(matchesCustomExclusionRule(pgWidget, '#pgquotabtn'), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '#PgQuotaBtn'), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '#other-id'), false);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '.PG-QUOTA-PILL'), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '.pg-quota'), false);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '[data-ext="pg-quota"]'), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, 'pg quota'), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, 'monitor', { label: 'PG Quota Monitor' }), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, 'id:pgquotabtn', { fingerprint: 'id:PgQuotaBtn' }), true);
+    assert.equal(matchesCustomExclusionRule(pgWidget, '   '), false);
+    assert.doesNotThrow(() => {
+        assert.equal(matchesCustomExclusionRule(pgWidget, '[invalid==='), false);
+        assert.equal(matchesCustomExclusionRule(pgWidget, '###???'), false);
+        assert.equal(matchesCustomExclusionRule(pgWidget, '.foo:bad('), false);
+    });
+
+    // Live controller integration: add/dedupe/restore/remove/reset + widget metadata + late-widget skip
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+    const wKeep = makeFixedWidget({
+        id: 'ext-keep',
+        classes: ['keep-fab'],
+        left: 20,
+        top: 100,
+        width: 48,
+        height: 48,
+        title: 'Keep Widget',
+    });
+    const wTarget = makeFixedWidget({
+        id: 'PgQuotaTrigger',
+        classes: ['quota-badge', 'floating-chip'],
+        left: 20,
+        top: 180,
+        width: 140,
+        height: 34,
+        textContent: 'PG Quota',
+        inlineStyle: { top: '180px !important', left: '20px' },
+    });
+    const wManual = makeFixedWidget({
+        id: 'ext-manual',
+        classes: ['manual-fab'],
+        left: 20,
+        top: 240,
+        width: 48,
+        height: 48,
+        title: 'Manual Pin',
+    });
+    env.body.appendChild(wKeep);
+    env.body.appendChild(wTarget);
+    env.body.appendChild(wManual);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+    assert.equal(wKeep.getAttribute('data-st-dock'), 'parked');
+    assert.equal(wTarget.getAttribute('data-st-dock'), 'parked');
+    assert.equal(wManual.getAttribute('data-st-dock'), 'parked');
+
+    // Reject empty/whitespace rules
+    assert.deepEqual(ctrl.addCustomExclusion('   '), { added: false, normalized: '' });
+
+    // Exclude wManual via 1-tap toggle and wTarget via custom keyword rule
+    ctrl.setWidgetExcluded('id:ext-manual', true);
+    const addRes = ctrl.addCustomExclusion('  PG Quota  ');
+    assert.deepEqual(addRes, { added: true, normalized: 'PG Quota' });
+    assert.deepEqual(ctrl.addCustomExclusion('pg quota'), { added: false, normalized: 'pg quota' });
+
+    // Persisted in localStorage
+    const savedRaw = env.storage.getItem(FLOATING_DOCK_STORAGE_KEY);
+    assert.ok(savedRaw && JSON.parse(savedRaw).customExcluded.includes('PG Quota'));
+
+    // wTarget immediately restored to exact StyleSnapshot; wKeep stays parked
+    assert.equal(wTarget.getAttribute('data-st-dock'), null);
+    assert.equal(wTarget.style.getPropertyValue('top'), '180px');
+    assert.equal(wTarget.style.getPropertyPriority('top'), 'important');
+    assert.equal(wTarget.style.getPropertyValue('left'), '20px');
+    assert.equal(wTarget.style.getPropertyValue('visibility'), '');
+    assert.equal(wTarget.style.getPropertyValue('pointer-events'), '');
+    assert.equal(wKeep.getAttribute('data-st-dock'), 'parked');
+
+    // getState().widgets exposes id, className, excludedBy, matchedRule
+    const snapAfterRule = ctrl.getState();
+    assert.equal(snapAfterRule.dockedCount, 1);
+    const keepInfo = snapAfterRule.widgets.find((w) => w.fingerprint === 'id:ext-keep');
+    const targetInfo = snapAfterRule.widgets.find((w) => w.fingerprint === 'id:PgQuotaTrigger');
+    const manualInfo = snapAfterRule.widgets.find((w) => w.fingerprint === 'id:ext-manual');
+    assert.equal(keepInfo?.id, 'ext-keep');
+    assert.equal(keepInfo?.className, 'keep-fab');
+    assert.equal(keepInfo?.excluded, false);
+    assert.equal(keepInfo?.excludedBy, null);
+    assert.equal(keepInfo?.matchedRule, null);
+    assert.equal(targetInfo?.id, 'PgQuotaTrigger');
+    assert.equal(targetInfo?.className, 'quota-badge floating-chip');
+    assert.equal(targetInfo?.excluded, true);
+    assert.equal(targetInfo?.excludedBy, 'rule');
+    assert.equal(targetInfo?.matchedRule, 'PG Quota');
+    assert.equal(manualInfo?.excluded, true);
+    assert.equal(manualInfo?.excludedBy, 'manual');
+    assert.equal(manualInfo?.matchedRule, null);
+
+    // Late-injected widget matching an existing customExcluded rule is immediately skipped (never parked!)
+    assert.deepEqual(ctrl.addCustomExclusion('.card-pet-fab'), { added: true, normalized: '.card-pet-fab' });
+    const lateExcluded = makeFixedWidget({
+        id: 'ext-late-pet',
+        classes: ['card-pet-fab'],
+        left: 20,
+        top: 320,
+        width: 48,
+        height: 48,
+    });
+    let lateSetPropCalls = 0;
+    const origLateSetProp = lateExcluded.style.setProperty.bind(lateExcluded.style);
+    lateExcluded.style.setProperty = (...args) => {
+        lateSetPropCalls++;
+        return origLateSetProp(...args);
+    };
+    env.body.appendChild(lateExcluded);
+    const activeObs = env.observers[env.observers.length - 1];
+    activeObs.trigger([{ addedNodes: [lateExcluded], removedNodes: [] }]);
+    env.flushIdle();
+
+    assert.equal(lateSetPropCalls, 0, 'Late widget matching customExcluded must NEVER be parked/mutated');
+    assert.equal(lateExcluded.getAttribute('data-st-dock'), null);
+    const lateInfo = ctrl.getState().widgets.find((w) => w.fingerprint === 'id:ext-late-pet');
+    assert.equal(lateInfo?.excluded, true);
+    assert.equal(lateInfo?.excludedBy, 'rule');
+    assert.equal(lateInfo?.matchedRule, '.card-pet-fab');
+
+    // Removing a rule re-parks the matching widget; removing non-existent rule returns false
+    assert.equal(ctrl.removeCustomExclusion('non-existent'), false);
+    assert.equal(ctrl.removeCustomExclusion('pg quota'), true);
+    assert.equal(wTarget.getAttribute('data-st-dock'), 'parked');
+    assert.equal(ctrl.getState().dockedCount, 2);
+
+    // resetExcluded clears BOTH excluded and customExcluded and re-parks all widgets
+    ctrl.resetExcluded();
+    assert.deepEqual(ctrl.getConfig().excluded, []);
+    assert.deepEqual(ctrl.getConfig().customExcluded, []);
+    assert.equal(wManual.getAttribute('data-st-dock'), 'parked');
+    assert.equal(lateExcluded.getAttribute('data-st-dock'), 'parked');
+    assert.equal(ctrl.getState().dockedCount, 4);
+
+    ctrl.destroy();
+});

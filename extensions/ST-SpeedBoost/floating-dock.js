@@ -27,6 +27,8 @@ const AUTO_COLLAPSE_DELAY_MS = 80;
 const POST_TAP_PROBE_DELAY_MS = 140;
 const DEFERRED_RESCAN_MS = 250;
 const EXPAND_RELEASE_THRESHOLD_PX = 120;
+const MAX_CUSTOM_EXCLUDED_RULES = 100;
+const MAX_CUSTOM_RULE_LENGTH = 120;
 
 const DENY_TAGS = new Set([
     'SCRIPT',
@@ -109,6 +111,7 @@ const SVG_CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
  *   edgeYPercent: number,
  *   autoCollapseAfterTap: boolean,
  *   excluded: string[],
+ *   customExcluded: string[],
  *   bannerDismissed: boolean,
  *   hasConfiguredOnce: boolean,
  * }} FloatingDockConfig
@@ -132,10 +135,14 @@ const SVG_CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
  * @typedef {{
  *   fingerprint: string,
  *   label: string,
+ *   id: string,
+ *   className: string,
  *   kind: 'icon' | 'pill',
  *   width: number,
  *   height: number,
  *   excluded: boolean,
+ *   excludedBy: 'manual' | 'rule' | null,
+ *   matchedRule: string | null,
  *   released: boolean,
  *   status: 'parked' | 'projected' | 'excluded' | 'released' | 'detected',
  * }} FloatingDockWidgetState
@@ -160,6 +167,8 @@ const SVG_CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
  *   setEdgeYPercent: (pct: number) => FloatingDockState,
  *   setAutoCollapseAfterTap: (next: boolean) => FloatingDockState,
  *   setWidgetExcluded: (fingerprint: string, excluded: boolean) => FloatingDockState,
+ *   addCustomExclusion: (pattern: string) => { added: boolean, normalized: string },
+ *   removeCustomExclusion: (pattern: string) => boolean,
  *   resetExcluded: () => FloatingDockState,
  *   dismissMobileBanner: () => FloatingDockState,
  *   open: () => FloatingDockState,
@@ -205,9 +214,41 @@ function createDefaultConfig(isMobile) {
         edgeYPercent: EDGE_Y_DEFAULT,
         autoCollapseAfterTap: true,
         excluded: [],
+        customExcluded: [],
         bannerDismissed: false,
         hasConfiguredOnce: false,
     };
+}
+
+/**
+ * @param {unknown} rawRule
+ * @returns {string}
+ */
+function normalizeCustomRule(rawRule) {
+    if (typeof rawRule !== 'string') return '';
+    return rawRule.trim().slice(0, MAX_CUSTOM_RULE_LENGTH).trim();
+}
+
+/**
+ * @param {unknown} rawList
+ * @returns {string[]}
+ */
+function sanitizeCustomExcludedList(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    /** @type {string[]} */
+    const out = [];
+    /** @type {Set<string>} */
+    const seenLower = new Set();
+    for (const item of rawList) {
+        const normalized = normalizeCustomRule(item);
+        if (!normalized) continue;
+        const lower = normalized.toLowerCase();
+        if (seenLower.has(lower)) continue;
+        seenLower.add(lower);
+        out.push(normalized);
+        if (out.length >= MAX_CUSTOM_EXCLUDED_RULES) break;
+    }
+    return out;
 }
 
 /**
@@ -248,6 +289,7 @@ function normalizeConfig(raw, isMobile) {
         edgeYPercent: clampEdgeYPercent(raw.edgeYPercent),
         autoCollapseAfterTap: raw.autoCollapseAfterTap !== false,
         excluded: sanitizeExcludedList(raw.excluded),
+        customExcluded: sanitizeCustomExcludedList(raw.customExcluded),
         bannerDismissed: raw.bannerDismissed === true,
         hasConfiguredOnce: raw.hasConfiguredOnce === true,
     };
@@ -521,6 +563,68 @@ function containsVisibleEditable(el) {
         if (Array.isArray(cur.children)) {
             for (const c of cur.children) stack.push(c);
         }
+    }
+    return false;
+}
+
+/**
+ * @param {any} el
+ * @param {string} rule
+ * @param {{ label?: string, fingerprint?: string } | null} [meta]
+ * @returns {boolean}
+ */
+export function matchesCustomExclusionRule(el, rule, meta = null) {
+    if (!el || typeof el !== 'object') return false;
+    const trimmed = normalizeCustomRule(rule);
+    if (!trimmed) return false;
+    const lower = trimmed.toLowerCase();
+
+    const trySelectorMatch = (selector) => {
+        if (typeof el.matches !== 'function') return false;
+        try {
+            return Boolean(el.matches(selector));
+        } catch {
+            return false;
+        }
+    };
+
+    if (trimmed.startsWith('#')) {
+        if (trySelectorMatch(trimmed)) return true;
+        if (/^#[^\s.#[\]:>+~]+$/.test(trimmed)) {
+            const elId = String(el.id || safeGetAttr(el, 'id') || '').trim().toLowerCase();
+            return elId.length > 0 && elId === lower.slice(1);
+        }
+        return false;
+    }
+
+    if (trimmed.startsWith('.')) {
+        if (trySelectorMatch(trimmed)) return true;
+        if (/^\.[^\s.#[\]:>+~]+$/.test(trimmed)) {
+            const targetClass = lower.slice(1);
+            return getElementClasses(el).some((cls) => cls.toLowerCase() === targetClass);
+        }
+        return false;
+    }
+
+    if (trimmed.startsWith('[')) {
+        return trySelectorMatch(trimmed);
+    }
+
+    if (/[#.[:>~+]/.test(trimmed) && trySelectorMatch(trimmed)) {
+        return true;
+    }
+
+    const haystack = [
+        el.id || safeGetAttr(el, 'id') || '',
+        getElementClasses(el).join(' '),
+        safeGetAttr(el, 'title') ?? (typeof el.title === 'string' ? el.title : ''),
+        safeGetAttr(el, 'aria-label') || '',
+        el.textContent || '',
+        meta?.label || '',
+        meta?.fingerprint || '',
+    ];
+    for (const part of haystack) {
+        if (String(part).toLowerCase().includes(lower)) return true;
     }
     return false;
 }
@@ -969,6 +1073,8 @@ export function createFloatingDockController(opts = {}) {
      *   el: any,
      *   fingerprint: string,
      *   label: string,
+     *   id: string,
+     *   className: string,
      *   kind: 'icon' | 'pill',
      *   origRect: SimpleRect,
      *   scale: number,
@@ -1081,7 +1187,25 @@ export function createFloatingDockController(opts = {}) {
     function restoreElement(el) {
         const snap = snapshotMap.get(el);
         if (snap) restoreStyleSnapshot(el, snap);
-        safeRemoveAttr(el, 'data-st-dock');
+        if (safeGetAttr(el, 'data-st-dock') != null) safeRemoveAttr(el, 'data-st-dock');
+    }
+
+    /**
+     * @param {TrackedWidget} entry
+     * @param {Set<string>} excludedSet
+     * @returns {{ excluded: boolean, excludedBy: 'manual' | 'rule' | null, matchedRule: string | null }}
+     */
+    function resolveEntryExclusion(entry, excludedSet) {
+        if (excludedSet.has(entry.fingerprint)) {
+            return { excluded: true, excludedBy: 'manual', matchedRule: null };
+        }
+        const meta = { label: entry.label, fingerprint: entry.fingerprint };
+        for (const rule of config.customExcluded) {
+            if (matchesCustomExclusionRule(entry.el, rule, meta)) {
+                return { excluded: true, excludedBy: 'rule', matchedRule: rule };
+            }
+        }
+        return { excluded: false, excludedBy: null, matchedRule: null };
     }
 
     /**
@@ -1091,6 +1215,7 @@ export function createFloatingDockController(opts = {}) {
         return {
             ...config,
             excluded: [...config.excluded],
+            customExcluded: [...config.customExcluded],
         };
     }
 
@@ -1100,16 +1225,23 @@ export function createFloatingDockController(opts = {}) {
     function buildState() {
         const excludedSet = new Set(config.excluded);
         /** @type {FloatingDockWidgetState[]} */
-        const widgets = trackedList.map((entry) => ({
-            fingerprint: entry.fingerprint,
-            label: entry.label,
-            kind: entry.kind,
-            width: Math.round(entry.origRect.width),
-            height: Math.round(entry.origRect.height),
-            excluded: excludedSet.has(entry.fingerprint),
-            released: releasedEls.has(entry.el),
-            status: entry.status,
-        }));
+        const widgets = trackedList.map((entry) => {
+            const excl = resolveEntryExclusion(entry, excludedSet);
+            return {
+                fingerprint: entry.fingerprint,
+                label: entry.label,
+                id: entry.id,
+                className: entry.className,
+                kind: entry.kind,
+                width: Math.round(entry.origRect.width),
+                height: Math.round(entry.origRect.height),
+                excluded: excl.excluded,
+                excludedBy: excl.excludedBy,
+                matchedRule: excl.matchedRule,
+                released: releasedEls.has(entry.el),
+                status: entry.status,
+            };
+        });
         const dockedCount = config.enabled
             ? widgets.filter((w) => w.status === 'parked' || w.status === 'projected').length
             : 0;
@@ -1590,9 +1722,24 @@ export function createFloatingDockController(opts = {}) {
 
     function applyOpenProjection() {
         const excludedSet = new Set(config.excluded);
-        const dockable = trackedList.filter(
-            (entry) => !excludedSet.has(entry.fingerprint) && !releasedEls.has(entry.el),
-        );
+        /** @type {TrackedWidget[]} */
+        const dockable = [];
+        for (const entry of trackedList) {
+            const excl = resolveEntryExclusion(entry, excludedSet);
+            if (excl.excluded) {
+                releasedEls.delete(entry.el);
+                if (snapshotMap.has(entry.el) || safeGetAttr(entry.el, 'data-st-dock') != null) {
+                    restoreElement(entry.el);
+                }
+                entry.scale = 1;
+                entry.status = 'excluded';
+            } else if (releasedEls.has(entry.el)) {
+                entry.scale = 1;
+                entry.status = 'released';
+            } else {
+                dockable.push(entry);
+            }
+        }
         const layout = computeDockProjectionLayout(
             dockable.map((e) => ({
                 id: e.fingerprint,
@@ -1640,27 +1787,30 @@ export function createFloatingDockController(opts = {}) {
 
     function applyParkedState() {
         const excludedSet = new Set(config.excluded);
-        const dockable = trackedList.filter(
-            (entry) => !excludedSet.has(entry.fingerprint) && !releasedEls.has(entry.el),
-        );
-        totalPages = Math.max(1, Math.ceil(dockable.length / DEFAULT_PAGE_SIZE));
-        if (page >= totalPages) page = totalPages - 1;
+        let dockableCount = 0;
 
         for (const entry of trackedList) {
-            if (excludedSet.has(entry.fingerprint)) {
-                restoreElement(entry.el);
+            const excl = resolveEntryExclusion(entry, excludedSet);
+            if (excl.excluded) {
+                releasedEls.delete(entry.el);
+                if (snapshotMap.has(entry.el) || safeGetAttr(entry.el, 'data-st-dock') != null) {
+                    restoreElement(entry.el);
+                }
                 entry.scale = 1;
                 entry.status = 'excluded';
             } else if (releasedEls.has(entry.el)) {
                 entry.scale = 1;
                 entry.status = 'released';
             } else {
+                dockableCount++;
                 const snap = ensureSnapshot(entry.el);
                 entry.scale = 1;
                 applyParkStyle(entry.el, snap);
                 entry.status = 'parked';
             }
         }
+        totalPages = Math.max(1, Math.ceil(dockableCount / DEFAULT_PAGE_SIZE));
+        if (page >= totalPages) page = totalPages - 1;
         updateChromeUi();
     }
 
@@ -1814,11 +1964,14 @@ export function createFloatingDockController(opts = {}) {
                 el: item.el,
                 fingerprint,
                 label: item.classified.label,
+                id: String(item.el.id || safeGetAttr(item.el, 'id') || '').trim(),
+                className: getElementClasses(item.el).join(' '),
                 kind: item.classified.kind,
                 origRect: item.classified.rect,
                 scale: 1,
-                status: excludedSet.has(fingerprint) ? 'excluded' : 'detected',
+                status: 'detected',
             };
+            entry.status = resolveEntryExclusion(entry, excludedSet).excluded ? 'excluded' : 'detected';
             nextList.push(entry);
             trackedByEl.set(item.el, entry);
         }
@@ -1827,7 +1980,7 @@ export function createFloatingDockController(opts = {}) {
 
         if (config.enabled) {
             for (const entry of trackedList) {
-                if (!excludedSet.has(entry.fingerprint)) ensureSnapshot(entry.el);
+                if (entry.status !== 'excluded') ensureSnapshot(entry.el);
             }
             if (isOpen) {
                 applyOpenProjection();
@@ -1953,10 +2106,11 @@ export function createFloatingDockController(opts = {}) {
         clearProbeTimers();
         stopObserver();
 
+        const excludedSet = new Set(config.excluded);
         for (const entry of trackedList) {
             restoreElement(entry.el);
             entry.scale = 1;
-            entry.status = config.excluded.includes(entry.fingerprint) ? 'excluded' : 'detected';
+            entry.status = resolveEntryExclusion(entry, excludedSet).excluded ? 'excluded' : 'detected';
         }
         for (const relEl of releasedEls) {
             restoreElement(relEl);
@@ -2042,15 +2196,21 @@ export function createFloatingDockController(opts = {}) {
         config.excluded = [...set];
         config = writeFloatingDockConfig(config, storage);
 
+        const excludedSet = new Set(config.excluded);
         for (const entry of trackedList) {
             if (entry.fingerprint !== fp) continue;
-            if (excluded) {
+            const excl = resolveEntryExclusion(entry, excludedSet);
+            if (excl.excluded) {
                 releasedEls.delete(entry.el);
-                restoreElement(entry.el);
+                if (snapshotMap.has(entry.el) || safeGetAttr(entry.el, 'data-st-dock') != null) {
+                    restoreElement(entry.el);
+                }
                 entry.scale = 1;
                 entry.status = 'excluded';
             } else if (config.enabled) {
                 ensureSnapshot(entry.el);
+                entry.status = 'detected';
+            } else {
                 entry.status = 'detected';
             }
         }
@@ -2065,12 +2225,59 @@ export function createFloatingDockController(opts = {}) {
     }
 
     /**
+     * @param {string} pattern
+     * @returns {{ added: boolean, normalized: string }}
+     */
+    function addCustomExclusion(pattern) {
+        const normalized = normalizeCustomRule(pattern);
+        if (!normalized) return { added: false, normalized: '' };
+        const lower = normalized.toLowerCase();
+        if (config.customExcluded.some((r) => r.toLowerCase() === lower)) {
+            return { added: false, normalized };
+        }
+        if (config.customExcluded.length >= MAX_CUSTOM_EXCLUDED_RULES) {
+            return { added: false, normalized };
+        }
+        config.customExcluded = [...config.customExcluded, normalized];
+        config = writeFloatingDockConfig(config, storage);
+
+        if (doc?.body) {
+            rescan();
+        } else {
+            emitStateChange();
+        }
+        return { added: true, normalized };
+    }
+
+    /**
+     * @param {string} pattern
+     * @returns {boolean}
+     */
+    function removeCustomExclusion(pattern) {
+        const normalized = normalizeCustomRule(pattern);
+        if (!normalized) return false;
+        const lower = normalized.toLowerCase();
+        const idx = config.customExcluded.findIndex((r) => r.toLowerCase() === lower);
+        if (idx < 0) return false;
+        config.customExcluded = config.customExcluded.filter((_, i) => i !== idx);
+        config = writeFloatingDockConfig(config, storage);
+
+        if (doc?.body) {
+            rescan();
+        } else {
+            emitStateChange();
+        }
+        return true;
+    }
+
+    /**
      * @returns {FloatingDockState}
      */
     function resetExcluded() {
         config.excluded = [];
+        config.customExcluded = [];
         config = writeFloatingDockConfig(config, storage);
-        if (config.enabled) {
+        if (config.enabled && doc?.body) {
             return rescan();
         }
         for (const entry of trackedList) {
@@ -2186,6 +2393,8 @@ export function createFloatingDockController(opts = {}) {
         setEdgeYPercent,
         setAutoCollapseAfterTap,
         setWidgetExcluded,
+        addCustomExclusion,
+        removeCustomExclusion,
         resetExcluded,
         dismissMobileBanner,
         open,
