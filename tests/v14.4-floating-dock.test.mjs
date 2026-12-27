@@ -1839,17 +1839,15 @@ test('V14.4.2-2: reactive widget inline transform rewrite on hover never telepor
     assert.equal(pet.style.getPropertyPriority('visibility'), 'important');
     assert.ok(pet.style.getPropertyValue('left') && projectedLeftBefore);
 
-    // 4. Closing dock must remove style observation on `pet` AND restore the latest untucked transform!
+    // 4. Closing dock must restore the latest untucked transform while keeping parked visibility guarded!
     ctrl.close();
-    assert.equal(
-        styleObserver.targets.some((t) => t.target === pet && t.opts?.attributes === true),
-        false,
-        'Style attribute observation must stop immediately when dock closes',
-    );
     assert.equal(pet.style.getPropertyValue('transform'), 'translate3d(1190px, 192px, 0px)', 'Latest external transform must be preserved in snapshot');
+    assert.equal(pet.style.getPropertyValue('visibility'), 'hidden');
+    assert.equal(pet.style.getPropertyPriority('visibility'), 'important');
 
     // 5. Re-instantiating controller keeps user opt-in persisted; resetExcluded restores default exclusion
     ctrl.destroy();
+    assert.equal(styleObserver.disconnected, true, 'Observer must disconnect completely on destroy()');
     const ctrl2 = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
     ctrl2.setEnabled(true);
     assert.equal(ctrl2.getState().dockedCount, 1, 'User opt-in for .acu-desk-pet must persist across reloads');
@@ -1860,4 +1858,151 @@ test('V14.4.2-2: reactive widget inline transform rewrite on hover never telepor
     assert.equal(pet.style.getPropertyValue('transform'), 'translate3d(1190px, 192px, 0px)');
 
     ctrl2.destroy();
+});
+
+// ---------------------------------------------------------------------------
+// 10. V14.5.1 Regressions — Closing third-party panels must NEVER leave parked
+//     widgets stuck visible on screen until the user re-opens/closes the dock:
+//     (A) Shadow DOM widget clearing inline `visibility = ''` on panel close
+//     (B) Light DOM widget toggling `display: none` while panel open + `cssText`
+//         rewrite restoring `display: flex` on panel close (dormant parked guard)
+//     (C) Framework `v-if` unmount & remount inside a wrapper whose height
+//         temporarily expanded while its modal was open (known wrapper tracking)
+// ---------------------------------------------------------------------------
+test('V14.5.1: parked widgets stay hidden after closing panels (visibility reset, dormant display:none -> cssText, and v-if remount)', async () => {
+    const { createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+
+    // (A) Shadow DOM launcher button that wipes `ball.style.visibility = ''` & updates left/top when its panel closes
+    const shadowHost = createMockElement('div', {
+        id: 'ext-panel-shadow-host',
+        rect: { left: 0, top: 0, width: 1280, height: 800 },
+        computed: { position: 'fixed', display: 'block', pointerEvents: 'none', zIndex: '2147483000' },
+    });
+    const sr = createMockShadowRoot(shadowHost);
+    const shadowBall = makeFixedWidget({
+        tag: 'button',
+        classes: ['ball'],
+        title: 'Shadow Panel Launcher',
+        left: 1210,
+        top: 470,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1210px', top: '470px' },
+    });
+    sr.appendChild(shadowBall);
+    env.body.appendChild(shadowHost);
+
+    // (B) Light DOM pill that hides with `display: none` while its modal is open, then rewrites inline style to `display: flex` on close
+    const pillBtn = makeFixedWidget({
+        tag: 'button',
+        id: 'ext-guard-pill',
+        left: 1220,
+        top: 260,
+        width: 38,
+        height: 38,
+        inlineStyle: { left: '1220px', top: '260px', display: 'flex' },
+    });
+    env.body.appendChild(pillBtn);
+
+    // (C) Framework `v-if` button inside nested zero-height wrapper whose height expands while modal is open
+    const outerWrap = createMockElement('div', {
+        rect: { left: 0, top: 0, width: 1280, height: 0 },
+        computed: { position: 'static', display: 'block', pointerEvents: 'auto' },
+    });
+    const innerWrap = createMockElement('div', {
+        className: 'app-panel-root',
+        rect: { left: 0, top: 0, width: 1280, height: 0 },
+        computed: { position: 'relative', display: 'block', pointerEvents: 'auto' },
+    });
+    const vifFab1 = makeFixedWidget({
+        tag: 'button',
+        classes: ['app-clock-fab'],
+        left: 1210,
+        top: 680,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1210px', top: '680px' },
+    });
+    innerWrap.appendChild(vifFab1);
+    outerWrap.appendChild(innerWrap);
+    env.body.appendChild(outerWrap);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+    assert.equal(ctrl.getState().dockedCount, 3);
+
+    const obs = env.observers.find((o) => !o.disconnected);
+    assert.ok(obs, 'Active MutationObserver must exist while dock is enabled');
+
+    // --- Scenario A: Shadow DOM panel closes and clears `ball.style.visibility = ''` & updates position ---
+    shadowBall.style.removeProperty('visibility');
+    shadowBall.style.setProperty('left', '1180px', '');
+    shadowBall.style.setProperty('top', '510px', '');
+    obs.trigger([{ type: 'attributes', attributeName: 'style', target: shadowBall }]);
+
+    assert.equal(shadowBall.style.getPropertyValue('visibility'), 'hidden', 'Parked Shadow DOM widget must immediately re-hide after visibility reset');
+    assert.equal(shadowBall.style.getPropertyPriority('visibility'), 'important');
+    assert.equal(shadowBall.style.getPropertyValue('pointer-events'), 'none');
+    assert.equal(shadowBall.getAttribute('data-st-dock'), 'parked');
+
+    // --- Scenario B: Pill hides with `display: none` while modal open, `rescan()` runs, then modal closes & restores `display: flex` ---
+    pillBtn.style.setProperty('display', 'none', '');
+    ctrl.rescan();
+    assert.equal(ctrl.getState().dockedCount, 2, 'Temporarily display:none pill leaves active dockable count while modal is open');
+
+    // Modal closes and rewrites inline style (simulating `o.style.cssText = f` wiping visibility/pointer-events)
+    pillBtn.style.setProperty('display', 'flex', '');
+    pillBtn.style.removeProperty('visibility');
+    pillBtn.style.removeProperty('pointer-events');
+    pillBtn.style.setProperty('left', '1200px', '');
+    obs.trigger([{ type: 'attributes', attributeName: 'style', target: pillBtn }]);
+
+    assert.equal(pillBtn.style.getPropertyValue('visibility'), 'hidden', 'Dormant pill returning from display:none must re-park immediately before paint');
+    assert.equal(pillBtn.style.getPropertyPriority('visibility'), 'important');
+    assert.equal(pillBtn.style.getPropertyValue('pointer-events'), 'none');
+    assert.equal(pillBtn.getAttribute('data-st-dock'), 'parked');
+
+    env.flushIdle();
+    assert.equal(ctrl.getState().dockedCount, 3, 'Deferred rescan must restore dormant pill back into dockedCount');
+
+    // --- Scenario C: `v-if` unmounts button while wrapper temporarily expands to 1280x500, rescan runs, then modal closes & mounts new button ---
+    innerWrap.removeChild(vifFab1);
+    innerWrap.setRect({ left: 0, top: 0, width: 1280, height: 500 });
+    outerWrap.setRect({ left: 0, top: 0, width: 1280, height: 500 });
+    ctrl.rescan();
+    assert.equal(ctrl.getState().dockedCount, 2);
+    assert.equal(
+        obs.targets.some((t) => t.target === innerWrap && t.opts?.childList === true),
+        true,
+        'Known widget wrapper must remain observed even while its modal temporarily expands its height',
+    );
+
+    const vifFab2 = makeFixedWidget({
+        tag: 'button',
+        classes: ['app-clock-fab'],
+        left: 1210,
+        top: 680,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1210px', top: '680px' },
+    });
+    innerWrap.appendChild(vifFab2);
+    obs.trigger([{ type: 'childList', target: innerWrap, addedNodes: [vifFab2], removedNodes: [] }]);
+    env.flushIdle();
+
+    assert.equal(vifFab2.getAttribute('data-st-dock'), 'parked', 'Remounted v-if button must be discovered & parked automatically');
+    assert.equal(vifFab2.style.getPropertyValue('visibility'), 'hidden');
+    assert.equal(ctrl.getState().dockedCount, 3);
+
+    // Disable dock -> all widgets (including updated positions) restore losslessly
+    ctrl.setEnabled(false);
+    assert.equal(shadowBall.style.getPropertyValue('visibility'), '');
+    assert.equal(shadowBall.style.getPropertyValue('left'), '1180px', 'Updated Shadow DOM widget position must be preserved on disable');
+    assert.equal(shadowBall.style.getPropertyValue('top'), '510px');
+    assert.equal(pillBtn.style.getPropertyValue('visibility'), '');
+    assert.equal(pillBtn.style.getPropertyValue('left'), '1200px', 'Updated pill position must be preserved on disable');
+    assert.equal(vifFab2.style.getPropertyValue('visibility'), '');
+
+    ctrl.destroy();
 });

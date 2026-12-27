@@ -4,6 +4,16 @@
 
 ---
 
+## [14.5.1] - 2026-12-28 — Sửa Lỗi Nút Nổi Bị Hiện Lại Sau Khi Đóng Bảng Tiện Ích Trên Bộ Gom Nút Nổi
+
+- **Khóa trạng thái thu gọn cho nút nổi đang `parked` & hỗ trợ nút tạm ẩn (`display: none` / `v-if`) khi mở-đóng bảng tiện ích ([extensions/ST-SpeedBoost/floating-dock.js](extensions/ST-SpeedBoost/floating-dock.js), [extensions/ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css)):**
+  - **Nguyên nhân:** Một số extension/script bên thứ 3 (cả Light DOM lẫn Open Shadow DOM) tự xóa `style.visibility = ''`, ghi đè toàn bộ `style.cssText`, tạm chuyển `display: none` khi mở bảng rồi bật lại `display: flex` khi đóng bảng, hoặc gỡ/gắn lại nút (`v-if`) bên trong khung bọc đã tạm giãn chiều cao lúc bảng đang mở — khiến nút nổi bung ngược ra màn hình cho tới khi người dùng mở rồi đóng lại khay Dock.
+  - **Cách sửa:**
+    - Bổ sung quy tắc CSS `[data-st-dock="parked"] { visibility: hidden !important; pointer-events: none !important; }` để khóa tức thì nút Light DOM ở khung hình 0.
+    - Mở rộng bộ quan sát `MutationObserver` duy nhất theo dõi thuộc tính `style` / `hidden` / `class` trên chính các nút đang thu gọn (`<= 32` nút lá, `0` quét `subtree`, ngắt hoàn toàn khi tắt Dock): ngay khi tiện ích bên thứ 3 ghi đè style lúc đóng bảng, bộ canh cập nhật vị trí/style mới vào `StyleSnapshot` (bảo toàn 100% khôi phục khi tắt Dock) và khóa lại `visibility: hidden !important; pointer-events: none !important` ngay trước khung vẽ (kể cả bên trong Open Shadow DOM).
+    - Bổ sung tập theo dõi tạm ẩn `dormantParkedEls` và bộ nhớ khung bọc `knownWidgetWrappers`: không đánh rơi nút khi tiện ích tạm ẩn bằng `display: none` / `hidden` hoặc tạm gỡ-gắn lại trong lúc bảng điều khiển mở; tự gom lại ngay lập tức khi bảng đóng.
+- **Kiểm chứng:** `npm run version:check` (`11/11` tệp khớp `14.5.1`), `npm run typecheck` (`0` lỗi), `oxlint` (`0` lỗi, `0` cảnh báo mới), bổ sung test hồi quy `V14.5.1` phủ cả 3 kịch bản (`545/545` test PASS), và kiểm chứng 3 nhân trình duyệt thật (`scripts/bench-v14.4-control-center-dock.mjs --require-webkit`: Chromium Desktop `13/13`, Chromium Mobile `14/14`, Playwright WebKit Mobile `14/14`).
+
 ## [14.5.0] - 2026-12-28 — Quét Open Shadow DOM & Khung Bọc Sâu Cho Bộ Gom Nút Nổi, Sửa Lỗi Di Chuột Mất Thú Cưng & Studio Tùy Chỉnh Giao Diện / Màu Viền Kèm Xem Trước
 
 > Bản phát hành nâng cấp toàn diện khả năng tương thích của **Bộ Gom Nút Nổi** với các tiện ích dựng bằng Open Shadow DOM, khung bọc Vue/React lồng sâu và thú cưng màn hình động; đồng thời bổ sung **Studio Tùy Chỉnh Giao Diện & Màu Viền Nút Thu Gọn** với 8 bảng màu (7 nền tối + 1 nền sáng), 4 phong cách hình khối, 4 kiểu viền nút thu gọn và khung xem trước trực tiếp ngay trong Trung Tâm Điều Khiển. Giữ nguyên **`0 npm install`**, `PolyForm Strict License 1.0.0`, `100%` từng byte prompt gửi AI, `SAVE-SAFETY-INVARIANTS.md` (`0` lần ghi `settings.json`), `index.js` (`648/650` dòng) và `modules/patcher.mjs` (`598/600` dòng).
