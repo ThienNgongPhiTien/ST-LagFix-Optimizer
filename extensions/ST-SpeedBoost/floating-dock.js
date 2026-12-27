@@ -194,6 +194,7 @@ function kebabToCamel(prop) {
  * @returns {number}
  */
 function clampEdgeYPercent(raw) {
+    if (raw == null || raw === '' || typeof raw === 'boolean') return EDGE_Y_DEFAULT;
     const num = Number(raw);
     if (!Number.isFinite(num)) return EDGE_Y_DEFAULT;
     if (num < EDGE_Y_MIN) return EDGE_Y_MIN;
@@ -424,6 +425,25 @@ function findImgAlt(el) {
 }
 
 /**
+ * @param {string[]} list
+ * @returns {string[]}
+ */
+function sortStringsCopy(list) {
+    if (typeof list.toSorted === 'function') return list.toSorted();
+    const out = [...list];
+    for (let i = 1; i < out.length; i++) {
+        const cur = out[i];
+        let j = i - 1;
+        while (j >= 0 && out[j] > cur) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = cur;
+    }
+    return out;
+}
+
+/**
  * @param {any} el
  * @returns {string}
  */
@@ -448,14 +468,12 @@ export function computeWidgetFingerprint(el) {
         }
     }
 
-    const stableClasses = getElementClasses(el)
-        .filter((cls) => {
-            const lower = cls.toLowerCase();
-            if (!lower || lower.startsWith('st-') || DYNAMIC_STATE_CLASSES.has(lower)) return false;
-            return true;
-        })
-        .toSorted()
-        .slice(0, 3);
+    const filteredClasses = getElementClasses(el).filter((cls) => {
+        const lower = cls.toLowerCase();
+        if (!lower || lower.startsWith('st-') || DYNAMIC_STATE_CLASSES.has(lower)) return false;
+        return true;
+    });
+    const stableClasses = sortStringsCopy(filteredClasses).slice(0, 3);
     const shortText = String(el?.textContent || '')
         .trim()
         .replace(/\s+/g, ' ')
@@ -511,9 +529,12 @@ function isEditableNodeVisible(node) {
     const inlineVis = node.style?.getPropertyValue?.('visibility') || node.style?.visibility || '';
     if (inlineDisplay === 'none' || inlineVis === 'hidden') return false;
 
-    const baseDisplay = node.baseComputed?.display || '';
-    const baseVis = node.baseComputed?.visibility || '';
-    if (baseDisplay === 'none' || baseVis === 'hidden') return false;
+    if (typeof globalThis.getComputedStyle === 'function') {
+        const cs = safeGetComputedStyle(node, globalThis.getComputedStyle);
+        const csDisplay = readCssProp(cs, 'display', 'display');
+        const csVis = readCssProp(cs, 'visibility', 'visibility');
+        if (csDisplay === 'none' || csVis === 'hidden') return false;
+    }
 
     if (typeof node.getBoundingClientRect === 'function') {
         try {
@@ -579,39 +600,45 @@ export function matchesCustomExclusionRule(el, rule, meta = null) {
     if (!trimmed) return false;
     const lower = trimmed.toLowerCase();
 
+    /**
+     * @param {string} selector
+     * @returns {'matched' | 'unmatched' | 'invalid'}
+     */
     const trySelectorMatch = (selector) => {
-        if (typeof el.matches !== 'function') return false;
+        if (typeof el.matches !== 'function') return 'unmatched';
         try {
-            return Boolean(el.matches(selector));
+            return el.matches(selector) ? 'matched' : 'unmatched';
         } catch {
-            return false;
+            return 'invalid';
         }
     };
 
     if (trimmed.startsWith('#')) {
-        if (trySelectorMatch(trimmed)) return true;
+        const res = trySelectorMatch(trimmed);
+        if (res === 'matched') return true;
         if (/^#[^\s.#[\]:>+~]+$/.test(trimmed)) {
             const elId = String(el.id || safeGetAttr(el, 'id') || '').trim().toLowerCase();
-            return elId.length > 0 && elId === lower.slice(1);
+            if (elId.length > 0 && elId === lower.slice(1)) return true;
+            if (res !== 'invalid') return false;
+        } else if (res === 'unmatched') {
+            return false;
         }
-        return false;
-    }
-
-    if (trimmed.startsWith('.')) {
-        if (trySelectorMatch(trimmed)) return true;
+    } else if (trimmed.startsWith('.')) {
+        const res = trySelectorMatch(trimmed);
+        if (res === 'matched') return true;
         if (/^\.[^\s.#[\]:>+~]+$/.test(trimmed)) {
             const targetClass = lower.slice(1);
-            return getElementClasses(el).some((cls) => cls.toLowerCase() === targetClass);
+            if (getElementClasses(el).some((cls) => cls.toLowerCase() === targetClass)) return true;
+            if (res !== 'invalid') return false;
+        } else if (res === 'unmatched') {
+            return false;
         }
-        return false;
-    }
-
-    if (trimmed.startsWith('[')) {
-        return trySelectorMatch(trimmed);
-    }
-
-    if (/[#.[:>~+]/.test(trimmed) && trySelectorMatch(trimmed)) {
-        return true;
+    } else if (trimmed.startsWith('[')) {
+        const res = trySelectorMatch(trimmed);
+        if (res === 'matched') return true;
+        if (res === 'unmatched') return false;
+    } else if (/[#.[:>~+]/.test(trimmed)) {
+        if (trySelectorMatch(trimmed) === 'matched') return true;
     }
 
     const haystack = [
@@ -1186,7 +1213,10 @@ export function createFloatingDockController(opts = {}) {
      */
     function restoreElement(el) {
         const snap = snapshotMap.get(el);
-        if (snap) restoreStyleSnapshot(el, snap);
+        if (snap) {
+            restoreStyleSnapshot(el, snap);
+            snapshotMap.delete(el);
+        }
         if (safeGetAttr(el, 'data-st-dock') != null) safeRemoveAttr(el, 'data-st-dock');
     }
 
@@ -1815,6 +1845,60 @@ export function createFloatingDockController(opts = {}) {
     }
 
     /**
+     * @param {any} el
+     * @param {'icon' | 'pill'} kind
+     * @param {SimpleRect} origRect
+     * @param {number} scale
+     * @param {boolean} isParkedByUs
+     * @returns {boolean}
+     */
+    function hasExpandedContent(el, kind, origRect, scale, isParkedByUs) {
+        const effScale = scale > 0 && scale < 1 ? scale : 1;
+
+        /**
+         * @param {any} node
+         * @param {boolean} isRoot
+         * @returns {boolean}
+         */
+        const exceedsLimit = (node, isRoot) => {
+            if (!node || typeof node.getBoundingClientRect !== 'function') return false;
+            if (!isRoot) {
+                const cs = safeGetComputedStyle(node, getCS);
+                if (readCssProp(cs, 'display', 'display') === 'none') return false;
+                if (!isParkedByUs && readCssProp(cs, 'visibility', 'visibility') === 'hidden') return false;
+                const inlineVis = node.style?.getPropertyValue?.('visibility') || node.style?.visibility || '';
+                if (inlineVis === 'hidden') return false;
+            }
+            const r = node.getBoundingClientRect();
+            if (!r) return false;
+            const rawW = Number(r.width) || 0;
+            const rawH = Number(r.height) || 0;
+            const effW = Math.max(rawW, rawW / effScale);
+            const effH = Math.max(rawH, rawH / effScale);
+            if (kind === 'pill') {
+                const widthLimit = Math.max(EXPAND_RELEASE_THRESHOLD_PX, origRect.width + (isRoot ? 20 : 12));
+                return effH > EXPAND_RELEASE_THRESHOLD_PX || effW > widthLimit;
+            }
+            return effW > EXPAND_RELEASE_THRESHOLD_PX || effH > EXPAND_RELEASE_THRESHOLD_PX;
+        };
+
+        if (exceedsLimit(el, true)) return true;
+
+        const stack = Array.isArray(el?.children) ? [...el.children] : [];
+        let visited = 0;
+        while (stack.length > 0 && visited < 200) {
+            const child = stack.shift();
+            visited++;
+            if (!child) continue;
+            if (exceedsLimit(child, false)) return true;
+            if (Array.isArray(child.children)) {
+                for (const c of child.children) stack.push(c);
+            }
+        }
+        return false;
+    }
+
+    /**
      * Phase-separated scan: Phase 1 reads computed styles and rects only;
      * Phase 2 mutates DOM styles and attributes in a single batched pass.
      * @returns {FloatingDockState}
@@ -1861,7 +1945,7 @@ export function createFloatingDockController(opts = {}) {
             }
         }
 
-        /** @type {Array<{ el: any, classified: ClassifiedWidget }>} */
+        /** @type {Array<{ el: any, classified: ClassifiedWidget, stillExpanded: boolean }>} */
         const discovered = [];
         /** @type {Set<any>} */
         const seenEls = new Set();
@@ -1889,6 +1973,7 @@ export function createFloatingDockController(opts = {}) {
                         fingerprint: computeWidgetFingerprint(el),
                         label: resolveFriendlyLabel(el),
                     },
+                    stillExpanded: false,
                 });
                 continue;
             }
@@ -1915,13 +2000,16 @@ export function createFloatingDockController(opts = {}) {
                     };
                 };
                 const cls = classifyFloatingWidget(el, { body, viewportW, viewportH, getComputedStyleFn: adjustedGetCS });
-                if (cls) discovered.push({ el, classified: cls });
+                if (cls) discovered.push({ el, classified: cls, stillExpanded: false });
                 continue;
             }
 
             const cls = classifyFloatingWidget(el, { body, viewportW, viewportH, getComputedStyleFn: getCS });
             if (cls) {
-                discovered.push({ el, classified: cls });
+                const stillExpanded = releasedEls.has(el)
+                    ? hasExpandedContent(el, cls.kind, cls.rect, 1, false)
+                    : false;
+                discovered.push({ el, classified: cls, stillExpanded });
             }
         }
 
@@ -1953,12 +2041,6 @@ export function createFloatingDockController(opts = {}) {
             fpCounts.set(baseFp, count);
             const fingerprint = count === 1 ? baseFp : `${baseFp}#${count}`;
 
-            // A released widget that shrank back into valid button bounds can be re-docked cleanly.
-            if (releasedEls.has(item.el)) {
-                releasedEls.delete(item.el);
-                safeRemoveAttr(item.el, 'data-st-dock');
-            }
-
             /** @type {TrackedWidget} */
             const entry = {
                 el: item.el,
@@ -1971,7 +2053,22 @@ export function createFloatingDockController(opts = {}) {
                 scale: 1,
                 status: 'detected',
             };
-            entry.status = resolveEntryExclusion(entry, excludedSet).excluded ? 'excluded' : 'detected';
+            const isExcluded = resolveEntryExclusion(entry, excludedSet).excluded;
+
+            if (releasedEls.has(item.el)) {
+                if (item.stillExpanded && !isExcluded && config.enabled) {
+                    entry.status = 'released';
+                    safeSetAttr(item.el, 'data-st-dock', 'released');
+                } else {
+                    // Popup closed (or widget excluded/disabled): clear release marker so it re-docks or restores cleanly.
+                    releasedEls.delete(item.el);
+                    safeRemoveAttr(item.el, 'data-st-dock');
+                    entry.status = isExcluded ? 'excluded' : 'detected';
+                }
+            } else {
+                entry.status = isExcluded ? 'excluded' : 'detected';
+            }
+
             nextList.push(entry);
             trackedByEl.set(item.el, entry);
         }
@@ -1980,7 +2077,9 @@ export function createFloatingDockController(opts = {}) {
 
         if (config.enabled) {
             for (const entry of trackedList) {
-                if (entry.status !== 'excluded') ensureSnapshot(entry.el);
+                if (entry.status !== 'excluded' && !releasedEls.has(entry.el)) {
+                    ensureSnapshot(entry.el);
+                }
             }
             if (isOpen) {
                 applyOpenProjection();
@@ -2017,56 +2116,11 @@ export function createFloatingDockController(opts = {}) {
 
         const isParkedByUs = safeGetAttr(entry.el, 'data-st-dock') === 'parked';
         const scale = entry.status === 'projected' && entry.scale > 0 && entry.scale < 1 ? entry.scale : 1;
-
-        /**
-         * @param {any} node
-         * @param {boolean} isRoot
-         * @returns {boolean}
-         */
-        const exceedsLimit = (node, isRoot) => {
-            if (!node || typeof node.getBoundingClientRect !== 'function') return false;
-            if (!isRoot) {
-                const cs = safeGetComputedStyle(node, getCS);
-                if (readCssProp(cs, 'display', 'display') === 'none') return false;
-                if (!isParkedByUs && readCssProp(cs, 'visibility', 'visibility') === 'hidden') return false;
-                const inlineVis = node.style?.getPropertyValue?.('visibility') || node.style?.visibility || '';
-                if (inlineVis === 'hidden') return false;
-            }
-            const r = node.getBoundingClientRect();
-            if (!r) return false;
-            const rawW = Number(r.width) || 0;
-            const rawH = Number(r.height) || 0;
-            const effW = Math.max(rawW, rawW / scale);
-            const effH = Math.max(rawH, rawH / scale);
-            if (entry.kind === 'pill') {
-                const widthLimit = Math.max(EXPAND_RELEASE_THRESHOLD_PX, entry.origRect.width + (isRoot ? 20 : 12));
-                return effH > EXPAND_RELEASE_THRESHOLD_PX || effW > widthLimit;
-            }
-            return effW > EXPAND_RELEASE_THRESHOLD_PX || effH > EXPAND_RELEASE_THRESHOLD_PX;
-        };
-
-        let expanded = exceedsLimit(entry.el, true);
-        if (!expanded) {
-            const stack = Array.isArray(entry.el.children) ? [...entry.el.children] : [];
-            let visited = 0;
-            while (stack.length > 0 && visited < 200) {
-                const child = stack.shift();
-                visited++;
-                if (!child) continue;
-                if (exceedsLimit(child, false)) {
-                    expanded = true;
-                    break;
-                }
-                if (Array.isArray(child.children)) {
-                    for (const c of child.children) stack.push(c);
-                }
-            }
+        if (!hasExpandedContent(entry.el, entry.kind, entry.origRect, scale, isParkedByUs)) {
+            return false;
         }
 
-        if (!expanded) return false;
-
-        const snap = snapshotMap.get(entry.el);
-        if (snap) restoreStyleSnapshot(entry.el, snap);
+        restoreElement(entry.el);
         releasedEls.add(entry.el);
         entry.scale = 1;
         entry.status = 'released';

@@ -293,15 +293,15 @@ function matchesSimple(el, sel) {
     if (sel === '*') return true;
     if (sel.startsWith('#')) return el.id === sel.slice(1);
     if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
-    const attrEq = sel.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)(?:([*^]?)=["']?([^"'\]]*)["']?)?\]$/i);
+    const attrEq = sel.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)(?:([*^]?=)["']?([^"'\]]*)["']?)?\]$/i);
     if (attrEq) {
         const [, tag, attrName, op, expected] = attrEq;
         if (tag && el.tagName !== tag.toUpperCase()) return false;
         const val = el.getAttribute(attrName);
         if (!op) return val !== null;
         if (val === null) return false;
-        if (op === '^') return val.startsWith(expected);
-        if (op === '*') return val.includes(expected);
+        if (op === '^=') return val.startsWith(expected);
+        if (op === '*=') return val.includes(expected);
         return val === expected;
     }
     return el.tagName === sel.toUpperCase();
@@ -1350,4 +1350,129 @@ test('V14.4-1.6: customExcluded rules match #id/.class/keyword safely, restore l
     assert.equal(ctrl.getState().dockedCount, 4);
 
     ctrl.destroy();
+});
+
+function attachStrictMatches(el) {
+    const orig = el.matches.bind(el);
+    el.matches = (sel) => {
+        if (/^\[[^\]]*\s[^\]]*\]$|^#\d|\s#|^\[invalid|###|:bad\(/.test(sel)) {
+            throw new SyntaxError(`Invalid selector: ${sel}`);
+        }
+        return orig(sel);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Review Fix Round 1 regressions:
+//    - Critical FM1: released child-popup survives rescan/close/open until popup closes
+//    - Important #1: restoreElement deletes snapshotMap entry (no stale clobber)
+//    - Important #2: invalid CSS selectors ([RP Mode], #1 Helper) fall back to haystack
+//    - Minor: null/''/boolean edgeYPercent uses default 56 instead of clamping 0 -> 12
+// ---------------------------------------------------------------------------
+test('V14.4-1.7: Review regressions — released child popup survives rescan/open/close, restored snapshots cleared & invalid selectors fall back cleanly', async () => {
+    const {
+        writeFloatingDockConfig,
+        matchesCustomExclusionRule,
+        createFloatingDockController,
+    } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    // Minor: null / '' / boolean edgeYPercent must fall back to default 56, not clamp 0 -> 12
+    assert.equal(writeFloatingDockConfig({ edgeYPercent: /** @type {any} */ (null) }, null).edgeYPercent, 56);
+    assert.equal(writeFloatingDockConfig({ edgeYPercent: /** @type {any} */ ('') }, null).edgeYPercent, 56);
+    assert.equal(writeFloatingDockConfig({ edgeYPercent: /** @type {any} */ (false) }, null).edgeYPercent, 56);
+    assert.equal(writeFloatingDockConfig({ edgeYPercent: /** @type {any} */ (true) }, null).edgeYPercent, 56);
+
+    // Important #2: invalid CSS selectors fall back to case-insensitive haystack; valid non-matching selectors stay strict
+    const rpWidget = makeFixedWidget({
+        id: 'ext-rp-toggle',
+        classes: ['pg-quota-pill'],
+        textContent: '[RP Mode] Toggle',
+        attrs: { 'data-ext': 'rp-suite' },
+    });
+    const helperWidget = makeFixedWidget({
+        id: 'ext-helper-top',
+        textContent: '#1 Helper',
+    });
+    attachStrictMatches(rpWidget);
+    attachStrictMatches(helperWidget);
+
+    assert.equal(matchesCustomExclusionRule(rpWidget, '[RP Mode]'), true, 'Invalid [RP Mode] must fall back to haystack');
+    assert.equal(matchesCustomExclusionRule(helperWidget, '#1 Helper'), true, 'Invalid #1 Helper must fall back to haystack');
+    assert.equal(matchesCustomExclusionRule(rpWidget, '[data-ext="other"]'), false, 'Valid non-matching [attr] must stay false');
+    assert.equal(matchesCustomExclusionRule(rpWidget, '.pg-quota'), false, 'Valid .pg-quota must not substring-match .pg-quota-pill');
+
+    // Critical FM1: released child-popup widget stays released across rescan(), close(), and open()
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+    const popupWidget = makeFixedWidget({
+        id: 'ext-popup-owner',
+        left: 20,
+        top: 120,
+        width: 48,
+        height: 48,
+        inlineStyle: { top: '120px', left: '20px' },
+    });
+    const excludedWidget = makeFixedWidget({
+        id: 'ext-later-moved',
+        left: 20,
+        top: 200,
+        width: 48,
+        height: 48,
+        inlineStyle: { top: '200px', left: '20px' },
+    });
+    env.body.appendChild(popupWidget);
+    env.body.appendChild(excludedWidget);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+    ctrl.open();
+
+    const childMenu = createMockElement('div', {
+        rect: { left: 72, top: 120, width: 160, height: 180 },
+        computed: { display: 'block', visibility: 'visible' },
+    });
+    popupWidget.appendChild(childMenu);
+    assert.equal(ctrl.probeAfterTap(popupWidget), true);
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'released');
+
+    // rescan(), close(), open(), rescan() while childMenu is open MUST keep popupWidget released & visible
+    ctrl.rescan();
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'released', 'rescan() while open must not re-trap released child popup');
+    assert.equal(popupWidget.style.getPropertyValue('visibility'), '');
+    assert.equal(popupWidget.style.getPropertyValue('pointer-events'), '');
+
+    ctrl.close();
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'released');
+    assert.equal(popupWidget.style.getPropertyValue('visibility'), '');
+
+    ctrl.rescan();
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'released', 'rescan() while closed must not re-park released child popup');
+    assert.equal(popupWidget.style.getPropertyValue('visibility'), '');
+
+    ctrl.open();
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'released', 'open() must not re-project released child popup');
+    assert.equal(popupWidget.style.getPropertyValue('visibility'), '');
+
+    // Once childMenu closes, rescan() cleanly re-docks popupWidget
+    popupWidget.removeChild(childMenu);
+    ctrl.rescan();
+    assert.equal(popupWidget.getAttribute('data-st-dock'), 'projected', 'Closing child popup must allow re-docking on rescan');
+
+    // Important #1: excluding a widget clears its snapshot so newer native styles are NEVER clobbered by disable/destroy
+    ctrl.setWidgetExcluded('id:ext-later-moved', true);
+    excludedWidget.style.setProperty('top', '360px', 'important');
+    excludedWidget.style.setProperty('left', '240px', '');
+
+    ctrl.setEnabled(false);
+    assert.equal(excludedWidget.style.getPropertyValue('top'), '360px', 'setEnabled(false) must not clobber excluded widget newer top');
+    assert.equal(excludedWidget.style.getPropertyPriority('top'), 'important');
+    assert.equal(excludedWidget.style.getPropertyValue('left'), '240px', 'setEnabled(false) must not clobber excluded widget newer left');
+
+    // Re-enabling after native move captures the fresh style, not a stale snapshot
+    ctrl.setWidgetExcluded('id:ext-later-moved', false);
+    ctrl.setEnabled(true);
+    assert.equal(excludedWidget.getAttribute('data-st-dock'), 'parked');
+    ctrl.destroy();
+    assert.equal(excludedWidget.style.getPropertyValue('top'), '360px', 'destroy() must restore fresh post-move snapshot');
+    assert.equal(excludedWidget.style.getPropertyPriority('top'), 'important');
+    assert.equal(excludedWidget.style.getPropertyValue('left'), '240px');
 });
