@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCompanionRelay } from './st-companion-relay.mjs';
+import { renderLiteCompanionPage } from './st-lite-companion-ui.mjs';
 
 /** @type {Set<ReturnType<typeof createCompanionRelay>>} */
 const activeCompanionRelays = new Set();
@@ -2498,7 +2499,7 @@ export async function init(router, deps = {}) {
     const companionRelay = createCompanionRelay({
         isMultiUser,
         loadJimp: loadImgProxyJimp,
-        renderLitePage: typeof deps.renderLitePage === 'function' ? deps.renderLitePage : null,
+        renderLitePage: typeof deps.renderLitePage === 'function' ? deps.renderLitePage : renderLiteCompanionPage,
         nowFn: typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now(),
         version: typeof deps.version === 'string' ? deps.version : '15.0.0',
     });
