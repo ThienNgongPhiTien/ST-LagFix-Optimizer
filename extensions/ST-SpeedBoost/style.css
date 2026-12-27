@@ -1312,7 +1312,8 @@ html.st-hide-floating-widgets body > *:not(#top-bar):not(#sheld):not(#send_form)
 #st_sb_center_backdrop,
 #st_sb_floating_dock,
 #st_speedboost_drawer,
-#st_sb_theme_preview {
+#st_sb_theme_preview,
+#st_sb_lan_qr_modal_backdrop {
     --st-cc-bg: #0b111c;
     --st-cc-surface: #121a29;
     --st-cc-surface-elev: #182336;
@@ -1386,7 +1387,9 @@ html.st-hide-floating-widgets body > *:not(#top-bar):not(#sheld):not(#send_form)
 .st-cc-backdrop,
 .st-cc-backdrop *,
 .st-dock-root,
-.st-dock-root * {
+.st-dock-root *,
+.st-qr-modal-backdrop,
+.st-qr-modal-backdrop * {
     box-sizing: border-box;
 }
 
@@ -1588,6 +1591,13 @@ body.st-cc-open {
     background: var(--st-cc-accent);
 }
 
+.st-cc-cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: stretch;
+}
+
 .st-cc-open-cta {
     width: 100%;
     min-height: 44px;
@@ -1606,9 +1616,173 @@ body.st-cc-open {
     transition: background-color 140ms ease, border-color 140ms ease;
 }
 
+.st-cc-cta-row .st-cc-open-cta {
+    flex: 1 1 190px;
+    width: auto;
+}
+
 .st-cc-open-cta:hover {
     background: var(--st-cc-accent-hover);
     border-color: var(--st-cc-accent);
+}
+
+.st-cc-qr-btn {
+    flex: 0 1 auto;
+    min-height: 44px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--st-cc-border);
+    background: var(--st-cc-surface-elev);
+    color: var(--st-cc-text);
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.st-cc-qr-btn:hover,
+.st-cc-qr-btn:focus-visible {
+    background: var(--st-cc-accent-soft);
+    border-color: var(--st-cc-accent);
+    outline: none;
+}
+
+.st-cc-qr-btn--tab3 {
+    width: 100%;
+}
+
+/* 2-Mode LAN QR Modal */
+.st-qr-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10060;
+    background: rgba(4, 8, 16, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.st-qr-modal-backdrop[hidden] {
+    display: none !important;
+}
+
+.st-qr-modal-dialog {
+    width: 100%;
+    max-width: 480px;
+    max-height: 90dvh;
+    overflow-y: auto;
+    border-radius: var(--st-cc-radius-modal, 12px);
+    background: var(--st-cc-bg);
+    border: 1px solid var(--st-cc-border);
+    color: var(--st-cc-text);
+    box-shadow: var(--st-cc-shadow);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.st-qr-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.st-qr-modal-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.st-qr-modal-tab {
+    min-height: 44px;
+    padding: 7px 10px;
+    border-radius: var(--st-cc-radius-ctrl, 8px);
+    border: 1px solid var(--st-cc-border);
+    background: var(--st-cc-surface);
+    color: var(--st-cc-text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.st-qr-modal-tab.is-active,
+.st-qr-modal-tab[aria-selected="true"] {
+    border-color: var(--st-cc-accent);
+    background: var(--st-cc-accent-soft);
+}
+
+.st-qr-modal-lite-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--st-cc-radius-card, 10px);
+    background: var(--st-cc-surface);
+    border: 1px solid var(--st-cc-border);
+}
+
+.st-qr-modal-fallback {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--st-cc-radius-card, 10px);
+}
+
+#st_sb_qr_host_status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--st-cc-border);
+    background: var(--st-cc-surface-elev);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#st_sb_qr_pin_box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--st-cc-radius-ctrl, 8px);
+    background: var(--st-cc-surface-elev);
+    border: 1px solid var(--st-cc-accent-border);
+}
+
+#st_sb_qr_pin_code {
+    font-family: ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+#st_sb_qr_svg_box {
+    width: 204px;
+    height: 204px;
+    padding: 8px;
+    border-radius: 10px;
+    background: #ffffff;
+    border: 1px solid var(--st-cc-border);
+    margin: 2px auto;
+}
+
+#st_sb_qr_url_code {
+    font-family: ui-monospace, monospace;
+    font-size: 11.5px;
+    word-break: break-all;
+    color: var(--st-cc-muted);
 }
 
 /* Control Center Modal */
@@ -2893,7 +3067,10 @@ body.st-cc-open {
     .st-cc-backdrop *::after,
     .st-dock-root *,
     .st-dock-root *::before,
-    .st-dock-root *::after {
+    .st-dock-root *::after,
+    .st-qr-modal-backdrop *,
+    .st-qr-modal-backdrop *::before,
+    .st-qr-modal-backdrop *::after {
         transition-duration: 0.001ms !important;
         animation-duration: 0.001ms !important;
     }
@@ -2908,6 +3085,9 @@ html.st-ultra-lite .st-cc-backdrop *::after,
 html.st-ultra-lite .st-dock-root *,
 html.st-ultra-lite .st-dock-root *::before,
 html.st-ultra-lite .st-dock-root *::after,
+html.st-ultra-lite .st-qr-modal-backdrop *,
+html.st-ultra-lite .st-qr-modal-backdrop *::before,
+html.st-ultra-lite .st-qr-modal-backdrop *::after,
 html.st-ios-ultra-lite .st-cc-summary *,
 html.st-ios-ultra-lite .st-cc-summary *::before,
 html.st-ios-ultra-lite .st-cc-summary *::after,
@@ -2916,7 +3096,10 @@ html.st-ios-ultra-lite .st-cc-backdrop *::before,
 html.st-ios-ultra-lite .st-cc-backdrop *::after,
 html.st-ios-ultra-lite .st-dock-root *,
 html.st-ios-ultra-lite .st-dock-root *::before,
-html.st-ios-ultra-lite .st-dock-root *::after {
+html.st-ios-ultra-lite .st-dock-root *::after,
+html.st-ios-ultra-lite .st-qr-modal-backdrop *,
+html.st-ios-ultra-lite .st-qr-modal-backdrop *::before,
+html.st-ios-ultra-lite .st-qr-modal-backdrop *::after {
     transition-duration: 0.001ms !important;
     animation-duration: 0.001ms !important;
 }

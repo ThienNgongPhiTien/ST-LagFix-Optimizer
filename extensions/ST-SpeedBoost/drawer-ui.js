@@ -14,12 +14,12 @@ import {
     rewriteBackgroundElementProxy,
     shouldEnableDisplayImageProxy,
 } from './chat-viewport.js';
-import { mountInStLanQrWidget } from './qr-lan-widget.js';
+import { createLanQrModal, mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
-import { createUiThemeStudio } from './theme-studio.js';
+import { applyThemeToElement, createUiThemeStudio } from './theme-studio.js';
 
 const SVG_LIGHTNING = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
 const SVG_TAB_OVERVIEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
@@ -318,8 +318,60 @@ export function createDrawerUi(handle = {}) {
     let localExtFilterHandle = null;
     /** @type {ReturnType<typeof mountInStLanQrWidget> | null} */
     let lanQrHandle = null;
+    /** @type {ReturnType<typeof createLanQrModal> | null} */
+    let lanQrModal = null;
+    /** @type {Promise<any> | null} */
+    let companionHostPromise = null;
+    /** @type {any} */
+    let companionHostHandle = null;
     /** @type {(() => void) | null} */
     let cleanupFn = null;
+
+    const syncLanQrModalTheme = () => {
+        if (!themeStudio) return;
+        const qrBackdrop = document.getElementById('st_sb_lan_qr_modal_backdrop');
+        if (qrBackdrop) {
+            applyThemeToElement(qrBackdrop, themeStudio.getConfig(), { isDock: false });
+        }
+    };
+
+    const ensureCompanionHost = () => {
+        if (!companionHostPromise) {
+            companionHostPromise = import('./companion-host.js')
+                .then(({ createCompanionHost }) => {
+                    const host = createCompanionHost({
+                        win: window,
+                        doc: document,
+                        fetchFn: (input, init) => fetch(input, init),
+                    });
+                    companionHostHandle = host;
+                    return host;
+                })
+                .catch((err) => {
+                    companionHostPromise = null;
+                    throw err;
+                });
+        }
+        return companionHostPromise;
+    };
+
+    /**
+     * @param {'lite' | 'full'} [initialMode]
+     */
+    const openLanQrModal = async (initialMode = 'lite') => {
+        if (!lanQrModal) {
+            lanQrModal = createLanQrModal({
+                doc: document,
+                win: window,
+                nav: typeof navigator !== 'undefined' ? navigator : window?.navigator,
+                fetchFn: (input, init) => fetch(input, init),
+                ensureCompanionHost,
+                onStateChange: () => syncLanQrModalTheme(),
+            });
+        }
+        await lanQrModal.open(initialMode);
+        syncLanQrModalTheme();
+    };
 
     /** @param {boolean} shouldRefreshExisting */
     const ensureLocalExtFilterMounted = (shouldRefreshExisting) => {
@@ -380,6 +432,7 @@ export function createDrawerUi(handle = {}) {
 
         const initThinMode = normalizeIosThinClientMode(prefs.iosThinClient);
         const initHideFloatingWidgets = syncHideFloatingWidgetsFromStorage();
+        const isLoopbackHost = isLoopbackHostname(getActiveHostname());
         const wiCacheHw = getEffectiveWiHw();
         const resolvedVersion = String(
             env?.toolVersion
@@ -449,10 +502,16 @@ export function createDrawerUi(handle = {}) {
                   </label>
                 </div>
 
-                <button type="button" class="st-cc-open-cta" id="st_sb_open_center_btn">
-                  ${SVG_LIGHTNING}
-                  <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
-                </button>
+                <div class="st-cc-cta-row">
+                  <button type="button" class="st-cc-open-cta" id="st_sb_open_center_btn">
+                    ${SVG_LIGHTNING}
+                    <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
+                  </button>
+                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR kết nối điện thoại (Chế độ Siêu Nhẹ Lite hoặc ST Đầy Đủ)">
+                    <span aria-hidden="true">📱</span>
+                    <span>Mã QR Điện Thoại</span>
+                  </button>` : ''}
+                </div>
               </div>
             </div>
           </div>
@@ -600,6 +659,7 @@ export function createDrawerUi(handle = {}) {
         const mobileTabHtml = `
           <div class="st-cc-card">
             <h3 class="st-cc-card-title">Kết Nối Điện Thoại Qua Wi-Fi LAN</h3>
+            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">⚡ Mở Popup Mã QR 2 Chế Độ (Lite / ST Đầy Đủ)</button></div>` : ''}
             <div id="st_sb_lan_qr_mount" style="display:none;"></div>
             <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>).</div>
           </div>
@@ -961,7 +1021,7 @@ export function createDrawerUi(handle = {}) {
                 <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_download">Tải Log (.log)</button>
                 <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_reset">Ghi lại</button>
               </div>
-              <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
+              <span class="st-speedboost-hint" id="st_sb_laglog_hint">Tự động lưu nguyên log qua F5 (giữ tối đa 24 giờ trong <code>localStorage</code>, bấm <b>Ghi lại</b> để xóa bắt đầu mới). Thông báo ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
               <label class="st-speedboost-row" style="margin-top:8px;">
                 <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
                 <span>
@@ -1089,6 +1149,7 @@ export function createDrawerUi(handle = {}) {
             doc: document,
             win: window,
             storage: getSafeLocalStorage(),
+            onChange: () => syncLanQrModalTheme(),
         });
         const themeStudioMount = document.getElementById('st_sb_theme_studio_mount');
         if (themeStudioMount) {
@@ -1341,6 +1402,12 @@ export function createDrawerUi(handle = {}) {
 
         document.getElementById('st_sb_open_center_btn')?.addEventListener('click', (ev) => {
             controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_open_center_btn'));
+        });
+        document.getElementById('st_sb_open_qr_modal_btn')?.addEventListener('click', () => {
+            openLanQrModal('lite').catch(() => {});
+        });
+        document.getElementById('st_sb_tab3_open_qr_modal_btn')?.addEventListener('click', () => {
+            openLanQrModal('lite').catch(() => {});
         });
         document.getElementById('st_sb_quick_dock')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_dock'));
@@ -1731,7 +1798,8 @@ export function createDrawerUi(handle = {}) {
                     ? `<span style="color:#fca5a5;"><b>${s.realFreezeCount} đợt đơ</b> (nặng nhất ${(s.maxFreezeMs / 1000).toFixed(1)}s)</span>`
                     : '<span style="color:#6ee7b7;"><b>Mượt</b> (0 đợt đơ ≥500ms)</span>');
             const heapStr = s.heapMB ? ` • Heap ${s.heapMB} MB` : '';
-            statusEl.innerHTML = `<b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
+            const reloadStr = s.reloadCount > 0 ? ` • Giữ qua F5 (×${s.reloadCount})` : '';
+            statusEl.innerHTML = `<b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}${reloadStr}`;
             refreshPreSendUi();
         }
 
@@ -2182,6 +2250,11 @@ export function createDrawerUi(handle = {}) {
             window.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
             localExtFilterHandle?.destroy?.();
             localExtFilterHandle = null;
+            lanQrModal?.destroy?.();
+            lanQrModal = null;
+            companionHostHandle?.destroy?.();
+            companionHostHandle = null;
+            companionHostPromise = null;
             lanQrHandle?.destroy?.();
             lanQrHandle = null;
             floatingDock?.destroy?.();

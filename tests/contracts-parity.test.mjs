@@ -90,7 +90,13 @@ test('PLUGIN_ROUTES stays in parity between st-v10-server-plugin.mjs, st-v10-plu
     assert.equal(Object.isFrozen(PLUGIN_ROUTES), true);
 
     const PLUGIN_PREFIX = '/api/plugins/st-lagfix-server';
+    const SERVER_ROUTE_FILES = new Set([
+        'st-v10-server-plugin.mjs',
+        'st-companion-relay.mjs',
+    ]);
     const serverSrc = readRepoFile('templates/st-v10-server-plugin.mjs');
+    const relaySrc = readRepoFile('templates/st-companion-relay.mjs');
+    const combinedServerSrc = `${serverSrc}\n${relaySrc}`;
     const pluginClientSrc = readRepoFile('templates/st-v10-plugin-client.js');
 
     // st-v10-plugin-client.js provides the generic fetchPluginFirst() adapter while
@@ -103,17 +109,23 @@ test('PLUGIN_ROUTES stays in parity between st-v10-server-plugin.mjs, st-v10-plu
         [...healthRoutesMatch[1].matchAll(/'(\/[^']+)'/g)].map((m) => m[1]),
     );
     const registeredSubpaths = new Set(
-        [...serverSrc.matchAll(/router\.(?:get|post)\('(\/[^']+)'/g)].map((m) => m[1]),
+        [...combinedServerSrc.matchAll(/router\.(?:get|post)\('(\/[^']+)'/g)].map((m) => m[1]),
     );
 
     const clientCallerFiles = [
         ...listJsFilesRecursive(path.join(REPO_ROOT, 'templates'))
-            .filter((f) => path.basename(f) !== 'st-v10-server-plugin.mjs'),
+            .filter((f) => !SERVER_ROUTE_FILES.has(path.basename(f))),
         ...listJsFilesRecursive(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost')),
         ...listJsFilesRecursive(path.join(REPO_ROOT, 'modules/patches')),
     ];
     const combinedClientSrc = clientCallerFiles
-        .map((f) => fs.readFileSync(f, 'utf8'))
+        .map((f) => {
+            let src = fs.readFileSync(f, 'utf8');
+            if (/(?:var|const|let)\s+API\s*=\s*['"]\/api\/plugins\/st-lagfix-server['"]/.test(src)) {
+                src = src.replace(/\bAPI\s*\+\s*['"](\/[a-z0-9-]+)['"]/g, `${PLUGIN_PREFIX}$1`);
+            }
+            return src;
+        })
         .join('\n');
 
     const SERVER_ONLY_ROUTES = new Set([

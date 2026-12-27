@@ -97,6 +97,18 @@ export const PLUGIN_ROUTES = Object.freeze({
     PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
     IMG_PROXY: '/api/plugins/st-lagfix-server/img-proxy',
     LAN_INFO: '/api/plugins/st-lagfix-server/lan-info',
+    LITE: '/api/plugins/st-lagfix-server/lite',
+    LITE_PAIR: '/api/plugins/st-lagfix-server/lite-pair',
+    LITE_STREAM: '/api/plugins/st-lagfix-server/lite-stream',
+    LITE_CMD: '/api/plugins/st-lagfix-server/lite-cmd',
+    LITE_MEDIA: '/api/plugins/st-lagfix-server/lite-media',
+    LITE_HOST_REGISTER: '/api/plugins/st-lagfix-server/lite-host-register',
+    LITE_HOST_EVENTS: '/api/plugins/st-lagfix-server/lite-host-events',
+    LITE_HOST_STATE: '/api/plugins/st-lagfix-server/lite-host-state',
+    LITE_HOST_DELTA: '/api/plugins/st-lagfix-server/lite-host-delta',
+    LITE_HOST_MEDIA: '/api/plugins/st-lagfix-server/lite-host-media',
+    LITE_HOST_ROTATE: '/api/plugins/st-lagfix-server/lite-host-rotate',
+    LITE_HOST_REVOKE: '/api/plugins/st-lagfix-server/lite-host-revoke',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

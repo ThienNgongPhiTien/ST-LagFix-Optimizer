@@ -4,6 +4,20 @@
 
 ---
 
+## [15.0.0] - 2026-12-28 — Mobile Lite Companion (`/lite`), Nút Mã QR Điện Thoại 1 Chạm & Giữ Log LagLog Qua F5
+
+> Bản phát hành đột phá giúp điện thoại (iPhone / iPad / Android qua Wi-Fi LAN) điều khiển trực tiếp phiên SillyTavern đang mở trên tab PC thông qua giao diện siêu nhẹ `/lite` (`~52 KB`), giữ nguyên 100% hook extension/EJS/MVU/World Info/lưu JSONL trên PC và nâng cấp mã QR 1 chạm. Giữ nguyên **`0 npm install`**, `PolyForm Strict License 1.0.0`, `SAVE-SAFETY-INVARIANTS.md`, `extensions/ST-SpeedBoost/index.js` (`648/650` dòng), `modules/patcher.mjs` (`598/600` dòng) và `extensions/ST-SpeedBoost/server-ram-panel.js` (`0` dòng thay đổi).
+
+- **📱 PC Tab Gánh Lõi + Mobile Lite Companion (`/lite`, `< 60 KB`) ([templates/st-companion-relay.mjs](templates/st-companion-relay.mjs), [templates/st-lite-companion-ui.mjs](templates/st-lite-companion-ui.mjs), [extensions/ST-SpeedBoost/companion-host.js](extensions/ST-SpeedBoost/companion-host.js), [templates/st-v10-server-plugin.mjs](templates/st-v10-server-plugin.mjs)):**
+  - Kiến trúc 3 tầng giữ 100% hook SillyTavern (Prompt Template/EJS, JS-Slash-Runner/MVU, Regex, World Info, lưu JSONL gốc) chạy trên tab PC (cảnh báo `Web Lock` nếu mở nhiều tab, `0` timer chạy ngầm khi tắt), truyền trạng thái & stream theo thời gian thực qua SSE (`/lite-stream`) và hàng đợi lệnh (`/lite-cmd`).
+  - Trang `/lite` tự chứa toàn bộ (`53.234 B` < `61.440 B`, `0` yêu cầu ngoài, `0` `<iframe>` sống, `0` `backdrop-filter`, `< 800` nút DOM, cuộn chạm mượt `60 FPS`, `0` timer khi đứng yên): hỗ trợ gõ tiếng Việt IME (`>= 16px`) + tự lưu nháp theo chat, bảng chỉ số MVU HTML thuần có tìm kiếm, thanh Quick Reply / nút chọn cốt truyện, Đổi Thẻ / Đổi Chat, nạp tin cũ phân trang, và Swipe / Tạo lại / Sửa / Xóa tin cuối an toàn (qua `deleteMessage`, giữ nguyên swipe & metadata).
+  - Bảo mật 2 tầng (lọc HTML/CSS an toàn trên PC & trong trình duyệt di động, chặn prototype pollution `__proto__`/`constructor`), chuyển ảnh cục bộ qua `/img-proxy` và ảnh `data:image/*` qua `/lite-media`, cách ly đa người dùng theo `userHandle` (`enableUserAccounts`).
+- **📲 Nút Mã QR Điện Thoại 1 Chạm & Popup QR 2 Chế Độ ([extensions/ST-SpeedBoost/qr-lan-widget.js](extensions/ST-SpeedBoost/qr-lan-widget.js), [extensions/ST-SpeedBoost/drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js), [extensions/ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css)):**
+  - Đưa nút **📱 Mã QR Điện Thoại** ra ngay hộp thu gọn `ST-SpeedBoost` (chỉ hiện trên PC `localhost`).
+  - Nâng cấp bộ vẽ mã QR lên ISO Version 5–6 (`106 byte`), hỗ trợ quét vào thẳng 1 chạm bằng token ngắn hạn qua URL fragment (`#t=` → đổi cookie `HttpOnly` và xóa `#t=` ngay khi khởi chạy để không lộ vào `access.log`), tùy chọn bật mã PIN 6 số, 1 chạm **Thu hồi mọi thiết bị**, và chuyển nhanh giữa QR **Lite Companion** và **ST Đầy Đủ**.
+- **🩺 LagLog Tự Giữ Nguyên Log Qua F5 ([extensions/ST-SpeedBoost/profiler.js](extensions/ST-SpeedBoost/profiler.js), [extensions/ST-SpeedBoost/drawer-ui.js](extensions/ST-SpeedBoost/drawer-ui.js)):**
+  - Khi đang bật LagLog / PreSendTracer, log tự lưu vào `localStorage` (`<= 220 KB`, hạn 24 giờ, `0` listener khi tắt) và tự khôi phục nối tiếp sau khi bấm F5; bấm **Ghi lại** để xóa sạch bắt đầu mới.
+
 ## [14.5.1] - 2026-12-28 — Sửa Lỗi Nút Nổi Bị Hiện Lại Sau Khi Đóng Bảng Tiện Ích Trên Bộ Gom Nút Nổi
 
 - **Khóa trạng thái thu gọn cho nút nổi đang `parked` & hỗ trợ nút tạm ẩn (`display: none` / `v-if`) khi mở-đóng bảng tiện ích ([extensions/ST-SpeedBoost/floating-dock.js](extensions/ST-SpeedBoost/floating-dock.js), [extensions/ST-SpeedBoost/style.css](extensions/ST-SpeedBoost/style.css)):**
