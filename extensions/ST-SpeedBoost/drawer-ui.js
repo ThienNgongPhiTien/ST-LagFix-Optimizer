@@ -961,7 +961,7 @@ export function createDrawerUi(handle = {}) {
                 <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_download">Tải Log (.log)</button>
                 <button type="button" class="st-cc-btn-ghost" id="st_sb_ll_reset">Ghi lại</button>
               </div>
-              <span class="st-speedboost-hint" id="st_sb_laglog_hint">Thông báo LagLog ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
+              <span class="st-speedboost-hint" id="st_sb_laglog_hint">Tự động lưu nguyên log qua F5 (giữ tối đa 24 giờ trong <code>localStorage</code>, bấm <b>Ghi lại</b> để xóa bắt đầu mới). Thông báo ngoài màn hình tự ẩn khi mượt; chỉ hiện ngắn khi có đơ ≥500ms rồi tự tắt sau 90 giây.</span>
               <label class="st-speedboost-row" style="margin-top:8px;">
                 <input type="checkbox" id="st_sb_presend_tracer" ${prefs.preSendTracer === true ? 'checked' : ''} />
                 <span>
@@ -1731,7 +1731,8 @@ export function createDrawerUi(handle = {}) {
                     ? `<span style="color:#fca5a5;"><b>${s.realFreezeCount} đợt đơ</b> (nặng nhất ${(s.maxFreezeMs / 1000).toFixed(1)}s)</span>`
                     : '<span style="color:#6ee7b7;"><b>Mượt</b> (0 đợt đơ ≥500ms)</span>');
             const heapStr = s.heapMB ? ` • Heap ${s.heapMB} MB` : '';
-            statusEl.innerHTML = `<b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}`;
+            const reloadStr = s.reloadCount > 0 ? ` • Giữ qua F5 (×${s.reloadCount})` : '';
+            statusEl.innerHTML = `<b>LagLog v${s.version || '1.2'}:</b> ${stateStr} • ${s.slowApiCount} API chậm${heapStr}${reloadStr}`;
             refreshPreSendUi();
         }
 

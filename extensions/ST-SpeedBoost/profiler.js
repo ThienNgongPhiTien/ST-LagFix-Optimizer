@@ -1,8 +1,77 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
-// ST-LagProfiler v1.4.4 (Integrated module inside unified ST-SpeedBoost & LagLog)
+// ST-LagProfiler v1.5.2 (Integrated module inside unified ST-SpeedBoost & LagLog)
 // Author: Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)
 // Privacy-safe: NEVER records chat text, prompts, lorebook text, or secrets/API keys.
+
+export const LAGLOG_STORAGE_KEY = 'st_sb_laglog_session_v1';
+const LAGLOG_PERSIST_TTL_MS = 24 * 60 * 60 * 1000;
+const LAGLOG_PERSIST_MAX_CHARS = 220 * 1024;
+const LAGLOG_PERSIST_DEBOUNCE_MS = 4000;
+
+/**
+ * @param {any} v
+ * @param {number} cap
+ */
+function sliceArrayTail(v, cap) {
+    return Array.isArray(v) ? v.slice(-cap) : [];
+}
+
+/**
+ * Serializes a LagLog snapshot while enforcing the <= 220 KB storage budget.
+ * @param {Record<string, any>} payload
+ * @returns {string}
+ */
+function serializeLagLogSnapshot(payload) {
+    let raw = JSON.stringify(payload);
+    if (raw.length <= LAGLOG_PERSIST_MAX_CHARS) return raw;
+
+    const pass1 = {
+        ...payload,
+        events: Array.isArray(payload.events) ? payload.events.slice(-60).map((e) => ({
+            t: e?.t,
+            card: e?.card,
+            tag: e?.tag,
+            detail: typeof e?.detail === 'string' ? e.detail.slice(0, 200) : e?.detail,
+        })) : [],
+        microStalls: Array.isArray(payload.microStalls) ? payload.microStalls.slice(-30) : [],
+        domSnapshots: Array.isArray(payload.domSnapshots) ? payload.domSnapshots.slice(-6) : [],
+    };
+    raw = JSON.stringify(pass1);
+    if (raw.length <= LAGLOG_PERSIST_MAX_CHARS) return raw;
+
+    const pass2 = {
+        ...pass1,
+        events: pass1.events.slice(-30),
+        freezes: Array.isArray(payload.freezes) ? payload.freezes.slice(-50) : [],
+        slowApis: Array.isArray(payload.slowApis) ? payload.slowApis.slice(-40) : [],
+        scrollJanks: Array.isArray(payload.scrollJanks) ? payload.scrollJanks.slice(-20) : [],
+        errors: Array.isArray(payload.errors) ? payload.errors.slice(-20) : [],
+        domSnapshots: pass1.domSnapshots.slice(-3),
+        preSendTraces: Array.isArray(payload.preSendTraces) ? payload.preSendTraces.slice(-5) : [],
+    };
+    raw = JSON.stringify(pass2);
+    if (raw.length <= LAGLOG_PERSIST_MAX_CHARS) return raw;
+
+    return JSON.stringify({
+        version: 1,
+        savedAt: payload.savedAt,
+        bootAt: payload.bootAt,
+        reloadCount: payload.reloadCount || 0,
+        activeCard: payload.activeCard || '(chưa mở thẻ)',
+        maxFreezeMs: payload.maxFreezeMs || 0,
+        realFreezeCount: payload.realFreezeCount || 0,
+        lastScrollFps: payload.lastScrollFps ?? null,
+        events: [],
+        microStalls: [],
+        freezes: Array.isArray(payload.freezes) ? payload.freezes.slice(-20) : [],
+        slowApis: Array.isArray(payload.slowApis) ? payload.slowApis.slice(-20) : [],
+        scrollJanks: [],
+        errors: Array.isArray(payload.errors) ? payload.errors.slice(-15) : [],
+        domSnapshots: [],
+        preSendTraces: Array.isArray(payload.preSendTraces) ? payload.preSendTraces.slice(-5) : [],
+    });
+}
 
 /**
  * Initializes the integrated lag profiler and optional PreSendTracer on `window.__ST_LAG_PROFILER__`.
@@ -14,7 +83,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     if (win.__ST_LAG_PROFILER_LOADED__) return;
     win.__ST_LAG_PROFILER_LOADED__ = true;
 
-    const VERSION = '1.5.1';
+    const VERSION = '1.5.2';
     let profilerEnabled = !!enabled;
     let preSendTracerEnabled = !!preSendTracer;
     const MAX_PRESEND_TRACES = 10;
@@ -63,6 +132,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
      *   realFreezeCount: number,
      *   lastScrollFps: number | null,
      *   stHooked: boolean,
+     *   reloadCount: number,
      * }} */
     const state = {
         bootAt: new Date().toISOString(),
@@ -83,7 +153,216 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         realFreezeCount: 0,
         lastScrollFps: null,
         stHooked: false,
+        reloadCount: 0,
     };
+
+    let hydratedFromStorage = false;
+    let isHydrating = false;
+    let persistDirty = false;
+    /** @type {any} */
+    let persistTimer = null;
+    let persistListenersBound = false;
+
+    function getPersistStorage() {
+        try {
+            if (win?.localStorage) return win.localStorage;
+            if (typeof globalThis !== 'undefined' && globalThis.localStorage) return globalThis.localStorage;
+        } catch {}
+        return null;
+    }
+
+    function hasMeaningfulData() {
+        return Boolean(
+            state.freezes.length
+            || state.microStalls.length
+            || state.slowApis.length
+            || state.scrollJanks.length
+            || state.errors.length
+            || state.domSnapshots.length
+            || preSendTraces.length
+            || state.events.length > 1
+            || state.reloadCount > 0,
+        );
+    }
+
+    function clearPersistTimer() {
+        if (persistTimer != null) {
+            clearTimeout(persistTimer);
+            persistTimer = null;
+        }
+    }
+
+    function flushPersistNow() {
+        clearPersistTimer();
+        persistDirty = false;
+        if (!profilerEnabled && !preSendTracerEnabled) return false;
+        const store = getPersistStorage();
+        if (!store || typeof store.setItem !== 'function') return false;
+        if (!hasMeaningfulData()) {
+            try { store.removeItem?.(LAGLOG_STORAGE_KEY); } catch {}
+            return false;
+        }
+        const payload = {
+            version: 1,
+            savedAt: Date.now(),
+            bootAt: state.bootAt,
+            reloadCount: state.reloadCount,
+            activeCard: state.activeCard,
+            maxFreezeMs: state.maxFreezeMs,
+            realFreezeCount: state.realFreezeCount,
+            lastScrollFps: state.lastScrollFps,
+            events: state.events.slice(-MAX_EVENTS),
+            microStalls: state.microStalls.slice(-MAX_MICRO_STALLS),
+            freezes: state.freezes.slice(-MAX_FREEZES),
+            slowApis: state.slowApis.slice(-MAX_SLOW_APIS),
+            scrollJanks: state.scrollJanks.slice(-60),
+            errors: state.errors.slice(-MAX_ERRORS),
+            domSnapshots: state.domSnapshots.slice(-16),
+            preSendTraces: preSendTraces.slice(-MAX_PRESEND_TRACES),
+        };
+        try {
+            store.setItem(LAGLOG_STORAGE_KEY, serializeLagLogSnapshot(payload));
+            return true;
+        } catch {
+            try {
+                store.setItem(LAGLOG_STORAGE_KEY, JSON.stringify({
+                    version: 1,
+                    savedAt: payload.savedAt,
+                    bootAt: payload.bootAt,
+                    reloadCount: payload.reloadCount,
+                    activeCard: payload.activeCard,
+                    maxFreezeMs: payload.maxFreezeMs,
+                    realFreezeCount: payload.realFreezeCount,
+                    lastScrollFps: payload.lastScrollFps,
+                    events: [],
+                    microStalls: [],
+                    freezes: payload.freezes.slice(-20),
+                    slowApis: payload.slowApis.slice(-20),
+                    scrollJanks: [],
+                    errors: payload.errors.slice(-15),
+                    domSnapshots: [],
+                    preSendTraces: payload.preSendTraces.slice(-5),
+                }));
+                return true;
+            } catch {
+                return false;
+            }
+        }
+    }
+
+    function schedulePersist() {
+        if (isHydrating || (!profilerEnabled && !preSendTracerEnabled)) return;
+        persistDirty = true;
+        if (persistTimer != null) return;
+        persistTimer = setTimeout(() => {
+            persistTimer = null;
+            if (!persistDirty) return;
+            if (win.__ST_IS_SCROLLING__ || win.__ST_STREAM_ACTIVE__) {
+                schedulePersist();
+                return;
+            }
+            flushPersistNow();
+        }, LAGLOG_PERSIST_DEBOUNCE_MS);
+    }
+
+    const onPersistPageHide = () => {
+        flushPersistNow();
+    };
+
+    const onPersistVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+            flushPersistNow();
+        }
+    };
+
+    function syncPersistListeners() {
+        const shouldPersist = profilerEnabled || preSendTracerEnabled;
+        if (shouldPersist && !persistListenersBound) {
+            win.addEventListener?.('pagehide', onPersistPageHide);
+            document.addEventListener?.('visibilitychange', onPersistVisibilityChange);
+            persistListenersBound = true;
+        } else if (!shouldPersist && persistListenersBound) {
+            win.removeEventListener?.('pagehide', onPersistPageHide);
+            document.removeEventListener?.('visibilitychange', onPersistVisibilityChange);
+            persistListenersBound = false;
+            clearPersistTimer();
+        }
+    }
+
+    function hydrateFromStorageOnce() {
+        if (hydratedFromStorage) return false;
+        hydratedFromStorage = true;
+        const store = getPersistStorage();
+        if (!store || typeof store.getItem !== 'function') return false;
+        let parsed = null;
+        try {
+            const raw = store.getItem(LAGLOG_STORAGE_KEY);
+            if (!raw) return false;
+            parsed = JSON.parse(raw);
+        } catch {
+            try { store.removeItem?.(LAGLOG_STORAGE_KEY); } catch {}
+            return false;
+        }
+        if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
+            try { store.removeItem?.(LAGLOG_STORAGE_KEY); } catch {}
+            return false;
+        }
+        const savedAt = Number(parsed.savedAt);
+        if (!Number.isFinite(savedAt) || Date.now() - savedAt > LAGLOG_PERSIST_TTL_MS) {
+            try { store.removeItem?.(LAGLOG_STORAGE_KEY); } catch {}
+            return false;
+        }
+
+        const prevEvents = sliceArrayTail(parsed.events, MAX_EVENTS);
+        const prevMicro = sliceArrayTail(parsed.microStalls, MAX_MICRO_STALLS);
+        const prevFreezes = sliceArrayTail(parsed.freezes, MAX_FREEZES);
+        const prevSlowApis = sliceArrayTail(parsed.slowApis, MAX_SLOW_APIS);
+        const prevJanks = sliceArrayTail(parsed.scrollJanks, 60);
+        const prevErrors = sliceArrayTail(parsed.errors, MAX_ERRORS);
+        const prevDomSnaps = sliceArrayTail(parsed.domSnapshots, 16);
+        const prevTraces = sliceArrayTail(parsed.preSendTraces, MAX_PRESEND_TRACES);
+        const hasPrev = Boolean(
+            prevEvents.length || prevMicro.length || prevFreezes.length || prevSlowApis.length
+            || prevJanks.length || prevErrors.length || prevDomSnaps.length || prevTraces.length,
+        );
+        if (!hasPrev) return false;
+
+        isHydrating = true;
+        try {
+            if (typeof parsed.bootAt === 'string' && parsed.bootAt) state.bootAt = parsed.bootAt;
+            if (typeof parsed.activeCard === 'string' && parsed.activeCard) state.activeCard = parsed.activeCard;
+            state.reloadCount = Math.max(0, Math.floor(Number(parsed.reloadCount) || 0)) + 1;
+            state.maxFreezeMs = Math.max(state.maxFreezeMs, Number(parsed.maxFreezeMs) || 0);
+            state.realFreezeCount += Math.max(0, Math.floor(Number(parsed.realFreezeCount) || 0));
+            if (state.lastScrollFps === null && typeof parsed.lastScrollFps === 'number' && Number.isFinite(parsed.lastScrollFps)) {
+                state.lastScrollFps = parsed.lastScrollFps;
+            }
+            state.events.splice(0, 0, ...prevEvents);
+            if (state.events.length > MAX_EVENTS) state.events.splice(0, state.events.length - MAX_EVENTS);
+            state.microStalls.splice(0, 0, ...prevMicro);
+            if (state.microStalls.length > MAX_MICRO_STALLS) state.microStalls.splice(0, state.microStalls.length - MAX_MICRO_STALLS);
+            state.freezes.splice(0, 0, ...prevFreezes);
+            if (state.freezes.length > MAX_FREEZES) state.freezes.splice(0, state.freezes.length - MAX_FREEZES);
+            state.slowApis.splice(0, 0, ...prevSlowApis);
+            if (state.slowApis.length > MAX_SLOW_APIS) state.slowApis.splice(0, state.slowApis.length - MAX_SLOW_APIS);
+            state.scrollJanks.splice(0, 0, ...prevJanks);
+            if (state.scrollJanks.length > 60) state.scrollJanks.splice(0, state.scrollJanks.length - 60);
+            state.errors.splice(0, 0, ...prevErrors);
+            if (state.errors.length > MAX_ERRORS) state.errors.splice(0, state.errors.length - MAX_ERRORS);
+            state.domSnapshots.splice(0, 0, ...prevDomSnaps);
+            if (state.domSnapshots.length > 25) state.domSnapshots.splice(0, state.domSnapshots.length - 25);
+            preSendTraces.splice(0, 0, ...prevTraces);
+            if (preSendTraces.length > MAX_PRESEND_TRACES) preSendTraces.splice(0, preSendTraces.length - MAX_PRESEND_TRACES);
+
+            addEvent(
+                'RELOAD',
+                `Khôi phục log trước khi F5 (lần #${state.reloadCount}: ${state.realFreezeCount} đơ, ${state.slowApis.length} API chậm, ${preSendTraces.length} PreSend)`,
+            );
+        } finally {
+            isHydrating = false;
+        }
+        return true;
+    }
 
     const nowMs = () => +(performance.now()).toFixed(1);
     const nowSec = () => +(performance.now() / 1000).toFixed(2);
@@ -107,6 +386,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     function pushCapped(arr, item, limit) {
         arr.push(item);
         if (arr.length > limit) arr.shift();
+        schedulePersist();
     }
 
     function addEvent(tag, detail) {
@@ -1109,7 +1389,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
 
     function setPreSendTracerEnabled(next) {
         preSendTracerEnabled = !!next;
+        if (preSendTracerEnabled) hydrateFromStorageOnce();
         syncFetchWrapper();
+        syncPersistListeners();
         if (preSendTracerEnabled) startPreSendTracer();
         else stopPreSendTracer();
         notifySubscribers();
@@ -1122,6 +1404,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     function clearPreSendTraces() {
         preSendTraces.length = 0;
         activePreSend = null;
+        flushPersistNow();
         notifySubscribers();
     }
 
@@ -1140,6 +1423,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             '  Tác giả: Thiên Ngỗng Phi Tiên (ST-LagFix Optimizer)',
             `  Thời gian bắt đầu phiên : ${state.bootAt}`,
             `  Thời gian xuất báo cáo  : ${new Date().toISOString()} (đã mở ${(performance.now() / 1000).toFixed(1)}s)`,
+            ...(state.reloadCount > 0 ? [`  Số lần F5 giữ log       : ${state.reloadCount} lần (tự động lưu cục bộ qua F5)`] : []),
             '  (An toàn quyền riêng tư: KHÔNG lưu nội dung chat, prompt hay API key)',
             '========================================================================',
             '',
@@ -1307,6 +1591,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
             gpuRenderer: state.gpu.renderer,
             gpuWarning: state.gpu.warning,
             heapMB: heap ? heap.usedMB : null,
+            reloadCount: state.reloadCount,
         };
     }
 
@@ -1372,6 +1657,10 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
 
     function resetData() {
+        clearPersistTimer();
+        persistDirty = false;
+        state.bootAt = new Date().toISOString();
+        state.reloadCount = 0;
         state.events.length = 0;
         state.microStalls.length = 0;
         state.freezes.length = 0;
@@ -1382,7 +1671,13 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         state.maxFreezeMs = 0;
         state.realFreezeCount = 0;
         state.lastScrollFps = null;
-        addEvent('RESET', 'Đã xóa dữ liệu cũ — sẵn sàng đo thẻ mới');
+        try { getPersistStorage()?.removeItem?.(LAGLOG_STORAGE_KEY); } catch {}
+        isHydrating = true;
+        try {
+            addEvent('RESET', 'Đã xóa dữ liệu cũ — sẵn sàng đo thẻ mới');
+        } finally {
+            isHydrating = false;
+        }
         updateBadge();
         if (!uiPanelEl || !uiPanelEl.classList.contains('open')) {
             hideHost();
@@ -1505,7 +1800,11 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
 
     // Boot
+    if (profilerEnabled || preSendTracerEnabled) {
+        hydrateFromStorageOnce();
+    }
     syncFetchWrapper();
+    syncPersistListeners();
     if (preSendTracerEnabled) startPreSendTracer();
     if (profilerEnabled) {
         ensureEnvProbed();
@@ -1520,7 +1819,9 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
     }
     function setEnabled(next) {
         profilerEnabled = !!next;
+        if (profilerEnabled) hydrateFromStorageOnce();
         syncFetchWrapper();
+        syncPersistListeners();
         if (profilerEnabled) {
             ensureEnvProbed();
             if (!state.events.length) {
@@ -1568,6 +1869,7 @@ export function initLagProfiler({ enabled = true, preSendTracer = false } = {}) 
         buildReportText,
         downloadReport,
         copyReport,
+        flushPersist: flushPersistNow,
         reset: resetData,
         getSummary,
         openPanel,
