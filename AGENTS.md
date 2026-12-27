@@ -22,7 +22,7 @@
 - `public/` — Optimizer local Web UI (`http://127.0.0.1:8787`).
 - `bug-hunter/` — real-server + real-browser regression suite running inside isolated `--dataRoot` sandboxes.
 - `tests/` — `node:test` unit & property tests (`tests/helpers/mock-st-sandbox.mjs`, `tests/fixtures/st-vanilla/`).
-- `scripts/` — release/maintenance helpers (`bump-version.mjs`, version check).
+- `scripts/` — release/maintenance helpers (`bump-version.mjs`, `ship-release.mjs` [excluded from release zip], version/lint/typecheck runners).
 
 ## 2. Six Immutable Invariants
 
@@ -71,6 +71,12 @@ npm run version:check
 
 # Bump version everywhere safely
 node scripts/bump-version.mjs 11.6.0
+
+# One-command release pipeline (Pre-check -> Push/PR -> Watch CI -> Merge -> Signed Tag -> Watch release.yml -> Verify ZIP -> Apply ST)
+node scripts/ship-release.mjs --dry-run
+node scripts/ship-release.mjs --merge --admin --zip-dir "<release-zip-dir>" --st-dir "<path-to-sillytavern>"
+# Optional flags: --no-merge | --no-release | --no-apply | --no-admin | --user <handle> | --pr-title "<title>"
+# Env fallbacks (avoid hardcoding local paths): ST_RELEASE_ZIP_DIR, ST_LIVE_DIR
 
 # Focused Bug Hunter smoke run (run once at end of batch, not per edit)
 npm run bug-hunter:smoke

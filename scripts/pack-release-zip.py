@@ -47,6 +47,9 @@ SKIP_DIR_NAMES = {
 }
 
 SKIP_EXTS = {'.zip', '.log', '.tmp'}
+SKIP_REL_PATHS = {
+    'scripts/ship-release.mjs',
+}
 EXEC_EXTS = {'.sh', '.command'}
 
 
@@ -136,6 +139,8 @@ def build_zip(
                         continue
                     fp = os.path.join(root, fn)
                     arc = os.path.relpath(fp, src_root).replace(os.sep, '/')
+                    if arc in SKIP_REL_PATHS:
+                        continue
                     file_hash = add_file_to_zip(zf, fp, arc, fixed_dt)
                     added.append((arc, file_hash))
 
