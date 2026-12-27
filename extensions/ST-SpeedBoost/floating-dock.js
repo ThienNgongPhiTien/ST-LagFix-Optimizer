@@ -389,6 +389,15 @@ function getElementClasses(el) {
 }
 
 /**
+ * @param {any} node
+ * @returns {any[]}
+ */
+function getElementChildren(node) {
+    const c = node?.children;
+    return (c && typeof c.length === 'number' && c.length > 0) ? Array.from(c) : [];
+}
+
+/**
  * @param {any} el
  * @returns {string}
  */
@@ -407,7 +416,7 @@ function findImgAlt(el) {
             }
         }
     } catch {}
-    const stack = Array.isArray(el?.children) ? [...el.children] : [];
+    const stack = getElementChildren(el);
     let visited = 0;
     while (stack.length > 0 && visited < 40) {
         const node = stack.shift();
@@ -417,9 +426,8 @@ function findImgAlt(el) {
             const alt = String(safeGetAttr(node, 'alt') ?? node.alt ?? '').trim();
             if (alt) return alt;
         }
-        if (Array.isArray(node.children)) {
-            for (const c of node.children) stack.push(c);
-        }
+        const kids = getElementChildren(node);
+        for (let i = 0; i < kids.length; i++) stack.push(kids[i]);
     }
     return '';
 }
@@ -574,16 +582,15 @@ function containsVisibleEditable(el) {
         }
     } catch {}
 
-    const stack = Array.isArray(el?.children) ? [...el.children] : [];
+    const stack = getElementChildren(el);
     let visited = 0;
     while (stack.length > 0 && visited < 200) {
         const cur = stack.shift();
         visited++;
         if (!cur) continue;
         if (isEditableElement(cur) && isEditableNodeVisible(cur)) return true;
-        if (Array.isArray(cur.children)) {
-            for (const c of cur.children) stack.push(c);
-        }
+        const kids = getElementChildren(cur);
+        for (let i = 0; i < kids.length; i++) stack.push(kids[i]);
     }
     return false;
 }
@@ -1578,7 +1585,7 @@ export function createFloatingDockController(opts = {}) {
             if (state.pointerId != null) triggerEl?.releasePointerCapture?.(state.pointerId);
         } catch {}
 
-        suppressClickUntil = nowMs() + 250;
+        suppressClickUntil = nowMs() + (state.moved || ev?.type === 'pointercancel' ? 250 : 350);
         if (state.moved) {
             setEdgeYPercent(Math.round(state.pendingPct));
         } else if (ev?.type !== 'pointercancel') {
@@ -1717,7 +1724,10 @@ export function createFloatingDockController(opts = {}) {
             if (nowMs() < suppressClickUntil) return;
             toggle();
         });
-        scrimEl.addEventListener?.('click', () => close());
+        scrimEl.addEventListener?.('click', () => {
+            if (nowMs() < suppressClickUntil) return;
+            close();
+        });
         closeBtn.addEventListener?.('click', () => close());
         prevBtnEl.addEventListener?.('click', () => setPage(page - 1));
         nextBtnEl.addEventListener?.('click', () => setPage(page + 1));
@@ -1884,16 +1894,15 @@ export function createFloatingDockController(opts = {}) {
 
         if (exceedsLimit(el, true)) return true;
 
-        const stack = Array.isArray(el?.children) ? [...el.children] : [];
+        const stack = getElementChildren(el);
         let visited = 0;
         while (stack.length > 0 && visited < 200) {
             const child = stack.shift();
             visited++;
             if (!child) continue;
             if (exceedsLimit(child, false)) return true;
-            if (Array.isArray(child.children)) {
-                for (const c of child.children) stack.push(c);
-            }
+            const kids = getElementChildren(child);
+            for (let i = 0; i < kids.length; i++) stack.push(kids[i]);
         }
         return false;
     }
@@ -1913,7 +1922,7 @@ export function createFloatingDockController(opts = {}) {
         const body = doc.body;
         const viewportW = getViewportW();
         const viewportH = getViewportH();
-        const bodyChildren = Array.from(body.children || []);
+        const bodyChildren = getElementChildren(body);
 
         /** @type {any[]} */
         const candidates = [];
@@ -1936,7 +1945,7 @@ export function createFloatingDockController(opts = {}) {
 
             if (isWrapper) {
                 nextWrappers.push(child);
-                const nested = Array.from(child.children || []);
+                const nested = getElementChildren(child);
                 for (const grand of nested) {
                     if (grand && grand !== rootEl) candidates.push(grand);
                 }

@@ -169,7 +169,7 @@ function createMockElement(tagName, opts = {}) {
         },
         get textContent() {
             if (el._textContent) return el._textContent;
-            return el.children.map((c) => c.textContent || '').join('');
+            return Array.from(el.children || []).map((c) => c.textContent || '').join('');
         },
         set textContent(v) {
             el._textContent = v == null ? '' : String(v);
@@ -1475,4 +1475,119 @@ test('V14.4-1.7: Review regressions — released child popup survives rescan/ope
     assert.equal(excludedWidget.style.getPropertyValue('top'), '360px', 'destroy() must restore fresh post-move snapshot');
     assert.equal(excludedWidget.style.getPropertyPriority('top'), 'important');
     assert.equal(excludedWidget.style.getPropertyValue('left'), '240px');
+});
+
+function makeHtmlCollection(items) {
+    /** @type {any} */
+    const col = {
+        length: items.length,
+        item(index) {
+            return index >= 0 && index < items.length ? items[index] : null;
+        },
+        [Symbol.iterator]() {
+            let idx = 0;
+            return {
+                next() {
+                    if (idx < items.length) return { value: items[idx++], done: false };
+                    return { value: undefined, done: true };
+                },
+            };
+        },
+    };
+    for (let i = 0; i < items.length; i++) col[i] = items[i];
+    return col;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Live-Browser Regressions (V14.4-6):
+//    - Bug 1: Mobile touch tap on #st_sb_dock_trigger -> synthesized click on
+//      #st_sb_dock_scrim must NOT immediately close the dock; later scrim click closes.
+//    - Bug 2: Non-Array HTMLCollection `.children` traversal in hasExpandedContent /
+//      probeAfterTap, containsVisibleEditable & findImgAlt.
+// ---------------------------------------------------------------------------
+test('V14.4-1.8: Live-browser regressions — scrim touch click-through guard and HTMLCollection children traversal', async () => {
+    const {
+        computeWidgetFingerprint,
+        isDenyListedElement,
+        createFloatingDockController,
+    } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    // Bug 2a: findImgAlt traverses non-Array HTMLCollection children (even without querySelector)
+    const nestedImg = createMockElement('img', { alt: 'Pet Mascot Icon' });
+    const imgWrap = createMockElement('span');
+    imgWrap.children = makeHtmlCollection([nestedImg]);
+    const mascotBtn = createMockElement('div', { id: 'fab-12345678' });
+    mascotBtn.querySelector = undefined;
+    mascotBtn.children = makeHtmlCollection([imgWrap]);
+    assert.equal(Array.isArray(mascotBtn.children), false);
+    assert.equal(computeWidgetFingerprint(mascotBtn), 'attr:div:pet mascot icon');
+
+    // Bug 2b: containsVisibleEditable traverses non-Array HTMLCollection children (even without querySelectorAll)
+    const visibleTextarea = createMockElement('textarea', {
+        rect: { left: 10, top: 10, width: 60, height: 32 },
+    });
+    const innerBox = createMockElement('div');
+    innerBox.children = makeHtmlCollection([visibleTextarea]);
+    const inputHost = makeFixedWidget({ id: 'ext-htmlcol-editable', width: 80, height: 48 });
+    inputHost.querySelectorAll = undefined;
+    inputHost.children = makeHtmlCollection([innerBox]);
+    assert.equal(Array.isArray(inputHost.children), false);
+    assert.equal(isDenyListedElement(inputHost), true);
+
+    // Bug 1 + Bug 2c: Mobile touch tap on trigger + immediate synthesized click on scrim,
+    // and probeAfterTap auto-release with real-browser HTMLCollection `.children`
+    const env = createMockEnv({ viewportW: 390, viewportH: 844, isMobile: true });
+    const inlinePopupHost = makeFixedWidget({
+        id: 'ext-inline-menu-host',
+        left: 310,
+        top: 320,
+        width: 48,
+        height: 48,
+        inlineStyle: { top: '320px', left: '310px' },
+    });
+    inlinePopupHost.children = makeHtmlCollection([]);
+    env.body.appendChild(inlinePopupHost);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: true });
+    ctrl.setEnabled(true);
+
+    const root = env.doc.getElementById('st_sb_floating_dock');
+    const trigger = env.doc.getElementById('st_sb_dock_trigger');
+    const scrim = env.doc.getElementById('st_sb_dock_scrim');
+    assert.ok(root && trigger && scrim);
+
+    // Simulate Blink/WebKit Mobile touch sequence: pointerdown -> pointerup -> synthesized click on scrim
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 7, clientX: 382, clientY: 470 });
+    trigger.dispatchEvent({ type: 'pointerup', pointerId: 7, clientX: 382, clientY: 470 });
+    assert.equal(ctrl.getState().isOpen, true);
+    assert.equal(root.getAttribute('data-open'), '1');
+
+    scrim.dispatchEvent({ type: 'click', target: scrim });
+    assert.equal(ctrl.getState().isOpen, true, 'Synthesized touch click on scrim right after trigger pointerup must NOT close dock');
+    assert.equal(root.getAttribute('data-open'), '1');
+
+    // Attach 180x200 child menu inside non-Array HTMLCollection `.children` -> probeAfterTap MUST auto-release
+    const inlineMenuPopup = createMockElement('div', {
+        id: 'ext-inline-menu-popup',
+        rect: { left: 120, top: 320, width: 180, height: 200 },
+        computed: { display: 'block', visibility: 'visible' },
+    });
+    inlineMenuPopup.children = makeHtmlCollection([]);
+    inlinePopupHost.children = makeHtmlCollection([inlineMenuPopup]);
+    assert.equal(Array.isArray(inlinePopupHost.children), false);
+
+    assert.equal(ctrl.probeAfterTap(inlinePopupHost), true, 'probeAfterTap must traverse HTMLCollection children and auto-release');
+    assert.equal(inlinePopupHost.getAttribute('data-st-dock'), 'released');
+
+    // Subsequent rescan while child menu stays inside HTMLCollection must keep it released
+    ctrl.rescan();
+    assert.equal(inlinePopupHost.getAttribute('data-st-dock'), 'released');
+
+    // After the 350ms touch click suppression window expires, clicking scrim closes cleanly
+    await new Promise((r) => setTimeout(r, 370));
+    scrim.dispatchEvent({ type: 'click', target: scrim });
+    assert.equal(ctrl.getState().isOpen, false, 'Clicking scrim after suppression window must close dock');
+    assert.equal(root.getAttribute('data-open'), '0');
+
+    ctrl.destroy();
 });
