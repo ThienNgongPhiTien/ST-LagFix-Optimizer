@@ -594,3 +594,326 @@ test('T6 (FM3): minimal mock DOM without body/setAttribute/classList/addEventLis
     assert.equal(cc.isOpen(), false);
     cc.destroy();
 });
+
+test('T7 (FM4): measureLivePerformance yields 1 rAF/macrotask tick before calling PerformanceObserver.observe', async () => {
+    const { measureLivePerformance } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+
+    /** @type {string[]} */
+    const callOrder = [];
+    let fakeNow = 1000;
+    let nextRafId = 1;
+
+    class OrderCheckingPO {
+        static supportedEntryTypes = ['long-animation-frame', 'longtask'];
+        /** @param {(list: any) => void} cb */
+        constructor(cb) {
+            this._cb = cb;
+        }
+        observe() {
+            callOrder.push('observeCalled');
+        }
+        disconnect() {}
+    }
+
+    const win = {
+        PerformanceObserver: OrderCheckingPO,
+        performance: { now: () => fakeNow },
+        requestAnimationFrame(cb) {
+            const id = nextRafId++;
+            if (callOrder.length === 0) callOrder.push('rafScheduled');
+            setTimeout(() => {
+                if (callOrder.length === 1 && callOrder[0] === 'rafScheduled') {
+                    callOrder.push('rafFired');
+                }
+                fakeNow += 16.6;
+                cb(fakeNow);
+            }, 1);
+            return id;
+        },
+        cancelAnimationFrame() {},
+        setTimeout,
+        clearTimeout,
+    };
+
+    const doc = {
+        getElementById: () => null,
+        querySelector: () => null,
+    };
+
+    await measureLivePerformance({
+        win,
+        doc,
+        idleDurationMs: 25,
+        scrollDurationMs: 25,
+    });
+
+    assert.deepEqual(callOrder, ['rafScheduled', 'rafFired', 'observeCalled']);
+
+    // Macrotask fallback when rAF is absent
+    /** @type {string[]} */
+    const macroOrder = [];
+    class MacroCheckingPO {
+        static supportedEntryTypes = ['long-animation-frame'];
+        observe() {
+            macroOrder.push('observeCalled');
+        }
+        disconnect() {}
+    }
+    const macroWin = {
+        PerformanceObserver: MacroCheckingPO,
+        performance: { now: () => fakeNow },
+        setTimeout(fn, ms) {
+            macroOrder.push('timeoutScheduled');
+            return setTimeout(() => {
+                macroOrder.push('timeoutFired');
+                fn();
+            }, ms);
+        },
+        clearTimeout,
+    };
+    await measureLivePerformance({
+        win: macroWin,
+        doc,
+        idleDurationMs: 25,
+        scrollDurationMs: 25,
+    });
+    assert.deepEqual(macroOrder.slice(0, 3), ['timeoutScheduled', 'timeoutFired', 'observeCalled']);
+});
+
+test('T8 (FM4): filters self-trigger LoAF scripts (#st_sb_full_diag_btn / #st_sb_cc_quick_diag) while preserving real third-party culprits', async () => {
+    const {
+        measureLivePerformance,
+        evaluateBrowserDoctorReport,
+    } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+
+    const runWithLoafEntries = async (entries) => {
+        let fakeNow = 2000;
+        let nextRafId = 1;
+        class FakeLoafPO {
+            static supportedEntryTypes = ['long-animation-frame', 'longtask'];
+            /** @param {(list: any) => void} cb */
+            constructor(cb) {
+                this._cb = cb;
+                this._disconnected = false;
+            }
+            observe() {
+                queueMicrotask(() => {
+                    if (!this._disconnected) {
+                        this._cb({ getEntries: () => entries });
+                    }
+                });
+            }
+            disconnect() {
+                this._disconnected = true;
+            }
+        }
+        const win = {
+            PerformanceObserver: FakeLoafPO,
+            performance: { now: () => fakeNow },
+            requestAnimationFrame(cb) {
+                const id = nextRafId++;
+                setTimeout(() => {
+                    fakeNow += 16.6;
+                    cb(fakeNow);
+                }, 1);
+                return id;
+            },
+            cancelAnimationFrame() {},
+            setTimeout,
+            clearTimeout,
+        };
+        const doc = {
+            getElementById: () => null,
+            querySelector: () => null,
+        };
+        return measureLivePerformance({
+            win,
+            doc,
+            idleDurationMs: 35,
+            scrollDurationMs: 35,
+        });
+    };
+
+    // 1. Self-trigger from #st_sb_full_diag_btn and #st_sb_cc_quick_diag must be filtered out
+    const selfPerf = await runWithLoafEntries([
+        {
+            startTime: 2010,
+            duration: 145,
+            blockingDuration: 95,
+            renderStart: 2140,
+            scripts: [
+                {
+                    duration: 110,
+                    invoker: 'BUTTON#st_sb_full_diag_btn.onclick',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/ST-SpeedBoost/drawer-ui.js',
+                },
+            ],
+        },
+        {
+            startTime: 2200,
+            duration: 92,
+            blockingDuration: 42,
+            renderStart: 2280,
+            scripts: [
+                {
+                    duration: 70,
+                    invoker: 'BUTTON#st_sb_cc_quick_diag.onclick',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/ST-SpeedBoost/control-center.js',
+                },
+                {
+                    duration: 12,
+                    invoker: 'FrameRequestCallback',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/ST-SpeedBoost/browser-doctor.js',
+                },
+            ],
+        },
+    ]);
+    assert.equal(selfPerf.loafEntries.length, 0);
+    const selfReport = evaluateBrowserDoctorReport({ perf: selfPerf });
+    assert.equal(selfReport.findings.some((f) => f.code === 'LOAF_SCRIPT_CULPRIT'), false);
+
+    // 2. Real third-party script must still be captured & attributed
+    const thirdPartyPerf = await runWithLoafEntries([
+        {
+            startTime: 2300,
+            duration: 118,
+            blockingDuration: 68,
+            renderStart: 2400,
+            scripts: [
+                {
+                    duration: 96,
+                    invoker: 'FrameRequestCallback',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/HeavyExt/index.js',
+                },
+            ],
+        },
+    ]);
+    assert.equal(thirdPartyPerf.loafEntries.length, 1);
+    assert.equal(thirdPartyPerf.loafEntries[0].source, '/scripts/extensions/third-party/HeavyExt/index.js');
+    assert.equal(thirdPartyPerf.loafEntries[0].invoker, 'FrameRequestCallback');
+    const tpReport = evaluateBrowserDoctorReport({ perf: thirdPartyPerf });
+    const culprit = tpReport.findings.find((f) => f.code === 'LOAF_SCRIPT_CULPRIT');
+    assert.ok(culprit, 'Real third-party LoAF must produce LOAF_SCRIPT_CULPRIT finding');
+    assert.ok(culprit.title.includes('HeavyExt'));
+
+    // 3. Mixed entry: self-trigger top script + non-self script >= 50ms attributes to the real third-party script
+    const mixedPerf = await runWithLoafEntries([
+        {
+            startTime: 2500,
+            duration: 150,
+            blockingDuration: 100,
+            renderStart: 2630,
+            scripts: [
+                {
+                    duration: 80,
+                    invoker: 'BUTTON#st_sb_full_diag_btn.onclick',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/ST-SpeedBoost/drawer-ui.js',
+                },
+                {
+                    duration: 58,
+                    invoker: 'FrameRequestCallback',
+                    sourceURL: 'http://127.0.0.1:8000/scripts/extensions/third-party/HeavyExt/index.js',
+                },
+            ],
+        },
+    ]);
+    assert.equal(mixedPerf.loafEntries.length, 1);
+    assert.equal(mixedPerf.loafEntries[0].source, '/scripts/extensions/third-party/HeavyExt/index.js');
+});
+
+test('T9: 24h health score cache (writeCachedDiagScore, readCachedDiagScore, and runFullBrowserDiagnosis persistence)', async () => {
+    const {
+        LAST_DIAG_SCORE_STORAGE_KEY,
+        LAST_DIAG_SCORE_TTL_MS,
+        readCachedDiagScore,
+        writeCachedDiagScore,
+        runFullBrowserDiagnosis,
+    } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+
+    assert.equal(LAST_DIAG_SCORE_STORAGE_KEY, 'st_sb_last_diag_score_v1');
+    assert.equal(LAST_DIAG_SCORE_TTL_MS, 24 * 60 * 60 * 1000);
+
+    const store = new Map();
+    const mockStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+    };
+
+    assert.equal(readCachedDiagScore(mockStorage, 1_700_000_000_000), null);
+
+    const t0 = 1_700_000_000_000;
+    const written = writeCachedDiagScore({ score: 87.6 }, mockStorage, t0);
+    assert.deepEqual(written, { score: 88, grade: 'ok', ts: t0 });
+
+    // Fresh (< 24h)
+    const fresh = readCachedDiagScore(mockStorage, t0 + (23 * 60 * 60 * 1000));
+    assert.deepEqual(fresh, { score: 88, grade: 'ok', ts: t0, stale: false });
+
+    // Aged (>= 24h)
+    const agedExact = readCachedDiagScore(mockStorage, t0 + LAST_DIAG_SCORE_TTL_MS);
+    assert.deepEqual(agedExact, { score: 88, grade: 'ok', ts: t0, stale: true });
+
+    // Clock skew (ts > now + 60s)
+    const skewed = readCachedDiagScore(mockStorage, t0 - 120_000);
+    assert.deepEqual(skewed, { score: 88, grade: 'ok', ts: t0, stale: true });
+
+    // Corrupted / invalid payloads return null
+    for (const bad of ['{not json', JSON.stringify({ score: Number.NaN, ts: t0 }), JSON.stringify({ score: -5, ts: t0 }), JSON.stringify({ score: 150, ts: t0 }), JSON.stringify({ score: 80, ts: 0 }), JSON.stringify({ score: '80', ts: t0 })]) {
+        store.set(LAST_DIAG_SCORE_STORAGE_KEY, bad);
+        assert.equal(readCachedDiagScore(mockStorage, t0 + 1000), null);
+    }
+
+    assert.equal(writeCachedDiagScore({ score: Number.NaN }, mockStorage, t0), null);
+    assert.equal(writeCachedDiagScore({ score: -1 }, mockStorage, t0), null);
+    assert.equal(writeCachedDiagScore({ score: 101 }, mockStorage, t0), null);
+    assert.equal(writeCachedDiagScore(null, mockStorage, t0), null);
+
+    // Throwing storage never throws
+    const throwingStorage = {
+        getItem() { throw new Error('blocked'); },
+        setItem() { throw new Error('quota'); },
+    };
+    assert.equal(readCachedDiagScore(throwingStorage, t0), null);
+    assert.equal(writeCachedDiagScore({ score: 75 }, throwingStorage, t0), null);
+
+    // runFullBrowserDiagnosis automatically persists cache into win.localStorage
+    const diagStore = new Map();
+    let diagNow = 3000;
+    const diagWin = {
+        localStorage: {
+            getItem: (k) => (diagStore.has(k) ? diagStore.get(k) : null),
+            setItem: (k, v) => { diagStore.set(k, String(v)); },
+        },
+        performance: { now: () => diagNow },
+        navigator: { userAgent: 'Chrome/135.0.0.0' },
+        requestAnimationFrame(cb) {
+            return setTimeout(() => {
+                diagNow += 16.6;
+                cb(diagNow);
+            }, 1);
+        },
+        cancelAnimationFrame(id) { clearTimeout(id); },
+        setTimeout,
+        clearTimeout,
+    };
+    const diagDoc = {
+        hidden: false,
+        createElement: () => ({ getContext: () => null }),
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getElementsByTagName: () => [],
+    };
+    const diagReport = await runFullBrowserDiagnosis({
+        win: diagWin,
+        doc: diagDoc,
+        idleDurationMs: 25,
+        scrollDurationMs: 25,
+        fetchFn: async () => ({ ok: false, status: 404 }),
+    });
+    const persisted = readCachedDiagScore(diagWin.localStorage);
+    assert.ok(persisted, 'runFullBrowserDiagnosis must write cached diag score to win.localStorage');
+    assert.equal(persisted.score, diagReport.score);
+    assert.equal(persisted.grade, diagReport.grade);
+    assert.equal(persisted.stale, false);
+});
