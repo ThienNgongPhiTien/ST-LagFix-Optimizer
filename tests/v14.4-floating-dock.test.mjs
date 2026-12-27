@@ -327,6 +327,7 @@ function mockGetComputedStyle(el) {
         get backdropFilter() { return getVal('backdropFilter', 'backdrop-filter'); },
         get contain() { return getVal('contain', 'contain'); },
         get willChange() { return getVal('willChange', 'will-change'); },
+        get zIndex() { return getVal('zIndex', 'z-index'); },
         getPropertyValue(prop) {
             return getVal(kebabToCamel(prop), prop);
         },
@@ -417,6 +418,9 @@ function createMockEnv({ viewportW = 1280, viewportH = 800, isMobile = false } =
             this.disconnected = true;
             this.rec.disconnected = true;
             this.targets.length = 0;
+        }
+        takeRecords() {
+            return [];
         }
     }
 
@@ -1590,4 +1594,270 @@ test('V14.4-1.8: Live-browser regressions — scrim touch click-through guard an
     assert.equal(root.getAttribute('data-open'), '0');
 
     ctrl.destroy();
+});
+
+function createMockShadowRoot(host) {
+    /** @type {any} */
+    const sr = {
+        nodeType: 11,
+        host,
+        children: [],
+        get isConnected() { return Boolean(host.isConnected); },
+        appendChild(child) {
+            child.parentElement = null;
+            child.parentNode = sr;
+            child.getRootNode = () => sr;
+            sr.children.push(child);
+            const markConnected = (node, connected) => {
+                node.isConnected = connected;
+                for (const c of node.children || []) markConnected(c, connected);
+            };
+            markConnected(child, host.isConnected);
+            return child;
+        },
+        contains(other) {
+            for (const c of sr.children) {
+                if (c === other || c.contains?.(other)) return true;
+            }
+            return false;
+        },
+    };
+    host.shadowRoot = sr;
+    return sr;
+}
+
+// ---------------------------------------------------------------------------
+// 9. V14.4.2 Regressions:
+//    - Multi-level zero-height block wrappers (e.g. body > div(1280x0) > div(1280x0) > fixed button)
+//    - Open Shadow DOM widgets: fixed button inside full-viewport pointer-events:none shadow host,
+//      AND position:absolute button inside 0x0 fixed shadow host (with z-index boost & composedPath tap)
+//    - Open-only projected style guard: reactive inline transform/style rewrite on hover must NEVER
+//      teleport/hide a projected widget, and must preserve latest external state for restore
+//    - Built-in default exclusion for .acu-desk-pet with persistent 1-click user opt-in
+// ---------------------------------------------------------------------------
+test('V14.4.2-1: discovers nested zero-height wrappers & open Shadow DOM fixed/absolute widgets with host z-index boost and composedPath tap', async () => {
+    const { createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+
+    // 1. Nested zero-height block wrappers: body > div(1280x0) > div.app-root(1280x0) > button.nested-fab(fixed, 44x44)
+    const outerWrap = createMockElement('div', {
+        rect: { left: 0, top: 0, width: 1280, height: 0 },
+        computed: { position: 'static', display: 'block', pointerEvents: 'auto' },
+    });
+    const innerWrap = createMockElement('div', {
+        className: 'nested-app-root',
+        rect: { left: 0, top: 0, width: 1280, height: 0 },
+        computed: { position: 'relative', display: 'block', pointerEvents: 'auto' },
+    });
+    const nestedFab = makeFixedWidget({
+        classes: ['nested-clock-fab'],
+        left: 1210,
+        top: 280,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1210px', top: '280px' },
+    });
+    innerWrap.appendChild(nestedFab);
+    outerWrap.appendChild(innerWrap);
+    env.body.appendChild(outerWrap);
+
+    // 2. Open Shadow DOM: fixed button inside full-viewport pointer-events:none host (high z-index)
+    const shadowHostHigh = createMockElement('div', {
+        id: 'ext-shadow-launcher',
+        rect: { left: 0, top: 0, width: 1280, height: 800 },
+        computed: { position: 'fixed', display: 'block', pointerEvents: 'none', zIndex: '2147483000' },
+    });
+    const srHigh = createMockShadowRoot(shadowHostHigh);
+    const shadowFixedBtn = makeFixedWidget({
+        tag: 'button',
+        classes: ['ball', 'launcher-art'],
+        title: 'Shadow Launcher',
+        left: 1210,
+        top: 470,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1210px', top: '470px' },
+    });
+    srHigh.appendChild(shadowFixedBtn);
+    env.body.appendChild(shadowHostHigh);
+
+    // 3. Open Shadow DOM: position:absolute ball inside 0x0 fixed host with low z-index (5000 < 9996)
+    const shadowHostLow = createMockElement('div', {
+        id: 'ext-shadow-heart-host',
+        rect: { left: 0, top: 0, width: 0, height: 0 },
+        computed: { position: 'fixed', display: 'block', pointerEvents: 'none', zIndex: '5000' },
+        inlineStyle: { position: 'fixed', top: '0px', left: '0px', width: '0px', height: '0px', 'z-index': '5000' },
+    });
+    const srLow = createMockShadowRoot(shadowHostLow);
+    const shadowAbsBall = createMockElement('div', {
+        className: 'float-ball',
+        rect: { left: 1200, top: 560, width: 52, height: 52 },
+        computed: { position: 'absolute', display: 'flex', visibility: 'visible', opacity: '1', pointerEvents: 'auto' },
+        inlineStyle: { left: '1200px', top: '560px', 'pointer-events': 'auto' },
+    });
+    srLow.appendChild(shadowAbsBall);
+    env.body.appendChild(shadowHostLow);
+
+    // 4. Open Shadow DOM: position:fixed shadow host with z-index: auto (creates stacking context at 0!)
+    const shadowHostAutoZ = createMockElement('div', {
+        id: 'ext-shadow-autoz-host',
+        rect: { left: 0, top: 0, width: 1280, height: 800 },
+        computed: { position: 'fixed', display: 'block', pointerEvents: 'none', zIndex: 'auto' },
+    });
+    const srAutoZ = createMockShadowRoot(shadowHostAutoZ);
+    const shadowAutoZBtn = makeFixedWidget({
+        tag: 'button',
+        classes: ['autoz-fab'],
+        left: 1180,
+        top: 630,
+        width: 44,
+        height: 44,
+        inlineStyle: { left: '1180px', top: '630px' },
+    });
+    srAutoZ.appendChild(shadowAutoZBtn);
+    env.body.appendChild(shadowHostAutoZ);
+
+    // 5. Status notice bubble (role="status") must NEVER be docked
+    const statusToast = makeFixedWidget({
+        classes: ['ext-status-toast'],
+        left: 900,
+        top: 120,
+        width: 140,
+        height: 36,
+        attrs: { role: 'status' },
+    });
+    env.body.appendChild(statusToast);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+
+    const parkedState = ctrl.getState();
+    assert.equal(parkedState.dockedCount, 4, 'All 4 nested/shadow widgets must be docked (and status toast ignored)');
+    assert.equal(nestedFab.getAttribute('data-st-dock'), 'parked');
+    assert.equal(shadowFixedBtn.getAttribute('data-st-dock'), 'parked');
+    assert.equal(shadowAbsBall.getAttribute('data-st-dock'), 'parked');
+    assert.equal(shadowAutoZBtn.getAttribute('data-st-dock'), 'parked');
+    assert.equal(statusToast.getAttribute('data-st-dock'), null);
+
+    // Open dock -> all 4 projected; low-z and auto-z fixed shadow hosts must be temporarily boosted >= 9997
+    ctrl.open();
+    assert.equal(nestedFab.getAttribute('data-st-dock'), 'projected');
+    assert.equal(shadowFixedBtn.getAttribute('data-st-dock'), 'projected');
+    assert.equal(shadowAbsBall.getAttribute('data-st-dock'), 'projected');
+    assert.equal(shadowAutoZBtn.getAttribute('data-st-dock'), 'projected');
+    assert.equal(shadowHostLow.style.getPropertyValue('z-index'), '9997', 'Low z-index shadow host must be boosted above dock panel while open');
+    assert.equal(shadowHostLow.style.getPropertyPriority('z-index'), 'important');
+    assert.equal(shadowHostAutoZ.style.getPropertyValue('z-index'), '9997', 'Fixed z-index:auto shadow host must be boosted above dock panel while open');
+    assert.equal(shadowHostHigh.style.getPropertyValue('z-index'), '', 'High z-index shadow host should not be needlessly mutated');
+
+    // Shadow DOM click retargeting (event.target = shadowHost, composedPath = [shadowAbsBall, srLow, shadowHostLow])
+    env.doc.dispatchEvent({
+        type: 'click',
+        target: shadowHostLow,
+        composedPath: () => [shadowAbsBall, srLow, shadowHostLow, env.body],
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ctrl.getState().isOpen, false, 'Clicking projected Shadow DOM widget must trigger auto-collapse via composedPath');
+
+    // Low z-index and auto-z shadow hosts must be restored cleanly when dock closes
+    assert.equal(shadowHostLow.style.getPropertyValue('z-index'), '5000', 'Shadow host z-index must restore to original 5000 on close');
+    assert.equal(shadowHostLow.style.getPropertyPriority('z-index'), '');
+    assert.equal(shadowHostAutoZ.style.getPropertyValue('z-index'), '', 'Auto-z shadow host must remove boosted inline z-index on close');
+
+    ctrl.setEnabled(false);
+    assert.equal(nestedFab.style.getPropertyValue('left'), '1210px');
+    assert.equal(shadowFixedBtn.style.getPropertyValue('left'), '1210px');
+    assert.equal(shadowAbsBall.style.getPropertyValue('left'), '1200px');
+    assert.equal(shadowHostLow.style.getPropertyValue('z-index'), '5000');
+
+    ctrl.destroy();
+});
+
+test('V14.4.2-2: reactive widget inline transform rewrite on hover never teleports/hides projected widget, and restores latest transform on close', async () => {
+    const { createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+
+    const petWrap = createMockElement('div', {
+        className: 'acu-desk-pet-layer',
+        rect: { left: 0, top: 0, width: 0, height: 0 },
+        computed: { position: 'static', display: 'block', pointerEvents: 'auto' },
+    });
+    const pet = makeFixedWidget({
+        classes: ['acu-desk-pet', 'is-tucked', 'is-animated'],
+        title: 'Desktop Pet',
+        left: 1230,
+        top: 192,
+        width: 49,
+        height: 88,
+        inlineStyle: { width: '49px', height: '88px', transform: 'translate3d(1230px, 192px, 0px)' },
+    });
+    petWrap.appendChild(pet);
+    env.body.appendChild(petWrap);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+
+    // 1. Default exclusion: .acu-desk-pet is excluded by default!
+    const stateDefault = ctrl.getState();
+    assert.equal(stateDefault.dockedCount, 0, '.acu-desk-pet must be excluded by default');
+    assert.equal(pet.getAttribute('data-st-dock'), null);
+    const petInfoDefault = stateDefault.widgets.find((w) => w.className.includes('acu-desk-pet'));
+    assert.ok(petInfoDefault);
+    assert.equal(petInfoDefault.excluded, true);
+    assert.equal(petInfoDefault.excludedBy, 'default');
+    assert.equal(petInfoDefault.matchedRule, '.acu-desk-pet');
+
+    // 2. User opts-in to dock .acu-desk-pet (persists across reload!)
+    ctrl.setWidgetExcluded(petInfoDefault.fingerprint, false);
+    assert.equal(ctrl.getState().dockedCount, 1, 'Opting in must dock .acu-desk-pet immediately');
+    assert.equal(pet.getAttribute('data-st-dock'), 'parked');
+    const persisted = JSON.parse(env.storage.getItem('st_sb_floating_dock_v1') || '{}');
+    assert.ok(Array.isArray(persisted.includedDefaults) && persisted.includedDefaults.includes('.acu-desk-pet'));
+
+    // 3. Open dock -> simulate Vue reactive :style rewrite on pointerenter (untuck + translate3d)
+    ctrl.open();
+    assert.equal(pet.getAttribute('data-st-dock'), 'projected');
+    const projectedLeftBefore = pet.style.getPropertyValue('left');
+    const projectedTransformBefore = pet.style.getPropertyValue('transform');
+    assert.match(projectedTransformBefore, /^scale\(/);
+
+    // Find the open-only style guard MutationObserver watching `pet`
+    const styleObserver = env.observers.find((obs) => !obs.disconnected && obs.targets.some((t) => t.target === pet && t.opts?.attributes === true));
+    assert.ok(styleObserver, 'An open-only style attribute MutationObserver must guard projected elements');
+
+    // Simulate Vue rewriting inline width/height/transform WITHOUT !important on hover
+    pet.style.setProperty('width', '88px', '');
+    pet.style.setProperty('height', '88px', '');
+    pet.style.setProperty('transform', 'translate3d(1190px, 192px, 0px)', '');
+    pet.setRect({ left: 1190, top: 192, width: 88, height: 88 });
+    styleObserver.trigger([{ type: 'attributes', attributeName: 'style', target: pet }]);
+
+    // Style guard MUST immediately re-assert scale(...) !important so pet never teleports off-screen!
+    assert.match(pet.style.getPropertyValue('transform'), /^scale\(/, 'Style guard must re-assert projected scale transform after hover rewrite');
+    assert.equal(pet.style.getPropertyPriority('transform'), 'important');
+    assert.equal(pet.style.getPropertyValue('visibility'), 'visible');
+    assert.equal(pet.style.getPropertyPriority('visibility'), 'important');
+    assert.ok(pet.style.getPropertyValue('left') && projectedLeftBefore);
+
+    // 4. Closing dock must remove style observation on `pet` AND restore the latest untucked transform!
+    ctrl.close();
+    assert.equal(
+        styleObserver.targets.some((t) => t.target === pet && t.opts?.attributes === true),
+        false,
+        'Style attribute observation must stop immediately when dock closes',
+    );
+    assert.equal(pet.style.getPropertyValue('transform'), 'translate3d(1190px, 192px, 0px)', 'Latest external transform must be preserved in snapshot');
+
+    // 5. Re-instantiating controller keeps user opt-in persisted; resetExcluded restores default exclusion
+    ctrl.destroy();
+    const ctrl2 = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl2.setEnabled(true);
+    assert.equal(ctrl2.getState().dockedCount, 1, 'User opt-in for .acu-desk-pet must persist across reloads');
+
+    ctrl2.resetExcluded();
+    assert.equal(ctrl2.getState().dockedCount, 0, 'resetExcluded() must restore default exclusion for .acu-desk-pet');
+    assert.equal(pet.getAttribute('data-st-dock'), null);
+    assert.equal(pet.style.getPropertyValue('transform'), 'translate3d(1190px, 192px, 0px)');
+
+    ctrl2.destroy();
 });

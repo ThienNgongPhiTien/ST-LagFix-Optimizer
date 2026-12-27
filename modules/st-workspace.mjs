@@ -282,6 +282,7 @@ export const ST_SPEEDBOOST_FILES = [
     'server-ram-panel.js',
     'floating-dock.js',
     'control-center.js',
+    'theme-studio.js',
 ];
 
 /**

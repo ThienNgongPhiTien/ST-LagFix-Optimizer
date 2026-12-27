@@ -31,6 +31,7 @@ const HEALTH_TONE_CLASSES = ['is-ok', 'is-warn', 'is-danger', 'is-idle'];
  *   tabs: ControlCenterTabSpec[],
  *   onTabActivate?: ((tabId: string, meta: { firstActivation: boolean }) => void) | null,
  *   onQuickDiagClick?: (() => void) | null,
+ *   onThemeClick?: (() => void) | null,
  *   onOpenChange?: ((isOpen: boolean) => void) | null,
  * }} ControlCenterOptions
  *
@@ -251,6 +252,7 @@ export function createControlCenterShell(opts) {
     const tabs = Array.isArray(options.tabs) ? options.tabs.filter((t) => t && typeof t.id === 'string' && t.id) : [];
     const onTabActivate = typeof options.onTabActivate === 'function' ? options.onTabActivate : null;
     const onQuickDiagClick = typeof options.onQuickDiagClick === 'function' ? options.onQuickDiagClick : null;
+    const onThemeClick = typeof options.onThemeClick === 'function' ? options.onThemeClick : null;
     const onOpenChange = typeof options.onOpenChange === 'function' ? options.onOpenChange : null;
 
     let activeTabId = tabs[0]?.id || '';
@@ -444,6 +446,17 @@ export function createControlCenterShell(opts) {
         quickDiagBtn.textContent = 'Chẩn đoán';
         safeAppend(actionsEl, quickDiagBtn);
 
+        /** @type {any} */
+        let themeBtn = null;
+        if (onThemeClick) {
+            themeBtn = doc.createElement('button');
+            themeBtn.id = 'st_sb_cc_theme_btn';
+            themeBtn.className = 'st-cc-btn-ghost st-cc-theme-shortcut';
+            safeSetAttr(themeBtn, 'type', 'button');
+            themeBtn.textContent = 'Giao diện';
+            safeAppend(actionsEl, themeBtn);
+        }
+
         closeBtn = doc.createElement('button');
         closeBtn.id = 'st_sb_cc_close';
         closeBtn.className = 'st-cc-close-btn';
@@ -540,6 +553,11 @@ export function createControlCenterShell(opts) {
             else open('overview');
             onQuickDiagClick?.();
         });
+        if (themeBtn && onThemeClick) {
+            bindPersistentListener(themeBtn, 'click', () => {
+                onThemeClick();
+            });
+        }
         bindPersistentListener(backdropEl, 'click', (/** @type {any} */ ev) => {
             if (ev?.target === backdropEl) {
                 close();

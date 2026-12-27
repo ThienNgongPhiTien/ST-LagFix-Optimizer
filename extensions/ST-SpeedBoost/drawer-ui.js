@@ -19,6 +19,7 @@ import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-clien
 import { mountLocalExtFilterPanel } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
+import { createUiThemeStudio } from './theme-studio.js';
 
 const SVG_LIGHTNING = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
 const SVG_TAB_OVERVIEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
@@ -311,6 +312,8 @@ export function createDrawerUi(handle = {}) {
     let controlCenter = null;
     /** @type {ReturnType<typeof createFloatingDockController> | null} */
     let floatingDock = null;
+    /** @type {ReturnType<typeof createUiThemeStudio> | null} */
+    let themeStudio = null;
     /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
     let localExtFilterHandle = null;
     /** @type {ReturnType<typeof mountInStLanQrWidget> | null} */
@@ -560,6 +563,8 @@ export function createDrawerUi(handle = {}) {
               <button type="button" class="st-cc-btn-ghost" id="st_sb_dock_rescan">Quét lại nút nổi</button>
             </div>
           </div>
+
+          <div class="st-cc-card" id="st_sb_theme_studio_mount"></div>
 
           <div class="st-cc-card">
             <div class="st-cc-card-head">
@@ -1034,6 +1039,13 @@ export function createDrawerUi(handle = {}) {
             onQuickDiagClick: () => {
                 document.getElementById('st_sb_full_diag_btn')?.click();
             },
+            onThemeClick: () => {
+                if (controlCenter?.isOpen()) controlCenter.setActiveTab('dock');
+                else controlCenter?.open('dock');
+                try {
+                    document.getElementById('st_sb_theme_studio_mount')?.scrollIntoView?.({ behavior: 'auto', block: 'start' });
+                } catch {}
+            },
             onOpenChange: (isOpen) => {
                 if (isOpen) {
                     syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
@@ -1073,6 +1085,18 @@ export function createDrawerUi(handle = {}) {
             lanQrHandle = mountInStLanQrWidget(lanQrMount);
         }
 
+        themeStudio = createUiThemeStudio({
+            doc: document,
+            win: window,
+            storage: getSafeLocalStorage(),
+        });
+        const themeStudioMount = document.getElementById('st_sb_theme_studio_mount');
+        if (themeStudioMount) {
+            themeStudio.mountStudio(themeStudioMount);
+        } else {
+            themeStudio.applyToDocument(document);
+        }
+
         const hdrTitle = wrap.querySelector('.inline-drawer-header b');
         let hdrBadge = null;
         if (hdrTitle) {
@@ -1105,6 +1129,7 @@ export function createDrawerUi(handle = {}) {
          */
         const renderDockUi = (state) => {
             if (!state) return;
+            themeStudio?.applyToDockRoot();
             const cfg = state.config;
             const quickDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_dock'));
             const tabDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_enabled'));
@@ -1178,6 +1203,8 @@ export function createDrawerUi(handle = {}) {
                         metaParts.push(`${w.width}×${w.height}px`);
                         if (w.excludedBy === 'rule' && w.matchedRule) {
                             metaParts.push(`Khớp luật: ${w.matchedRule}`);
+                        } else if (w.excludedBy === 'default') {
+                            metaParts.push('Mặc định giữ nổi');
                         }
                         const metaEl = document.createElement('div');
                         metaEl.className = 'st-cc-card-desc';
@@ -1194,6 +1221,15 @@ export function createDrawerUi(handle = {}) {
                             actBtn.textContent = 'Bỏ luật loại trừ';
                             actBtn.addEventListener?.('click', () => {
                                 floatingDock?.removeCustomExclusion(w.matchedRule || '');
+                            });
+                        } else if (w.excludedBy === 'default') {
+                            actBtn.className = 'st-cc-btn-primary';
+                            safeSetAttr(actBtn, 'data-toggle-fp', w.fingerprint);
+                            safeSetAttr(actBtn, 'data-default-excluded', '1');
+                            safeSetAttr(actBtn, 'data-excluded', '1');
+                            actBtn.textContent = 'Gom vào khay';
+                            actBtn.addEventListener?.('click', () => {
+                                floatingDock?.setWidgetExcluded(w.fingerprint, false);
                             });
                         } else {
                             actBtn.className = w.excluded ? 'st-cc-btn-primary' : 'st-cc-btn-ghost';
@@ -2150,6 +2186,8 @@ export function createDrawerUi(handle = {}) {
             lanQrHandle = null;
             floatingDock?.destroy?.();
             floatingDock = null;
+            themeStudio?.destroy?.();
+            themeStudio = null;
             controlCenter?.destroy?.();
             controlCenter = null;
         };
@@ -2169,6 +2207,7 @@ export function createDrawerUi(handle = {}) {
         refreshDrawerAllUi: (msgText = '') => refreshFn?.(msgText),
         getControlCenter: () => controlCenter,
         getFloatingDock: () => floatingDock,
+        getThemeStudio: () => themeStudio,
         destroy: () => {
             cleanupFn?.();
             cleanupFn = null;

@@ -1652,3 +1652,95 @@ test('V14.4-5 (FM3 & contracts): minimal mock DOM safety, static contracts, and 
     assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
     assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
 });
+
+test('V14.4.2: Tab 2 shows default-excluded .acu-desk-pet with 1-click "Gom vào khay" opt-in button', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        const pet = env.doc.createElement('div');
+        pet.className = 'acu-desk-pet';
+        pet.setAttribute('title', 'Desktop Pet');
+        pet.style.position = 'fixed';
+        pet.style.left = '1180px';
+        pet.style.top = '200px';
+        pet.getBoundingClientRect = () => ({ left: 1180, top: 200, width: 88, height: 88, right: 1268, bottom: 288 });
+        env.body.appendChild(pet);
+
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const dockToggle = env.doc.getElementById('st_sb_dock_enabled');
+        dockToggle.checked = true;
+        dockToggle.dispatchEvent({ type: 'change', target: dockToggle });
+
+        const optInBtn = env.doc.querySelector('[data-default-excluded="1"]');
+        assert.ok(optInBtn, 'Tab 2 must render default-excluded widget row with data-default-excluded="1"');
+        assert.match(optInBtn.textContent, /Gom vào khay/i);
+        assert.equal(pet.getAttribute('data-st-dock'), null, '.acu-desk-pet stays free until user opts in');
+
+        optInBtn.click();
+        assert.equal(pet.getAttribute('data-st-dock'), 'parked', 'Clicking "Gom vào khay" must dock .acu-desk-pet immediately');
+        assert.equal(env.doc.querySelector('[data-default-excluded="1"]'), null);
+
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
+test('V14.4.2-Theme: Control Center header shortcut, Tab 2 Theme Studio live preview & dock border re-sync on toggle', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const openBtn = env.doc.getElementById('st_sb_open_center_btn');
+        const themeShortcut = env.doc.getElementById('st_sb_cc_theme_btn');
+        const studioMount = env.doc.getElementById('st_sb_theme_studio_mount');
+        const previewStage = env.doc.getElementById('st_sb_theme_preview');
+        assert.ok(openBtn && themeShortcut && studioMount && previewStage);
+
+        openBtn.click();
+        themeShortcut.click();
+        assert.equal(ui.getControlCenter()?.getActiveTab(), 'dock', 'Header Giao diện button must jump to Tab 2');
+
+        // Enable Floating Dock so #st_sb_floating_dock mounts
+        const dockToggle = env.doc.getElementById('st_sb_dock_enabled');
+        dockToggle.checked = true;
+        dockToggle.dispatchEvent({ type: 'change', target: dockToggle });
+
+        // Click Violet Nebula preset, Sharp UI style, custom Gold dock swatch, Neon Glow style, 2.5px border
+        studioMount.querySelector('[data-st-preset-id="violet-nebula"]')?.click();
+        studioMount.querySelector('[data-st-ui-style-opt="sharp"]')?.click();
+        studioMount.querySelector('[data-st-dock-swatch="#facc15"]')?.click();
+        studioMount.querySelector('[data-st-dock-border-style="glow"]')?.click();
+        studioMount.querySelector('[data-st-dock-border-width="2.5"]')?.click();
+
+        const backdrop = env.doc.getElementById('st_sb_center_backdrop');
+        const dockRoot = env.doc.getElementById('st_sb_floating_dock');
+        assert.equal(backdrop.getAttribute('data-st-theme'), 'violet-nebula');
+        assert.equal(backdrop.getAttribute('data-st-ui-style'), 'sharp');
+        assert.equal(dockRoot.getAttribute('data-st-dock-style'), 'glow');
+        assert.equal(dockRoot.style.getPropertyValue('--st-dock-accent'), '#facc15');
+        assert.equal(dockRoot.style.getPropertyValue('--st-dock-border-w'), '2.5px');
+        assert.equal(previewStage.getAttribute('data-st-theme'), 'violet-nebula');
+
+        // Toggle Floating Dock OFF then back ON -> new #st_sb_floating_dock must immediately receive saved dock border/color!
+        dockToggle.checked = false;
+        dockToggle.dispatchEvent({ type: 'change', target: dockToggle });
+        dockToggle.checked = true;
+        dockToggle.dispatchEvent({ type: 'change', target: dockToggle });
+
+        const remountedDock = env.doc.getElementById('st_sb_floating_dock');
+        assert.ok(remountedDock);
+        assert.equal(remountedDock.getAttribute('data-st-dock-style'), 'glow');
+        assert.equal(remountedDock.style.getPropertyValue('--st-dock-accent'), '#facc15');
+        assert.equal(remountedDock.style.getPropertyValue('--st-dock-border-w'), '2.5px');
+        assert.equal(env.getSaveSettingsCalls(), 0);
+
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
