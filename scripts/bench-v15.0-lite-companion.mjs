@@ -1819,7 +1819,7 @@ async function main() {
             const links = feed ? Array.from(feed.querySelectorAll('a')) : [];
             const dangerousHrefs = links.filter((a) => {
                 const href = (a.getAttribute('href') || '').trim().toLowerCase();
-                return href.startsWith('javascript:') || href.startsWith('data:');
+                return href.startsWith('javascript:') || href.startsWith('data:') || href.startsWith('vbscript:');
             }).length;
             const legitStrong = Boolean(feed?.querySelector('strong')?.textContent === 'Bold');
             const legitTable = Boolean(feed?.querySelector('.lt-table-scroll table td')?.textContent === 'SafeCell');
