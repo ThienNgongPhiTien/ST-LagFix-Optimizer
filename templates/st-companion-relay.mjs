@@ -25,6 +25,8 @@ const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SEC * 1000;
 const PAIR_TOKEN_TTL_MS = 5 * 60 * 1000;
 const HOST_LIVENESS_MS = 45_000;
 const SSE_HEARTBEAT_MS = 20_000;
+const IDLE_ROOM_TTL_MS = 15 * 60_000;
+const IDLE_GC_INTERVAL_MS = 60_000;
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_FAILS = 5;
@@ -125,6 +127,7 @@ const ALLOWED_CMD_TYPES = new Set([
  *   hostHbTimer: ReturnType<typeof setInterval> | null,
  *   hostConnected: boolean,
  *   hostLastSeenAt: number,
+ *   lastActivityAt: number,
  *   pairTokenHash: Buffer | null,
  *   pairTokenExpiresAt: number,
  *   pinHash: Buffer | null,
@@ -134,7 +137,6 @@ const ALLOWED_CMD_TYPES = new Set([
  *   sseClients: Map<string, SseClientConn>,
  *   deltas: DeltaEntry[],
  *   deltaBytes: number,
- *   pendingCmds: Array<Record<string, any>>,
  *   mediaLru: Map<string, MediaEntry>,
  *   mediaBytes: number,
  * }} CompanionRoom
@@ -470,6 +472,7 @@ function safeEndSse(res) {
 function defaultRenderLitePage({ nonce, version }) {
     const safeVersion = escapeHtml(version);
     const safeNonce = escapeHtml(nonce);
+    const safeVersionJson = JSON.stringify(String(version)).replace(/</g, '\\u003c');
     return [
         '<!doctype html>',
         '<html lang="en">',
@@ -479,7 +482,7 @@ function defaultRenderLitePage({ nonce, version }) {
         '<title>ST-LagFix Lite Companion</title>',
         `<style nonce="${safeNonce}">body{margin:0;background:#0f1117;color:#eef2f7;font-family:system-ui,-apple-system,sans-serif;padding:16px;}</style>`,
         '</head>',
-        `<body><main id="app">ST-LagFix Lite Companion v${safeVersion}</main><script nonce="${safeNonce}">window.__ST_LITE_VERSION__=${JSON.stringify(String(version))};</script></body>`,
+        `<body><main id="app">ST-LagFix Lite Companion v${safeVersion}</main><script nonce="${safeNonce}">document.documentElement.dataset.liteVersion=${safeVersionJson};</script></body>`,
         '</html>',
     ].join('');
 }
@@ -654,6 +657,30 @@ export function createCompanionRelay({
     let seqCounter = 0;
 
     /**
+     * @param {number} [now]
+     */
+    function sweepIdleRooms(now = nowFn()) {
+        for (const [handle, room] of rooms.entries()) {
+            if (!room.hostConnected && room.sseClients.size === 0 && (now - room.lastActivityAt) > IDLE_ROOM_TTL_MS) {
+                closeHostSse(room, false);
+                room.sessions.clear();
+                room.deltas = [];
+                room.deltaBytes = 0;
+                room.mediaLru.clear();
+                room.mediaBytes = 0;
+                room.snapshotJson = null;
+                rooms.delete(handle);
+            }
+        }
+    }
+
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let idleGcTimer = setInterval(() => {
+        sweepIdleRooms();
+    }, IDLE_GC_INTERVAL_MS);
+    /** @type {any} */ (idleGcTimer).unref?.();
+
+    /**
      * @param {any} req
      * @returns {string | null}
      */
@@ -670,6 +697,8 @@ export function createCompanionRelay({
      * @returns {CompanionRoom}
      */
     function getOrCreateRoom(userHandle) {
+        const now = nowFn();
+        sweepIdleRooms(now);
         let room = rooms.get(userHandle);
         if (!room) {
             room = {
@@ -684,6 +713,7 @@ export function createCompanionRelay({
                 hostHbTimer: null,
                 hostConnected: false,
                 hostLastSeenAt: 0,
+                lastActivityAt: now,
                 pairTokenHash: null,
                 pairTokenExpiresAt: 0,
                 pinHash: null,
@@ -693,7 +723,6 @@ export function createCompanionRelay({
                 sseClients: new Map(),
                 deltas: [],
                 deltaBytes: 0,
-                pendingCmds: [],
                 mediaLru: new Map(),
                 mediaBytes: 0,
             };
@@ -717,6 +746,7 @@ export function createCompanionRelay({
             res.status(401).json({ ok: false, error: 'Authentication required' });
             return null;
         }
+        sweepIdleRooms();
         const room = rooms.get(userHandle);
         const rawCookie = getCookie(req, HOST_COOKIE_NAME);
         if (!room || !room.hostTokenHash || !rawCookie || !timingSafeHashEqual(sha256Buf(rawCookie), room.hostTokenHash)) {
@@ -737,13 +767,14 @@ export function createCompanionRelay({
             res.status(401).json({ ok: false, error: 'Authentication required' });
             return null;
         }
+        const now = nowFn();
+        sweepIdleRooms(now);
         const room = rooms.get(userHandle);
         const rawCookie = getCookie(req, CLIENT_COOKIE_NAME);
         if (!room || !rawCookie || room.sessions.size === 0) {
             res.status(401).json({ ok: false, error: 'Companion session required' });
             return null;
         }
-        const now = nowFn();
         const incomingHash = sha256Buf(rawCookie);
         /** @type {ClientSession | null} */
         let matched = null;
@@ -885,6 +916,7 @@ export function createCompanionRelay({
             room.hostId = hostId;
             room.hostTokenHash = sha256Buf(hostToken);
             room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
 
             const { pairToken, pin, expiresAt } = mintPairCredentials(room, now);
             setSessionCookie(res, HOST_COOKIE_NAME, hostToken);
@@ -909,21 +941,16 @@ export function createCompanionRelay({
                 closeHostSse(room, true);
             }
 
+            const now = nowFn();
             configureSseHeadersAndSocket(req, res);
             room.hostRes = res;
             room.hostConnected = true;
-            room.hostLastSeenAt = nowFn();
+            room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
 
             safeWriteSse(res, 'retry: 2500\n\n');
             safeWriteSse(res, `event: clients\ndata: ${JSON.stringify({ count: room.sseClients.size })}\n\n`);
             broadcastHostStatus(room, true);
-
-            if (room.pendingCmds.length > 0) {
-                const queued = room.pendingCmds.splice(0, room.pendingCmds.length);
-                for (const cmd of queued) {
-                    safeWriteSse(res, `event: cmd\ndata: ${JSON.stringify(cmd)}\n\n`);
-                }
-            }
 
             const hbTimer = setInterval(() => {
                 if (room.hostRes !== res || res.writableEnded || res.destroyed) {
@@ -946,6 +973,7 @@ export function createCompanionRelay({
                 if (room.hostRes === res) {
                     room.hostRes = null;
                     room.hostConnected = false;
+                    room.lastActivityAt = nowFn();
                     broadcastHostStatus(room, false);
                 }
             };
@@ -962,9 +990,15 @@ export function createCompanionRelay({
                 return res.status(parsed.status).json({ ok: false, error: parsed.error });
             }
 
-            room.hostLastSeenAt = nowFn();
+            const now = nowFn();
+            room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
             const body = parsed.body;
             const kind = typeof body.kind === 'string' ? body.kind : '';
+
+            if (kind === 'heartbeat') {
+                return res.status(200).json({ ok: true, kind: 'heartbeat' });
+            }
 
             if (kind === 'snapshot') {
                 const serialized = JSON.stringify(body);
@@ -1010,7 +1044,9 @@ export function createCompanionRelay({
                 return res.status(parsed.status).json({ ok: false, error: parsed.error });
             }
 
-            room.hostLastSeenAt = nowFn();
+            const now = nowFn();
+            room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
             room.seq += 1;
             const eventId = `${room.epoch}:${room.seq}`;
             const dataJson = JSON.stringify(parsed.body);
@@ -1051,7 +1087,9 @@ export function createCompanionRelay({
                 return res.status(parsed.status).json({ ok: false, error: parsed.error });
             }
 
-            room.hostLastSeenAt = nowFn();
+            const now = nowFn();
+            room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
             const rawInput = typeof parsed.body.base64 === 'string'
                 ? parsed.body.base64
                 : (typeof parsed.body.dataUri === 'string' ? parsed.body.dataUri : '');
@@ -1130,6 +1168,7 @@ export function createCompanionRelay({
 
             const now = nowFn();
             room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
             if (typeof parsed.body.pinRequired === 'boolean') {
                 room.pinRequired = parsed.body.pinRequired;
             }
@@ -1154,6 +1193,7 @@ export function createCompanionRelay({
 
             const now = nowFn();
             room.hostLastSeenAt = now;
+            room.lastActivityAt = now;
             room.epoch += 1;
             room.sessions.clear();
 
@@ -1181,6 +1221,7 @@ export function createCompanionRelay({
             }
 
             const now = nowFn();
+            sweepIdleRooms(now);
             const ip = resolveClientIp(req);
             const retryAfter = checkIpRateLimit(ip, now);
             if (retryAfter > 0) {
@@ -1208,7 +1249,10 @@ export function createCompanionRelay({
 
             if (room.pinRequired) {
                 const rawPin = typeof parsed.body.pin === 'string' ? parsed.body.pin.trim() : '';
-                if (!rawPin || !room.pinHash || !timingSafeHashEqual(sha256Buf(rawPin), room.pinHash)) {
+                if (!rawPin) {
+                    return res.status(401).json({ ok: false, error: 'PIN_REQUIRED', pinRequired: true });
+                }
+                if (!room.pinHash || !timingSafeHashEqual(sha256Buf(rawPin), room.pinHash)) {
                     recordIpFailure(ip, now);
                     room.pinFailCount += 1;
                     if (room.pinFailCount >= PIN_ROOM_MAX_FAILS) {
@@ -1217,9 +1261,11 @@ export function createCompanionRelay({
                             safeWriteSse(room.hostRes, 'event: pair_burned\ndata: {"reason":"pin_attempts_exceeded"}\n\n');
                         }
                     }
-                    return res.status(401).json({ ok: false, error: 'Invalid PIN' });
+                    return res.status(401).json({ ok: false, error: 'Invalid PIN', pinRequired: true });
                 }
             }
+
+            room.lastActivityAt = now;
 
             const clientToken = randomBase64Url(32);
             const clientId = randomBase64Url(12);
@@ -1250,6 +1296,7 @@ export function createCompanionRelay({
             if (!auth) return;
             const { room, session } = auth;
             const now = nowFn();
+            room.lastActivityAt = now;
 
             for (const existing of room.sseClients.values()) {
                 if (existing.clientId === session.clientId) {
@@ -1290,7 +1337,7 @@ export function createCompanionRelay({
             if (idMatch) {
                 const parsedEpoch = Number(idMatch[1]);
                 const parsedSeq = Number(idMatch[2]);
-                if (parsedEpoch === room.epoch && Number.isInteger(parsedSeq) && parsedSeq >= room.snapshotSeq) {
+                if (parsedEpoch === room.epoch && Number.isInteger(parsedSeq) && parsedSeq >= room.snapshotSeq && parsedSeq <= room.seq) {
                     if (parsedSeq === room.seq) {
                         replayedDelta = true;
                     } else if (room.deltas.length > 0 && room.deltas[0].seq <= parsedSeq + 1) {
@@ -1328,6 +1375,7 @@ export function createCompanionRelay({
                 clearInterval(hbTimer);
                 conn.hbTimer = null;
                 if (room.sseClients.delete(connId)) {
+                    room.lastActivityAt = nowFn();
                     notifyHostClientCount(room);
                 }
             };
@@ -1346,6 +1394,7 @@ export function createCompanionRelay({
             }
 
             const now = nowFn();
+            room.lastActivityAt = now;
             if (!isHostAlive(room, now)) {
                 return res.status(503).json({ ok: false, error: 'HOST_OFFLINE' });
             }
@@ -1376,6 +1425,7 @@ export function createCompanionRelay({
             const auth = authenticateClient(req, res);
             if (!auth) return;
             const { room } = auth;
+            room.lastActivityAt = nowFn();
 
             let hash = typeof req?.query?.h === 'string' ? req.query.h.trim() : '';
             if (!hash && typeof req?.url === 'string' && req.url.includes('?')) {
@@ -1414,6 +1464,10 @@ export function createCompanionRelay({
     }
 
     function dispose() {
+        if (idleGcTimer) {
+            clearInterval(idleGcTimer);
+            idleGcTimer = null;
+        }
         for (const room of rooms.values()) {
             closeHostSse(room, false);
             for (const conn of room.sseClients.values()) {
@@ -1423,7 +1477,6 @@ export function createCompanionRelay({
             room.sseClients.clear();
             room.deltas = [];
             room.deltaBytes = 0;
-            room.pendingCmds = [];
             room.mediaLru.clear();
             room.mediaBytes = 0;
             room.snapshotJson = null;
@@ -1433,11 +1486,12 @@ export function createCompanionRelay({
     }
 
     function getStats() {
+        const now = nowFn();
+        sweepIdleRooms(now);
         let activeHostCount = 0;
         let activeClientCount = 0;
         let totalMediaEntries = 0;
         let totalMediaBytes = 0;
-        const now = nowFn();
         for (const room of rooms.values()) {
             if (isHostAlive(room, now)) activeHostCount++;
             activeClientCount += room.sseClients.size;

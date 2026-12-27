@@ -189,6 +189,8 @@ test('V15.0-1: Companion relay exports, flat route contracts, sidecar spec & zer
     assert.equal(/writeFile/i.test(relaySrc), false, 'Relay must never touch disk via writeFile*');
     assert.equal(/node:fs/.test(relaySrc), false, 'Relay must be pure in-memory with zero node:fs imports');
     assert.equal(/console\.(?:log|info|warn|error|debug)/.test(relaySrc), false, 'Relay must never console-log sensitive state');
+    assert.equal(relaySrc.includes('pendingCmds'), false, 'Relay must not keep dead pendingCmds state');
+    assert.equal(/__ST_[A-Z0-9_]+__/.test(relaySrc), false, 'Relay must not introduce undeclared __ST_*__ globals');
 });
 
 test('V15.0-2: GET /lite emits strict per-request nonce CSP, calls req.csrfToken(), and supports custom renderer', async () => {
@@ -225,6 +227,7 @@ test('V15.0-2: GET /lite emits strict per-request nonce CSP, calls req.csrfToken
             `default-src 'none'; script-src 'nonce-${nonce1}'; style-src 'nonce-${nonce1}' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         );
         assert.ok(res1.getText().includes(`<script nonce="${nonce1}">`), 'Fallback HTML must embed matching script nonce');
+        assert.equal(/__ST_[A-Z0-9_]+__/.test(res1.getText()), false, 'Fallback HTML must not emit __ST_*__ globals');
 
         const res2 = createMockRes();
         await handler(createMockReq({ remoteAddress: '192.168.1.50' }), res2);
@@ -232,6 +235,20 @@ test('V15.0-2: GET /lite emits strict per-request nonce CSP, calls req.csrfToken
         assert.notEqual(csp1, csp2, 'Each GET /lite request must generate a fresh nonce');
     } finally {
         relay.dispose();
+    }
+
+    // Fallback page escapes '<' inside inline script literal to prevent </script> breakout
+    const routerXss = createMockRouter();
+    const xssRelay = createCompanionRelay({ version: '15.0.0</script><img src=x>' });
+    xssRelay.mount(routerXss);
+    try {
+        const resXss = createMockRes();
+        await routerXss.getRoutes.get('/lite')(createMockReq({ remoteAddress: '192.168.1.50' }), resXss);
+        const html = resXss.getText();
+        assert.equal(html.includes('15.0.0</script>'), false, 'Inline script must escape < as \\u003c');
+        assert.ok(html.includes('\\u003c/script>'), 'Inline script must emit escaped \\u003c');
+    } finally {
+        xssRelay.dispose();
     }
 
     const routerCustom = createMockRouter();
@@ -418,7 +435,23 @@ test('V15.0-4: POST /lite-pair enforces TTL, per-IP 5/60s rate limit with Retry-
         const { pairToken, pin } = regRes.jsonBody;
         const wrongPin = pin === '000000' ? '999999' : '000000';
 
-        // 5 failed PIN attempts across 5 different IPs -> burns & rotates room PIN + pairToken!
+        // Missing/empty PIN returns 401 PIN_REQUIRED without burning PIN tries or IP rate-limit slots
+        for (let i = 0; i < 6; i++) {
+            const needPinRes = createMockRes();
+            await router.postRoutes.get('/lite-pair')(
+                createMockReq({
+                    method: 'POST',
+                    remoteAddress: '192.168.1.9',
+                    body: { pairToken },
+                }),
+                needPinRes,
+            );
+            assert.equal(needPinRes.statusCode, 401);
+            assert.equal(needPinRes.jsonBody.error, 'PIN_REQUIRED');
+            assert.equal(needPinRes.jsonBody.pinRequired, true);
+        }
+
+        // 5 failed non-empty PIN attempts across 5 different IPs -> burns & rotates room PIN + pairToken!
         for (let i = 0; i < 5; i++) {
             const r = createMockRes();
             await router.postRoutes.get('/lite-pair')(
@@ -430,6 +463,8 @@ test('V15.0-4: POST /lite-pair enforces TTL, per-IP 5/60s rate limit with Retry-
                 r,
             );
             assert.equal(r.statusCode, 401);
+            assert.equal(r.jsonBody.error, 'Invalid PIN');
+            assert.equal(r.jsonBody.pinRequired, true);
         }
 
         // Now even the ORIGINAL valid pairToken + original valid PIN from a fresh IP MUST fail because room burned & rotated them
@@ -640,6 +675,20 @@ test('V15.0-5: Stream max-4 eviction, snapshot/delta ring buffer, Last-Event-ID 
             staleReconRes,
         );
         assert.ok(staleReconRes.getText().includes('event: snapshot'), 'Stale Last-Event-ID outside ring buffer must fall back to snapshot');
+
+        // Future/corrupted Last-Event-ID (parsedSeq > room.seq) must fall back to snapshot
+        const futureReconRes = createMockRes();
+        await router.getRoutes.get('/lite-stream')(
+            createMockReq({
+                remoteAddress: '192.168.1.24',
+                headers: {
+                    Cookie: `st_lf_comp=${clients[4].cookie}`,
+                    'Last-Event-ID': '1:99999',
+                },
+            }),
+            futureReconRes,
+        );
+        assert.ok(futureReconRes.getText().includes('event: snapshot'), 'Future Last-Event-ID > room.seq must fall back to snapshot');
     } finally {
         relay.dispose();
     }
@@ -1096,5 +1145,110 @@ test('V15.0-9: st-v10-server-plugin mounts all 12 relay routes, exposes /health 
     } finally {
         await plugin.exit();
         fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('V15.0-10: Host heartbeat keeps liveness alive with zero client broadcast & 15-min idle room GC purges abandoned rooms + media LRU', async () => {
+    const { createCompanionRelay } = await import('../templates/st-companion-relay.mjs');
+    let now = 1_700_000_000_000;
+    const router = createMockRouter();
+    const relay = createCompanionRelay({ nowFn: () => now });
+    relay.mount(router);
+
+    try {
+        const reg = createMockRes();
+        await router.postRoutes.get('/lite-host-register')(
+            createMockReq({ method: 'POST', remoteAddress: '127.0.0.1', body: {} }),
+            reg,
+        );
+        const hostCookie = extractCookieValue(reg, 'st_lf_host').value;
+
+        const hostSseReq = createMockReq({ remoteAddress: '127.0.0.1', headers: { Cookie: `st_lf_host=${hostCookie}` } });
+        const hostSseRes = createMockRes();
+        await router.getRoutes.get('/lite-host-events')(hostSseReq, hostSseRes);
+
+        const pair = createMockRes();
+        await router.postRoutes.get('/lite-pair')(
+            createMockReq({ method: 'POST', remoteAddress: '192.168.1.88', body: { pairToken: reg.jsonBody.pairToken } }),
+            pair,
+        );
+        const clientCookie = extractCookieValue(pair, 'st_lf_comp').value;
+
+        const streamReq = createMockReq({ remoteAddress: '192.168.1.88', headers: { Cookie: `st_lf_comp=${clientCookie}` } });
+        const streamRes = createMockRes();
+        await router.getRoutes.get('/lite-stream')(streamReq, streamRes);
+
+        // Upload media so room holds non-empty media LRU
+        const mediaRes = createMockRes();
+        await router.postRoutes.get('/lite-host-media')(
+            createMockReq({
+                method: 'POST',
+                remoteAddress: '127.0.0.1',
+                headers: { Cookie: `st_lf_host=${hostCookie}` },
+                body: { base64: makePngBuffer(64).toString('base64'), mime: 'image/png' },
+            }),
+            mediaRes,
+        );
+        assert.equal(mediaRes.statusCode, 200);
+        assert.equal(relay.getStats().totalMediaEntries, 1);
+
+        // Advance 30s and send kind: 'heartbeat' -> 200, zero client broadcast, refreshes liveness
+        now += 30_000;
+        const clientChunksBeforeHb = streamRes.chunks.length;
+        const hbRes = createMockRes();
+        await router.postRoutes.get('/lite-host-state')(
+            createMockReq({
+                method: 'POST',
+                remoteAddress: '127.0.0.1',
+                headers: { Cookie: `st_lf_host=${hostCookie}` },
+                body: { kind: 'heartbeat' },
+            }),
+            hbRes,
+        );
+        assert.equal(hbRes.statusCode, 200);
+        assert.deepEqual(hbRes.jsonBody, { ok: true, kind: 'heartbeat' });
+        assert.equal(streamRes.chunks.length, clientChunksBeforeHb, 'Heartbeat must NOT broadcast to clients');
+
+        // Advance another 30s (60s since register, 30s since heartbeat) -> Host still alive for POST /lite-cmd
+        now += 30_000;
+        const cmdRes = createMockRes();
+        await router.postRoutes.get('/lite-cmd')(
+            createMockReq({
+                method: 'POST',
+                remoteAddress: '192.168.1.88',
+                headers: { Cookie: `st_lf_comp=${clientCookie}` },
+                body: { type: 'ping' },
+            }),
+            cmdRes,
+        );
+        assert.equal(cmdRes.statusCode, 202);
+
+        // Disconnect both Host SSE and Client SSE -> room becomes idle
+        hostSseReq.emit('close');
+        streamReq.emit('close');
+
+        // At 14 min idle -> room and media LRU still present
+        now += 14 * 60_000;
+        assert.equal(relay.getStats().roomCount, 1);
+        assert.equal(relay.getStats().totalMediaEntries, 1);
+
+        // Past 15 min idle -> lazy sweep purges abandoned room & media LRU completely
+        now += 2 * 60_000;
+        const afterGcMedia = createMockRes();
+        await router.getRoutes.get('/lite-media')(
+            createMockReq({
+                remoteAddress: '192.168.1.88',
+                headers: { Cookie: `st_lf_comp=${clientCookie}` },
+                query: { h: mediaRes.jsonBody.hash },
+            }),
+            afterGcMedia,
+        );
+        assert.equal(afterGcMedia.statusCode, 401, 'Purged idle room must invalidate abandoned sessions');
+        const stats = relay.getStats();
+        assert.equal(stats.roomCount, 0);
+        assert.equal(stats.totalMediaEntries, 0);
+        assert.equal(stats.totalMediaBytes, 0);
+    } finally {
+        relay.dispose();
     }
 });
