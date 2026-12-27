@@ -25,7 +25,9 @@ const EDGE_Y_MIN = 12;
 const EDGE_Y_MAX = 82;
 const EDGE_Y_DEFAULT = 56;
 const DEFAULT_PAGE_SIZE = 12;
-const MAX_OBSERVED_WRAPPERS = 20;
+const MAX_OBSERVED_WRAPPERS = 24;
+const MAX_STYLE_OBSERVED = 32;
+const MAX_DORMANT_PARKED = 32;
 const MAX_WRAPPER_DEPTH = 3;
 const MAX_VISITED_WRAPPERS = 40;
 const DOCK_PROJECTED_Z = 9997;
@@ -1157,6 +1159,48 @@ function applyParkStyle(el, snapshot) {
 
 /**
  * @param {any} el
+ * @param {StyleSnapshot} snap
+ * @returns {boolean}
+ */
+function syncParkedInlineGuard(el, snap) {
+    const style = el?.style;
+    if (!style) return false;
+    const hasPriorityApi = typeof style.getPropertyPriority === 'function';
+    let needsReassert = false;
+
+    for (const prop of DOCK_STYLE_PROPS) {
+        const curVal = typeof style.getPropertyValue === 'function'
+            ? String(style.getPropertyValue(prop) || '')
+            : String(style[kebabToCamel(prop)] ?? '');
+        const curPrio = hasPriorityApi
+            ? String(style.getPropertyPriority(prop) || '')
+            : '';
+
+        if (prop === 'visibility') {
+            if (curVal !== 'hidden' || (hasPriorityApi && curPrio !== 'important')) {
+                snap[prop] = { value: curVal, priority: curPrio };
+                needsReassert = true;
+            }
+        } else if (prop === 'pointer-events') {
+            if (curVal !== 'none' || (hasPriorityApi && curPrio !== 'important')) {
+                snap[prop] = { value: curVal, priority: curPrio };
+                needsReassert = true;
+            }
+        } else {
+            snap[prop] = { value: curVal, priority: curPrio };
+        }
+    }
+
+    if (needsReassert) {
+        setStyleProp(style, 'visibility', 'hidden', 'important');
+        setStyleProp(style, 'pointer-events', 'none', 'important');
+        safeSetAttr(el, 'data-st-dock', 'parked');
+    }
+    return needsReassert;
+}
+
+/**
+ * @param {any} el
  * @param {{ left: number, top: number, scale: number, anchorLeft?: number, anchorTop?: number }} slot
  */
 function applyProjectionStyle(el, slot) {
@@ -1269,10 +1313,14 @@ export function createFloatingDockController(opts = {}) {
     let trackedList = [];
     /** @type {Set<any>} */
     const releasedEls = new Set();
+    /** @type {Set<any>} */
+    const dormantParkedEls = new Set();
+    /** @type {Set<any>} */
+    const knownWidgetWrappers = new Set();
     /** @type {any[]} */
     let observedWrappers = [];
     /** @type {any[]} */
-    let observedProjected = [];
+    let observedStyleTargets = [];
     let applyingOwnStyle = false;
 
     /** @type {any} */
@@ -1368,12 +1416,58 @@ export function createFloatingDockController(opts = {}) {
      */
     function restoreElement(el) {
         projectedSlotByEl.delete(el);
+        dormantParkedEls.delete(el);
         const snap = snapshotMap.get(el);
         if (snap) {
             restoreStyleSnapshot(el, snap);
             snapshotMap.delete(el);
         }
         if (safeGetAttr(el, 'data-st-dock') != null) safeRemoveAttr(el, 'data-st-dock');
+    }
+
+    /**
+     * @param {any} el
+     */
+    function recordWidgetWrappers(el) {
+        if (!el || !doc?.body) return;
+        let cur = el.parentNode ?? el.parentElement ?? null;
+        let steps = 0;
+        while (cur && cur !== doc.body && cur !== doc.documentElement && steps < 16) {
+            steps++;
+            if (cur.nodeType === 11) {
+                if (knownWidgetWrappers.size < MAX_OBSERVED_WRAPPERS) knownWidgetWrappers.add(cur);
+                cur = cur.host ?? null;
+                continue;
+            }
+            if (cur.nodeType === 1) {
+                if (knownWidgetWrappers.size < MAX_OBSERVED_WRAPPERS) knownWidgetWrappers.add(cur);
+            }
+            cur = cur.parentElement ?? cur.parentNode ?? null;
+        }
+    }
+
+    /**
+     * @returns {any[]}
+     */
+    function collectGuardedStyleTargets() {
+        /** @type {any[]} */
+        const out = [];
+        /** @type {Set<any>} */
+        const seen = new Set();
+        for (const entry of trackedList) {
+            if (entry.status !== 'projected' && entry.status !== 'parked') continue;
+            if (!seen.has(entry.el)) {
+                seen.add(entry.el);
+                out.push(entry.el);
+            }
+        }
+        for (const el of dormantParkedEls) {
+            if (el && el.isConnected !== false && !seen.has(el)) {
+                seen.add(el);
+                out.push(el);
+            }
+        }
+        return out.slice(0, MAX_STYLE_OBSERVED);
     }
 
     /**
@@ -1430,11 +1524,6 @@ export function createFloatingDockController(opts = {}) {
 
     function clearProjectedStyleGuard() {
         projectedSlotByEl.clear();
-        if (observedProjected.length > 0 && config.enabled && !destroyed) {
-            syncObserverTargets(observedWrappers, []);
-        } else {
-            observedProjected = [];
-        }
     }
 
     /**
@@ -1471,8 +1560,8 @@ export function createFloatingDockController(opts = {}) {
     }
 
     /** @param {any[]} records */
-    function handleProjectedStyleMutations(records) {
-        if (applyingOwnStyle || destroyed || !isOpen) return;
+    function handleTrackedStyleMutations(records) {
+        if (applyingOwnStyle || destroyed || !config.enabled) return;
         /** @type {Set<any>} */
         const touched = new Set();
         for (const rec of records || []) {
@@ -1480,60 +1569,86 @@ export function createFloatingDockController(opts = {}) {
         }
         if (touched.size === 0) return;
 
+        let needDormantRescan = false;
         applyingOwnStyle = true;
         try {
             for (const el of touched) {
                 const entry = trackedByEl.get(el);
-                const slot = projectedSlotByEl.get(el);
-                if (!entry || entry.status !== 'projected' || !slot) continue;
-                const snap = ensureSnapshot(el);
-                const expected = slot.appliedValues;
-                const style = el.style;
-                const hasPriorityApi = typeof style?.getPropertyPriority === 'function';
-                let needsReassert = false;
+                if (isOpen && entry && entry.status === 'projected') {
+                    const slot = projectedSlotByEl.get(el);
+                    if (!slot) continue;
+                    const snap = ensureSnapshot(el);
+                    const expected = slot.appliedValues;
+                    const style = el.style;
+                    const hasPriorityApi = typeof style?.getPropertyPriority === 'function';
+                    let needsReassert = false;
 
-                for (const prop of DOCK_STYLE_PROPS) {
-                    const curVal = typeof style?.getPropertyValue === 'function'
-                        ? String(style.getPropertyValue(prop) || '')
-                        : String(style?.[kebabToCamel(prop)] ?? '');
-                    const curPrio = hasPriorityApi
-                        ? String(style.getPropertyPriority(prop) || '')
-                        : '';
-                    if (curVal !== expected[prop] || (hasPriorityApi && curPrio !== 'important')) {
-                        snap[prop] = { value: curVal, priority: curPrio };
-                        needsReassert = true;
-                    }
-                }
-
-                if (slot.kind === 'icon') {
-                    const inlineW = Number.parseFloat(
-                        typeof style?.getPropertyValue === 'function' ? style.getPropertyValue('width') : (style?.width || ''),
-                    );
-                    const inlineH = Number.parseFloat(
-                        typeof style?.getPropertyValue === 'function' ? style.getPropertyValue('height') : (style?.height || ''),
-                    );
-                    if (Number.isFinite(inlineW) && inlineW >= 20 && Number.isFinite(inlineH) && inlineH >= 20) {
-                        const nextScale = Math.min(1, 46 / Math.max(inlineW, inlineH));
-                        const nextLeft = Math.round(slot.centerX - (inlineW * nextScale) / 2);
-                        const nextTop = Math.round(slot.centerY - (inlineH * nextScale) / 2);
-                        if (nextScale !== slot.scale || nextLeft !== slot.left || nextTop !== slot.top) {
-                            slot.scale = nextScale;
-                            slot.left = nextLeft;
-                            slot.top = nextTop;
-                            entry.scale = nextScale;
+                    for (const prop of DOCK_STYLE_PROPS) {
+                        const curVal = typeof style?.getPropertyValue === 'function'
+                            ? String(style.getPropertyValue(prop) || '')
+                            : String(style?.[kebabToCamel(prop)] ?? '');
+                        const curPrio = hasPriorityApi
+                            ? String(style.getPropertyPriority(prop) || '')
+                            : '';
+                        if (curVal !== expected[prop] || (hasPriorityApi && curPrio !== 'important')) {
+                            snap[prop] = { value: curVal, priority: curPrio };
                             needsReassert = true;
                         }
                     }
+
+                    if (slot.kind === 'icon') {
+                        const inlineW = Number.parseFloat(
+                            typeof style?.getPropertyValue === 'function' ? style.getPropertyValue('width') : (style?.width || ''),
+                        );
+                        const inlineH = Number.parseFloat(
+                            typeof style?.getPropertyValue === 'function' ? style.getPropertyValue('height') : (style?.height || ''),
+                        );
+                        if (Number.isFinite(inlineW) && inlineW >= 20 && Number.isFinite(inlineH) && inlineH >= 20) {
+                            const nextScale = Math.min(1, 46 / Math.max(inlineW, inlineH));
+                            const nextLeft = Math.round(slot.centerX - (inlineW * nextScale) / 2);
+                            const nextTop = Math.round(slot.centerY - (inlineH * nextScale) / 2);
+                            if (nextScale !== slot.scale || nextLeft !== slot.left || nextTop !== slot.top) {
+                                slot.scale = nextScale;
+                                slot.left = nextLeft;
+                                slot.top = nextTop;
+                                entry.scale = nextScale;
+                                needsReassert = true;
+                            }
+                        }
+                    }
+
+                    if (needsReassert) {
+                        applyProjectionStyle(el, slot);
+                        slot.appliedValues = readCurrentDockInlineValues(el);
+                    }
+                    continue;
                 }
 
-                if (needsReassert) {
-                    applyProjectionStyle(el, slot);
-                    slot.appliedValues = readCurrentDockInlineValues(el);
+                if (entry && entry.status === 'parked') {
+                    const snap = ensureSnapshot(el);
+                    syncParkedInlineGuard(el, snap);
+                    continue;
+                }
+
+                if (dormantParkedEls.has(el) && el.isConnected !== false) {
+                    const cs = safeGetComputedStyle(el, getCS);
+                    const disp = readCssProp(cs, 'display', 'display');
+                    const rawOp = readCssProp(cs, 'opacity', 'opacity');
+                    const op = rawOp === '' ? 1 : Number.parseFloat(rawOp);
+                    if (disp !== 'none' && el.hidden !== true && (!Number.isFinite(op) || op > 0.1)) {
+                        const snap = ensureSnapshot(el);
+                        syncParkedInlineGuard(el, snap);
+                        needDormantRescan = true;
+                    }
                 }
             }
             drainSelfStyleRecords();
         } finally {
             applyingOwnStyle = false;
+        }
+
+        if (needDormantRescan) {
+            scheduleDeferredRescan();
         }
     }
 
@@ -1722,36 +1837,50 @@ export function createFloatingDockController(opts = {}) {
             return;
         }
         /** @type {any[]} */
-        const styleRecs = [];
+        const attrRecs = [];
         /** @type {any[]} */
         const childRecs = [];
         for (const rec of records) {
-            if (rec?.type === 'attributes' && rec?.attributeName === 'style') {
-                styleRecs.push(rec);
+            if (rec?.type === 'attributes') {
+                attrRecs.push(rec);
             } else {
                 childRecs.push(rec);
             }
         }
-        if (styleRecs.length > 0) handleProjectedStyleMutations(styleRecs);
+        if (attrRecs.length > 0) handleTrackedStyleMutations(attrRecs);
         if (childRecs.length > 0) processChildListRecords(childRecs);
     };
     /** @type {any} */ (onMutationRecords).__stBypassCoalescer = true;
 
     /**
      * @param {any[]} nextWrappers
-     * @param {any[]} [nextProjected]
+     * @param {any[]} [nextStyleTargets]
      */
-    function syncObserverTargets(nextWrappers, nextProjected = observedProjected) {
+    function syncObserverTargets(nextWrappers, nextStyleTargets = observedStyleTargets) {
         if (destroyed || !config.enabled || !doc?.body || typeof win?.MutationObserver !== 'function') {
             return;
         }
-        const capped = nextWrappers.slice(0, MAX_OBSERVED_WRAPPERS);
-        const projList = isOpen ? nextProjected.slice(0, DEFAULT_PAGE_SIZE) : [];
+        /** @type {any[]} */
+        const mergedWrappers = [];
+        /** @type {Set<any>} */
+        const seenW = new Set();
+        for (const w of [...knownWidgetWrappers, ...nextWrappers]) {
+            if (!w || w === doc.body || seenW.has(w)) continue;
+            if (w.isConnected === false) {
+                knownWidgetWrappers.delete(w);
+                continue;
+            }
+            seenW.add(w);
+            mergedWrappers.push(w);
+            if (mergedWrappers.length >= MAX_OBSERVED_WRAPPERS) break;
+        }
+
+        const styleList = nextStyleTargets.slice(0, MAX_STYLE_OBSERVED);
         const same = mutationObserver
-            && capped.length === observedWrappers.length
-            && capped.every((w, idx) => w === observedWrappers[idx])
-            && projList.length === observedProjected.length
-            && projList.every((el, idx) => el === observedProjected[idx]);
+            && mergedWrappers.length === observedWrappers.length
+            && mergedWrappers.every((w, idx) => w === observedWrappers[idx])
+            && styleList.length === observedStyleTargets.length
+            && styleList.every((el, idx) => el === observedStyleTargets[idx]);
         if (same) return;
 
         if (!mutationObserver) {
@@ -1760,18 +1889,18 @@ export function createFloatingDockController(opts = {}) {
             mutationObserver.disconnect();
         }
         mutationObserver.observe(doc.body, { childList: true, subtree: false });
-        for (const wrapper of capped) {
+        for (const wrapper of mergedWrappers) {
             try {
                 mutationObserver.observe(wrapper, { childList: true, subtree: false });
             } catch {}
         }
-        for (const el of projList) {
+        for (const el of styleList) {
             try {
-                mutationObserver.observe(el, { attributes: true, attributeFilter: ['style'] });
+                mutationObserver.observe(el, { attributes: true, attributeFilter: ['style', 'hidden', 'class'] });
             } catch {}
         }
-        observedWrappers = capped;
-        observedProjected = projList;
+        observedWrappers = mergedWrappers;
+        observedStyleTargets = styleList;
     }
 
     function stopObserver() {
@@ -1781,7 +1910,7 @@ export function createFloatingDockController(opts = {}) {
             mutationObserver = null;
         }
         observedWrappers = [];
-        observedProjected = [];
+        observedStyleTargets = [];
     }
 
     /**
@@ -2202,7 +2331,7 @@ export function createFloatingDockController(opts = {}) {
             applyingOwnStyle = false;
         }
         restoreUnusedBoostedHosts(activeHosts);
-        syncObserverTargets(observedWrappers, projectedEntries.map((e) => e.el));
+        syncObserverTargets(observedWrappers, collectGuardedStyleTargets());
         updateChromeUi();
     }
 
@@ -2212,28 +2341,35 @@ export function createFloatingDockController(opts = {}) {
         const excludedSet = new Set(config.excluded);
         let dockableCount = 0;
 
-        for (const entry of trackedList) {
-            const excl = resolveEntryExclusion(entry, excludedSet);
-            if (excl.excluded) {
-                releasedEls.delete(entry.el);
-                if (snapshotMap.has(entry.el) || safeGetAttr(entry.el, 'data-st-dock') != null) {
-                    restoreElement(entry.el);
+        applyingOwnStyle = true;
+        try {
+            for (const entry of trackedList) {
+                const excl = resolveEntryExclusion(entry, excludedSet);
+                if (excl.excluded) {
+                    releasedEls.delete(entry.el);
+                    if (snapshotMap.has(entry.el) || safeGetAttr(entry.el, 'data-st-dock') != null) {
+                        restoreElement(entry.el);
+                    }
+                    entry.scale = 1;
+                    entry.status = 'excluded';
+                } else if (releasedEls.has(entry.el)) {
+                    entry.scale = 1;
+                    entry.status = 'released';
+                } else {
+                    dockableCount++;
+                    const snap = ensureSnapshot(entry.el);
+                    entry.scale = 1;
+                    applyParkStyle(entry.el, snap);
+                    entry.status = 'parked';
                 }
-                entry.scale = 1;
-                entry.status = 'excluded';
-            } else if (releasedEls.has(entry.el)) {
-                entry.scale = 1;
-                entry.status = 'released';
-            } else {
-                dockableCount++;
-                const snap = ensureSnapshot(entry.el);
-                entry.scale = 1;
-                applyParkStyle(entry.el, snap);
-                entry.status = 'parked';
             }
+            drainSelfStyleRecords();
+        } finally {
+            applyingOwnStyle = false;
         }
         totalPages = Math.max(1, Math.ceil(dockableCount / DEFAULT_PAGE_SIZE));
         if (page >= totalPages) page = totalPages - 1;
+        syncObserverTargets(observedWrappers, collectGuardedStyleTargets());
         updateChromeUi();
     }
 
@@ -2315,6 +2451,8 @@ export function createFloatingDockController(opts = {}) {
         // Phase 1: read-only discovery & classification (supports multi-level zero-area wrappers & open Shadow DOM)
         /** @type {Array<{ node: any, depth: number }>} */
         const scanQueue = bodyChildren.map((node) => ({ node, depth: 0 }));
+        /** @type {Set<any>} */
+        const expandedWrappers = new Set();
         let visitedWrappers = 0;
 
         while (scanQueue.length > 0) {
@@ -2324,7 +2462,7 @@ export function createFloatingDockController(opts = {}) {
             if (!node || node === rootEl || isDenyListedElement(node)) continue;
 
             const existing = trackedByEl.get(node);
-            if (existing && (existing.status === 'parked' || existing.status === 'projected')) {
+            if ((existing && (existing.status === 'parked' || existing.status === 'projected')) || dormantParkedEls.has(node)) {
                 candidates.push(node);
                 continue;
             }
@@ -2338,12 +2476,14 @@ export function createFloatingDockController(opts = {}) {
 
             if (isWrapper && depth < MAX_WRAPPER_DEPTH && visitedWrappers < MAX_VISITED_WRAPPERS) {
                 visitedWrappers++;
+                expandedWrappers.add(node);
                 nextWrappers.push(node);
                 const nested = getElementChildren(node);
                 for (const grand of nested) {
                     if (grand && grand !== rootEl) scanQueue.push({ node: grand, depth: depth + 1 });
                 }
                 if (node.shadowRoot) {
+                    expandedWrappers.add(node.shadowRoot);
                     nextWrappers.push(node.shadowRoot);
                     const shadowKids = getElementChildren(node.shadowRoot);
                     for (const sChild of shadowKids) {
@@ -2353,6 +2493,30 @@ export function createFloatingDockController(opts = {}) {
             } else {
                 candidates.push(node);
             }
+        }
+
+        // Also inspect direct children of known widget wrappers even if their modal temporarily expanded their height
+        for (const knownWrap of Array.from(knownWidgetWrappers)) {
+            if (!knownWrap || knownWrap.isConnected === false) {
+                knownWidgetWrappers.delete(knownWrap);
+                continue;
+            }
+            if (expandedWrappers.has(knownWrap)) continue;
+            const kids = getElementChildren(knownWrap);
+            for (const kid of kids) {
+                if (kid && kid !== rootEl && !isDenyListedElement(kid)) {
+                    candidates.push(kid);
+                }
+            }
+        }
+
+        // Also re-check dormant parked widgets in case their extension restored display/hidden
+        for (const dormantEl of Array.from(dormantParkedEls)) {
+            if (!dormantEl || dormantEl.isConnected === false) {
+                dormantParkedEls.delete(dormantEl);
+                continue;
+            }
+            candidates.push(dormantEl);
         }
 
         /** @type {Array<{ el: any, classified: ClassifiedWidget, stillExpanded: boolean }>} */
@@ -2391,7 +2555,7 @@ export function createFloatingDockController(opts = {}) {
                 continue;
             }
 
-            if (existing && existing.status === 'parked') {
+            if ((existing && existing.status === 'parked') || dormantParkedEls.has(el)) {
                 const snap = snapshotMap.get(el);
                 const adjustedGetCS = (node) => {
                     const cs = safeGetComputedStyle(node, getCS);
@@ -2413,7 +2577,10 @@ export function createFloatingDockController(opts = {}) {
                     };
                 };
                 const cls = classifyFloatingWidget(el, { body, viewportW, viewportH, getComputedStyleFn: adjustedGetCS });
-                if (cls) discovered.push({ el, classified: cls, stillExpanded: false });
+                if (cls) {
+                    dormantParkedEls.delete(el);
+                    discovered.push({ el, classified: cls, stillExpanded: false });
+                }
                 continue;
             }
 
@@ -2434,10 +2601,42 @@ export function createFloatingDockController(opts = {}) {
                 if (releasedEls.has(prev.el) && prev.el.isConnected !== false && config.enabled) {
                     continue;
                 }
+                if (
+                    prev.status === 'parked'
+                    && config.enabled
+                    && prev.el.isConnected !== false
+                    && !isDenyListedElement(prev.el)
+                    && dormantParkedEls.size < MAX_DORMANT_PARKED
+                ) {
+                    const cs = safeGetComputedStyle(prev.el, getCS);
+                    const disp = readCssProp(cs, 'display', 'display');
+                    const rawOp = readCssProp(cs, 'opacity', 'opacity');
+                    const op = rawOp === '' ? 1 : Number.parseFloat(rawOp);
+                    if (disp === 'none' || prev.el.hidden === true || (Number.isFinite(op) && op <= 0.1)) {
+                        dormantParkedEls.add(prev.el);
+                        continue;
+                    }
+                }
                 if (prev.status === 'parked' || prev.status === 'projected') {
                     restoreElement(prev.el);
                 }
                 releasedEls.delete(prev.el);
+            }
+        }
+
+        // Release any dormant element that now matches an exclusion rule
+        const dormantExcludedSet = new Set(config.excluded);
+        for (const dormantEl of Array.from(dormantParkedEls)) {
+            if (dormantEl.isConnected === false || !config.enabled) {
+                restoreElement(dormantEl);
+                continue;
+            }
+            const fp = computeWidgetFingerprint(dormantEl);
+            const meta = { label: resolveFriendlyLabel(dormantEl), fingerprint: fp };
+            const isManualExcl = dormantExcludedSet.has(fp);
+            const isRuleExcl = config.customExcluded.some((r) => matchesCustomExclusionRule(dormantEl, r, meta));
+            if (isManualExcl || isRuleExcl) {
+                restoreElement(dormantEl);
             }
         }
 
@@ -2484,6 +2683,7 @@ export function createFloatingDockController(opts = {}) {
 
             nextList.push(entry);
             trackedByEl.set(item.el, entry);
+            recordWidgetWrappers(item.el);
         }
 
         trackedList = nextList;
@@ -2499,7 +2699,7 @@ export function createFloatingDockController(opts = {}) {
             } else {
                 applyParkedState();
             }
-            syncObserverTargets(nextWrappers);
+            syncObserverTargets(nextWrappers, collectGuardedStyleTargets());
         } else {
             totalPages = Math.max(1, Math.ceil(trackedList.length / DEFAULT_PAGE_SIZE));
             updateChromeUi();
@@ -2585,6 +2785,11 @@ export function createFloatingDockController(opts = {}) {
             restoreElement(relEl);
         }
         releasedEls.clear();
+        for (const dormantEl of Array.from(dormantParkedEls)) {
+            restoreElement(dormantEl);
+        }
+        dormantParkedEls.clear();
+        knownWidgetWrappers.clear();
 
         config.enabled = false;
         config = writeFloatingDockConfig(config, storage);
@@ -2871,6 +3076,11 @@ export function createFloatingDockController(opts = {}) {
             restoreElement(relEl);
         }
         releasedEls.clear();
+        for (const dormantEl of Array.from(dormantParkedEls)) {
+            restoreElement(dormantEl);
+        }
+        dormantParkedEls.clear();
+        knownWidgetWrappers.clear();
         trackedList = [];
         trackedByEl.clear();
         unmountChrome();

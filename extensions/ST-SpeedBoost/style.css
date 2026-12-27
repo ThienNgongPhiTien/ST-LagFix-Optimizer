@@ -2067,6 +2067,11 @@ body.st-cc-open {
 }
 
 /* Floating Dock Chrome */
+[data-st-dock="parked"] {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
 .st-dock-root {
     position: static;
 }
