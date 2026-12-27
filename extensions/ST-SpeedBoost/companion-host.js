@@ -1634,6 +1634,22 @@ export function createCompanionHost({
                         const sid = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
                         msg.swipes[sid] = nextText;
                     }
+                    if (typeof ctx.updateMessageBlock === 'function') {
+                        ctx.updateMessageBlock(targetId, msg);
+                    } else if (mesEl && !isDehydrated) {
+                        const mesTextEl = mesEl.querySelector?.('.mes_text');
+                        if (mesTextEl && typeof mesTextEl.innerHTML === 'string') {
+                            mesTextEl.innerHTML = formatViaSt(
+                                ctx,
+                                nextText,
+                                String(msg.name ?? ''),
+                                Boolean(msg.is_system),
+                                Boolean(msg.is_user),
+                                targetId,
+                                false,
+                            );
+                        }
+                    }
                     const evTypes = ctx.eventTypes || ctx.event_types || {};
                     ctx.eventSource?.emit?.(evTypes.MESSAGE_EDITED || 'MESSAGE_EDITED', targetId);
                     ctx.eventSource?.emit?.(evTypes.MESSAGE_UPDATED || 'MESSAGE_UPDATED', targetId);

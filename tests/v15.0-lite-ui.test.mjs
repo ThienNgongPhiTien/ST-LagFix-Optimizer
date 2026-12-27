@@ -1487,3 +1487,26 @@ test('V15.0-UI-5: CSRF 403 auto-retry once, 503 offline, 401 session expired, IM
     assert.equal(h.eventSources.length, countAfter401, 'Must not spam unauthenticated EventSource while Pairing sheet is active');
     assert.equal(h.getSetIntervalCalls(), 0, 'Zero setInterval calls');
 });
+
+test('V15.0-UI-6: revoked SSE event transitions status dot to offline alongside opening Pairing sheet', async () => {
+    const uiMod = await import('../templates/st-lite-companion-ui.mjs');
+    const html = uiMod.renderLiteCompanionPage({ nonce: 'n6', version: '15.0.0' });
+    const scriptSource = uiMod.getLiteClientScriptSource();
+
+    const h = createLiteHarness({
+        html,
+        scriptSource,
+        fetchImpl: async (url) => {
+            if (url === '/csrf-token') return { ok: true, status: 200, json: async () => ({ token: 'csrf-rev' }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+    });
+    await h.flushMicrotasks();
+    assert.equal(h.eventSources.length, 1);
+    h.eventSources[0].emit('host_status', { online: true });
+    assert.equal(h.document.getElementById('lt_status_dot')?.dataset.state, 'online');
+
+    h.eventSources[0].emit('revoked', { reason: 'revoked' });
+    assert.equal(h.document.getElementById('lt_status_dot')?.dataset.state, 'offline');
+    assert.equal(h.document.getElementById('lt_pair_sheet')?.classList.contains('is-open'), true);
+});

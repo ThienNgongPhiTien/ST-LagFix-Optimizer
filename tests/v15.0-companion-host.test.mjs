@@ -1363,3 +1363,80 @@ test('V15.0-HOST-9: End-to-end integration with real st-companion-relay.mjs veri
         relay.dispose();
     }
 });
+
+test('V15.0-HOST-12: edit_last fallback updates hydrated DOM .mes_text so next snapshot never serves stale pre-edit HTML', async () => {
+    const { createCompanionHost } = await import('../extensions/ST-SpeedBoost/companion-host.js');
+    MockEventSource.instances = [];
+    const ctx = makeFakeContext();
+    const mesTextEl = { innerHTML: '<p>Old DOM content</p>' };
+    const doc = {
+        visibilityState: 'visible',
+        querySelector(sel) {
+            if (sel === '#chat > .mes[mesid="1"]') {
+                return {
+                    dataset: {},
+                    getAttribute: () => null,
+                    querySelector(sub) {
+                        if (sub === '.mes_text') return mesTextEl;
+                        return null;
+                    },
+                };
+            }
+            return null;
+        },
+        querySelectorAll: () => [],
+    };
+
+    const postedStates = [];
+    const fetchFn = async (url, init) => {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (url === '/api/plugins/st-lagfix-server/lite-host-register') {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    hostId: 'h-edit',
+                    pairToken: 'tok-edit',
+                    pin: '112233',
+                    pinRequired: false,
+                    expiresAt: 2_000_000,
+                    epoch: 1,
+                    clientCount: 0,
+                }),
+            };
+        }
+        if (url === '/api/plugins/st-lagfix-server/lite-host-state') {
+            postedStates.push(body);
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+
+    const host = createCompanionHost({
+        win: {},
+        doc,
+        fetchFn,
+        EventSourceCtor: MockEventSource,
+        getContextFn: () => ctx,
+        heartbeatMs: 60_000,
+    });
+
+    try {
+        await host.start();
+        const es = MockEventSource.instances[0];
+        es.emit('clients', { count: 1 });
+        await flushMicrotasks(8);
+        postedStates.length = 0;
+
+        es.emit('cmd', { reqId: 'edit_fallback_1', clientId: 'c1', type: 'edit_last', payload: { id: 1, text: 'Freshly edited text' } });
+        await flushMicrotasks(12);
+
+        const snap = postedStates.find((s) => s.kind === 'snapshot');
+        assert.ok(snap, 'Snapshot must flush after edit_last fallback');
+        const lastMsg = snap.messages[snap.messages.length - 1];
+        assert.ok(lastMsg.html.includes('Freshly edited text'), `Snapshot must contain edited text, got: ${lastMsg.html}`);
+        assert.ok(mesTextEl.innerHTML.includes('Freshly edited text'), 'Hydrated DOM .mes_text must stay synchronized');
+    } finally {
+        host.destroy();
+    }
+});

@@ -1140,6 +1140,7 @@ function connectStream(force){
         if(state.es!==es)return;
         closeStream();
         state.pairToken='';
+        setHostStatus('offline','Phi\u00ean \u0111\u00e3 b\u1ecb ng\u1eaft t\u1eeb PC \u2014 qu\u00e9t l\u1ea1i m\u00e3 QR');
         showPairSheet('Phi\u00ean \u0111\u00e3 b\u1ecb ng\u1eaft t\u1eeb PC \u2014 qu\u00e9t l\u1ea1i m\u00e3 QR');
     });
 
