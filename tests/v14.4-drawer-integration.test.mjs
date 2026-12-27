@@ -671,53 +671,155 @@ function createIntegrationEnv(envOpts = {}) {
         return el;
     }
 
+    const HTML_ENTITY_MAP = Object.freeze({
+        '&amp;': '&',
+        '&lt;': '<',
+        '&gt;': '>',
+        '&quot;': '"',
+        '&#39;': "'",
+    });
+
+    /**
+     * @param {string} str
+     * @returns {string}
+     */
+    function decodeHtmlEntities(str) {
+        return String(str).replace(/&(?:amp|lt|gt|quot|#39);/g, (m) => HTML_ENTITY_MAP[m] ?? m);
+    }
+
+    /**
+     * @param {string} ch
+     * @returns {boolean}
+     */
+    function isHtmlWs(ch) {
+        return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+    }
+
+    /**
+     * @param {string} ch
+     * @returns {boolean}
+     */
+    function isTagNameChar(ch) {
+        const code = ch.charCodeAt(0);
+        return (code >= 65 && code <= 90)
+            || (code >= 97 && code <= 122)
+            || (code >= 48 && code <= 57)
+            || ch === ':'
+            || ch === '-';
+    }
+
+    /**
+     * @param {any} node
+     * @param {string} attrStr
+     */
+    function applyRawAttrs(node, attrStr) {
+        let i = 0;
+        const n = attrStr.length;
+        while (i < n) {
+            while (i < n && isHtmlWs(attrStr[i])) i++;
+            if (i >= n) break;
+            if (attrStr[i] === '/' || attrStr[i] === '>') break;
+            const nameStart = i;
+            while (i < n && !isHtmlWs(attrStr[i]) && attrStr[i] !== '=' && attrStr[i] !== '/' && attrStr[i] !== '>') i++;
+            const aName = attrStr.slice(nameStart, i);
+            while (i < n && isHtmlWs(attrStr[i])) i++;
+            let aVal = '';
+            if (i < n && attrStr[i] === '=') {
+                i++;
+                while (i < n && isHtmlWs(attrStr[i])) i++;
+                if (i < n && (attrStr[i] === '"' || attrStr[i] === "'")) {
+                    const quote = attrStr[i++];
+                    const valStart = i;
+                    while (i < n && attrStr[i] !== quote) i++;
+                    aVal = attrStr.slice(valStart, i);
+                    if (i < n) i++;
+                } else {
+                    const valStart = i;
+                    while (i < n && !isHtmlWs(attrStr[i]) && attrStr[i] !== '>') i++;
+                    aVal = attrStr.slice(valStart, i);
+                }
+            }
+            if (aName) node.setAttribute(aName, decodeHtmlEntities(aVal));
+        }
+    }
+
     /**
      * @param {any} parent
      * @param {string} html
      */
     function parseHtmlInto(parent, html) {
-        const tokenRe = /<!--[\s\S]*?-->|<\/([a-zA-Z][a-zA-Z0-9:-]*)\s*>|<([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^<>'"=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|([^<]+)/g;
         const stack = [parent];
-        let match;
-        while ((match = tokenRe.exec(html)) !== null) {
-            const [, closeTag, openTag, attrStr, selfClose, textChunk] = match;
-            if (closeTag) {
-                const upper = closeTag.toUpperCase();
-                for (let i = stack.length - 1; i >= 1; i--) {
-                    if (stack[i].tagName === upper) {
-                        stack.length = i;
-                        break;
-                    }
-                }
+        const len = html.length;
+        let pos = 0;
+        while (pos < len) {
+            if (html.startsWith('<!--', pos)) {
+                const end = html.indexOf('-->', pos + 4);
+                pos = end === -1 ? len : end + 3;
                 continue;
             }
-            if (openTag) {
-                const node = createEl(openTag);
-                if (attrStr) {
-                    const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-                    let am;
-                    while ((am = attrRe.exec(attrStr)) !== null) {
-                        const aName = am[1];
-                        const aVal = am[2] ?? am[3] ?? am[4] ?? '';
-                        const decoded = aVal
-                            .replace(/&amp;/g, '&')
-                            .replace(/&lt;/g, '<')
-                            .replace(/&gt;/g, '>')
-                            .replace(/&quot;/g, '"')
-                            .replace(/&#39;/g, "'");
-                        node.setAttribute(aName, decoded);
+            if (html[pos] === '<') {
+                if (html[pos + 1] === '/') {
+                    const nameStart = pos + 2;
+                    let i = nameStart;
+                    while (i < len && isTagNameChar(html[i])) i++;
+                    const closeTag = html.slice(nameStart, i);
+                    const end = html.indexOf('>', i);
+                    pos = end === -1 ? len : end + 1;
+                    if (closeTag) {
+                        const upper = closeTag.toUpperCase();
+                        for (let s = stack.length - 1; s >= 1; s--) {
+                            if (stack[s].tagName === upper) {
+                                stack.length = s;
+                                break;
+                            }
+                        }
                     }
+                    continue;
                 }
-                stack[stack.length - 1].appendChild(node);
-                if (!selfClose && !VOID_HTML_TAGS.has(node.tagName)) {
-                    stack.push(node);
+                const nextCh = pos + 1 < len ? html[pos + 1] : '';
+                if (nextCh && ((nextCh >= 'a' && nextCh <= 'z') || (nextCh >= 'A' && nextCh <= 'Z'))) {
+                    const nameStart = pos + 1;
+                    let i = nameStart;
+                    while (i < len && isTagNameChar(html[i])) i++;
+                    const openTag = html.slice(nameStart, i);
+                    const attrStart = i;
+                    let quote = '';
+                    while (i < len) {
+                        const ch = html[i];
+                        if (quote) {
+                            if (ch === quote) quote = '';
+                        } else if (ch === '"' || ch === "'") {
+                            quote = ch;
+                        } else if (ch === '>') {
+                            break;
+                        }
+                        i++;
+                    }
+                    let rawAttrs = html.slice(attrStart, i);
+                    let selfClose = false;
+                    const trimmedAttrs = rawAttrs.trimEnd();
+                    if (trimmedAttrs.endsWith('/')) {
+                        selfClose = true;
+                        rawAttrs = trimmedAttrs.slice(0, -1);
+                    }
+                    pos = i < len ? i + 1 : len;
+                    const node = createEl(openTag);
+                    if (rawAttrs) applyRawAttrs(node, rawAttrs);
+                    stack[stack.length - 1].appendChild(node);
+                    if (!selfClose && !VOID_HTML_TAGS.has(node.tagName)) {
+                        stack.push(node);
+                    }
+                    continue;
                 }
-                continue;
             }
+            const nextLt = html.indexOf('<', pos === 0 || html[pos] !== '<' ? pos : pos + 1);
+            const textEnd = nextLt === -1 ? len : nextLt;
+            const textChunk = html.slice(pos, textEnd);
+            pos = textEnd;
             if (textChunk) {
                 const cur = stack[stack.length - 1];
                 if (cur && cur !== parent && cur.children.length === 0) {
-                    cur.textContent = (cur.textContent || '') + textChunk.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+                    cur.textContent = (cur.textContent || '') + decodeHtmlEntities(textChunk);
                 }
             }
         }
