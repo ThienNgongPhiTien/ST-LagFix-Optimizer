@@ -824,6 +824,10 @@ test('V15.0-UI-1: Exports, PolyForm header, <60 KB asset budget, CSP nonce escap
     assert.ok(html.includes('safe-area-inset-top'));
     assert.ok(html.includes('safe-area-inset-bottom'));
     assert.ok(html.includes('--lt-vv-height'));
+    assert.ok(html.includes('.lt-reasoning summary{cursor:pointer;font-weight:600;min-height:44px;'));
+    assert.ok(html.includes('.lt-qr-toggle{min-height:44px;'));
+    assert.ok(html.includes('.lt-mvu-group summary{cursor:pointer;font-weight:600;font-size:14px;min-height:44px;'));
+    assert.ok(html.includes('id="lt_avatar" class="lt-avatar" width="32" height="32" loading="lazy" decoding="async"'));
     assert.ok(html.includes('#0b111c') && html.includes('#121a29') && html.includes('#182336') && html.includes('#38bdf8'));
     assert.ok(html.includes('#f1f5f9') && html.includes('#0284c7'));
     assert.equal(/<(?:script|link)\b[^>]+(?:https?:)?\/\//i.test(html), false, 'Zero external script/stylesheet URLs');
@@ -901,7 +905,7 @@ test('V15.0-UI-2: Layer 2 DOMParser XSS sanitizer neutralizes all 12 vectors, wr
     assert.equal(h.eventSources.length, 1);
 
     const hostileHtml = [
-        '<p style="color:#38bdf8; position:fixed; background-image:url(javascript:alert(1)); width:expression(alert(1))">SafeText</p>',
+        '<p style="color:#38bdf8; position:fixed; background-color:/*comment*/blue; font-size:\\65xpression(1); opacity:1}body{display:none; background-image:url(javascript:alert(1)); width:expression(alert(1))">SafeText</p>',
         '<script>window.pwn=1</script>',
         '<img src="https://cdn.example.com/ext.jpg" onerror="alert(1)" alt="ext">',
         '<img src="/api/plugins/st-lagfix-server/img-proxy?src=%2Fuser%2Fimages%2Fa.png&w=768" alt="local-proxy">',
@@ -916,6 +920,7 @@ test('V15.0-UI-2: Layer 2 DOMParser XSS sanitizer neutralizes all 12 vectors, wr
         '<div data-st-lite-stripped="iframe">heavy</div>',
         '<a href="javascript:alert(1)">BadJsLink</a>',
         '<a href="data:text/html,<script>alert(1)</script>">BadDataLink</a>',
+        '<a href="/\\evil.example/phish">BadBackslashLink</a>',
         '<a href="https://example.com/ok">GoodLink</a>',
         '<style>@import url(https://evil.test/x.css); body{display:none}</style>',
         '<math><mtext><img src="x" onerror="alert(1)"></mtext></math>',
@@ -929,6 +934,7 @@ test('V15.0-UI-2: Layer 2 DOMParser XSS sanitizer neutralizes all 12 vectors, wr
     mvuData.MP = '40/80';
     mvuData.Trust = 88;
     mvuData.Bio = '<script>alert("mvu")</script>';
+    mvuData.toString = 'LegitimateToStringValue';
     mvuData.Inventory = [{ Name: 'Sword', Qty: 1 }, { Name: 'Potion', Qty: 3 }];
     mvuData.Nested = { Mood: 'Calm' };
     Object.defineProperty(mvuData, '__proto__', { value: { polluted: true }, enumerable: true });
@@ -986,15 +992,19 @@ test('V15.0-UI-2: Layer 2 DOMParser XSS sanitizer neutralizes all 12 vectors, wr
         }
     }
 
-    // Safe inline style preserved while dangerous declarations stripped
+    // Safe inline style preserved while CSS escape/comment/brace/dangerous declarations stripped
     const safeP = msgBody.querySelector('p');
     assert.ok(safeP && safeP.textContent.includes('SafeText'));
-    assert.ok(String(safeP.getAttribute('style') || '').includes('color'));
+    const safeStyle = String(safeP.getAttribute('style') || '');
+    assert.ok(safeStyle.includes('color:#38bdf8'));
+    assert.equal(/\/\*|\\|\{|\}|background-color|font-size|opacity/i.test(safeStyle), false, `CSS bypass must be stripped: ${safeStyle}`);
 
-    // Safe link kept with rel=noopener noreferrer
+    // Safe link kept with rel=noopener noreferrer; /\ relative-host bypass stripped
     const goodLink = msgBody.querySelectorAll('a').find((a) => a.getAttribute('href') === 'https://example.com/ok');
     assert.ok(goodLink);
     assert.ok(String(goodLink.getAttribute('rel') || '').includes('noopener'));
+    const badSlashLink = msgBody.querySelectorAll('a').find((a) => a.textContent.includes('BadBackslashLink'));
+    assert.ok(badSlashLink && badSlashLink.getAttribute('href') === null, '/\\ href must be stripped');
 
     // Table wrapped in .lt-table-scroll
     const scrollWrap = msgBody.querySelector('.lt-table-scroll');
@@ -1041,6 +1051,7 @@ test('V15.0-UI-2: Layer 2 DOMParser XSS sanitizer neutralizes all 12 vectors, wr
     assert.ok(mvuBody);
     assert.equal(mvuBody.querySelectorAll('script').length, 0);
     assert.ok(mvuBody.textContent.includes('<script>alert("mvu")</script>'), 'Raw script in MVU must render harmlessly as textContent');
+    assert.ok(mvuBody.textContent.includes('LegitimateToStringValue'), 'Legitimate MVU key named toString must be preserved');
     assert.equal(mvuBody.textContent.includes('__proto__'), false);
     assert.equal(mvuBody.textContent.includes('constructor'), false);
     assert.equal(mvuBody.textContent.includes('prototype'), false);
@@ -1061,28 +1072,36 @@ test('V15.0-UI-3: Pairing flow (#t= strip, PIN_REQUIRED preserving pairToken, 40
     const html = uiMod.renderLiteCompanionPage({ nonce: 'n2', version: '15.0.0' });
     const scriptSource = uiMod.getLiteClientScriptSource();
 
+    let csrfCallCount = 0;
     let pairAttempt = 0;
     /** @type {any[]} */
     const pairBodies = [];
+    /** @type {string[]} */
+    const pairCsrfHeaders = [];
     const h = createLiteHarness({
         html,
         scriptSource,
         hash: '#t=secretPairToken99',
         fetchImpl: async (url, init) => {
             if (url === '/csrf-token') {
-                return { ok: true, status: 200, json: async () => ({ token: 'csrf-pair-1' }) };
+                csrfCallCount++;
+                return { ok: true, status: 200, json: async () => ({ token: `csrf-pair-${csrfCallCount}` }) };
             }
             if (url === '/api/plugins/st-lagfix-server/lite-pair') {
                 pairAttempt++;
                 const body = JSON.parse(String(init?.body || '{}'));
                 pairBodies.push(body);
+                pairCsrfHeaders.push(String(init?.headers?.['X-CSRF-Token'] || ''));
                 if (pairAttempt === 1) {
-                    return { ok: false, status: 401, json: async () => ({ ok: false, error: 'PIN_REQUIRED', pinRequired: true }) };
+                    return { ok: false, status: 403, json: async () => ({ ok: false, error: 'CSRF mismatch' }) };
                 }
                 if (pairAttempt === 2) {
-                    return { ok: false, status: 401, json: async () => ({ ok: false, error: 'Invalid PIN', pinRequired: true }) };
+                    return { ok: false, status: 401, json: async () => ({ ok: false, error: 'PIN_REQUIRED', pinRequired: true }) };
                 }
                 if (pairAttempt === 3) {
+                    return { ok: false, status: 401, json: async () => ({ ok: false, error: 'Invalid PIN', pinRequired: true }) };
+                }
+                if (pairAttempt === 4) {
                     return { ok: false, status: 429, json: async () => ({ ok: false, error: 'Too many pairing attempts', retryAfter: 30 }) };
                 }
                 return { ok: true, status: 200, json: async () => ({ ok: true, epoch: 1, hostOnline: true }) };
@@ -1097,10 +1116,17 @@ test('V15.0-UI-3: Pairing flow (#t= strip, PIN_REQUIRED preserving pairToken, 40
     assert.equal(h.replaceStateCalls[0].url, '/api/plugins/st-lagfix-server/lite');
     assert.equal(h.window.location.hash, '');
 
-    // First pair returned PIN_REQUIRED -> Pairing sheet open, pairToken preserved
+    // First pair got 403 CSRF -> refreshed CSRF and retried once preserving pairToken, then got PIN_REQUIRED
     assert.deepEqual(pairBodies[0], { pairToken: 'secretPairToken99' });
+    assert.deepEqual(pairBodies[1], { pairToken: 'secretPairToken99' });
+    assert.equal(pairCsrfHeaders[0], 'csrf-pair-1');
+    assert.equal(pairCsrfHeaders[1], 'csrf-pair-2');
     const pairSheet = h.document.getElementById('lt_pair_sheet');
     assert.ok(pairSheet && pairSheet.classList.contains('is-open'), 'PIN_REQUIRED must open Pairing sheet');
+    const pairCloseBtn = h.document.getElementById('lt_pair_close');
+    assert.ok(pairCloseBtn && pairCloseBtn.hidden, 'Pairing sheet close button must be hidden while needsPairing');
+    pairCloseBtn.click();
+    assert.equal(pairSheet.classList.contains('is-open'), true, 'Cannot dismiss Pairing sheet while needsPairing');
     assert.equal(h.eventSources.length, 0, 'Must not open EventSource before pairing succeeds');
 
     const pinInput = h.document.getElementById('lt_pin_input');
@@ -1114,7 +1140,7 @@ test('V15.0-UI-3: Pairing flow (#t= strip, PIN_REQUIRED preserving pairToken, 40
     pinInput.value = '000000';
     pairSubmit.click();
     await h.flushMicrotasks();
-    assert.deepEqual(pairBodies[1], { pairToken: 'secretPairToken99', pin: '000000' });
+    assert.deepEqual(pairBodies[2], { pairToken: 'secretPairToken99', pin: '000000' });
     assert.ok(pairError.textContent.length > 0 && /PIN/i.test(pairError.textContent));
 
     // 429 rate limit -> inline Vietnamese error
@@ -1127,7 +1153,7 @@ test('V15.0-UI-3: Pairing flow (#t= strip, PIN_REQUIRED preserving pairToken, 40
     pinInput.value = '123456';
     pairSubmit.click();
     await h.flushMicrotasks();
-    assert.deepEqual(pairBodies[3], { pairToken: 'secretPairToken99', pin: '123456' });
+    assert.deepEqual(pairBodies[4], { pairToken: 'secretPairToken99', pin: '123456' });
     assert.equal(pairSheet.classList.contains('is-open'), false);
     assert.equal(h.eventSources.length, 1);
 
@@ -1204,9 +1230,26 @@ test('V15.0-UI-4: Streaming delta, load_older pagination, swipe/regen/inline-edi
     assert.ok(h.document.getElementById('lt_feed')?.textContent.includes('OlderMsg'));
     assert.equal(olderBtn.hidden, true);
 
-    // Delta streaming updates message & isGenerating (Send -> Stop)
-    es.emit('delta', { chatId: 'c1', mesId: 4, seq: 10, html: '<p>Streaming...</p>', isStreaming: true, mvuPatch: { HP: 90, __proto__: { bad: 1 } } });
-    assert.ok(h.document.getElementById('lt_feed')?.textContent.includes('Streaming...'));
+    // In-place delta streaming updates ONLY target message card without rebuilding sibling DOM nodes
+    const feedBeforeDelta = h.document.getElementById('lt_feed');
+    assert.ok(feedBeforeDelta);
+    const siblingCardBefore = feedBeforeDelta.querySelector('[data-mes-id="3"]');
+    const targetCardBefore = feedBeforeDelta.querySelector('[data-mes-id="4"]');
+    assert.ok(siblingCardBefore && targetCardBefore);
+
+    es.emit('delta', {
+        chatId: 'c1',
+        mesId: 4,
+        seq: 10,
+        html: '<p>Streaming...</p>',
+        reasoningHtml: '<p>Thinking...</p>',
+        isStreaming: true,
+        mvuPatch: { HP: 90, __proto__: { bad: 1 } },
+    });
+    assert.strictEqual(feedBeforeDelta.querySelector('[data-mes-id="3"]'), siblingCardBefore, 'In-place delta must NOT rebuild sibling message cards');
+    assert.strictEqual(feedBeforeDelta.querySelector('[data-mes-id="4"]'), targetCardBefore, 'In-place delta must reuse target message card');
+    assert.ok(targetCardBefore.textContent.includes('Streaming...'));
+    assert.ok(targetCardBefore.querySelector('details.lt-reasoning')?.textContent.includes('Thinking...'));
     const sendBtn = h.document.getElementById('lt_send_btn');
     assert.ok(sendBtn && sendBtn.dataset.mode === 'stop');
     sendBtn.click();
@@ -1431,11 +1474,12 @@ test('V15.0-UI-5: CSRF 403 auto-retry once, 503 offline, 401 session expired, IM
     h.window.dispatchEvent({ type: 'pageshow', persisted: true });
     assert.equal(h.eventSources.filter((s) => !s.closed).length, 1, 'Must maintain at most 1 live EventSource after wake/pageshow');
 
-    // 401 -> closes stream, opens Pairing sheet with expired message, and suppresses wake reconnect spam
-    input.value = 'Ping expired';
-    h.document.getElementById('lt_send_btn')?.click();
+    // Post-connectedOnce EventSource error with readyState === 2 probes auth via ping -> 401 opens Pairing sheet!
+    const liveEs = h.eventSources[h.eventSources.length - 1];
+    liveEs.readyState = 2;
+    liveEs.triggerError();
     await h.flushMicrotasks();
-    assert.equal(cmdCall, 4);
+    assert.equal(cmdCall, 4, 'Post-auth closed EventSource error must probe /lite-cmd ping');
     assert.equal(h.document.getElementById('lt_pair_sheet')?.classList.contains('is-open'), true);
     assert.ok(h.document.getElementById('lt_pair_error')?.textContent.includes('Phiên đã hết hạn — quét lại mã QR trên PC'));
     const countAfter401 = h.eventSources.length;
