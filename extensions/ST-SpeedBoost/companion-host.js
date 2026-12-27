@@ -214,13 +214,14 @@ function decodeBasicEntities(str) {
 
 /**
  * @param {string} rawUrl
+ * @param {boolean} [allowData]
  * @returns {boolean}
  */
-function isDangerousUrl(rawUrl) {
+function isDangerousUrl(rawUrl, allowData = false) {
     const clean = stripControlChars(rawUrl).toLowerCase();
-    return clean.startsWith('javascript:')
-        || clean.startsWith('vbscript:')
-        || clean.startsWith('data:text/html');
+    if (clean.startsWith('javascript:') || clean.startsWith('vbscript:')) return true;
+    if (!allowData && clean.startsWith('data:')) return true;
+    return clean.startsWith('data:text/html');
 }
 
 /**
@@ -243,6 +244,20 @@ function sanitizeInlineStyle(rawStyle) {
         kept.push(`${prop}:${val}`);
     }
     return kept.join(';');
+}
+
+/**
+ * Computes a fast 32-bit FNV-1a hash string over the full input.
+ * @param {string} str
+ * @returns {string}
+ */
+function fnv1aHash(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
 }
 
 /**
@@ -298,7 +313,7 @@ function buildCharAvatarUrl(avatarName) {
 function classifyImgSrc(rawSrc, candidates, rewriteImgSrc) {
     const clean = stripControlChars(rawSrc);
     if (!clean) return { action: 'drop' };
-    if (isDangerousUrl(clean)) return { action: 'drop' };
+    if (isDangerousUrl(clean, true)) return { action: 'drop' };
     if (SVG_DATA_URI_RE.test(clean)) return { action: 'svg_blocked' };
 
     const rasterMatch = clean.match(RASTER_DATA_URI_RE);
@@ -320,7 +335,7 @@ function classifyImgSrc(rawSrc, candidates, rewriteImgSrc) {
     let finalSrc = rewriteLocalStImageUrl(clean, 768);
     if (typeof rewriteImgSrc === 'function') {
         const custom = rewriteImgSrc(clean, finalSrc);
-        if (typeof custom === 'string' && custom.trim() && !isDangerousUrl(custom)) {
+        if (typeof custom === 'string' && custom.trim() && !isDangerousUrl(custom, true)) {
             finalSrc = custom.trim();
         }
     }
@@ -368,6 +383,7 @@ function serializeSanitizedDomNodes(nodes, state, depth) {
                 imgSrc = val;
                 continue;
             }
+            if (tag === 'img' && name === 'srcset') continue;
             if (URL_ATTRS.has(name) && isDangerousUrl(val)) continue;
             if (name === 'style') {
                 const safeCss = sanitizeInlineStyle(val);
@@ -538,6 +554,7 @@ function sanitizeHtmlStringFallback(html, state) {
                 imgSrc = val;
                 continue;
             }
+            if (tag === 'img' && name === 'srcset') continue;
             if (URL_ATTRS.has(name) && isDangerousUrl(val)) continue;
             if (name === 'style') {
                 const safeCss = sanitizeInlineStyle(val);
@@ -948,7 +965,7 @@ function replaceBase64Placeholder(html, placeholderId, resolvedUrl) {
     const escapedId = placeholderId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (resolvedUrl) {
         const attrRe = new RegExp(`data-st-b64-slot="${escapedId}"`, 'g');
-        return html.replace(attrRe, `src="${escapeHtmlAttr(resolvedUrl)}"`);
+        return html.replace(attrRe, () => `src="${escapeHtmlAttr(resolvedUrl)}"`);
     }
     const imgTagRe = new RegExp(`<img\\b[^>]*\\bdata-st-b64-slot="${escapedId}"[^>]*\\/?>`, 'gi');
     return html.replace(imgTagRe, LARGE_IMG_FALLBACK_HTML);
@@ -1050,6 +1067,8 @@ export function createCompanionHost({
     let lastMvuJson = '';
     let snapshotFlushQueued = false;
     let runGeneration = 0;
+    /** @type {Promise<CompanionHostStatus> | null} */
+    let startPromise = null;
 
     /** @returns {any} */
     function resolveContext() {
@@ -1080,23 +1099,35 @@ export function createCompanionHost({
 
     /**
      * @param {any} ctx
+     * @param {boolean} [preferCachedCsrf]
      * @returns {Promise<Record<string, string>>}
      */
-    async function buildPostHeaders(ctx) {
+    async function buildPostHeaders(ctx, preferCachedCsrf = false) {
         /** @type {Record<string, string>} */
         const headers = { 'Content-Type': 'application/json' };
         let hasCsrf = false;
         const fromCtx = ctx?.getRequestHeaders?.();
         if (fromCtx && typeof fromCtx === 'object') {
             for (const [k, v] of Object.entries(fromCtx)) {
-                if (typeof v === 'string') {
+                if (typeof v !== 'string') continue;
+                if (k.toLowerCase() === 'x-csrf-token') {
+                    if (preferCachedCsrf && cachedCsrfToken) continue;
                     headers[k] = v;
-                    if (k.toLowerCase() === 'x-csrf-token' && v.trim()) {
+                    if (v.trim()) {
                         hasCsrf = true;
                         cachedCsrfToken = v.trim();
                     }
+                } else {
+                    headers[k] = v;
                 }
             }
+        }
+        if (preferCachedCsrf && cachedCsrfToken) {
+            for (const k of Object.keys(headers)) {
+                if (k.toLowerCase() === 'x-csrf-token') delete headers[k];
+            }
+            headers['X-CSRF-Token'] = cachedCsrfToken;
+            hasCsrf = true;
         }
         if (!hasCsrf) {
             if (!cachedCsrfToken && typeof fetchFn === 'function') {
@@ -1136,7 +1167,7 @@ export function createCompanionHost({
             return { ok: false, status: 0, data: { ok: false, error: 'fetch unavailable' } };
         }
         const ctx = resolveContext();
-        const headers = await buildPostHeaders(ctx);
+        const headers = await buildPostHeaders(ctx, isRetry);
         try {
             const res = await fetchFn(url, {
                 method: 'POST',
@@ -1148,7 +1179,7 @@ export function createCompanionHost({
                 await refreshCsrfToken();
                 return await postJson(url, bodyObj, true);
             }
-            if (HOST_POST_ROUTES.has(url)) {
+            if (res?.ok && HOST_POST_ROUTES.has(url)) {
                 lastHostPostAt = nowFn();
             }
             const data = await res.json().catch(() => ({}));
@@ -1170,7 +1201,7 @@ export function createCompanionHost({
         if (decodedBytes <= 0 || decodedBytes > MAX_UPLOAD_BASE64_BYTES) {
             return null;
         }
-        const cacheKey = `${dataUri.length}:${dataUri.slice(0, 64)}:${dataUri.slice(-64)}`;
+        const cacheKey = `${dataUri.length}:${fnv1aHash(dataUri)}:${dataUri.slice(0, 32)}:${dataUri.slice(-32)}`;
         const cached = uploadedMediaCache.get(cacheKey);
         if (cached) {
             uploadedMediaCache.delete(cacheKey);
@@ -1279,6 +1310,7 @@ export function createCompanionHost({
      */
     function isGeneratingNow(ctx) {
         if (isGeneratingLocal) return true;
+        if (typeof ctx?.isGenerating === 'function' && ctx.isGenerating()) return true;
         if (ctx?.streamingProcessor && ctx.streamingProcessor.isFinished === false) return true;
         if (typeof ctx?.is_send_press === 'boolean' && ctx.is_send_press) return true;
         return false;
@@ -1595,6 +1627,9 @@ export function createCompanionHost({
                 if (!editedViaDom) {
                     const msg = chat[targetId];
                     msg.mes = nextText;
+                    if (msg.extra && typeof msg.extra === 'object' && 'display_text' in msg.extra) {
+                        delete msg.extra.display_text;
+                    }
                     if (Array.isArray(msg.swipes)) {
                         const sid = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
                         msg.swipes[sid] = nextText;
@@ -1617,8 +1652,8 @@ export function createCompanionHost({
                 const lastId = chat.length - 1;
                 const rawId = payload.id ?? payload.mesId;
                 const targetId = (rawId !== undefined && rawId !== null) ? Number(rawId) : lastId;
-                if (!Number.isInteger(targetId) || targetId < 0 || targetId >= chat.length) {
-                    throw new Error('Invalid message id for delete');
+                if (!Number.isInteger(targetId) || targetId < 0 || targetId !== lastId) {
+                    throw new Error('Target message is not the latest message');
                 }
                 if (typeof ctx.deleteMessage !== 'function') {
                     throw new Error('deleteMessage unavailable');
@@ -1816,6 +1851,7 @@ export function createCompanionHost({
      */
     function teardownInternal(nextState, errMsg = null) {
         runGeneration += 1;
+        startPromise = null;
         stopTimersAndStream();
         detachStListeners();
         releaseLockIfHeld();
@@ -1830,9 +1866,10 @@ export function createCompanionHost({
     }
 
     /**
+     * @param {{ steal?: boolean }} [lockArg]
      * @returns {Promise<boolean>}
      */
-    async function tryAcquireWebLock() {
+    async function tryAcquireWebLock({ steal = false } = {}) {
         const locks = win?.navigator?.locks;
         if (!locks || typeof locks.request !== 'function') {
             return true;
@@ -1849,7 +1886,8 @@ export function createCompanionHost({
                 }
             };
             try {
-                const reqPromise = locks.request(LOCK_NAME, { ifAvailable: true }, (/** @type {any} */ lock) => {
+                const lockOpts = steal ? { steal: true } : { ifAvailable: true };
+                const reqPromise = locks.request(LOCK_NAME, lockOpts, (/** @type {any} */ lock) => {
                     if (!lock) {
                         finish(false);
                         return;
@@ -1859,9 +1897,9 @@ export function createCompanionHost({
                         finish(true);
                     });
                 });
-                Promise.resolve(reqPromise).catch(() => finish(true));
+                Promise.resolve(reqPromise).catch(() => finish(!steal));
             } catch {
-                finish(true);
+                finish(!steal);
             }
         });
     }
@@ -1872,7 +1910,14 @@ export function createCompanionHost({
         heartbeatTimer = setInterval(() => {
             if (!status.running) return;
             if ((nowFn() - lastHostPostAt) >= idleThreshold) {
-                void postJson(ROUTE_LITE_HOST_STATE, { kind: 'heartbeat' });
+                const gen = runGeneration;
+                void postJson(ROUTE_LITE_HOST_STATE, { kind: 'heartbeat' }).then((res) => {
+                    if (gen !== runGeneration || !status.running) return undefined;
+                    if (res.status === 401) {
+                        teardownInternal('error', String(res.data?.error || 'Host session expired'));
+                    }
+                    return undefined;
+                });
             }
         }, heartbeatMs);
         /** @type {any} */ (heartbeatTimer).unref?.();
@@ -1886,35 +1931,52 @@ export function createCompanionHost({
         if (status.running) {
             return getStatus();
         }
+        if (startPromise) {
+            return startPromise;
+        }
 
-        const force = Boolean(opts.force);
-        if (!force) {
-            const acquired = await tryAcquireWebLock();
-            if (!acquired) {
-                status.state = 'other_tab';
-                status.running = false;
-                status.lastError = null;
-                notifySubscribers();
+        const p = (async () => {
+            const force = Boolean(opts.force);
+            const gen = ++runGeneration;
+            status.state = 'starting';
+            status.lastError = null;
+            notifySubscribers();
+
+            if (!force) {
+                const acquired = await tryAcquireWebLock({ steal: false });
+                if (gen !== runGeneration) {
+                    return getStatus();
+                }
+                if (!acquired) {
+                    status.state = 'other_tab';
+                    status.running = false;
+                    status.lastError = null;
+                    notifySubscribers();
+                    return getStatus();
+                }
+            } else {
+                await tryAcquireWebLock({ steal: true });
+                if (gen !== runGeneration) {
+                    return getStatus();
+                }
+            }
+
+            const regBody = typeof opts.pinRequired === 'boolean' ? { pinRequired: opts.pinRequired } : {};
+            const regRes = await postJson(ROUTE_LITE_HOST_REGISTER, regBody);
+            if (gen !== runGeneration) {
                 return getStatus();
             }
-        } else {
-            await tryAcquireWebLock();
-        }
+            if (!regRes.ok || !regRes.data?.ok) {
+                teardownInternal('error', String(regRes.data?.error || 'Host registration failed'));
+                return getStatus();
+            }
 
-        const gen = ++runGeneration;
-        status.state = 'starting';
-        status.lastError = null;
-        notifySubscribers();
-
-        const regBody = typeof opts.pinRequired === 'boolean' ? { pinRequired: opts.pinRequired } : {};
-        const regRes = await postJson(ROUTE_LITE_HOST_REGISTER, regBody);
-        if (gen !== runGeneration) {
-            return getStatus();
-        }
-        if (!regRes.ok || !regRes.data?.ok) {
-            teardownInternal('error', String(regRes.data?.error || 'Host registration failed'));
-            return getStatus();
-        }
+            if (force && !releaseWebLock) {
+                await tryAcquireWebLock({ steal: false });
+                if (gen !== runGeneration) {
+                    return getStatus();
+                }
+            }
 
         status.hostId = String(regRes.data.hostId || '');
         status.pairToken = String(regRes.data.pairToken || '');
@@ -2019,6 +2081,12 @@ export function createCompanionHost({
         startHeartbeatLoop();
         notifySubscribers();
         return getStatus();
+        })().finally(() => {
+            if (startPromise === p) startPromise = null;
+        });
+
+        startPromise = p;
+        return p;
     }
 
     /**

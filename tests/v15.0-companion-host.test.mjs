@@ -374,6 +374,50 @@ test('V15.0-HOST-2: sanitizeForLite strips dangerous tags/attrs, replaces iframe
     assert.equal(domRes.html.includes('onerror'), false);
     assert.equal(domRes.html.includes('javascript:'), false);
     assert.ok(domRes.html.includes('custom=1'));
+
+    // Important #4 & Minor #3: block data: URIs on non-<img> URL attributes and strip img srcset in both paths (without DOMPurify)
+    const nonImgDataHostile = [
+        '<a href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">svg-link</a>',
+        '<a href="data:image/png;base64,iVBORw0KGgo=">png-link</a>',
+        '<img src="/user/images/pic.png" srcset="https://evil.example/leak.png 2x">',
+    ].join('');
+    const fallbackDataOut = sanitizeForLite(nonImgDataHostile);
+    assert.equal(fallbackDataOut.html.includes('data:image/svg+xml'), false);
+    assert.equal(fallbackDataOut.html.includes('data:image/png'), false);
+    assert.equal(fallbackDataOut.html.includes('srcset'), false);
+
+    const fakeDomWithDataAndSrcset = {
+        defaultView: {
+            DOMParser: class {
+                parseFromString() {
+                    return {
+                        body: {
+                            childNodes: [
+                                {
+                                    nodeType: 1,
+                                    tagName: 'A',
+                                    attributes: [{ name: 'href', value: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }],
+                                    childNodes: [{ nodeType: 3, nodeValue: 'svg-link' }],
+                                },
+                                {
+                                    nodeType: 1,
+                                    tagName: 'IMG',
+                                    attributes: [
+                                        { name: 'src', value: '/user/images/dom2.png' },
+                                        { name: 'srcset', value: 'https://evil.example/leak2.png 2x' },
+                                    ],
+                                    childNodes: [],
+                                },
+                            ],
+                        },
+                    };
+                }
+            },
+        },
+    };
+    const domDataOut = sanitizeForLite('ignored', { doc: fakeDomWithDataAndSrcset });
+    assert.equal(domDataOut.html.includes('data:image/svg+xml'), false);
+    assert.equal(domDataOut.html.includes('srcset'), false);
 });
 
 test('V15.0-HOST-3: extractMvuSnapshot scans newest swipe, falls back to chatMetadata, prunes internal keys, caps depth <=5 & JSON <=32KB', async () => {
@@ -831,15 +875,22 @@ test('V15.0-HOST-7: All 14 native ST commands execute accurately, emit cmd_ack, 
     assert.equal(editInputEvents, 1);
     assert.equal(editDoneClicks, 1);
 
-    // edit_last fallback when off-DOM/dehydrated
+    // edit_last fallback when off-DOM/dehydrated (also clears msg.extra.display_text)
     lastMesHydrated = false;
+    ctx.chat[24].extra = { display_text: 'Stale formatted override' };
     let editedEvents = 0;
     ctx.eventSource.on(ctx.eventTypes.MESSAGE_EDITED, () => { editedEvents += 1; });
     assert.equal((await dispatchCmd('r7b', 'edit_last', { id: 24, text: 'Edited Fallback' })).ok, true);
     assert.equal(ctx.chat[24].mes, 'Edited Fallback');
+    assert.equal(ctx.chat[24].extra.display_text, undefined);
     assert.equal(ctx.chat[24].swipes[0], 'Edited Fallback');
     assert.equal(ctx._calls.saveChat, 1);
     assert.ok(editedEvents >= 1);
+
+    // Reject stale/non-latest delete_last without calling deleteMessage
+    const staleDelAck = await dispatchCmd('r8_stale', 'delete_last', { id: 23 });
+    assert.equal(staleDelAck.ok, false);
+    assert.equal(ctx._calls.deleteMessage.length, 0);
 
     // delete_last MUST call deleteMessage(targetId, undefined, false, true)
     assert.equal((await dispatchCmd('r8', 'delete_last', { id: 24 })).ok, true);
@@ -879,12 +930,17 @@ test('V15.0-HOST-7: All 14 native ST commands execute accurately, emit cmd_ack, 
     assert.equal((await dispatchCmd('r15', 'switch_chat', { fileName: 'Alice - 2026-01-01.jsonl' })).ok, true);
     assert.deepEqual(ctx._calls.openCharacterChat, ['Alice - 2026-01-01.jsonl']);
 
-    // Reject send while generating & reject swipe when isAllowed() === false
+    // Reject send while generating (both is_send_press and ctx.isGenerating()) & reject swipe when isAllowed() === false
     ctx.is_send_press = true;
     const busyAck = await dispatchCmd('r16', 'send', { text: 'Blocked' });
     assert.equal(busyAck.ok, false);
     assert.ok(busyAck.error);
     ctx.is_send_press = false;
+
+    ctx.isGenerating = () => true;
+    const busyFnAck = await dispatchCmd('r16b', 'send', { text: 'Blocked by fn' });
+    assert.equal(busyFnAck.ok, false);
+    delete ctx.isGenerating;
 
     ctx.swipe.isAllowed = () => false;
     const swipeDenied = await dispatchCmd('r17', 'swipe', { dir: 'left' });
@@ -952,6 +1008,139 @@ test('V15.0-HOST-10: CSRF fallback GET /csrf-token + 403 retry, and >8MB base64 
     assert.ok(snap.messages[0].html.includes('[Ảnh nhúng lớn — xem trên PC]'));
 
     host.destroy();
+});
+
+test('V15.0-HOST-11: Stale ctx CSRF 403 retry, concurrent start coalescing, force Web Lock takeover, same-size base64 cache hash & heartbeat 401 stop', async () => {
+    const { createCompanionHost } = await import('../extensions/ST-SpeedBoost/companion-host.js');
+    MockEventSource.instances = [];
+
+    // 1. Stale ctx.getRequestHeaders() CSRF token on 403 retry + same-size middle-byte different PNG upload cache
+    const midA = 'data:image/png;base64,' + 'A'.repeat(18_000) + 'BBBBBBBB' + 'A'.repeat(18_000);
+    const midB = 'data:image/png;base64,' + 'A'.repeat(18_000) + 'CCCCCCCC' + 'A'.repeat(18_000);
+    assert.equal(midA.length, midB.length);
+
+    let csrfCalls = 0;
+    let regCalls = 0;
+    let uploadCalls = 0;
+    let now = 1_000_000;
+    let heartbeat401 = false;
+    const registerHeadersSent = [];
+    const uploadedUrls = [];
+
+    const ctx1 = makeFakeContext({
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'x-csrf-token': 'stale-ctx-token' }),
+        chat: [
+            { name: 'Alice', is_user: false, is_system: false, mes: `<img src="${midA}"><img src="${midB}">`, swipe_id: 0, swipes: [] },
+        ],
+    });
+
+    const host1 = createCompanionHost({
+        win: {},
+        doc: { visibilityState: 'visible', querySelector: () => null, querySelectorAll: () => [] },
+        fetchFn: async (url, init) => {
+            const body = init?.body ? JSON.parse(init.body) : null;
+            if (url === '/csrf-token') {
+                csrfCalls += 1;
+                return { ok: true, status: 200, json: async () => ({ token: `fresh-tok-${csrfCalls}` }) };
+            }
+            if (url === '/api/plugins/st-lagfix-server/lite-host-register') {
+                regCalls += 1;
+                registerHeadersSent.push({ ...init.headers });
+                if (regCalls === 1) {
+                    return { ok: false, status: 403, json: async () => ({ ok: false, error: 'EBADCSRFTOKEN' }) };
+                }
+                return { ok: true, status: 200, json: async () => ({ ok: true, hostId: 'h11', pairToken: 'p11', pin: '111111', pinRequired: false, expiresAt: now + 300_000, epoch: 1, clientCount: 0 }) };
+            }
+            if (url === '/api/plugins/st-lagfix-server/lite-host-media') {
+                uploadCalls += 1;
+                const u = `/api/plugins/st-lagfix-server/lite-media?h=u${uploadCalls}`;
+                uploadedUrls.push(u);
+                return { ok: true, status: 200, json: async () => ({ ok: true, url: u }) };
+            }
+            if (url === '/api/plugins/st-lagfix-server/lite-host-state' && body?.kind === 'heartbeat' && heartbeat401) {
+                return { ok: false, status: 401, json: async () => ({ ok: false, error: 'Unauthorized' }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+        EventSourceCtor: MockEventSource,
+        getContextFn: () => ctx1,
+        nowFn: () => now,
+        heartbeatMs: 25,
+    });
+
+    // Concurrent start() coalescing: only 1 initial attempt (plus its single 403 retry = 2 total)
+    const [stA, stB] = await Promise.all([host1.start(), host1.start()]);
+    assert.equal(stA.state, 'standby');
+    assert.equal(stB.state, 'standby');
+    assert.equal(regCalls, 2);
+    assert.equal(registerHeadersSent[0]['x-csrf-token'], 'stale-ctx-token');
+    assert.equal(registerHeadersSent[1]['X-CSRF-Token'], 'fresh-tok-1');
+    assert.equal(registerHeadersSent[1]['x-csrf-token'], undefined);
+
+    const es1 = MockEventSource.instances[0];
+    es1.emit('clients', { count: 1 });
+    await flushMicrotasks();
+    assert.equal(uploadCalls, 2, 'Same-size PNGs with different middle bytes must not collide in cache');
+    assert.equal(uploadedUrls.length, 2);
+
+    // Heartbeat receiving 401 must cleanly stop host with error state
+    heartbeat401 = true;
+    now += 100;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(host1.isRunning(), false);
+    assert.equal(host1.getStatus().state, 'error');
+    assert.equal(host1.getStatus().connected, false);
+    host1.destroy();
+
+    // 2. start({ force: true }) Web Lock takeover (both steal-unsupported fallback & steal-supported)
+    MockEventSource.instances = [];
+    let otherHeld = true;
+    let lockHolders = 0;
+    const lockOptsSeen = [];
+    const stealFallbackWin = {
+        navigator: {
+            locks: {
+                async request(_name, opts, cb) {
+                    lockOptsSeen.push(opts);
+                    if (opts?.steal) {
+                        throw new Error('steal unsupported');
+                    }
+                    if (otherHeld && opts?.ifAvailable) {
+                        return cb(null);
+                    }
+                    lockHolders += 1;
+                    const res = cb({ name: 'st_lagfix_companion_host' });
+                    if (res && typeof res.then === 'function') {
+                        res.then(() => { lockHolders -= 1; return undefined; });
+                    }
+                    return res;
+                },
+            },
+        },
+    };
+    const host2 = createCompanionHost({
+        win: stealFallbackWin,
+        doc: { visibilityState: 'visible', querySelector: () => null, querySelectorAll: () => [] },
+        fetchFn: async (url) => {
+            if (url === '/api/plugins/st-lagfix-server/lite-host-register') {
+                // Simulate previous host releasing lock upon host_replaced during register
+                otherHeld = false;
+                return { ok: true, status: 200, json: async () => ({ ok: true, hostId: 'h12', pairToken: 'p12', pin: '121212', pinRequired: false, expiresAt: 9_999_999, epoch: 1, clientCount: 0 }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+        EventSourceCtor: MockEventSource,
+        getContextFn: () => makeFakeContext(),
+        heartbeatMs: 60_000,
+    });
+    const forcedSt = await host2.start({ force: true });
+    assert.equal(forcedSt.state, 'standby');
+    assert.equal(lockOptsSeen[0].steal, true);
+    assert.equal(lockOptsSeen[1].ifAvailable, true);
+    assert.equal(lockHolders, 1, 'Forced host must acquire the singleton lock after register fallback');
+    host2.stop();
+    await flushMicrotasks();
+    assert.equal(lockHolders, 0, 'stop() must release the acquired lock');
 });
 
 test('V15.0-HOST-8: host_replaced stops without reconnect, pair_burned updates/rotates, rotatePairing/revokeAll & idle heartbeat', async () => {
