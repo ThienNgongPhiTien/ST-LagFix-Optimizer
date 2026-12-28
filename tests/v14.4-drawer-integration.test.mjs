@@ -384,11 +384,33 @@ function createIntegrationEnv(envOpts = {}) {
 
     /** @type {Map<string, string>} */
     const storageMap = new Map();
+    /** @type {Map<string, string>} */
+    const sessionStorageMap = new Map();
+    let localStorageScanCalls = 0;
+    let sessionStorageScanCalls = 0;
     const localStorage = {
+        get length() { return storageMap.size; },
+        key: (/** @type {number} */ i) => {
+            localStorageScanCalls++;
+            const keys = Array.from(storageMap.keys());
+            return i >= 0 && i < keys.length ? keys[i] : null;
+        },
         getItem: (k) => (storageMap.has(String(k)) ? /** @type {string} */ (storageMap.get(String(k))) : null),
         setItem: (k, v) => { storageMap.set(String(k), String(v)); },
         removeItem: (k) => { storageMap.delete(String(k)); },
         clear: () => { storageMap.clear(); },
+    };
+    const sessionStorage = {
+        get length() { return sessionStorageMap.size; },
+        key: (/** @type {number} */ i) => {
+            sessionStorageScanCalls++;
+            const keys = Array.from(sessionStorageMap.keys());
+            return i >= 0 && i < keys.length ? keys[i] : null;
+        },
+        getItem: (k) => (sessionStorageMap.has(String(k)) ? /** @type {string} */ (sessionStorageMap.get(String(k))) : null),
+        setItem: (k, v) => { sessionStorageMap.set(String(k), String(v)); },
+        removeItem: (k) => { sessionStorageMap.delete(String(k)); },
+        clear: () => { sessionStorageMap.clear(); },
     };
 
     /** @type {Map<string, Set<Function>>} */
@@ -838,6 +860,7 @@ function createIntegrationEnv(envOpts = {}) {
         body,
         get activeElement() { return activeElement; },
         createElement: createEl,
+        createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => createEl(tag),
         getElementById(id) {
             const target = String(id || '');
             if (!target) return null;
@@ -871,6 +894,7 @@ function createIntegrationEnv(envOpts = {}) {
         location: { hostname, origin: `http://${hostname}:8000` },
         navigator: { userAgent: isMobileUa ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
         localStorage,
+        sessionStorage,
         document: doc,
         getComputedStyle: mockGetComputedStyle,
         matchMedia: (q) => ({ matches: isMobileUa && String(q).includes('coarse') }),
@@ -956,10 +980,13 @@ function createIntegrationEnv(envOpts = {}) {
         win,
         localStorage,
         storageMap,
+        sessionStorage,
+        sessionStorageMap,
         addFloatingWidget,
         fetchMock,
         fetchCalls,
         getSaveSettingsCalls: () => saveSettingsCalls,
+        getStorageScanCalls: () => ({ local: localStorageScanCalls, session: sessionStorageScanCalls }),
     };
 }
 
@@ -972,6 +999,7 @@ async function withIntegrationGlobals(env, fn) {
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
     const prevStorage = globalThis.localStorage;
+    const prevSessionStorage = globalThis.sessionStorage;
     const prevFetch = globalThis.fetch;
     const prevGetCs = globalThis.getComputedStyle;
     const prevIos = globalThis.__ST_IOS_THIN_CLIENT__;
@@ -982,6 +1010,7 @@ async function withIntegrationGlobals(env, fn) {
         globalThis.document = /** @type {any} */ (env.doc);
         globalThis.window = /** @type {any} */ (env.win);
         globalThis.localStorage = /** @type {any} */ (env.localStorage);
+        globalThis.sessionStorage = /** @type {any} */ (env.sessionStorage);
         globalThis.fetch = /** @type {any} */ (env.fetchMock);
         globalThis.getComputedStyle = /** @type {any} */ (env.win.getComputedStyle);
         delete globalThis.__ST_IOS_THIN_CLIENT__;
@@ -993,6 +1022,8 @@ async function withIntegrationGlobals(env, fn) {
         globalThis.document = prevDoc;
         globalThis.window = prevWin;
         globalThis.localStorage = prevStorage;
+        if (prevSessionStorage === undefined) delete globalThis.sessionStorage;
+        else globalThis.sessionStorage = prevSessionStorage;
         globalThis.fetch = prevFetch;
         globalThis.getComputedStyle = prevGetCs;
         if (prevIos === undefined) delete globalThis.__ST_IOS_THIN_CLIENT__;
@@ -2019,4 +2050,264 @@ test('V15.4-W2: Bento Cockpit outer tooltips, health click-to-diag, SVG ring, KP
             assert.equal(/white-space\s*:\s*nowrap/i.test(m[1]), false, `${bentoSel} must NEVER force nowrap clipping`);
         }
     }
+});
+
+// ---------------------------------------------------------------------------
+// V15.5-W3: Tab 2 Visual Icon Previews + Tab 5 Lazy Browser Cache Manager & Bento CSS
+// ---------------------------------------------------------------------------
+
+test('V15.5-W3: Tab 2 renders visual icon previews without reparenting & Tab 5 lazily mounts Browser Cache Manager with Undo and clean teardown', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { writeCachedDiagScore } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        // Seed localStorage with protected config, cached diag score, and grouped card keys
+        env.localStorage.setItem('st_speedboost_prefs_v2', JSON.stringify({ contentVisibility: true }));
+        env.localStorage.setItem('cardui_theme', 'midnight');
+        env.localStorage.setItem('cardui_pos', '{"x":12,"y":24}');
+        env.localStorage.setItem('cardui_font', 'serif');
+        env.sessionStorage.setItem('session_card_state', 'open');
+        writeCachedDiagScore({ score: 88, grade: 'ok' }, env.localStorage, Date.now());
+
+        // Add 3 floating widgets covering <img>, inline <svg> with <defs>, and emoji glyph
+        const imgWidget = env.addFloatingWidget({
+            id: 'ext_img_fab',
+            className: 'ext-img-btn',
+            title: 'Image Widget',
+            left: 20,
+            top: 120,
+        });
+        const imgEl = env.doc.createElement('img');
+        imgEl.setAttribute('src', 'https://example.invalid/widget-icon.png');
+        imgEl._setMockRect({ width: 32, height: 32 });
+        imgWidget.appendChild(imgEl);
+
+        const svgWidget = env.addFloatingWidget({
+            id: 'ext_svg_fab',
+            className: 'ext-svg-btn',
+            title: 'SVG Widget',
+            left: 20,
+            top: 180,
+        });
+        const svgEl = env.doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svgEl.setAttribute('viewBox', '0 0 24 24');
+        svgEl.setAttribute('width', '24');
+        svgEl.setAttribute('height', '24');
+        svgEl._setMockRect({ width: 24, height: 24 });
+        const defsEl = env.doc.createElementNS('http://www.w3.org/2000/svg', 'defs');
+        const gradEl = env.doc.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+        gradEl.setAttribute('id', 'rimGrad');
+        const stopEl = env.doc.createElementNS('http://www.w3.org/2000/svg', 'stop');
+        stopEl.setAttribute('offset', '0%');
+        stopEl.setAttribute('stop-color', '#38bdf8');
+        gradEl.appendChild(stopEl);
+        defsEl.appendChild(gradEl);
+        const pathEl = env.doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pathEl.setAttribute('d', 'M4 4h16v16H4z');
+        pathEl.setAttribute('fill', 'url(#rimGrad)');
+        svgEl.appendChild(defsEl);
+        svgEl.appendChild(pathEl);
+        svgWidget.appendChild(svgEl);
+
+        const emojiWidget = env.addFloatingWidget({
+            id: 'ext_emoji_fab',
+            className: 'ext-emoji-btn',
+            title: 'Emoji Widget',
+            text: '🐾',
+            left: 20,
+            top: 240,
+        });
+        emojiWidget._setMockComputed({
+            position: 'fixed',
+            display: 'block',
+            visibility: 'visible',
+            opacity: '1',
+            'pointer-events': 'auto',
+            'background-color': '#1e293b',
+            color: '#f8fafc',
+        });
+
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, toolVersion: '15.5.0' });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        // 0 storage scans on boot, compact drawer open, Overview tab, or Dock tab
+        const mountEl = env.doc.getElementById('st_sb_browser_cache_mount');
+        assert.ok(mountEl, 'Tab 5 must include #st_sb_browser_cache_mount container');
+        assert.equal(mountEl.children.length, 0, '#st_sb_browser_cache_mount must remain empty before Tab 5 opens');
+        assert.equal(ui.getBrowserCacheManager?.(), null, 'Browser Cache Manager must not mount on boot');
+        assert.deepEqual(env.getStorageScanCalls(), { local: 0, session: 0 }, '0 storage scans on boot');
+
+        // Open compact drawer
+        const toggleEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-toggle');
+        const iconEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-icon');
+        assert.ok(toggleEl && iconEl);
+        iconEl.classList.add('up');
+        toggleEl.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(mountEl.children.length, 0, 'Opening compact drawer must not mount Tab 5 cache manager');
+        assert.deepEqual(env.getStorageScanCalls(), { local: 0, session: 0 }, '0 storage scans on compact drawer open');
+
+        // Open Control Center (defaults to Overview)
+        env.doc.getElementById('st_sb_open_center_btn').click();
+        await Promise.resolve();
+        assert.equal(mountEl.children.length, 0, 'Overview tab must not mount Tab 5 cache manager');
+        assert.deepEqual(env.getStorageScanCalls(), { local: 0, session: 0 }, '0 storage scans on Overview tab');
+
+        // Switch to Tab 2 (dock) -> renders visual previews for <img>, <svg>, and emoji without reparenting
+        env.doc.getElementById('st_sb_cc_tab_dock').click();
+        await Promise.resolve();
+        assert.equal(mountEl.children.length, 0, 'Dock tab must not mount Tab 5 cache manager');
+        assert.deepEqual(env.getStorageScanCalls(), { local: 0, session: 0 }, '0 storage scans on Dock tab');
+
+        const widgetList = env.doc.getElementById('st_sb_dock_widget_list');
+        assert.ok(widgetList, '#st_sb_dock_widget_list must exist');
+        const thumbs = widgetList.querySelectorAll('.st-cc-exclude-thumb');
+        assert.equal(thumbs.length, 3, 'All 3 floating widgets must render .st-cc-exclude-thumb previews');
+
+        const thumbImg = widgetList.querySelector('.st-cc-exclude-thumb img');
+        assert.ok(thumbImg, 'Image floating widget must render an <img> thumbnail');
+        assert.equal(thumbImg.getAttribute('src'), 'https://example.invalid/widget-icon.png');
+
+        const thumbSvg = widgetList.querySelector('.st-cc-exclude-thumb svg');
+        assert.ok(thumbSvg, 'SVG floating widget must render a sanitized <svg> thumbnail');
+        const thumbGrad = thumbSvg.querySelector('linearGradient');
+        const thumbPath = thumbSvg.querySelector('path');
+        assert.ok(thumbGrad && thumbPath, 'SVG thumbnail must preserve allowlisted gradient & path');
+        assert.match(thumbGrad.getAttribute('id') || '', /^st_pv_\d+_rimGrad$/, 'SVG thumbnail gradient ID must be uniquely prefixed');
+        assert.equal(thumbPath.getAttribute('fill'), `url(#${thumbGrad.getAttribute('id')})`);
+
+        const hasEmojiThumb = thumbs.some((/** @type {any} */ t) => String(t.textContent || '').includes('🐾'));
+        assert.equal(hasEmojiThumb, true, 'Emoji floating widget must render 🐾 thumbnail');
+
+        assert.equal(imgWidget.parentNode, env.body, 'Image widget must never be reparented');
+        assert.equal(svgWidget.parentNode, env.body, 'SVG widget must never be reparented');
+        assert.equal(emojiWidget.parentNode, env.body, 'Emoji widget must never be reparented');
+
+        // Switch to Tab 5 (ram) -> lazily mounts Browser Cache Manager and renders quota bar + grouped entries
+        env.doc.getElementById('st_sb_cc_tab_ram').click();
+        await new Promise((r) => setTimeout(r, 15));
+
+        const mgr = ui.getBrowserCacheManager?.();
+        assert.ok(mgr, 'Activating Tab 5 must mount Browser Cache Manager');
+        assert.ok(mountEl.children.length > 0, '#st_sb_browser_cache_mount must render Browser Cache Manager UI');
+        assert.ok(env.getStorageScanCalls().local > 0, 'Activating Tab 5 must scan localStorage');
+
+        const quotaText = env.doc.getElementById('st_bc_quota_text');
+        const quotaFill = env.doc.getElementById('st_bc_quota_fill');
+        assert.ok(quotaText && quotaFill, 'Tab 5 must render quota text and quota bar');
+        assert.match(quotaText.textContent || '', /localStorage:/);
+        assert.ok(String(quotaFill.style.width || '').endsWith('%'), 'Quota fill bar must set percentage width');
+
+        const cardGroup = mountEl.querySelector('[data-group-id="prefix:cardui"]');
+        assert.ok(cardGroup, 'cardui_* keys must be grouped under prefix:cardui');
+        assert.match(cardGroup.textContent || '', /3 khóa/);
+
+        const protectedDelBtn = mountEl.querySelector('[data-delete-group="protected:st-lagfix"]');
+        assert.ok(protectedDelBtn, 'Protected ST-LagFix group must render delete button');
+        assert.equal(protectedDelBtn.disabled, true, 'Protected ST-LagFix group must stay locked by default');
+
+        // Delete cardui group -> removes only cardui_* keys, leaves protected key intact, enables 1-click Undo
+        const delCardGroupBtn = mountEl.querySelector('[data-delete-group="prefix:cardui"]');
+        assert.ok(delCardGroupBtn);
+        delCardGroupBtn.click();
+        assert.equal(env.localStorage.getItem('cardui_theme'), null);
+        assert.equal(env.localStorage.getItem('cardui_pos'), null);
+        assert.equal(env.localStorage.getItem('cardui_font'), null);
+        assert.ok(env.localStorage.getItem('st_speedboost_prefs_v2'), 'Protected key must stay intact');
+
+        const undoBar = env.doc.getElementById('st_bc_undo_bar');
+        const undoBtn = env.doc.getElementById('st_bc_undo_btn');
+        assert.ok(undoBar && undoBtn);
+        assert.equal(undoBar.hidden, false, 'Deleting group must show 1-click Undo bar');
+
+        undoBtn.click();
+        assert.equal(env.localStorage.getItem('cardui_theme'), 'midnight');
+        assert.equal(env.localStorage.getItem('cardui_pos'), '{"x":12,"y":24}');
+        assert.equal(env.localStorage.getItem('cardui_font'), 'serif');
+        assert.equal(undoBar.hidden, true, 'Undo bar must hide after restoring all keys');
+
+        // Clean safe ST-LagFix cache triggers onMutate -> refreshCachedHealthUi()
+        assert.equal(env.doc.getElementById('st_sb_summary_health').textContent, '88/100');
+        env.doc.getElementById('st_bc_clean_safe_btn').click();
+        assert.equal(env.localStorage.getItem('st_sb_last_diag_score_v1'), null);
+        assert.equal(env.doc.getElementById('st_sb_summary_health').textContent, 'Chưa đo', 'onMutate must refresh cached health badge');
+        env.doc.getElementById('st_bc_undo_btn').click();
+        assert.equal(env.doc.getElementById('st_sb_summary_health').textContent, '88/100', 'Undo must restore cached health badge via onMutate');
+
+        // Re-activating Tab 5 refreshes live state without double-mounting
+        const scansBeforeReopen = env.getStorageScanCalls().local;
+        env.doc.getElementById('st_sb_cc_tab_overview').click();
+        env.doc.getElementById('st_sb_cc_tab_ram').click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(ui.getBrowserCacheManager?.(), mgr, 'Re-activating Tab 5 must reuse existing mounted controller');
+        assert.ok(env.getStorageScanCalls().local > scansBeforeReopen, 'Re-activating Tab 5 must refresh storage inventory');
+
+        // Teardown cleans up Browser Cache Manager and leaves 0 save calls
+        ui.destroy();
+        assert.equal(ui.getBrowserCacheManager?.(), null, 'destroy() must tear down Browser Cache Manager');
+        assert.equal(env.doc.getElementById('st_sb_center_backdrop'), null, 'destroy() must remove Control Center modal');
+        assert.equal(env.getSaveSettingsCalls(), 0, '0 POST /api/settings/save calls allowed');
+    });
+
+    // Static CSS & protected cap checks for v15.5 Wave 3
+    const fullCss = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const section = extractV144Section(fullCss);
+
+    for (const sel of [
+        '.st-cc-exclude-thumb',
+        '.st-bc-root',
+        '.st-bc-header',
+        '.st-bc-help-box',
+        '.st-bc-quota-card',
+        '.st-bc-quota-track',
+        '.st-bc-quota-fill',
+        '.st-bc-subtabs',
+        '.st-bc-subtab.is-active',
+        '.st-bc-toolbar',
+        '.st-bc-search',
+        '.st-bc-chips',
+        '.st-bc-chip.is-active',
+        '.st-bc-actions',
+        '.st-bc-undo-bar',
+        '.st-bc-status',
+        '.st-bc-list',
+        '.st-bc-group',
+        '.st-bc-group-head',
+        '.st-bc-group-body',
+        '.st-bc-item',
+        '.st-bc-preview',
+        '.st-bc-btn',
+        '.st-bc-badge',
+        '.st-bc-notice',
+        '.st-bc-empty',
+    ]) {
+        assert.ok(section.includes(sel), `v14.4 CSS section must define ${sel}`);
+    }
+
+    assert.equal(/backdrop-filter/i.test(section), false, 'style.css v14.4 section must have 0 backdrop-filter');
+    assert.equal(/transition\s*:\s*all\b/i.test(section), false, 'style.css v14.4 section must have 0 transition: all');
+    assert.equal(/html\s*\[style/i.test(section), false, 'style.css v14.4 section must have 0 html[style*=]');
+    assert.equal(/:has\(/i.test(section), false, 'style.css v14.4 section must have 0 :has(');
+    assert.equal(/\.menu_button\b/.test(section), false, 'style.css v14.4 section must have 0 .menu_button');
+
+    for (const titleSel of ['.st-cc-card-title', '.st-cc-card-desc', '.st-bc-title', '.st-bc-subtitle']) {
+        const re = new RegExp(`\\${titleSel}\\s*\\{([^}]*)\\}`, 'g');
+        for (const m of section.matchAll(re)) {
+            assert.equal(/text-overflow\s*:\s*ellipsis/i.test(m[1]), false, `${titleSel} must NEVER clip text with ellipsis`);
+            assert.equal(/white-space\s*:\s*nowrap/i.test(m[1]), false, `${titleSel} must NEVER force nowrap clipping`);
+        }
+    }
+
+    const mobileBlockMatch = section.match(/@media\s*\(\s*max-width:\s*768px\s*\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(mobileBlockMatch, 'v14.4 CSS must keep @media (max-width: 768px) block');
+    assert.ok(mobileBlockMatch[1].includes('.st-bc-btn'), 'Mobile @media block must size .st-bc-btn touch targets');
+    assert.ok(mobileBlockMatch[1].includes('.st-bc-subtab'), 'Mobile @media block must size .st-bc-subtab touch targets');
+
+    const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
+    const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
+    assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
+    assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
 });
