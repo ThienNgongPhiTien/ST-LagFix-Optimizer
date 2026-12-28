@@ -654,7 +654,7 @@ export function createCompanionRelay({
     loadJimp = null,
     renderLitePage = null,
     nowFn = () => Date.now(),
-    version = '15.1.0',
+    version = '15.2.0',
 } = {}) {
     /** @type {Map<string, CompanionRoom>} */
     const rooms = new Map();

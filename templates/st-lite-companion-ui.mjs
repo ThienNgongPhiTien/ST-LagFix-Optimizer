@@ -321,7 +321,7 @@ export function getLiteClientScriptSource() {
  * @param {{ nonce?: string, version?: string }} [options]
  * @returns {string}
  */
-export function renderLiteCompanionPage({ nonce = '', version = '15.1.0' } = {}) {
+export function renderLiteCompanionPage({ nonce = '', version = '15.2.0' } = {}) {
     const safeNonce = escapeHtml(nonce);
     const safeVersion = escapeHtml(version);
     return [
@@ -445,7 +445,7 @@ export function renderLiteCompanionPage({ nonce = '', version = '15.1.0' } = {})
  */
 export function getLiteCompanionAssetBytes() {
     return Buffer.byteLength(
-        renderLiteCompanionPage({ nonce: '0123456789abcdef0123456789abcdef', version: '15.1.0' }),
+        renderLiteCompanionPage({ nonce: '0123456789abcdef0123456789abcdef', version: '15.2.0' }),
         'utf8',
     );
 }
