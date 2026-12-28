@@ -363,6 +363,7 @@ test('V15.5-2.1: ST_SPEEDBOOST_FILES registers browser-cache-manager.js and stat
     assert.equal(/__ST_[A-Z0-9_]+__\s*=(?!=)/.test(src), false, 'Sidecar must NEVER assign __ST_*__ globals');
     assert.equal(/\.innerHTML\s*=/.test(src), false, 'Sidecar must NEVER write innerHTML directly (zero XSS)');
     assert.equal(/\.menu_button\b/.test(src), false, 'Sidecar must NEVER use .menu_button class');
+    assert.equal(/\.toSorted\s*\(/.test(src), false, 'Sidecar must avoid ES2023 Array#toSorted for Safari 14-15 WebKit compatibility');
 
     const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').split(/\r?\n/).length;
     const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
@@ -509,7 +510,8 @@ test('V15.5-2.3: scanWebStorage computes exact UTF-16 bytes, preserves multi-key
     // Tiny singletons (< 10 KB) fold cleanly into prefix:other
     const otherGroup = report.groups.find((g) => g.groupId === 'prefix:other');
     assert.ok(otherGroup, 'Tiny singletons must fold into prefix:other');
-    const otherKeys = otherGroup.items.map((i) => i.key).toSorted();
+    const otherKeys = otherGroup.items.map((i) => i.key);
+    otherKeys.sort();
     assert.deepEqual(otherKeys, ['nodelim', 'tinyA_flag', 'tinyB_seen']);
     assert.equal(report.groups.some((g) => g.groupId === 'prefix:tinya'), false);
     assert.equal(report.groups.some((g) => g.groupId === 'prefix:tinyb'), false);
@@ -716,6 +718,20 @@ test('V15.5-2.6: scanBrowserAdvancedCaches handles HTTP LAN missing caches, olde
     ]) {
         assert.equal(byDb.get(lockedName)?.category, 'protected', `Expected ${lockedName} protected`);
         assert.equal(byDb.get(lockedName)?.locked, true, `Expected ${lockedName} locked`);
+    }
+
+    // Regression: Safari 14-15 WebKit lacks Array.prototype.toSorted
+    const arrayProto = Object.getPrototypeOf([]);
+    const origToSortedDesc = Object.getOwnPropertyDescriptor(arrayProto, 'toSorted');
+    Reflect.defineProperty(arrayProto, 'toSorted', { value: undefined, configurable: true, writable: true });
+    try {
+        const safariRes = await mod.scanBrowserAdvancedCaches(fullWin);
+        assert.equal(safariRes.cacheStorage.supported, true);
+        assert.equal(safariRes.cacheStorage.buckets.length, 4);
+        assert.equal(safariRes.indexedDb.enumerated, true);
+        assert.equal(safariRes.indexedDb.databases.length, 6);
+    } finally {
+        if (origToSortedDesc) Reflect.defineProperty(arrayProto, 'toSorted', origToSortedDesc);
     }
 });
 
@@ -1097,4 +1113,105 @@ test('V15.5-2.10: Help toggle, JSON Export download, HTTP LAN / WebKit tab notic
 
     handle.destroy();
     assert.equal(doc._getActiveListenerCount(), 0, 'Re-mount + destroy must leave 0 leaked listeners');
+});
+
+test('V15.5-2.11: Third-party Cache Storage uses neutral badge + 2-click confirm, and locked JSON import skips unchanged existing protected keys without setItem', async () => {
+    const mod = await import('../extensions/ST-SpeedBoost/browser-cache-manager.js');
+    const doc = createMockDom();
+    const mount = doc.createElement('div');
+    doc.body.appendChild(mount);
+
+    const localStorage = createMockStorage({
+        st_speedboost_prefs_v2: '{"mode":"balanced"}',
+        st_sb_floating_dock_v1: '{"edge":"left"}',
+    });
+    /** @type {string[]} */
+    const setItemCalls = [];
+    const origSetItem = localStorage.setItem;
+    localStorage.setItem = (k, v) => {
+        setItemCalls.push(String(k));
+        return origSetItem(k, v);
+    };
+
+    /** @type {string[]} */
+    const deletedBuckets = [];
+    const win = {
+        navigator: {},
+        caches: {
+            async keys() {
+                return ['st-lagfix-tok-v12', 'third-party-sw-v1'];
+            },
+            async delete(name) {
+                deletedBuckets.push(name);
+                return true;
+            },
+        },
+        indexedDB: undefined,
+    };
+
+    const handle = mod.mountBrowserCacheManager(mount, {
+        win,
+        doc,
+        localStorage,
+        sessionStorage: createMockStorage(),
+    });
+    await handle.refresh();
+
+    // 1. JSON Import while locked: unchanged protected key & changed protected key both skip setItem; only normal key writes
+    const fileInput = mount.querySelector('#st_bc_import_file');
+    assert.ok(fileInput);
+    fileInput.files = [{
+        text: async () => JSON.stringify({
+            format: 'st-lagfix-storage-backup',
+            version: 1,
+            entries: {
+                st_speedboost_prefs_v2: '{"mode":"balanced"}',
+                st_sb_floating_dock_v1: '{"edge":"right"}',
+                'cardZ-ui': '{"open":true}',
+            },
+        }),
+    }];
+    fileInput.dispatchEvent({ type: 'change' });
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.deepEqual(setItemCalls, ['cardZ-ui'], 'Must NOT call setItem for existing protected keys (unchanged or changed) when locked');
+    assert.equal(localStorage.getItem('st_sb_floating_dock_v1'), '{"edge":"left"}');
+    const statusMsg = mount.querySelector('#st_bc_status_msg');
+    assert.ok(statusMsg);
+    assert.match(statusMsg.textContent, /Đã khôi phục 1 khóa/);
+    assert.match(statusMsg.textContent, /bỏ qua 1 khóa bảo vệ/);
+
+    // 2. Cache Storage tab: neutral badge & 2-click confirm on 3rd-party bucket, 1-click on LagFix bucket
+    mount.querySelector('[data-bc-tab="caches"]')?.click();
+    const lagfixRow = mount.querySelector('[data-cache-bucket="st-lagfix-tok-v12"]');
+    const thirdPartyRow = mount.querySelector('[data-cache-bucket="third-party-sw-v1"]');
+    assert.ok(lagfixRow && thirdPartyRow);
+
+    const lagfixBadge = lagfixRow.querySelector('.st-bc-badge');
+    const thirdPartyBadge = thirdPartyRow.querySelector('.st-bc-badge');
+    assert.ok(lagfixBadge && lagfixBadge.classList.contains('is-safe-cache'));
+    assert.equal(lagfixBadge.textContent, 'Cache ST-LagFix (an toàn)');
+    assert.ok(thirdPartyBadge && thirdPartyBadge.classList.contains('is-card-ext'));
+    assert.equal(thirdPartyBadge.classList.contains('is-protected'), false);
+    assert.equal(thirdPartyBadge.textContent, 'Cache bên thứ 3');
+
+    // 1st click on 3rd-party bucket arms confirmation without deleting
+    mount.querySelector('[data-delete-cache="third-party-sw-v1"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(deletedBuckets, [], '1st click on 3rd-party cache bucket must only arm confirmation');
+    const armedCacheBtn = mount.querySelector('[data-delete-cache="third-party-sw-v1"]');
+    assert.ok(armedCacheBtn && armedCacheBtn.textContent.includes('Bấm lần nữa'));
+
+    // 2nd click confirms deletion
+    armedCacheBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(deletedBuckets, ['third-party-sw-v1']);
+
+    // ST-LagFix bucket still deletes on 1 click
+    mount.querySelector('[data-delete-cache="st-lagfix-tok-v12"]')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(deletedBuckets, ['third-party-sw-v1', 'st-lagfix-tok-v12']);
+
+    handle.destroy();
+    assert.equal(doc._getActiveListenerCount(), 0);
 });

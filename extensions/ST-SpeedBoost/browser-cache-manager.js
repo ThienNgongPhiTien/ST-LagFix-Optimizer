@@ -691,8 +691,8 @@ export async function scanBrowserAdvancedCaches(win) {
                 .map((name) => {
                     const isLagFix = LAGFIX_CACHE_PREFIXES.some((p) => name.startsWith(p));
                     return { name, isLagFix, safeToClear: isLagFix };
-                })
-                .toSorted((a, b) => (Number(b.isLagFix) - Number(a.isLagFix)) || a.name.localeCompare(b.name));
+                });
+            buckets.sort((a, b) => (Number(b.isLagFix) - Number(a.isLagFix)) || a.name.localeCompare(b.name));
             cacheStorage = { supported: true, buckets };
         } catch {
             cacheStorage = {
@@ -722,8 +722,8 @@ export async function scanBrowserAdvancedCaches(win) {
                 .map((d) => {
                     const ver = Number(d.version);
                     return classifyIndexedDb(d.name.trim(), Number.isFinite(ver) && ver >= 0 ? ver : null);
-                })
-                .toSorted((a, b) => (Number(a.locked) - Number(b.locked)) || a.name.localeCompare(b.name));
+                });
+            databases.sort((a, b) => (Number(a.locked) - Number(b.locked)) || a.name.localeCompare(b.name));
             indexedDb = { supported: true, enumerated: true, databases };
         } catch {
             /** @type {IndexedDbSummary[]} */
@@ -1611,13 +1611,27 @@ export function mountBrowserCacheManager(mountEl, opts = {}) {
             info.appendChild(el('code', 'st-bc-key-name', bucket.name));
             info.appendChild(el(
                 'span',
-                `st-bc-badge ${bucket.isLagFix ? 'is-safe-cache' : 'is-protected'}`,
-                bucket.isLagFix ? 'Cache ST-LagFix (An toàn xóa)' : 'Cache trình duyệt / bên thứ 3',
+                `st-bc-badge ${bucket.isLagFix ? 'is-safe-cache' : 'is-card-ext'}`,
+                bucket.isLagFix ? 'Cache ST-LagFix (an toàn)' : 'Cache bên thứ 3',
             ));
 
-            const delBtn = makeBtn('Xóa cache', 'trash', 'st-bc-btn st-bc-btn-del-cache');
+            const confirmId = `cache:${bucket.name}`;
+            const isArmed = !bucket.isLagFix && armedConfirmKey === confirmId;
+            const delLabel = isArmed ? 'Bấm lần nữa để xác nhận xóa' : 'Xóa cache';
+            const delBtn = makeBtn(
+                delLabel,
+                'trash',
+                `st-bc-btn st-bc-btn-del-cache${isArmed ? ' is-armed' : ''}`,
+            );
             delBtn.setAttribute('data-delete-cache', bucket.name);
             on(delBtn, 'click', async () => {
+                if (!bucket.isLagFix && !isArmed) {
+                    armedConfirmKey = confirmId;
+                    setStatus(`Cache bên thứ 3 "${bucket.name}" không thuộc ST-LagFix. Bấm lần nữa để xác nhận xóa.`, 'warn');
+                    renderAll();
+                    return;
+                }
+                armedConfirmKey = null;
                 try {
                     if (bucket.name.startsWith('st-v9-assets-') && typeof win?.__stV8ClearSwCache === 'function') {
                         await win.__stV8ClearSwCache();
@@ -1871,8 +1885,8 @@ export function mountBrowserCacheManager(mountEl, opts = {}) {
                 const cls = classifyStorageKey(k, 'local');
                 if (cls.locked && !unlockProtected) {
                     const existing = safeGetItem(localStore, k);
-                    if (existing !== null && existing !== v) {
-                        skippedProtected++;
+                    if (existing !== null) {
+                        if (existing !== v) skippedProtected++;
                         continue;
                     }
                 }
