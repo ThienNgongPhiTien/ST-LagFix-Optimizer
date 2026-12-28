@@ -19,6 +19,15 @@ const STORAGE_ENGINE_IMPORTS = [
     ['handleLargeChatImportRequest', '_stHandleLargeChatImportRequest'],
 ];
 
+const MOBILE_HYDRATE_CHATS_IMPORTS = [
+    ['MobileRehydrateError', '_stMobileRehydrateError'],
+    ['isMobileHydrateRequest', '_stIsMobileHydrateRequest'],
+    ['dehydrateChatJsonBufferForMobile', '_stDehydrateChatJsonBufferForMobile'],
+    ['hasAnyMobileRefFast', '_stHasAnyMobileRefFast'],
+    ['rehydrateChatArrayFromDisk', '_stRehydrateChatArrayFromDisk'],
+    ['rehydrateJsonlFileFromDisk', '_stRehydrateJsonlFileFromDisk'],
+];
+
 /**
  * @param {import('../patch-primitives.mjs').BackupSession | null} backup
  * @returns {import('../patch-primitives.mjs').BackupSession | null}
@@ -64,6 +73,27 @@ function ensureStorageEngineImport(src) {
         'import {',
         ...needed.map(([exp, alias]) => `    ${exp} as ${alias},`),
         "} from '../st-v8-storage-engine.js';",
+    ].join('\n');
+    const fsImp = "import fs from 'node:fs';";
+    return src.includes(fsImp) ? src.replace(fsImp, `${fsImp}\n${importBlock}`) : `${importBlock}\n${src}`;
+}
+
+/**
+ * @param {string} src
+ * @returns {string}
+ */
+function ensureMobileHydrateChatsImport(src) {
+    const needed = MOBILE_HYDRATE_CHATS_IMPORTS.filter(([, alias]) => {
+        if (!src.includes(alias)) return false;
+        if (new RegExp(`(?:function|const|let|var)\\s+${alias}\\b`).test(src)) return false;
+        if (new RegExp(`\\bas\\s+${alias}\\b`).test(src)) return false;
+        return true;
+    });
+    if (needed.length === 0) return src;
+    const importBlock = [
+        'import {',
+        ...needed.map(([exp, alias]) => `    ${exp} as ${alias},`),
+        "} from '../st-v15-mobile-hydrate.js';",
     ].join('\n');
     const fsImp = "import fs from 'node:fs';";
     return src.includes(fsImp) ? src.replace(fsImp, `${fsImp}\n${importBlock}`) : `${importBlock}\n${src}`;
@@ -651,6 +681,10 @@ ${SAFETY_AND_GET_BLOCK_V908}
 ${BIG_STREAM_BLOCK_V123}
     const _cachedChatBuf = getChatJsonBufCached(chatFilePath);
 ${READ_IO_STRICT_GUARD_V909}
+    if (_stIsMobileHydrateRequest(request)) {
+        const _stMobBuf = _stDehydrateChatJsonBufferForMobile(_cachedChatBuf).buf;
+        return await _stSendChatJsonBufFast(request, response, _stMobBuf);
+    }
     return _stSendChatJsonBufFast(request, response, _cachedChatBuf);
 }
 
@@ -727,6 +761,7 @@ const STREAM_SAVE_CODE = [
     "    const force = request.query.force === '1' || request.query.force === 'true';",
     "    const isNewChat = request.query.new_chat === '1' || request.query.new_chat === 'true';",
     "    let tmpSave = chatFilePath + '.stsave.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2, 7) + '.tmp';",
+    "    let rehydratedTmp = '';",
     '    let rl = null;',
     '    let fh = null;',
     '    const writeBuf = [];',
@@ -749,6 +784,7 @@ const STREAM_SAVE_CODE = [
     '    let savedHeaderSlug;',
     '    let savedHeaderObj = null;',
     '    let savedHeaderRawBytes = 0;',
+    '    let hasMobileRefs = false;',
     '    let clientAborted = false;',
     '    const onReqAbort = () => { clientAborted = true; };',
     '    const onReqClose = () => { if (!request.complete) clientAborted = true; };',
@@ -774,6 +810,7 @@ const STREAM_SAVE_CODE = [
     "                    return response.status(400).json({ error: 'Invalid JSON chat header' });",
     '                }',
     '                savedHeaderSlug = headerObj?.chat_metadata?.integrity;',
+    "                if (!hasMobileRefs && (typeof _stHasAnyMobileRefFast === 'function' ? _stHasAnyMobileRefFast(headerObj) : (line.includes('__st_m_ref') || line.includes('__ST_M_REF_' + 'V1__:')))) hasMobileRefs = true;",
     '                savedHeaderObj = headerObj;',
     '            } else {',
     '                let msgObj;',
@@ -785,6 +822,7 @@ const STREAM_SAVE_CODE = [
     "                if (!msgObj || typeof msgObj !== 'object' || Array.isArray(msgObj)) {",
     "                    return response.status(400).json({ error: 'Invalid chat message object at line ' + lineIdx });",
     '                }',
+    "                if (!hasMobileRefs && (typeof _stHasAnyMobileRefFast === 'function' ? _stHasAnyMobileRefFast(msgObj) : (line.includes('__st_m_ref') || line.includes('__ST_M_REF_' + 'V1__:')))) hasMobileRefs = true;",
     '                if (lineIdx === 1) {',
     '                    firstMsgObj = msgObj;',
     '                }',
@@ -813,6 +851,26 @@ const STREAM_SAVE_CODE = [
     "            return response.status(400).json({ error: 'Empty chat stream.' });",
     '        }',
     '        await _stEnqueueChatFileOp(chatFilePath, async () => {',
+    '            if (hasMobileRefs) {',
+    "                if (typeof _stRehydrateJsonlFileFromDisk !== 'function') {",
+    "                    const _err = new Error('Mobile rehydration engine unavailable');",
+    '                    _err.statusCode = 409;',
+    "                    _err.code = 'MOBILE_REHYDRATE_CONFLICT';",
+    '                    throw _err;',
+    '                }',
+    "                rehydratedTmp = tmpSave + '.rehydrated';",
+    '                const _rehydRes = await _stRehydrateJsonlFileFromDisk(tmpSave, chatFilePath, rehydratedTmp);',
+    '                const _oldTmp = tmpSave;',
+    '                tmpSave = rehydratedTmp;',
+    "                rehydratedTmp = '';",
+    '                writtenBytes = _rehydRes.writtenBytes;',
+    '                if (_rehydRes.savedHeaderObj) {',
+    '                    savedHeaderObj = _rehydRes.savedHeaderObj;',
+    '                    savedHeaderSlug = savedHeaderObj?.chat_metadata?.integrity;',
+    "                    savedHeaderRawBytes = Number.isFinite(_rehydRes.savedHeaderRawBytes) ? _rehydRes.savedHeaderRawBytes : Buffer.byteLength(JSON.stringify(savedHeaderObj), 'utf8');",
+    '                }',
+    '                try { if (fs.existsSync(_oldTmp)) await fs.promises.unlink(_oldTmp); } catch {}',
+    '            }',
     '            if (checkIntegrity && !force && !(await _stCheckChatIntegritySafe(chatFilePath, savedHeaderSlug))) {',
     '                const _healed = (!savedHeaderSlug && lineIdx >= 2 && savedHeaderObj)',
     '                    ? _stTryHealMissingIntegritySlug(chatFilePath, savedHeaderObj, lineIdx, firstMsgObj)',
@@ -877,6 +935,9 @@ const STREAM_SAVE_CODE = [
     '        _stBackupLargeChatAsync(request.user.directories.backups, cardName, chatFilePath, writtenBytes > 48 * 1024 * 1024 ? 30000 : throttleInterval);',
     '        return response.json({ ok: true, streamed: true, bytes: writtenBytes, lines: lineIdx });',
     '    } catch (err) {',
+    "        if ((typeof _stMobileRehydrateError === 'function' && err instanceof _stMobileRehydrateError) || err?.statusCode === 409) {",
+    "            return response.status(409).json({ error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' });",
+    '        }',
     '        if (err instanceof IntegrityMismatchError) {',
     "            return response.status(400).json({ error: 'integrity' });",
     '        }',
@@ -905,6 +966,9 @@ const STREAM_SAVE_CODE = [
     '                    break;',
     '                }',
     '            }',
+    '        }',
+    '        if (rehydratedTmp) {',
+    '            try { if (fs.existsSync(rehydratedTmp)) await fs.promises.unlink(rehydratedTmp); } catch {}',
     '        }',
     '    }',
     '});',
@@ -1098,6 +1162,24 @@ function patchFastBufAndSafetyBlocks(src, flags) {
         didChange = true;
     }
 
+    if (flags.hasRamCaches && !out.includes('_stDehydrateChatJsonBufferForMobile')) {
+        const mobSendCallA = '    return _stSendChatJsonBufFast(request, response, _cachedChatBuf);';
+        const mobSendCallB = '    return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);';
+        const mobHydrateGuard = [
+            '    if (_stIsMobileHydrateRequest(request)) {',
+            '        const _stMobBuf = _stDehydrateChatJsonBufferForMobile(_cachedChatBuf).buf;',
+            '        return await _stSendChatJsonBufFast(request, response, _stMobBuf);',
+            '    }',
+        ].join('\n');
+        if (out.includes(mobSendCallB)) {
+            out = out.replace(mobSendCallB, () => `${mobHydrateGuard}\n${mobSendCallB}`);
+            didChange = true;
+        } else if (out.includes(mobSendCallA)) {
+            out = out.replace(mobSendCallA, () => `${mobHydrateGuard}\n${mobSendCallA}`);
+            didChange = true;
+        }
+    }
+
     return { content: out, changed: didChange };
 }
 
@@ -1252,6 +1334,14 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
             "    let _stFinalJsonl = typeof jsonlData === 'string' ? jsonlData : '';",
             '    // [ST-LagFix v11.3.1 / v11.5.1] _stIntegrityRaceFixV1131',
             '    await _stEnqueueChatFileOp(filePath, async () => {',
+            '        if (Array.isArray(chatData) && _stHasAnyMobileRefFast(chatData)) {',
+            '            const _rehyd = _stRehydrateChatArrayFromDisk(chatData, filePath);',
+            '            chatData = _rehyd.chatData;',
+            "            _stFinalJsonl = chatData.map(m => JSON.stringify(m)).join('\\n');",
+            '            if (doIntegrityCheck) {',
+            '                chatIntegritySlug = chatData?.[0]?.chat_metadata?.integrity;',
+            '            }',
+            '        }',
             '        if (doIntegrityCheck && !chatIntegritySlug && Array.isArray(chatData) && chatData.length >= 2) {',
             '            const _healed = _stTryHealMissingIntegritySlug(filePath, chatData[0], chatData.length, chatData[1]);',
             '            if (_healed) {',
@@ -1303,6 +1393,25 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
     }
 
     if (out.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);')) {
+        const enqueueTrySaveAnchor = '    await _stEnqueueChatFileOp(filePath, async () => {\n';
+        if (out.includes(enqueueTrySaveAnchor) && !out.includes('_stRehydrateChatArrayFromDisk')) {
+            out = out.replace(
+                enqueueTrySaveAnchor,
+                () => [
+                    enqueueTrySaveAnchor.trimEnd(),
+                    '        if (Array.isArray(chatData) && _stHasAnyMobileRefFast(chatData)) {',
+                    '            const _rehyd = _stRehydrateChatArrayFromDisk(chatData, filePath);',
+                    '            chatData = _rehyd.chatData;',
+                    "            _stFinalJsonl = chatData.map(m => JSON.stringify(m)).join('\\n');",
+                    '            if (doIntegrityCheck) {',
+                    '                chatIntegritySlug = chatData?.[0]?.chat_metadata?.integrity;',
+                    '            }',
+                    '        }',
+                    '',
+                ].join('\n'),
+            );
+            didChange = true;
+        }
         if (out.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);')) {
             out = out.replace('_stPrewarmHotChatFromJsonl(filePath, jsonlData);', '_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);');
             didChange = true;
@@ -1310,6 +1419,11 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
         const oldVaultLine = "stSqliteStore.saveVaultSnapshotAsync(filePath, typeof getBackupKey === 'function' ? getBackupKey(cardName) : cardName, jsonlData,";
         if (out.includes(oldVaultLine)) {
             out = out.replace(oldVaultLine, "stSqliteStore.saveVaultSnapshotAsync(filePath, typeof getBackupKey === 'function' ? getBackupKey(cardName) : cardName, _stFinalJsonl,");
+            didChange = true;
+        }
+        const oldBkThreshold = 'if (jsonlData && jsonlData.length > 48 * 1024 * 1024) {';
+        if (out.includes(oldBkThreshold)) {
+            out = out.replace(oldBkThreshold, 'if (_stFinalJsonl && _stFinalJsonl.length > 48 * 1024 * 1024) {');
             didChange = true;
         }
         const oldBkLine1 = 'getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);';
@@ -1526,12 +1640,13 @@ function patchBackupsSearchAndRoutes(src) {
             || !existingMatch[0].includes('_stRenameFileWindowsSafe(')
             || existingMatch[0].includes('let abortedIntegrity = false;')
             || !existingMatch[0].includes('_stIntegrityRaceFixV1131')
+            || !existingMatch[0].includes('_stRehydrateJsonlFileFromDisk')
         )) {
             let nextStreamCode = STREAM_SAVE_CODE;
             if (existingMatch[0].includes('sanitizeChatHeaderVariables(')) {
                 nextStreamCode = nextStreamCode.replace(
-                    '                savedHeaderObj = headerObj;\n            } else {',
-                    "                savedHeaderObj = headerObj;\n                const _stVarFw = sanitizeChatHeaderVariables(headerObj, path.basename(chatFilePath, '.jsonl'), { quarantineDir: path.join(request.user.directories.backups || dirPath, '_v9_tmn_quarantine') });\n                if (_stVarFw?.strippedKeys?.length > 0) outLine = JSON.stringify(headerObj);\n            } else {",
+                    '                savedHeaderObj = headerObj;\n',
+                    "                savedHeaderObj = headerObj;\n                const _stVarFw = sanitizeChatHeaderVariables(headerObj, path.basename(chatFilePath, '.jsonl'), { quarantineDir: path.join(request.user.directories.backups || dirPath, '_v9_tmn_quarantine') });\n                if (_stVarFw?.strippedKeys?.length > 0) outLine = JSON.stringify(headerObj);\n",
                 );
             }
             out = out.replace(streamRouteStartRe, () => nextStreamCode);
@@ -1578,6 +1693,19 @@ function patchBackupsSearchAndRoutes(src) {
             );
             didChange = true;
         }
+    }
+
+    if (out.includes('        if (error instanceof IntegrityMismatchError) {') && !out.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {')) {
+        out = out.replaceAll(
+            '        if (error instanceof IntegrityMismatchError) {',
+            [
+                '        if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {',
+                "            return response.status(409).send({ error: error.message, code: error.code || 'MOBILE_REHYDRATE_CONFLICT' });",
+                '        }',
+                '        if (error instanceof IntegrityMismatchError) {',
+            ].join('\n'),
+        );
+        didChange = true;
     }
 
     return { content: out, changed: didChange };
@@ -1658,6 +1786,7 @@ export async function patchChatsBufferServer(ctx) {
         if (!didChange) return { status: 'already_applied' };
 
         out = ensureStorageEngineImport(out);
+        out = ensureMobileHydrateChatsImport(out);
         return { status: 'applied', content: out };
     });
     if (rSrv.status !== 'failed' && rSrv.status !== 'incompatible' && sidecarRes.changedCount > 0 && !rSrv.changed) {

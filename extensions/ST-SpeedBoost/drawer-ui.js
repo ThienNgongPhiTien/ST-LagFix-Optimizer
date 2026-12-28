@@ -16,7 +16,7 @@ import {
 } from './chat-viewport.js';
 import { createLanQrModal, mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
-import { mountLocalExtFilterPanel } from './local-ext-filter.js';
+import { mountLocalExtFilterPanel, mountMobileSuperOptControls } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
 import { applyThemeToElement, createUiThemeStudio } from './theme-studio.js';
@@ -316,6 +316,8 @@ export function createDrawerUi(handle = {}) {
     let themeStudio = null;
     /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
     let localExtFilterHandle = null;
+    /** @type {ReturnType<typeof mountMobileSuperOptControls> | null} */
+    let mobileSuperOptHandle = null;
     /** @type {ReturnType<typeof mountInStLanQrWidget> | null} */
     let lanQrHandle = null;
     /** @type {ReturnType<typeof createLanQrModal> | null} */
@@ -385,6 +387,19 @@ export function createDrawerUi(handle = {}) {
         } else if (shouldRefreshExisting) {
             localExtFilterHandle.refresh?.().catch(() => {});
         }
+        if (!mobileSuperOptHandle) {
+            const superOptRoot = document.getElementById('st_sb_mobile_super_opt_root');
+            if (superOptRoot) {
+                try {
+                    mobileSuperOptHandle = mountMobileSuperOptControls(superOptRoot, {
+                        storage: getSafeLocalStorage(),
+                        globalScope: globalThis,
+                    });
+                } catch {}
+            }
+        } else if (shouldRefreshExisting) {
+            mobileSuperOptHandle.refresh?.();
+        }
     };
 
     const detectMobileDockEnv = () => {
@@ -399,7 +414,11 @@ export function createDrawerUi(handle = {}) {
 
     const syncHideFloatingWidgetsFromStorage = () => {
         const storage = getSafeLocalStorage();
-        const dockCfg = readFloatingDockConfig(storage, { isMobile: detectMobileDockEnv() });
+        const host = getActiveHostname();
+        const dockCfg = readFloatingDockConfig(storage, {
+            isMobile: detectMobileDockEnv(),
+            isLan: Boolean(host) && !isLoopbackHostname(host),
+        });
         let enabled = readHideFloatingWidgetsPref(prefs, storage);
         if (dockCfg.enabled && enabled) {
             applyHideFloatingWidgetsPref(false, prefs, document, storage);
@@ -707,6 +726,7 @@ export function createDrawerUi(handle = {}) {
             <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ Trên Thiết Bị Này</h3>
             <div id="st_sb_local_ext_filter_root"></div>
           </div>
+          <div id="st_sb_mobile_super_opt_root"></div>
         `;
 
         const renderTabHtml = `
@@ -1371,6 +1391,7 @@ export function createDrawerUi(handle = {}) {
             doc: document,
             storage: getSafeLocalStorage(),
             isMobile: detectMobileDockEnv(),
+            isLan: !isLoopbackHost && Boolean(getActiveHostname()),
             onBeforeEnable: () => {
                 applyHideFloatingWidgetsPref(false, prefs, document);
                 syncHideCbUi(false);
@@ -2250,6 +2271,8 @@ export function createDrawerUi(handle = {}) {
             window.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
             localExtFilterHandle?.destroy?.();
             localExtFilterHandle = null;
+            mobileSuperOptHandle?.destroy?.();
+            mobileSuperOptHandle = null;
             lanQrModal?.destroy?.();
             lanQrModal = null;
             companionHostHandle?.destroy?.();

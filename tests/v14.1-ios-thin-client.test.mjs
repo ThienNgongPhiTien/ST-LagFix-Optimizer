@@ -553,7 +553,7 @@ test('V14.1-7 activation & isolation: auto activates on iOS/iPadOS, stays OFF on
         assert.equal(globalThis.__ST_IOS_THIN_CLIENT__, true);
         assert.equal(globalThis.__ST_V12_DISABLE_TOKEN_WORKER__, true);
         assert.equal(globalThis.__ST_V12_DISABLE_COMPUTE_WORKER__, true);
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 16);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 6);
         assert.equal(ipadEnv.docEl.classList.contains('st-ios-jetsam-guard'), true);
         assert.equal(wiCapApplied, 1500);
         assert.deepEqual(ipadEnv.powerUserSettings, puBefore);
@@ -566,13 +566,13 @@ test('V14.1-7 activation & isolation: auto activates on iOS/iPadOS, stays OFF on
             observedDuringBubble = ipadEnv.powerUserSettings.chat_truncation;
         });
         await ipadEnv.doc.dispatchWithMicrotaskGap({ type: 'click', target: ipadEnv.showMoreBtn });
-        assert.equal(observedDuringBubble, 16, '#show_more_messages bubble listener must still see bounded local chunk after microtask flush');
+        assert.equal(observedDuringBubble, 6, '#show_more_messages bubble listener must still see bounded local chunk after microtask flush');
         assert.equal(ipadEnv.powerUserSettings.chat_truncation, 0, 'chat_truncation must restore to 0 after bubble phase');
         assert.equal(ipadEnv.getSaveSettingsCalls(), 0, 'must never call saveSettingsDebounced');
 
         // Also restores via setTimeout(0) fallback when a target listener stops propagation before bubble
         ipadEnv.doc.dispatchCaptureOnly({ type: 'click', target: ipadEnv.showMoreBtn });
-        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 16);
+        assert.equal(ipadEnv.powerUserSettings.chat_truncation, 6);
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(ipadEnv.powerUserSettings.chat_truncation, 0, 'chat_truncation must restore via setTimeout(0) fallback when propagation stops');
         assert.equal(ipadEnv.getSaveSettingsCalls(), 0);

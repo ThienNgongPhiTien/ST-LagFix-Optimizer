@@ -422,7 +422,7 @@ test('V14.3-1: local high-RAM Android (tier off) attaches --st-vv-height & draft
         assert.equal(lanCtrl.active, true);
         assert.equal(globalThis.__ST_IOS_THIN_CLIENT__, true);
         assert.equal(globalThis.__ST_IOS_THIN_TIER__, 'standard');
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 16);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 6);
         assert.equal(lanAndroidEnv.docEl.classList.contains('st-ios-jetsam-guard'), true);
         assert.equal(lanAndroidEnv.docEl.classList.contains('st-ios-ultra-lite'), false);
         lanAndroidEnv.win.dispatchEvent('pagehide');
@@ -451,7 +451,7 @@ test('V14.3-1: local high-RAM Android (tier off) attaches --st-vv-height & draft
         });
         assert.equal(ffCtrl.tier, 'ultra');
         assert.equal(globalThis.__ST_IOS_THIN_TIER__, 'ultra');
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 10);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 4);
         assert.equal(ffUltraEnv.docEl.classList.contains('st-ios-ultra-lite'), true);
         ffCtrl.destroy();
         resetThinGlobals();

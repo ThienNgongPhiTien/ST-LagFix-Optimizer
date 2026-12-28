@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
-import { applyAnchorReplacements } from '../structural-patcher.mjs';
+import { applyAnchorReplacements, findFunctionBlock } from '../structural-patcher.mjs';
 import { patchRegexEngine, patchRegexUi } from './frontend-regex-patch.mjs';
 
 const HEAVY_SHIELD_IMPORTS = [
@@ -459,6 +459,20 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
             const newSettingsParse = "    const data = await response.json();\n    // [ST-LagFix v6.0.0] _stRawSettingsObjV6\n    if (data.result != 'file not find' && (data.settings_obj || data.settings)) {\n        settings = data.settings_obj || JSON.parse(data.settings);";
             if (out.includes(oldSettingsParse)) {
                 out = out.replace(oldSettingsParse, newSettingsParse);
+                didChange = true;
+            }
+        }
+
+        if (out.includes('export async function getSettings(')) {
+            const getSettingsFn = findFunctionBlock(out, 'getSettings');
+            const getSetHdrAnchor = '        headers: getRequestHeaders(),';
+            if (getSettingsFn && !getSettingsFn.bodyText.includes('X-ST-Mobile-Hydrate') && getSettingsFn.bodyText.includes(getSetHdrAnchor)) {
+                const mobileHydrateExpr = "(() => { try { if (typeof localStorage !== 'undefined') { if (localStorage?.getItem?.('st_sb_mobile_hydrate_v1') === 'off') return false; const _p = JSON.parse(localStorage?.getItem?.('st_speedboost_prefs_v2') || '{}'); if (_p?.iosThinClientMode === 'off') return false; } } catch {} return globalThis.__ST_IOS_THIN_CLIENT__ === true || (typeof navigator !== 'undefined' && typeof location !== 'undefined' && (/iPhone|iPad|iPod|Android|Mobile/i.test(navigator?.userAgent || '') || (navigator?.platform === 'MacIntel' && (navigator?.maxTouchPoints || 0) > 1)) && Boolean(location?.hostname) && !/^(?:127\\.0\\.0\\.1|localhost|::1|\\[::1\\])$/i.test(location.hostname)); })()";
+                const updatedBody = getSettingsFn.bodyText.replace(
+                    getSetHdrAnchor,
+                    () => `        headers: (${mobileHydrateExpr}) ? { ...getRequestHeaders(), 'X-ST-Mobile-Hydrate': '1' } : getRequestHeaders(),`,
+                );
+                out = out.slice(0, getSettingsFn.bodyStart) + updatedBody + out.slice(getSettingsFn.bodyEnd);
                 didChange = true;
             }
         }

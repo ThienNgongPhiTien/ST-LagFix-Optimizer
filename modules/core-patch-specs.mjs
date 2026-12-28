@@ -24,15 +24,19 @@ const SETTINGS_ENGINE_SIDECAR = [
     ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings & Buffer Helper Engine'],
 ];
 
+const MOBILE_HYDRATE_SIDECAR = [
+    ['templates/st-v15-mobile-hydrate.js', 'src/st-v15-mobile-hydrate.js', 'V15.2 Lossless Mobile Wire-Dehydration & SHA-256 Rehydration'],
+];
+
 const WI_ENGINE_SIDECAR = [
     ['templates/st-v8-wi-engine.js', 'public/scripts/st-v8-wi-engine.js', 'S1 World Info LRU + Scan Memo'],
 ];
 
 export const SHARED_SIDECAR_DEPS = Object.freeze({
-    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...STORAGE_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
-    patch_tokenizer_cache: SETTINGS_ENGINE_SIDECAR,
-    patch_ram_caches: SETTINGS_ENGINE_SIDECAR,
-    patch_openai_presets_lazy: SETTINGS_ENGINE_SIDECAR,
+    patch_chats_buffer: [...CHAT_IO_SIDECAR, ...STORAGE_ENGINE_SIDECAR, ...MOBILE_HYDRATE_SIDECAR, ...WASM_CORE_SIDECARS],
+    patch_tokenizer_cache: [...SETTINGS_ENGINE_SIDECAR, ...MOBILE_HYDRATE_SIDECAR],
+    patch_ram_caches: [...SETTINGS_ENGINE_SIDECAR, ...MOBILE_HYDRATE_SIDECAR],
+    patch_openai_presets_lazy: [...SETTINGS_ENGINE_SIDECAR, ...MOBILE_HYDRATE_SIDECAR],
     patch_worldinfo_perf: [...WI_ENGINE_SIDECAR, ...WASM_CORE_SIDECARS],
     patch_frontend_render_perf: WASM_CORE_SIDECARS,
     patch_v8_wave2_storage: WASM_CORE_SIDECARS,
@@ -64,6 +68,7 @@ export const CORE_PATCH_SIDECARS = {
         ['templates/st-v8-chat-io.js', 'public/scripts/st-v8-chat-io.js', 'S3 Frontend Chat Delta Tracker'],
         ['templates/st-v8-settings-engine.js', 'src/st-v8-settings-engine.js', 'S4 Backend Settings Delta-Patch Engine'],
         ['templates/st-v8-settings-client.js', 'public/scripts/st-v8-settings-client.js', 'S4 Frontend Sliced Settings Delta Client'],
+        ['templates/st-v15-mobile-hydrate.js', 'src/st-v15-mobile-hydrate.js', 'V15.2 Lossless Mobile Wire-Dehydration & SHA-256 Rehydration'],
     ],
     patch_v8_wave3_boot_ui: [
         ['templates/st-v8-boot-engine.js', 'src/st-v8-boot-engine.js', 'S5 Backend Extension Manifest Indexer'],
@@ -361,7 +366,11 @@ export const CORE_HOOK_PREDICATES = {
             && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
             && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
             && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr')
-            && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141));
+            && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141))
+            && (!src.includes("router.post('/st-save-stream', async") || src.includes('_stRehydrateJsonlFileFromDisk'))
+            && (!src.includes('const _cachedChatBuf = getChatJsonBufCached(chatFilePath);') || src.includes('_stDehydrateChatJsonBufferForMobile'))
+            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stRehydrateChatArrayFromDisk'))
+            && (!src.includes('        if (error instanceof IntegrityMismatchError) {') || src.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -405,6 +414,7 @@ export const CORE_HOOK_PREDICATES = {
             && !hasBrokenSaveCondV1310
             && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119))
             && !src.includes("headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },")
+            && (!src.includes("headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1'") || /\/api\/chats\/get[\s\S]{0,500}X-ST-Mobile-Hydrate/.test(src))
             && (!src.includes('export async function getCharacters()') || src.includes(PATCH_ANCHOR_MARKERS.THIN_CHARS_FETCH_V141))
             && (!src.includes('export async function printMessages()') || src.includes(PATCH_ANCHOR_MARKERS.LOCAL_PRINT_CAP_V141));
     },
@@ -435,7 +445,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('_stSettingsRespBufCache.get(')
         && !src.includes('sanitize(activeOpenAIName)')
         && !src.includes('buf.indexOf(\'"preset_settings_openai"\')')
-        && src.includes('let _stSettingsEntry = null;'),
+        && src.includes('let _stSettingsEntry = null;')
+        && src.includes('_stDehydrateSettingsForMobile')
+        && src.includes('_stRehydrateSettingsObjectFromDisk'),
     'patch_ram_caches::public/script.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.SETTINGS_NOOP_GUARD_V53)
         && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SETTINGS_SAVE_V7)
@@ -495,7 +507,8 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes('export function addCopyToCodeBlocks(messageElement) {') || src.includes(PATCH_ANCHOR_MARKERS.HEAVY_CODE_SHIELD_V123))
         && (!src.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") || src.includes('_stSwipeLocalVarsV14'))
         && (!src.includes('function getMessageTextHTML(') || src.includes('_stSwipeHtmlLruV14'))
-        && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14')),
+        && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14'))
+        && (!src.includes('export async function getSettings(') || /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,600}X-ST-Mobile-Hydrate/.test(src)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
         && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)

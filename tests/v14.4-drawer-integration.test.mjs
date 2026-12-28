@@ -1197,7 +1197,7 @@ test('V14.4-5 (A1): mobile suggestion banner appears when >= 3 floating widgets 
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
     const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
 
-    const env = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.30' });
+    const env = createIntegrationEnv({ isMobileUa: true, hostname: '127.0.0.1' });
     env.addFloatingWidget({ id: 'ext_fab_1', title: 'Widget 1', left: 10, top: 100 });
     env.addFloatingWidget({ id: 'ext_fab_2', title: 'Widget 2', left: 10, top: 170 });
     env.addFloatingWidget({ id: 'ext_fab_3', title: 'Widget 3', left: 10, top: 240 });
@@ -1226,7 +1226,7 @@ test('V14.4-5 (A1): mobile suggestion banner appears when >= 3 floating widgets 
     });
 
     // Dismissing mobile banner hides it and persists bannerDismissed: true
-    const dismissEnv = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.31' });
+    const dismissEnv = createIntegrationEnv({ isMobileUa: true, hostname: '127.0.0.1' });
     dismissEnv.addFloatingWidget({ id: 'ext_d_1', title: 'W1', left: 10, top: 100 });
     dismissEnv.addFloatingWidget({ id: 'ext_d_2', title: 'W2', left: 10, top: 170 });
     dismissEnv.addFloatingWidget({ id: 'ext_d_3', title: 'W3', left: 10, top: 240 });

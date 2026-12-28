@@ -1394,3 +1394,29 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
     assert.equal(mirrorSheet.classList.contains('is-open'), false);
     assert.equal(mirrorCss.textContent, '');
 });
+
+test('V15.2-W3: legacy st_lite_theme="dark" migrates to "st" when st_lite_theme_mode is absent while explicit "light" stays "light"', async () => {
+    const uiMod = await import('../templates/st-lite-companion-ui.mjs');
+    const html = uiMod.renderLiteCompanionPage({ nonce: 'n-mig', version: '15.2.0' });
+    const scriptSource = uiMod.getLiteClientScriptSource();
+
+    const hDark = createLiteHarness({
+        html,
+        scriptSource,
+        storageInit: { st_lite_theme: 'dark' },
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ token: 'csrf-1' }) }),
+    });
+    await hDark.flushMicrotasks();
+    assert.equal(hDark.document.documentElement.dataset.themeMode, 'st');
+    assert.equal(hDark.localStorage.getItem('st_lite_theme_mode'), 'st');
+
+    const hLight = createLiteHarness({
+        html,
+        scriptSource,
+        storageInit: { st_lite_theme: 'light' },
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ token: 'csrf-1' }) }),
+    });
+    await hLight.flushMicrotasks();
+    assert.equal(hLight.document.documentElement.dataset.themeMode, 'light');
+    assert.equal(hLight.document.documentElement.dataset.theme, 'light');
+});
