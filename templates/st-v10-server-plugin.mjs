@@ -1779,7 +1779,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '15.0.0',
+            version: '15.1.0',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,
@@ -2501,7 +2501,7 @@ export async function init(router, deps = {}) {
         loadJimp: loadImgProxyJimp,
         renderLitePage: typeof deps.renderLitePage === 'function' ? deps.renderLitePage : renderLiteCompanionPage,
         nowFn: typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now(),
-        version: typeof deps.version === 'string' ? deps.version : '15.0.0',
+        version: typeof deps.version === 'string' ? deps.version : '15.1.0',
     });
     companionRelay.mount(router);
     activeCompanionRelays.add(companionRelay);
