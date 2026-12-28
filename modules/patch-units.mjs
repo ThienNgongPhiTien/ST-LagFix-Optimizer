@@ -110,6 +110,8 @@ const MACROS2_SPECS = [
     },
 ];
 
+const HAS_MOBILE_HYDRATE_GET_SETTINGS_RE = /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,600}X-ST-Mobile-Hydrate/;
+
 const FE_RENDER_SPECS = [
     {
         file: 'public/script.js',
@@ -126,7 +128,8 @@ const FE_RENDER_SPECS = [
             || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123'))
             || (s.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") && !s.includes('_stSwipeLocalVarsV14'))
             || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
-            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')),
+            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14'))
+            || (s.includes('export async function getSettings(') && !HAS_MOBILE_HYDRATE_GET_SETTINGS_RE.test(s)),
         appliedDetail: 'public/script.js: Đã bật chốt hủy thế hệ chống lẫn tin nhắn khi đổi thẻ, xuất DocumentFragment cho stream HTML, lá chắn <pre><code> nặng, swipe local CSS/LRU & khôi phục DOM hủy sửa tức thì (v14.0.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
@@ -150,7 +153,9 @@ const FE_RENDER_SPECS = [
                                             || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
                                             || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')))
                                             ? 'public/script.js: Nâng cấp v14.0.0 (biến CSS cục bộ khi swipe, LRU HTML swipe & khôi phục tức thì DOM khi hủy sửa tin nhắn)'
-                                            : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))))))),
+                                            : ((s.includes('export async function getSettings(') && !HAS_MOBILE_HYDRATE_GET_SETTINGS_RE.test(s))
+                                                ? 'public/script.js: Nâng cấp v15.2.0 (gắn header X-ST-Mobile-Hydrate cho getSettings() trên Mobile LAN)'
+                                                : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))))))),
     },
     {
         file: 'public/scripts/PromptManager.js',

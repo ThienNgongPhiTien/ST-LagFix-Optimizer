@@ -109,12 +109,6 @@ export function resolveAutoLocalExtFilterConfig(storage, env = globalThis) {
     if (stored !== null) {
         return { config: stored, autoActivated: false };
     }
-    if (detectAutoMobileSlimClient(env)) {
-        return {
-            config: { version: 1, preset: 'mobile_slim', disabled: [] },
-            autoActivated: true,
-        };
-    }
     return { config: null, autoActivated: false };
 }
 
@@ -321,42 +315,70 @@ export function planExtensionActivationTiers(candidates) {
 }
 
 /**
+ * Partitions kept extensions into Phase 1 (core/protected + transitive dependencies)
+ * and Phase 2 (remaining third-party UI extensions) for non-destructive mobile staggered boot.
  * @param {any[]} candidates
- * @param {(item: any) => Promise<any>} activateOneFn
- * @param {{ concurrency?: number, localFilterConfig?: { version?: number, preset?: string, disabled?: string[] } | null }} [options]
- * @returns {Promise<any[]>}
+ * @returns {{ phase1: any[], phase2: any[] }}
  */
-export async function activateExtensionsParallel(candidates, activateOneFn, options = {}) {
-    const { concurrency = 6, localFilterConfig } = options || {};
+export function partitionMobileStaggerPhases(candidates) {
     const list = Array.isArray(candidates) ? candidates : [];
-    globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__ = true;
-    let filterCfg = null;
-    let autoActivated = false;
-    if (localFilterConfig !== undefined) {
-        filterCfg = localFilterConfig;
-    } else {
-        const resolved = resolveAutoLocalExtFilterConfig(undefined, globalThis);
-        filterCfg = resolved.config;
-        autoActivated = resolved.autoActivated;
-    }
-    globalThis.__ST_LOCAL_EXT_AUTO_SLIM__ = autoActivated;
-    const { kept, skipped } = filterCandidatesByLocalConfig(list, filterCfg);
-    globalThis.__ST_LOCAL_EXT_SKIPPED__ = skipped;
-    if (kept.length === 0) return [];
+    if (list.length === 0) return { phase1: [], phase2: [] };
+    const { kept: phase1 } = filterCandidatesByLocalConfig(list, { version: 1, preset: 'mobile_slim', disabled: [] });
+    const phase1Set = new Set(phase1);
+    const phase2 = list.filter((item) => !phase1Set.has(item));
+    return { phase1, phase2 };
+}
 
-    if (globalThis.__ST_V8_DISABLE_EXT_PARALLEL__ === true) {
-        const out = [];
-        for (const item of kept) {
-            out.push(await activateOneFn(item));
+/**
+ * @param {number} [ms]
+ * @returns {Promise<void>}
+ */
+function yieldFrame(ms = 16) {
+    return new Promise((resolve) => {
+        if (typeof requestAnimationFrame === 'function') {
+            let settled = false;
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                resolve(undefined);
+            };
+            const guard = setTimeout(done, Math.max(ms, 34));
+            /** @type {any} */ (guard)?.unref?.();
+            requestAnimationFrame(() => {
+                clearTimeout(guard);
+                done();
+            });
+            return;
         }
-        return out;
-    }
+        const t = setTimeout(resolve, ms);
+        /** @type {any} */ (t)?.unref?.();
+    });
+}
 
-    const tiers = planExtensionActivationTiers(kept);
-    const limit = Math.max(1, Math.min(12, Number(concurrency) || 6));
-    const allResults = [];
+/**
+ * @param {number} [ms]
+ * @returns {Promise<void>}
+ */
+function yieldBetweenTiers(ms = 16) {
+    return new Promise((resolve) => {
+        const t = setTimeout(resolve, ms);
+        /** @type {any} */ (t)?.unref?.();
+    });
+}
 
-    for (const tier of tiers) {
+/**
+ * @param {any[][]} tiers
+ * @param {number} limit
+ * @param {(item: any) => Promise<any>} activateOneFn
+ * @param {any[]} allResults
+ * @param {(() => Promise<void>) | null} [betweenTierYieldFn]
+ */
+async function runActivationTiers(tiers, limit, activateOneFn, allResults, betweenTierYieldFn = null) {
+    for (let tIdx = 0; tIdx < tiers.length; tIdx++) {
+        if (tIdx > 0 && typeof betweenTierYieldFn === 'function') {
+            await betweenTierYieldFn();
+        }
+        const tier = tiers[tIdx];
         if (tier.length <= 1 || limit === 1) {
             for (const item of tier) {
                 allResults.push(await activateOneFn(item));
@@ -377,6 +399,93 @@ export async function activateExtensionsParallel(candidates, activateOneFn, opti
             allResults.push(tierResults[i]);
         }
     }
+}
+
+/**
+ * @param {any[]} candidates
+ * @param {(item: any) => Promise<any>} activateOneFn
+ * @param {{
+ *   concurrency?: number,
+ *   localFilterConfig?: { version?: number, preset?: string, disabled?: string[] } | null,
+ *   staggerMobile?: boolean,
+ *   yieldFrameFn?: (() => Promise<void>) | null,
+ *   yieldTierFn?: (() => Promise<void>) | null,
+ * }} [options]
+ * @returns {Promise<any[]>}
+ */
+export async function activateExtensionsParallel(candidates, activateOneFn, options = {}) {
+    const {
+        concurrency = 6,
+        localFilterConfig,
+        staggerMobile,
+        yieldFrameFn = null,
+        yieldTierFn = null,
+    } = options || {};
+    const list = Array.isArray(candidates) ? candidates : [];
+    globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__ = true;
+    let filterCfg = null;
+    let autoActivated = false;
+    if (localFilterConfig !== undefined) {
+        filterCfg = localFilterConfig;
+    } else {
+        const resolved = resolveAutoLocalExtFilterConfig(undefined, globalThis);
+        filterCfg = resolved.config;
+        autoActivated = resolved.autoActivated;
+    }
+    globalThis.__ST_LOCAL_EXT_AUTO_SLIM__ = autoActivated;
+    const { kept, skipped } = filterCandidatesByLocalConfig(list, filterCfg);
+    globalThis.__ST_LOCAL_EXT_SKIPPED__ = skipped;
+    globalThis.__ST_LOCAL_EXT_STAGGERED__ = 0;
+    if (kept.length === 0) return [];
+
+    if (globalThis.__ST_V8_DISABLE_EXT_PARALLEL__ === true) {
+        const out = [];
+        for (const item of kept) {
+            out.push(await activateOneFn(item));
+        }
+        return out;
+    }
+
+    const limit = Math.max(1, Math.min(12, Number(concurrency) || 6));
+    const allResults = [];
+    const isMobileClient = staggerMobile === true
+        || (staggerMobile !== false && detectAutoMobileSlimClient(globalThis));
+    const useMobileStagger = isMobileClient && globalThis.__ST_V8_DISABLE_MOBILE_EXT_STAGGER__ !== true;
+
+    if (useMobileStagger) {
+        const { phase1, phase2 } = partitionMobileStaggerPhases(kept);
+        globalThis.__ST_LOCAL_EXT_STAGGERED__ = phase2.length;
+
+        if (phase1.length > 0) {
+            const phase1Tiers = planExtensionActivationTiers(phase1);
+            await runActivationTiers(phase1Tiers, limit, activateOneFn, allResults, null);
+        }
+
+        if (phase2.length > 0) {
+            const frameWait = typeof yieldFrameFn === 'function' ? yieldFrameFn : () => yieldFrame(16);
+            const tierWait = typeof yieldTierFn === 'function' ? yieldTierFn : () => yieldBetweenTiers(16);
+            await frameWait();
+
+            const phase2Limit = Math.min(2, limit);
+            /** @type {any[][]} */
+            const phase2Tiers = [];
+            for (const tier of planExtensionActivationTiers(phase2)) {
+                if (tier.length <= phase2Limit) {
+                    phase2Tiers.push(tier);
+                } else {
+                    for (let i = 0; i < tier.length; i += phase2Limit) {
+                        phase2Tiers.push(tier.slice(i, i + phase2Limit));
+                    }
+                }
+            }
+            await runActivationTiers(phase2Tiers, phase2Limit, activateOneFn, allResults, tierWait);
+        }
+
+        return allResults;
+    }
+
+    const tiers = planExtensionActivationTiers(kept);
+    await runActivationTiers(tiers, limit, activateOneFn, allResults, null);
 
     return allResults;
 }

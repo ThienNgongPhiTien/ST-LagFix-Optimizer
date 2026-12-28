@@ -147,6 +147,7 @@ function withRestoredGlobals(fn) {
     const prevFilterActive = globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__;
     const prevSkipped = globalThis.__ST_LOCAL_EXT_SKIPPED__;
     const prevAutoSlim = globalThis.__ST_LOCAL_EXT_AUTO_SLIM__;
+    const prevStaggered = globalThis.__ST_LOCAL_EXT_STAGGERED__;
 
     return Promise.resolve()
         .then(fn)
@@ -177,6 +178,9 @@ function withRestoredGlobals(fn) {
 
             if (prevAutoSlim === undefined) delete globalThis.__ST_LOCAL_EXT_AUTO_SLIM__;
             else globalThis.__ST_LOCAL_EXT_AUTO_SLIM__ = prevAutoSlim;
+
+            if (prevStaggered === undefined) delete globalThis.__ST_LOCAL_EXT_STAGGERED__;
+            else globalThis.__ST_LOCAL_EXT_STAGGERED__ = prevStaggered;
         });
 }
 
@@ -252,10 +256,10 @@ test('V15.2-W1-1: detectMobileLanClient & mobile gate localStorage config normal
         );
     }
 
-    // Config read/write validation & clamping
+    // Config read/write validation & clamping (defaults to opt-in mode: 'off')
     assert.deepEqual(readMobileThGateConfig(null), {
         version: 1,
-        mode: 'auto',
+        mode: 'off',
         thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES,
         allowedIds: [],
         blockedIds: [],
@@ -342,8 +346,23 @@ test('V15.2-W1-2: shouldGateMobileThScript & createThIframeScheduler mobile gate
         const heavyPayload = '/* ui */' + 'x'.repeat(180 * 1024);
         const lightPayload = 'console.log("light");';
 
-        // 1. Mobile LAN gates heavy global script (including one with "global" in name!)
+        // 0. Default opt-in mode ('off') never silently blocks 3P global scripts
         const heavyGlobalEl = { id: 'TH-script--Global Decorative Panel--global-word-overlay', dataset: {} };
+        assert.deepEqual(
+            shouldGateMobileThScript(heavyGlobalEl, heavyPayload, { storage: store, env: mobileEnv, contextProvider: ctxProvider }),
+            {
+                gate: false,
+                reason: 'mode_off',
+                meta: {
+                    rawId: 'TH-script--Global Decorative Panel--global-word-overlay',
+                    scriptName: 'Global Decorative Panel',
+                    scriptId: 'global-word-overlay',
+                },
+            },
+        );
+
+        // 1. Opt-in Mobile LAN ('auto') gates heavy global script (including one with "global" in name!)
+        writeMobileThGateConfig({ mode: 'auto', thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES, allowedIds: [], blockedIds: [] }, store);
         assert.deepEqual(
             shouldGateMobileThScript(heavyGlobalEl, heavyPayload, { storage: store, env: mobileEnv, contextProvider: ctxProvider }),
             {
@@ -544,16 +563,16 @@ test('V15.2-W1-3: auto mobile_slim on iOS/Mobile LAN, explicit off respect, and 
     assert.equal(detectAutoMobileSlimClient(globalThis), false);
 
     assert.deepEqual(resolveAutoLocalExtFilterConfig(createMemoryStorage(), iosEnv), {
-        config: { version: 1, preset: 'mobile_slim', disabled: [] },
-        autoActivated: true,
+        config: null,
+        autoActivated: false,
     });
     assert.deepEqual(
         resolveAutoLocalExtFilterConfig(
-            createMemoryStorage({ [LOCAL_EXT_FILTER_STORAGE_KEY]: JSON.stringify({ version: 1, preset: 'off', disabled: [] }) }),
+            createMemoryStorage({ [LOCAL_EXT_FILTER_STORAGE_KEY]: JSON.stringify({ version: 1, preset: 'mobile_slim', disabled: [] }) }),
             iosEnv,
         ),
         {
-            config: { version: 1, preset: 'off', disabled: [] },
+            config: { version: 1, preset: 'mobile_slim', disabled: [] },
             autoActivated: false,
         },
     );
@@ -562,7 +581,7 @@ test('V15.2-W1-3: auto mobile_slim on iOS/Mobile LAN, explicit off respect, and 
         autoActivated: false,
     });
 
-    // End-to-end activateExtensionsParallel on simulated iPhone + empty localStorage
+    // End-to-end activateExtensionsParallel on simulated iPhone + empty localStorage keeps 100% extensions via staggered boot
     await withRestoredGlobals(async () => {
         const storage = createMemoryStorage();
         Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
@@ -575,21 +594,17 @@ test('V15.2-W1-3: auto mobile_slim on iOS/Mobile LAN, explicit off respect, and 
             return item.name;
         });
 
-        assert.equal(globalThis.__ST_LOCAL_EXT_AUTO_SLIM__, true);
-        assert.deepEqual(
-            new Set(activated),
-            new Set([
-                'regex',
-                'third-party/ST-SpeedBoost',
-                'third-party/JS-Slash-Runner',
-                'third-party/shared-helper',
-                'third-party/card-hook',
-            ]),
+        assert.equal(globalThis.__ST_LOCAL_EXT_AUTO_SLIM__, false);
+        assert.equal(globalThis.__ST_LOCAL_EXT_STAGGERED__, 2);
+        assert.equal(activated.length, candidates.length);
+        assert.equal(activated.includes('third-party/heavy-theme'), true);
+        assert.equal(activated.includes('third-party/extra-widget'), true);
+        assert.ok(
+            activated.indexOf('third-party/shared-helper') < activated.indexOf('third-party/heavy-theme'),
+            'Phase 1 protected core + dependencies must activate before Phase 2 UI extensions',
         );
-        assert.equal(activated.includes('third-party/heavy-theme'), false);
-        assert.equal(activated.includes('third-party/extra-widget'), false);
 
-        // UI mount reflects Auto Mobile Slim and allows 1-click restore to explicit off without touching settings
+        // UI mount shows non-destructive default and supports explicit opt-in to mobile_slim & restore without touching settings
         let saveCalls = 0;
         const sharedDisabled = ['third-party/pc-only-disabled'];
         globalThis.SillyTavern = {
@@ -606,19 +621,38 @@ test('V15.2-W1-3: auto mobile_slim on iOS/Mobile LAN, explicit off respect, and 
         const noteEl = doc.getElementById('st_sb_local_ext_auto_slim_note');
         const pillEl = doc.getElementById('st_sb_local_ext_status_pill');
         assert.ok(noteEl);
-        assert.equal(noteEl.style.display, 'block');
-        assert.ok(noteEl.textContent.includes('Auto Mobile Slim đang tự động bật trên thiết bị di động này'));
-        assert.ok(pillEl?.textContent.includes('Auto Mobile Slim'));
-        assert.ok(pillEl?.textContent.includes('2'));
+        assert.equal(noteEl.style.display, 'none');
+        assert.ok(pillEl?.textContent.includes('Tắt mặc định'));
+
+        const slimBtn = doc.getElementById('st_sb_local_ext_slim_btn');
+        assert.ok(slimBtn);
+        await slimBtn.dispatchEvent('click');
+        assert.equal(readUiLocalExtConfig(storage).preset, 'mobile_slim');
+        assert.ok(readUiLocalExtConfig(storage).updatedAt > 0);
+        assert.notEqual(doc.getElementById('st_sb_local_ext_reload_banner')?.style.display, 'none');
+
+        // Explicit opt-in mobile_slim still filters non-core extensions cleanly
+        const activatedSlim = [];
+        await activateExtensionsParallel(candidates, async (item) => {
+            activatedSlim.push(item.name);
+            return item.name;
+        });
+        assert.deepEqual(
+            new Set(activatedSlim),
+            new Set([
+                'regex',
+                'third-party/ST-SpeedBoost',
+                'third-party/JS-Slash-Runner',
+                'third-party/shared-helper',
+                'third-party/card-hook',
+            ]),
+        );
 
         const resetBtn = doc.getElementById('st_sb_local_ext_reset_btn');
         assert.ok(resetBtn);
         await resetBtn.dispatchEvent('click');
 
         assert.equal(readUiLocalExtConfig(storage).preset, 'off');
-        assert.ok(readUiLocalExtConfig(storage).updatedAt > 0);
-        assert.equal(noteEl.style.display, 'none');
-        assert.notEqual(doc.getElementById('st_sb_local_ext_reload_banner')?.style.display, 'none');
         assert.equal(saveCalls, 0);
         assert.deepEqual(sharedDisabled, ['third-party/pc-only-disabled']);
 

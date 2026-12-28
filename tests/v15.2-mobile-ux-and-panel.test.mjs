@@ -364,7 +364,7 @@ test('V15.2-W3-3: mountMobileSuperOptControls manages TH gate mode, 1-tap loadSc
     const hydrateCb = /** @type {any} */ (doc.getElementById('st_sb_mobile_hydrate_toggle'));
     const reloadHint = doc.getElementById('st_sb_mobile_th_gate_reload_hint');
     assert.ok(cardA && cardB && modeSel && hydrateCb && reloadHint);
-    assert.equal(modeSel.value, 'auto');
+    assert.equal(modeSel.value, 'off');
     assert.equal(hydrateCb.checked, true);
 
     // Zero innerHTML assignment on any rendered element

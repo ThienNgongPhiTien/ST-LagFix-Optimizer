@@ -695,7 +695,7 @@ export function createDrawerUi(handle = {}) {
           </div>
 
           <div class="st-cc-card">
-            <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ Trên Thiết Bị Này</h3>
+            <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ (Tùy Chọn Máy RAM Yếu)</h3>
             <div id="st_sb_local_ext_filter_root"></div>
           </div>
           <div id="st_sb_mobile_super_opt_root"></div>
@@ -1358,12 +1358,15 @@ export function createDrawerUi(handle = {}) {
             }
         };
 
+        const isMobileDock = detectMobileDockEnv();
         floatingDock = createFloatingDockController({
             win: window,
             doc: document,
             storage: getSafeLocalStorage(),
-            isMobile: detectMobileDockEnv(),
+            isMobile: isMobileDock,
             isLan: !isLoopbackHost && Boolean(getActiveHostname()),
+            deferInitialRescan: isMobileDock,
+            bootSettleMs: isMobileDock ? 2200 : 800,
             onBeforeEnable: () => {
                 applyHideFloatingWidgetsPref(false, prefs, document);
                 syncHideCbUi(false);

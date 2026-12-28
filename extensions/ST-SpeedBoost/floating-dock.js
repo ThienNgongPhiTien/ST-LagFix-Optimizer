@@ -35,6 +35,7 @@ const DRAG_THRESHOLD_PX = 8;
 const AUTO_COLLAPSE_DELAY_MS = 80;
 const POST_TAP_PROBE_DELAY_MS = 140;
 const DEFERRED_RESCAN_MS = 250;
+const BOOT_SETTLE_DEBOUNCE_MS = 650;
 const EXPAND_RELEASE_THRESHOLD_PX = 120;
 const MAX_CUSTOM_EXCLUDED_RULES = 100;
 const MAX_CUSTOM_RULE_LENGTH = 120;
@@ -887,21 +888,56 @@ function resolveFriendlyLabel(el) {
 
 /**
  * @param {any} el
+ * @param {string} camel
+ * @param {string} kebab
+ * @returns {string}
+ */
+function readInlineCssProp(el, camel, kebab) {
+    const st = el?.style;
+    if (!st) return '';
+    if (typeof st.getPropertyValue === 'function') {
+        const v = st.getPropertyValue(kebab);
+        if (v != null && v !== '') return String(v).trim().toLowerCase();
+    }
+    return String(st[camel] ?? '').trim().toLowerCase();
+}
+
+/**
+ * Fast inline-style rejection before invoking getComputedStyle/getBoundingClientRect.
+ * Parked dock elements set inline visibility:hidden intentionally, so visibility is skipped for them.
+ * @param {any} el
+ * @param {boolean} allowParkedVisibility
+ * @returns {boolean}
+ */
+function isInlineHiddenFast(el, allowParkedVisibility) {
+    if (!el) return true;
+    if (el.hidden === true) return true;
+    if (readInlineCssProp(el, 'display', 'display') === 'none') return true;
+    const rawOp = readInlineCssProp(el, 'opacity', 'opacity');
+    if (rawOp !== '') {
+        const op = Number.parseFloat(rawOp);
+        if (Number.isFinite(op) && op <= 0.1) return true;
+    }
+    if (!allowParkedVisibility || safeGetAttr(el, 'data-st-dock') !== 'parked') {
+        const vis = readInlineCssProp(el, 'visibility', 'visibility');
+        if (vis === 'hidden' || vis === 'collapse') return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} el
  * @param {{ body: any, viewportW: number, viewportH: number, getComputedStyleFn: Function }} opts
  * @returns {ClassifiedWidget | null}
  */
 export function classifyFloatingWidget(el, opts) {
     if (!el || !opts) return null;
     if (isDenyListedElement(el)) return null;
-    if (hasFixedContainingBlockAncestor(el, opts.body, opts.getComputedStyleFn)) return null;
+    if (isInlineHiddenFast(el, true)) return null;
 
     const cs = safeGetComputedStyle(el, opts.getComputedStyleFn);
     const pos = readCssProp(cs, 'position', 'position');
-    if (pos !== 'fixed') {
-        if (pos !== 'absolute' || !getNearestFixedWrapperAncestor(el, opts.body, opts.getComputedStyleFn)) {
-            return null;
-        }
-    }
+    if (pos !== 'fixed' && pos !== 'absolute') return null;
 
     const display = readCssProp(cs, 'display', 'display');
     if (display === 'none') return null;
@@ -956,6 +992,10 @@ export function classifyFloatingWidget(el, opts) {
     }
 
     if (!kind) return null;
+    if (pos === 'absolute' && !getNearestFixedWrapperAncestor(el, opts.body, opts.getComputedStyleFn)) {
+        return null;
+    }
+    if (hasFixedContainingBlockAncestor(el, opts.body, opts.getComputedStyleFn)) return null;
 
     return {
         kind,
@@ -1280,6 +1320,8 @@ function nowMs() {
  *   storage?: any,
  *   isMobile?: boolean,
  *   isLan?: boolean,
+ *   deferInitialRescan?: boolean,
+ *   bootSettleMs?: number,
  *   onStateChange?: ((snap: FloatingDockState) => void) | null,
  *   onBeforeEnable?: (() => void) | null,
  * }} [opts]
@@ -1291,6 +1333,11 @@ export function createFloatingDockController(opts = {}) {
     const storage = opts.storage === undefined ? resolveDefaultStorage(win) : opts.storage;
     const isMobile = typeof opts.isMobile === 'boolean' ? opts.isMobile : detectMobileEnv(win);
     const isLan = typeof opts.isLan === 'boolean' ? opts.isLan : !isLoopbackDockHost(win?.location?.hostname);
+    const deferInitialRescan = opts.deferInitialRescan === true;
+    const bootSettleMs = Number.isFinite(Number(opts.bootSettleMs)) && Number(opts.bootSettleMs) > 0
+        ? Number(opts.bootSettleMs)
+        : 0;
+    const createdAt = nowMs();
     const onStateChange = typeof opts.onStateChange === 'function' ? opts.onStateChange : null;
     const onBeforeEnable = typeof opts.onBeforeEnable === 'function' ? opts.onBeforeEnable : null;
 
@@ -1392,6 +1439,10 @@ export function createFloatingDockController(opts = {}) {
         || win?.__ST_IS_SCROLLING__ === true
         || globalThis.__ST_STREAM_ACTIVE__ === true
         || win?.__ST_STREAM_ACTIVE__ === true,
+    );
+    const isChatSwitching = () => Boolean(
+        globalThis.__ST_V9_CHAT_SWITCHING__ === true
+        || win?.__ST_V9_CHAT_SWITCHING__ === true,
     );
 
     const scheduleTimeout = (fn, ms) => {
@@ -1819,6 +1870,23 @@ export function createFloatingDockController(opts = {}) {
 
     function scheduleDeferredRescan() {
         if (destroyed || !config.enabled) return;
+        const inBootSettle = bootSettleMs > 0 && (nowMs() - createdAt) < bootSettleMs;
+        if (inBootSettle || isChatSwitching()) {
+            clearDeferredRescan();
+            deferredTimer = scheduleTimeout(() => {
+                deferredTimer = null;
+                if (destroyed || !config.enabled) return;
+                if (isBusy() || isChatSwitching()) {
+                    scheduleDeferredRescan();
+                    return;
+                }
+                rescan();
+            }, BOOT_SETTLE_DEBOUNCE_MS);
+            if (deferredTimer && typeof deferredTimer === 'object' && typeof deferredTimer.unref === 'function') {
+                deferredTimer.unref();
+            }
+            return;
+        }
         if (isBusy()) {
             if (deferredTimer != null) return;
             deferredTimer = scheduleTimeout(() => {
@@ -1831,7 +1899,7 @@ export function createFloatingDockController(opts = {}) {
         const runScan = () => {
             deferredIdleId = null;
             if (destroyed || !config.enabled) return;
-            if (isBusy()) {
+            if (isBusy() || isChatSwitching()) {
                 scheduleDeferredRescan();
                 return;
             }
@@ -2482,6 +2550,8 @@ export function createFloatingDockController(opts = {}) {
                 continue;
             }
 
+            if (isInlineHiddenFast(node, false)) continue;
+
             const cs = safeGetComputedStyle(node, getCS);
             if (readCssProp(cs, 'display', 'display') === 'none') continue;
             const pe = readCssProp(cs, 'pointerEvents', 'pointer-events');
@@ -3107,7 +3177,12 @@ export function createFloatingDockController(opts = {}) {
         } catch {}
         mountChrome();
         attachResizeListener();
-        rescan();
+        if (deferInitialRescan) {
+            syncObserverTargets([], []);
+            scheduleDeferredRescan();
+        } else {
+            rescan();
+        }
     }
 
     return {

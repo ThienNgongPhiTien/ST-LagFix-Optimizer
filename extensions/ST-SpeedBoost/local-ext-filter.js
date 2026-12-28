@@ -465,7 +465,7 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
     const hintEl = doc.createElement('span');
     hintEl.className = 'st-speedboost-hint';
     hintEl.style.marginTop = '0';
-    hintEl.textContent = 'Chỉ lưu riêng trên trình duyệt / thiết bị này (localStorage), hoàn toàn không sửa settings.json trên PC.';
+    hintEl.textContent = 'Tắt mặc định (Giữ đủ 100% ext & script — dàn tải mượt). Chỉ bật Siêu Gọn khi dùng máy RAM yếu; chỉ lưu riêng trên thiết bị này (localStorage), hoàn toàn không sửa settings.json trên PC.';
     panel.appendChild(hintEl);
 
     const loaderWarn = doc.createElement('div');
@@ -489,7 +489,7 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
     slimBtn.id = 'st_sb_local_ext_slim_btn';
     slimBtn.className = 'menu_button';
     slimBtn.style.cssText = 'width:auto; margin:0; padding:5px 10px; font-size:12px;';
-    slimBtn.textContent = '📱 Bật Chế Độ Siêu Gọn Điện Thoại';
+    slimBtn.textContent = '📱 Bật Siêu Gọn (Tùy chọn máy RAM yếu)';
 
     const resetBtn = doc.createElement('button');
     resetBtn.type = 'button';
@@ -567,7 +567,7 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
             ? 'Auto Mobile Slim'
             : (effectiveCfg.preset === 'mobile_slim'
                 ? 'Siêu Gọn Điện Thoại'
-                : (effectiveCfg.preset === 'custom' ? 'Tùy chỉnh' : 'Tắt (Đủ 100%)'));
+                : (effectiveCfg.preset === 'custom' ? 'Tùy chỉnh' : 'Tắt mặc định (Giữ đủ 100% ext & script — dàn tải mượt)'));
         if (isAutoSlimNow) {
             autoSlimNote.style.display = 'block';
             autoSlimNote.textContent = skippedCount > 0
@@ -799,7 +799,7 @@ function readMobileThGateUiConfig(storage) {
     /** @type {{ version: 1, mode: 'auto' | 'on' | 'off', thresholdBytes: number, allowedIds: string[], blockedIds: string[] }} */
     const def = {
         version: 1,
-        mode: 'auto',
+        mode: 'off',
         thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES,
         allowedIds: [],
         blockedIds: [],
@@ -810,7 +810,7 @@ function readMobileThGateUiConfig(storage) {
         if (!raw || typeof raw !== 'string') return def;
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return def;
-        const mode = parsed.mode === 'auto' || parsed.mode === 'on' || parsed.mode === 'off' ? parsed.mode : 'auto';
+        const mode = parsed.mode === 'auto' || parsed.mode === 'on' || parsed.mode === 'off' ? parsed.mode : 'off';
         const tb = Number(parsed.thresholdBytes);
         return {
             version: 1,
@@ -833,7 +833,7 @@ function writeMobileThGateUiConfig(storage, cfg) {
         if (!storage || typeof storage.setItem !== 'function') return;
         storage.setItem(MOBILE_TH_GATE_STORAGE_KEY, JSON.stringify({
             version: 1,
-            mode: cfg.mode === 'auto' || cfg.mode === 'on' || cfg.mode === 'off' ? cfg.mode : 'auto',
+            mode: cfg.mode === 'auto' || cfg.mode === 'on' || cfg.mode === 'off' ? cfg.mode : 'off',
             thresholdBytes: cfg.thresholdBytes || DEFAULT_MOBILE_TH_GATE_BYTES,
             allowedIds: sanitizeMobileGateIdList(cfg.allowedIds),
             blockedIds: sanitizeMobileGateIdList(cfg.blockedIds),
@@ -904,9 +904,9 @@ export function mountMobileSuperOptControls(container, opts = {}) {
     modeSelect.style.cssText = 'width:auto; min-width:220px; min-height:44px; margin:0; padding:6px 10px; font-size:12px;';
 
     const modeOptions = [
-        { value: 'auto', text: 'Tự động trên Mobile LAN (Chặn >= 150 KB)' },
-        { value: 'on', text: 'Luôn bật trên thiết bị này' },
-        { value: 'off', text: 'Tắt (Chạy tất cả)' },
+        { value: 'off', text: 'Tắt mặc định (Giữ đủ 100% ext & script — dàn tải mượt)' },
+        { value: 'auto', text: 'Tùy chọn máy RAM yếu: Tự động chặn >= 150 KB trên Mobile LAN' },
+        { value: 'on', text: 'Tùy chọn máy RAM yếu: Luôn bật trên thiết bị này' },
     ];
     for (const optDef of modeOptions) {
         const optEl = doc.createElement('option');
@@ -922,7 +922,7 @@ export function mountMobileSuperOptControls(container, opts = {}) {
     const gateHint = doc.createElement('span');
     gateHint.className = 'st-speedboost-hint';
     gateHint.style.marginTop = '0';
-    gateHint.textContent = 'Chỉ tác động trên thiết bị này (localStorage). Script của Thẻ nhân vật đang chơi & lõi MVU/Zod luôn được giữ chạy 100%, không sửa settings.json PC.';
+    gateHint.textContent = 'Tắt mặc định để giữ đủ 100% script tương tác (dàn tải mượt từng khung hình). Chỉ cần bật khi dùng máy RAM yếu; script của Thẻ nhân vật & lõi MVU/Zod luôn được giữ 100%, không sửa settings.json PC.';
     modeRow.appendChild(gateHint);
     cardA.appendChild(modeRow);
 
@@ -1094,7 +1094,7 @@ export function mountMobileSuperOptControls(container, opts = {}) {
     on(modeSelect, 'change', () => {
         const cfg = readMobileThGateUiConfig(storage);
         const val = modeSelect.value;
-        cfg.mode = val === 'on' || val === 'off' ? val : 'auto';
+        cfg.mode = val === 'on' || val === 'auto' ? val : 'off';
         writeMobileThGateUiConfig(storage, cfg);
         reloadHintEl.style.display = 'block';
     });

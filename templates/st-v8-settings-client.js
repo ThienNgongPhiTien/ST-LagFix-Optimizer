@@ -996,8 +996,39 @@ export function createSettingsSaveCoordinator(options = {}) {
 const defaultCoordinator = createSettingsSaveCoordinator();
 /** @type {Promise<boolean> | null} */
 let primeBaselineInFlight = null;
+/** @type {any} */
+let pendingPrimeTimer = null;
+/** @type {any} */
+let pendingPrimeIdleId = null;
+/** @type {Promise<boolean> | null} */
+let pendingPrimePromise = null;
+/** @type {((val: boolean) => void) | null} */
+let pendingPrimeResolve = null;
 let lastAlignedAcuWrittenAt = 0;
 let lastAcuMidFlightEmitAt = 0;
+
+function cancelPendingPrime() {
+    if (pendingPrimeTimer !== null) {
+        clearTimeout(pendingPrimeTimer);
+        pendingPrimeTimer = null;
+    }
+    if (pendingPrimeIdleId !== null) {
+        try {
+            if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+                window.cancelIdleCallback(pendingPrimeIdleId);
+            } else if (typeof cancelIdleCallback === 'function') {
+                cancelIdleCallback(pendingPrimeIdleId);
+            }
+        } catch {}
+        pendingPrimeIdleId = null;
+    }
+    pendingPrimePromise = null;
+    if (pendingPrimeResolve !== null) {
+        const resolve = pendingPrimeResolve;
+        pendingPrimeResolve = null;
+        resolve(false);
+    }
+}
 
 /**
  * @param {any} payload
@@ -1056,13 +1087,78 @@ export async function alignAcuSettingsConfirm(
 
 /**
  * @param {any} payload
- * @param {{ budgetMs?: number, isScrollingFn?: (() => boolean) | null, waitScrollIdleFn?: ((ms?: number) => Promise<void>) | null }} [options]
+ * @param {{
+ *   budgetMs?: number,
+ *   isScrollingFn?: (() => boolean) | null,
+ *   waitScrollIdleFn?: ((ms?: number) => Promise<void>) | null,
+ *   immediate?: boolean,
+ *   deferMs?: number,
+ * }} [options]
  * @returns {Promise<boolean>}
  */
-export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrollingFn, waitScrollIdleFn } = {}) {
+export async function primeSettingsBaseline(
+    payload,
+    { budgetMs = 6, isScrollingFn, waitScrollIdleFn, immediate = false, deferMs } = {},
+) {
     if (defaultCoordinator.baselineSynced) return false;
     if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) return false;
     if (primeBaselineInFlight) return primeBaselineInFlight;
+    if (pendingPrimePromise) return pendingPrimePromise;
+
+    const shouldDefer = immediate !== true
+        && typeof window !== 'undefined'
+        && typeof document !== 'undefined'
+        && getDefaultExactMaxTotalChars() === 0;
+
+    if (shouldDefer) {
+        const delayMs = Number.isFinite(deferMs) ? Math.max(0, Number(deferMs)) : 3500;
+        const mobileBudgetMs = Math.min(budgetMs, 3);
+        pendingPrimePromise = new Promise((resolve) => {
+            pendingPrimeResolve = resolve;
+            const runCapture = () => {
+                pendingPrimeIdleId = null;
+                if (pendingPrimeResolve !== resolve) return;
+                pendingPrimeResolve = null;
+                pendingPrimePromise = null;
+                if (defaultCoordinator.baselineSynced) {
+                    resolve(false);
+                    return;
+                }
+                if (primeBaselineInFlight) {
+                    primeBaselineInFlight.then(resolve, () => resolve(false));
+                    return;
+                }
+                primeBaselineInFlight = defaultCoordinator.captureBaseline(payload, mobileBudgetMs, isScrollingFn, waitScrollIdleFn)
+                    .then(() => true)
+                    .catch(() => false)
+                    .finally(() => {
+                        primeBaselineInFlight = null;
+                    });
+                primeBaselineInFlight.then(resolve, () => resolve(false));
+            };
+            pendingPrimeTimer = setTimeout(() => {
+                pendingPrimeTimer = null;
+                if (pendingPrimeResolve !== resolve) return;
+                if (defaultCoordinator.baselineSynced) {
+                    pendingPrimeResolve = null;
+                    pendingPrimePromise = null;
+                    resolve(false);
+                    return;
+                }
+                const ric = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
+                    ? window.requestIdleCallback.bind(window)
+                    : (typeof requestIdleCallback === 'function' ? requestIdleCallback : null);
+                if (ric) {
+                    pendingPrimeIdleId = ric(() => runCapture(), { timeout: 1500 });
+                } else {
+                    runCapture();
+                }
+            }, delayMs);
+            /** @type {any} */ (pendingPrimeTimer)?.unref?.();
+        });
+        return pendingPrimePromise;
+    }
+
     primeBaselineInFlight = defaultCoordinator.captureBaseline(payload, budgetMs, isScrollingFn, waitScrollIdleFn)
         .then(() => true)
         .catch(() => false)
@@ -1076,6 +1172,7 @@ export async function primeSettingsBaseline(payload, { budgetMs = 6, isScrolling
  * @returns {void}
  */
 export function resetSettingsDeltaState() {
+    cancelPendingPrime();
     lastAlignedAcuWrittenAt = 0;
     lastAcuMidFlightEmitAt = 0;
     defaultCoordinator.reset();
@@ -1100,6 +1197,7 @@ if (typeof globalThis !== 'undefined') {
  * @returns {Promise<Record<string, any>>}
  */
 export async function saveSettingsWithDelta(opts) {
+    cancelPendingPrime();
     if (primeBaselineInFlight) {
         await primeBaselineInFlight.catch(() => {});
     }
