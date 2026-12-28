@@ -1795,7 +1795,7 @@ button.st-cc-health-badge:active {
     left: 0;
     z-index: 40;
     width: max-content;
-    max-width: min(230px, 78vw);
+    max-width: min(215px, 72vw);
     padding: 6px 9px;
     border-radius: var(--st-cc-radius-ctrl);
     border: 1px solid var(--st-cc-accent-border);
@@ -1808,6 +1808,7 @@ button.st-cc-health-badge:active {
     white-space: normal;
     box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
     pointer-events: none;
+    visibility: hidden;
     opacity: 0;
     transform: translateY(4px);
     transition: opacity 140ms ease, transform 140ms ease;
@@ -1818,8 +1819,16 @@ button.st-cc-health-badge:active {
     right: 0;
 }
 
+.st-sb-tip--bottom[data-tip]::after {
+    bottom: auto;
+    top: calc(100% + 8px);
+    transform: translateY(-4px);
+}
+
 .st-sb-tip[data-tip]:hover::after,
-.st-sb-tip[data-tip]:focus-visible::after {
+.st-sb-tip[data-tip]:focus-visible::after,
+.st-sb-tip[data-tip]:focus-within::after {
+    visibility: visible;
     opacity: 1;
     transform: translateY(0);
 }

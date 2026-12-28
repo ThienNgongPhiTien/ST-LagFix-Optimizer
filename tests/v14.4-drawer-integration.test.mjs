@@ -1916,6 +1916,8 @@ test('V15.4-W2: Bento Cockpit outer tooltips, health click-to-diag, SVG ring, KP
         const ringProg = env.doc.getElementById('st_sb_cc_ring_prog');
         const ringVal = env.doc.getElementById('st_sb_cc_ring_val');
         assert.equal(healthBtn.tagName, 'BUTTON');
+        assert.equal(healthBtn.classList.contains('st-sb-tip--bottom'), true, '#st_sb_summary_health must open tooltip downward inside drawer');
+        assert.equal(env.doc.getElementById('st_sb_open_qr_modal_btn')?.classList.contains('st-sb-tip--right'), false, '#st_sb_open_qr_modal_btn must not use right-anchored tooltip when flex-wrapping');
         assert.equal(healthBtn.textContent, '91/100');
         assert.equal(barFill.style.width, '91%');
         assert.equal(ringVal.textContent, '91');
@@ -1973,6 +1975,10 @@ test('V15.4-W2: Bento Cockpit outer tooltips, health click-to-diag, SVG ring, KP
         assert.equal(ui.getControlCenter()?.isOpen(), true, 'Cancelling Tab 2 picker must re-open Control Center');
         assert.equal(ui.getControlCenter()?.getActiveTab(), 'dock');
 
+        // Closing Control Center after Tab 2 picker restores focus to external opener (#st_sb_open_center_btn), not hidden modal button
+        ui.getControlCenter()?.close();
+        assert.equal(env.doc.activeElement, env.doc.getElementById('st_sb_open_center_btn'));
+
         // 6) Tab 3 explicit 3-line Vietnamese help box under #st_sb_ios_thin_mode
         const thinHelp = env.doc.getElementById('st_sb_ios_thin_help');
         assert.ok(thinHelp, 'Tab 3 must render #st_sb_ios_thin_help 3-line help box');
@@ -1999,6 +2005,10 @@ test('V15.4-W2: Bento Cockpit outer tooltips, health click-to-diag, SVG ring, KP
     assert.ok(section.includes('.st-cc-bento-grid'), 'style.css must style .st-cc-bento-grid');
     assert.ok(section.includes('.st-cc-bento-hero'), 'style.css must style .st-cc-bento-hero');
     assert.ok(section.includes('.st-sb-tip[data-tip]'), 'style.css must style .st-sb-tip[data-tip]');
+    assert.match(section, /\.st-sb-tip\[data-tip\]::after\s*\{[^}]*visibility:\s*hidden/s, 'Idle tooltips must set visibility: hidden');
+    assert.match(section, /\.st-sb-tip\[data-tip\]::after\s*\{[^}]*max-width:\s*min\(215px,\s*72vw\)/s, 'Tooltips must clamp max-width to min(215px, 72vw)');
+    assert.match(section, /\.st-sb-tip--bottom\[data-tip\]::after\s*\{[^}]*top:\s*calc\(100%\s*\+\s*8px\)/s, 'Downward tooltip modifier must position below element');
+    assert.match(section, /\.st-sb-tip\[data-tip\]:focus-within::after\s*\{[^}]*visibility:\s*visible/s, 'Keyboard focus-within must reveal label Bento tooltips');
     assert.match(section, /@media\s*\(\s*hover:\s*none\s*\)/, 'style.css must disable hover tooltips on touch devices');
     assert.match(section, /\.st-picker-root[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*10070\b/s, '.st-picker-root must sit at z-index 10070');
 

@@ -496,7 +496,7 @@ export function createDrawerUi(handle = {}) {
                     <span class="st-cc-health-meter" aria-hidden="true"><span class="st-cc-health-meter-fill is-idle" id="st_sb_summary_bar_fill" style="width:0%;"></span></span>
                     <span class="st-cc-summary-ver" id="st_sb_summary_ver"${versionLabel ? '' : ' style="display:none;"'}>${escHtml(versionLabel)}</span>
                   </div>
-                  <button type="button" class="st-cc-health-badge is-idle st-sb-tip st-sb-tip--right" id="st_sb_summary_health" data-tip="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây)." title="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây).">Chưa đo</button>
+                  <button type="button" class="st-cc-health-badge is-idle st-sb-tip st-sb-tip--right st-sb-tip--bottom" id="st_sb_summary_health" data-tip="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây)." title="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây).">Chưa đo</button>
                 </div>
 
                 <div class="st-cc-mobile-banner" id="st_sb_mobile_dock_banner" style="display:none;">
@@ -551,7 +551,7 @@ export function createDrawerUi(handle = {}) {
                     ${SVG_LIGHTNING}
                     <span>Trung Tâm Điều Khiển</span>
                   </button>
-                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn st-sb-tip st-sb-tip--right" id="st_sb_open_qr_modal_btn" data-tip="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android." title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android.">
+                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn st-sb-tip" id="st_sb_open_qr_modal_btn" data-tip="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android." title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android.">
                     ${SVG_QR}
                     <span>QR LAN</span>
                   </button>` : ''}
@@ -1591,7 +1591,7 @@ export function createDrawerUi(handle = {}) {
                 pickerReopenDockTab = false;
                 pickerOpenerEl = null;
                 if (shouldReopen) {
-                    controlCenter?.open('dock', opener || document.getElementById('st_sb_dock_picker_btn'));
+                    controlCenter?.open('dock', opener || document.getElementById('st_sb_open_center_btn'));
                 }
             },
             onCancel: () => {
@@ -1601,7 +1601,7 @@ export function createDrawerUi(handle = {}) {
                 pickerReopenDockTab = false;
                 pickerOpenerEl = null;
                 if (shouldReopen) {
-                    controlCenter?.open('dock', opener || document.getElementById('st_sb_dock_picker_btn'));
+                    controlCenter?.open('dock', opener || document.getElementById('st_sb_open_center_btn'));
                 }
             },
         });
@@ -1654,8 +1654,8 @@ export function createDrawerUi(handle = {}) {
         document.getElementById('st_sb_quick_picker_btn')?.addEventListener('click', (ev) => {
             startDockPicker(false, ev?.currentTarget || document.getElementById('st_sb_quick_picker_btn'));
         });
-        document.getElementById('st_sb_dock_picker_btn')?.addEventListener('click', (ev) => {
-            startDockPicker(Boolean(controlCenter?.isOpen()), ev?.currentTarget || document.getElementById('st_sb_dock_picker_btn'));
+        document.getElementById('st_sb_dock_picker_btn')?.addEventListener('click', () => {
+            startDockPicker(Boolean(controlCenter?.isOpen()), document.getElementById('st_sb_open_center_btn'));
         });
         document.getElementById('st_sb_quick_ultralite')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_ultralite'));
