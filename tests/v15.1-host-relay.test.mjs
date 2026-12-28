@@ -500,7 +500,8 @@ test('V15.1-W1-3: sanitizeScopedCardCss enforces scoping, security allowlist, z-
         '@import url("https://evil.invalid/a.css");',
         '@font-face { font-family: Evil; src: url(/x.woff2); }',
         '@keyframes spin { from { opacity: 0; } to { opacity: 1; } }',
-        'html, body, :root, *, :where(:root), .lt-shell, .lt-msg .foo { color: red; }',
+        'html, body, :root, *, :where(:root), .lt-shell, .lt-msg .foo, body ~ .mes, + div, ~ .other { color: red; }',
+        '.encoded-traversal { background: url("/backgrounds/%2e%2e/secrets.png"); color: cyan; }',
         'body .card-box, html .badge { color: #123456; background-image: url("/backgrounds/tavern.png"); position: fixed; z-index: 9999; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(8px); animation: spin 1s infinite; animation-name: spin; width: expression(alert(1)); }',
         '.safe-pos { position: relative; z-index: 12; background: url("https://tracker.invalid/px.png"); border: 1px solid #333; }',
         '.bad-url { background: url("data:image/svg+xml;base64,PHN2Zz4="); color: green; }',
@@ -513,6 +514,9 @@ test('V15.1-W1-3: sanitizeScopedCardCss enforces scoping, security allowlist, z-
     assert.equal(/@import|@font-face|@keyframes|backdrop-filter|expression\(|javascript:|position:\s*fixed|animation/i.test(clean), false, `Dangerous CSS leaked: ${clean}`);
     assert.equal(/(?:^|[,}])\s*(?:html|body|:root|\*|:where\(:root\))\s*\{/i.test(clean), false, `Global selector leaked: ${clean}`);
     assert.equal(clean.includes('.lt-shell'), false, 'Internal .lt-* selector must be dropped');
+    assert.equal(clean.includes('~ .mes'), false, 'Sibling combinator scope escape must be dropped');
+    assert.equal(clean.includes('+ div'), false, 'Adjacent sibling combinator scope escape must be dropped');
+    assert.equal(clean.includes('secrets.png'), false, 'Percent-encoded traversal in url() must be dropped');
     assert.equal(clean.includes('tracker.invalid'), false, 'External http/https url() must be dropped');
     assert.equal(clean.includes('data:image/svg+xml'), false, 'data: url() must be dropped');
 

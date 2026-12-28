@@ -657,6 +657,7 @@ function scopeSingleCssSelector(rawSel, scopeSelector) {
         s = s.replace(/^(?:html|body|:root)\s+/i, '').trim();
     }
     if (!s) return null;
+    if (/^[+~]/.test(s)) return null;
     if (/^(?:html|body|:root)(?:$|[.:#[>+~])/i.test(s)) return null;
     if (/(?:^|[\s>+~,(])(?:html|body|:root)(?:$|[\s>+~,:.)[#])/i.test(s)) return null;
     if (/^\*(?:$|:{1,2}[a-z-]+$)/i.test(s)) return null;
@@ -742,7 +743,20 @@ function sanitizeCssDeclaration(rawDecl) {
                 return '';
             }
             const pathOnly = rawU.split(/[?#]/, 1)[0];
-            if (pathOnly.includes('..') || /[\\<>'")]/.test(pathOnly) || /\.(?:svg|svgz)$/i.test(pathOnly)) {
+            let decodedPath = '';
+            try {
+                decodedPath = decodeURIComponent(pathOnly);
+            } catch {
+                unsafeUrl = true;
+                return '';
+            }
+            if (
+                pathOnly.includes('..')
+                || decodedPath.includes('..')
+                || /[\\<>'")]/.test(pathOnly)
+                || /[\\<>'")]/.test(decodedPath)
+                || /\.(?:svg|svgz)$/i.test(decodedPath)
+            ) {
                 unsafeUrl = true;
                 return '';
             }
@@ -3300,7 +3314,7 @@ export function createCompanionHost({
                     const url = await uploadBase64Candidate(cand.dataUri, cand.mime);
                     finalHtml = replaceBase64Placeholder(finalHtml, cand.placeholderId, url);
                 }
-                await postJson(ROUTE_LITE_HOST_STATE, {
+                const postRes = await postJson(ROUTE_LITE_HOST_STATE, {
                     kind: 'mirror_resp',
                     clientId,
                     data: {
@@ -3314,6 +3328,9 @@ export function createCompanionHost({
                         interactiveCount: mirror.interactiveCount,
                     },
                 });
+                if (!postRes.ok) {
+                    return { ok: false, error: String(postRes.data?.error || 'Mirror post failed') };
+                }
                 return { ok: true };
             };
 
@@ -3626,8 +3643,19 @@ export function createCompanionHost({
             }
 
             if (type === 'mirror_open') {
+                if (
+                    payload.mesId === undefined
+                    || payload.mesId === null
+                    || payload.mesId === ''
+                    || typeof payload.mesId === 'boolean'
+                ) {
+                    throw new Error('Invalid mesId');
+                }
                 const mesId = Number(payload.mesId);
                 const iframeIdx = Number(payload.iframeIdx ?? 0);
+                if (!Number.isInteger(mesId) || mesId < 0 || !Number.isInteger(iframeIdx) || iframeIdx < 0) {
+                    throw new Error('Invalid mesId or iframeIdx');
+                }
                 const iframeEl = findMessageIframe(doc, mesId, iframeIdx);
                 if (!iframeEl) throw new Error('IFRAME_NOT_FOUND');
                 const res = await postMirrorFromIframe(iframeEl, mesId, iframeIdx);
@@ -3640,8 +3668,19 @@ export function createCompanionHost({
             }
 
             if (type === 'mirror_act') {
+                if (
+                    payload.mesId === undefined
+                    || payload.mesId === null
+                    || payload.mesId === ''
+                    || typeof payload.mesId === 'boolean'
+                ) {
+                    throw new Error('Invalid mesId');
+                }
                 const mesId = Number(payload.mesId);
                 const iframeIdx = Number(payload.iframeIdx ?? 0);
+                if (!Number.isInteger(mesId) || mesId < 0 || !Number.isInteger(iframeIdx) || iframeIdx < 0) {
+                    throw new Error('Invalid mesId or iframeIdx');
+                }
                 const targetId = String(payload.targetId ?? '').trim();
                 const action = String(payload.action ?? '').trim().toLowerCase();
                 if (!/^m\d{1,3}$/.test(targetId)) throw new Error('Invalid mirror targetId');
