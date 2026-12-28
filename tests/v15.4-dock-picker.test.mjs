@@ -748,7 +748,7 @@ test('V15.4-1.4: createDockElementPicker lifecycle intercepts clicks, excludes v
     picker.start(); // idempotent
     assert.equal(beforeStartCalls, 1);
     assert.equal(picker.isActive(), true);
-    assert.equal(env.doc.getDocListenerCount(), 4);
+    assert.equal(env.doc.getDocListenerCount(), 9);
 
     const pickerRoot = env.doc.getElementById('st_sb_dock_picker_root');
     const pickerBar = env.doc.getElementById('st_sb_picker_bar');
@@ -761,6 +761,7 @@ test('V15.4-1.4: createDockElementPicker lifecycle intercepts clicks, excludes v
     assert.ok(pickerRoot);
     assert.equal(pickerBar.getAttribute('role'), 'dialog');
     assert.equal(pickerBar.getAttribute('aria-label'), 'Chọn nút nổi trên màn hình');
+    assert.equal(statusEl.getAttribute('aria-live'), 'polite');
     assert.equal(highlightEl.hidden, true);
     assert.equal(highlightEl.style.getPropertyValue('pointer-events'), 'none');
     assert.equal(excludeBtn.disabled, true);
@@ -949,6 +950,117 @@ test('V15.4-1.5: picker supports Shadow DOM composedPath, absolute-in-fixed fall
     assert.equal(saved.includedDefaults.includes('.acu-desk-pet'), true);
     assert.equal(saved.customExcluded.includes('.solo-custom-fab'), false);
     assert.equal(saved.customExcluded.includes('.shadow-fab-btn'), true);
+
+    picker.destroy();
+    dock.destroy();
+});
+
+// ---------------------------------------------------------------------------
+// 5. Review regressions: untracked 210x60 safety, full event suppression, Tailwind/special-char rules
+// ---------------------------------------------------------------------------
+test('V15.4-1.6: review regressions — untracked 210x60 never mutates widgets[0], pointer/mouse/touch release preserves lock, and special-char IDs/classes are skipped', async () => {
+    const { createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    const { createDockElementPicker, deriveSafePickerRule } = await import('../extensions/ST-SpeedBoost/dock-picker.js');
+
+    // 1. Tailwind/colon utility classes & CSS-metachar IDs are skipped in deriveSafePickerRule
+    const tailwindEl = createMockElement('button', {
+        id: 'ext:fab',
+        classes: ['hover:bg-slate-800', 'w-1/2', 'bg-[#123456]', 'semantic-pill'],
+        title: 'Fallback Title',
+    });
+    assert.equal(deriveSafePickerRule(tailwindEl), '.semantic-pill');
+
+    const tailwindOnlyEl = createMockElement('button', {
+        id: 'ns.bad[id]',
+        classes: ['hover:bg-slate-800', 'bg-[#123456]', 'focus:ring-2'],
+        title: 'Tailwind Widget',
+    });
+    assert.equal(deriveSafePickerRule(tailwindOnlyEl), 'Tailwind Widget');
+
+    // 2. Unrelated widgets[0] is never mutated when picking an untracked 210x60 widget, and Dock reports docked: false
+    const env = createPickerMockEnv({ viewportW: 1280, viewportH: 800 });
+    const trackedFab = makeFixedWidget({ id: 'tracked-first-fab', left: 1180, top: 520, width: 48, height: 48, title: 'Tracked First' });
+    const oversizedWidget = makeFixedWidget({
+        id: 'oversized-mini-panel',
+        classes: ['hover:bg-slate-800', 'mini-panel-box'],
+        left: 20,
+        top: 220,
+        width: 210,
+        height: 60,
+        title: 'Oversized Panel',
+    });
+    const bgChat = createMockElement('div', { id: 'chat', rect: { left: 0, top: 0, width: 900, height: 700 } });
+    env.body.appendChild(bgChat);
+    env.body.appendChild(trackedFab);
+    env.body.appendChild(oversizedWidget);
+
+    const thirdPartyLog = [];
+    for (const evType of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) {
+        oversizedWidget.addEventListener(evType, () => { thirdPartyLog.push(evType); });
+    }
+
+    const dock = createFloatingDockController({
+        win: env.win,
+        doc: env.doc,
+        storage: env.storage,
+        isMobile: false,
+        isLan: false,
+    });
+    dock.setEnabled(true);
+    assert.equal(dock.getState().widgets[0]?.fingerprint, 'id:tracked-first-fab');
+    assert.equal(trackedFab.getAttribute('data-st-dock'), 'parked');
+
+    /** @type {any[]} */
+    const completions = [];
+    const picker = createDockElementPicker({
+        win: env.win,
+        doc: env.doc,
+        floatingDock: dock,
+        onComplete: (payload) => { completions.push(payload); },
+    });
+
+    // Full pointer + mouse + touch gesture with slight finger drift onto bgChat on release must keep lock and block all 3rd-party handlers
+    picker.start();
+    const pd = env.doc.dispatchAt('pointerdown', oversizedWidget);
+    const md = env.doc.dispatchAt('mousedown', oversizedWidget);
+    const pu = env.doc.dispatchAt('pointerup', bgChat);
+    const mu = env.doc.dispatchAt('mouseup', bgChat);
+    const ck = env.doc.dispatchAt('click', bgChat);
+    assert.equal(pd.immediateStopped, true);
+    assert.equal(md.immediateStopped, true);
+    assert.equal(pu.immediateStopped, true);
+    assert.equal(mu.immediateStopped, true);
+    assert.equal(ck.immediateStopped, true);
+    assert.equal(picker.getLockedTarget()?.el, oversizedWidget);
+
+    // Exclude action on oversized widget must NOT exclude widgets[0]
+    env.doc.dispatchAt('click', env.doc.getElementById('st_sb_picker_exclude_btn'));
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0].action, 'exclude');
+    assert.equal(dock.getState().widgets[0].excluded, false);
+    assert.equal(trackedFab.getAttribute('data-st-dock'), 'parked');
+
+    // Touch-only gesture (touchstart -> touchend -> click) without pointerdown
+    picker.start();
+    const ts = env.doc.dispatchAt('touchstart', oversizedWidget);
+    const te = env.doc.dispatchAt('touchend', bgChat);
+    const tck = env.doc.dispatchAt('click', bgChat);
+    assert.equal(ts.immediateStopped, true);
+    assert.equal(te.immediateStopped, true);
+    assert.equal(tck.immediateStopped, true);
+    assert.equal(thirdPartyLog.length, 0);
+    assert.equal(picker.getLockedTarget()?.el, oversizedWidget);
+
+    // Mark trackedFab excluded manually first to ensure Dock on untracked widget does NOT un-exclude widgets[0]
+    dock.setWidgetExcluded('id:tracked-first-fab', true);
+    assert.equal(dock.getState().widgets[0].excluded, true);
+
+    env.doc.dispatchAt('click', env.doc.getElementById('st_sb_picker_dock_btn'));
+    assert.equal(completions.length, 2);
+    assert.equal(completions[1].action, 'dock');
+    assert.equal(completions[1].docked, false);
+    assert.match(completions[1].message, /lớn hơn chuẩn khay/);
+    assert.equal(dock.getState().widgets[0].excluded, true, 'Unrelated widgets[0] must remain untouched');
 
     picker.destroy();
     dock.destroy();

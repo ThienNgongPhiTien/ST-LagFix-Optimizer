@@ -45,6 +45,8 @@ const DYNAMIC_PICKER_CLASSES = new Set([
 const PURE_NUMERIC_RE = /^\d+$/;
 const HASH_SUFFIX_RE = /[_-][a-f0-9]{6,}$/i;
 const NUMERIC_SUFFIX_RE = /[0-9]{6,}$/;
+const CSS_ID_UNSAFE_RE = /[:./[\]!()~>+,\s]/;
+const CSS_CLASS_UNSAFE_RE = /[:./[\]!()~>+,]/;
 
 const SVG_CROSSHAIR = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>';
 const SVG_EYE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>';
@@ -72,6 +74,7 @@ const HINT_INVALID_TARGET = 'Không phải nút nổi hợp lệ — hãy chạm
  *
  * @typedef {{
  *   action: 'exclude' | 'dock',
+ *   docked?: boolean,
  *   target: PickableFloatingTarget,
  *   rule: string,
  *   message: string,
@@ -165,7 +168,7 @@ function getParentAcrossShadow(node) {
  */
 function isStablePickerId(rawId) {
     const id = String(rawId || '').trim();
-    if (!id || /\s/.test(id)) return false;
+    if (!id || CSS_ID_UNSAFE_RE.test(id)) return false;
     if (id.startsWith('st_sb_')) return false;
     if (PURE_NUMERIC_RE.test(id)) return false;
     if (HASH_SUFFIX_RE.test(id) || NUMERIC_SUFFIX_RE.test(id)) return false;
@@ -198,7 +201,13 @@ export function deriveSafePickerRule(el) {
     const classes = getElementClasses(el);
     for (const cls of classes) {
         const lower = cls.toLowerCase();
-        if (!lower || lower.startsWith('st-') || lower.startsWith('is-') || DYNAMIC_PICKER_CLASSES.has(lower)) {
+        if (
+            !lower
+            || CSS_CLASS_UNSAFE_RE.test(cls)
+            || lower.startsWith('st-')
+            || lower.startsWith('is-')
+            || DYNAMIC_PICKER_CLASSES.has(lower)
+        ) {
             continue;
         }
         return `.${cls}`;
@@ -512,16 +521,8 @@ function findMatchingTrackedWidget(widgets, target) {
 
     const targetId = String(target.el?.id || safeGetAttr(target.el, 'id') || '').trim();
     if (targetId) {
-        const byId = widgets.find((w) => w.id === targetId);
+        const byId = widgets.find((w) => w.id && w.id === targetId);
         if (byId) return byId;
-    }
-
-    if (target.rule) {
-        const meta = { label: target.label, fingerprint: target.fingerprint };
-        const byRule = widgets.find((w) => w.matchedRule === target.rule)
-            || widgets.find((w) => matchesCustomExclusionRule(target.el, target.rule, { label: w.label, fingerprint: w.fingerprint }))
-            || widgets.find((w) => w.matchedRule && matchesCustomExclusionRule(target.el, w.matchedRule, meta));
-        if (byRule) return byRule;
     }
 
     return null;
@@ -549,6 +550,8 @@ export function createDockElementPicker(opts = {}) {
     let active = false;
     let destroyed = false;
     let listenersAttached = false;
+    let sawPointerDown = false;
+    let lockedFromDown = false;
     /** @type {PickableFloatingTarget | null} */
     let lockedTarget = null;
 
@@ -695,7 +698,7 @@ export function createDockElementPicker(opts = {}) {
     };
 
     /** @param {any} ev */
-    const onDocIntercept = (ev) => {
+    const onDocPickDown = (ev) => {
         if (!active || destroyed) return;
         if (isEventInsideBar(ev, barEl)) return;
 
@@ -703,6 +706,51 @@ export function createDockElementPicker(opts = {}) {
         ev.stopPropagation?.();
         ev.stopImmediatePropagation?.();
         cancelRaf();
+
+        const isPointerDown = ev?.type === 'pointerdown';
+        if (isPointerDown) {
+            sawPointerDown = true;
+        } else if (sawPointerDown) {
+            return;
+        }
+
+        const picked = resolvePickableFromRaw(resolveEventTarget(ev));
+        if (picked) {
+            lockTarget(picked);
+            lockedFromDown = true;
+        } else {
+            clearLockedTarget(HINT_INVALID_TARGET);
+            lockedFromDown = false;
+        }
+    };
+
+    /** @param {any} ev */
+    const onDocSuppressOnly = (ev) => {
+        if (!active || destroyed) return;
+        if (isEventInsideBar(ev, barEl)) return;
+
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        ev.stopImmediatePropagation?.();
+        sawPointerDown = false;
+    };
+
+    /** @param {any} ev */
+    const onDocClick = (ev) => {
+        if (!active || destroyed) return;
+        if (isEventInsideBar(ev, barEl)) return;
+
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        ev.stopImmediatePropagation?.();
+        cancelRaf();
+        sawPointerDown = false;
+
+        if (lockedFromDown && lockedTarget) {
+            lockedFromDown = false;
+            return;
+        }
+        lockedFromDown = false;
 
         const picked = resolvePickableFromRaw(resolveEventTarget(ev));
         if (picked) {
@@ -725,8 +773,13 @@ export function createDockElementPicker(opts = {}) {
     function attachListeners() {
         if (listenersAttached || typeof doc?.addEventListener !== 'function') return;
         doc.addEventListener('pointermove', onDocPointerMove, true);
-        doc.addEventListener('pointerdown', onDocIntercept, true);
-        doc.addEventListener('click', onDocIntercept, true);
+        doc.addEventListener('pointerdown', onDocPickDown, true);
+        doc.addEventListener('mousedown', onDocPickDown, true);
+        doc.addEventListener('touchstart', onDocPickDown, true);
+        doc.addEventListener('pointerup', onDocSuppressOnly, true);
+        doc.addEventListener('mouseup', onDocSuppressOnly, true);
+        doc.addEventListener('touchend', onDocSuppressOnly, true);
+        doc.addEventListener('click', onDocClick, true);
         doc.addEventListener('keydown', onDocKeyDown, true);
         listenersAttached = true;
     }
@@ -734,8 +787,13 @@ export function createDockElementPicker(opts = {}) {
     function detachListeners() {
         if (!listenersAttached || typeof doc?.removeEventListener !== 'function') return;
         doc.removeEventListener('pointermove', onDocPointerMove, true);
-        doc.removeEventListener('pointerdown', onDocIntercept, true);
-        doc.removeEventListener('click', onDocIntercept, true);
+        doc.removeEventListener('pointerdown', onDocPickDown, true);
+        doc.removeEventListener('mousedown', onDocPickDown, true);
+        doc.removeEventListener('touchstart', onDocPickDown, true);
+        doc.removeEventListener('pointerup', onDocSuppressOnly, true);
+        doc.removeEventListener('mouseup', onDocSuppressOnly, true);
+        doc.removeEventListener('touchend', onDocSuppressOnly, true);
+        doc.removeEventListener('click', onDocClick, true);
         doc.removeEventListener('keydown', onDocKeyDown, true);
         listenersAttached = false;
     }
@@ -784,16 +842,18 @@ export function createDockElementPicker(opts = {}) {
 
         state = floatingDock?.rescan?.() ?? floatingDock?.getState?.();
         const matched = findMatchingTrackedWidget(state?.widgets, target);
+        let docked = false;
         if (matched) {
             floatingDock?.setWidgetExcluded?.(matched.fingerprint, false);
-        } else if (target.fingerprint) {
-            floatingDock?.setWidgetExcluded?.(target.fingerprint, false);
+            docked = true;
         }
 
-        const message = `Đã gom "${target.label}" vào khay nút nổi.`;
+        const message = docked
+            ? `Đã gom "${target.label}" vào khay nút nổi.`
+            : `Đã gỡ luật loại trừ cho "${target.label}", nhưng nút này lớn hơn chuẩn khay nên vẫn giữ nổi bên ngoài.`;
         stop({ cancelled: false });
         try {
-            onComplete?.({ action: 'dock', target, rule: target.rule, message });
+            onComplete?.({ action: 'dock', docked, target, rule: target.rule, message });
         } catch {}
     }
 
@@ -821,6 +881,7 @@ export function createDockElementPicker(opts = {}) {
         statusEl = doc.createElement('span');
         statusEl.id = 'st_sb_picker_status';
         statusEl.className = 'st-picker-status';
+        safeSetAttr(statusEl, 'aria-live', 'polite');
         statusEl.textContent = HINT_DEFAULT;
 
         targetPillEl = doc.createElement('span');
@@ -900,6 +961,8 @@ export function createDockElementPicker(opts = {}) {
             onBeforeStart?.();
         } catch {}
         active = true;
+        sawPointerDown = false;
+        lockedFromDown = false;
         lockedTarget = null;
         mountUi();
         attachListeners();
@@ -911,6 +974,8 @@ export function createDockElementPicker(opts = {}) {
     function stop(stopOpts = {}) {
         const wasActive = active;
         active = false;
+        sawPointerDown = false;
+        lockedFromDown = false;
         lockedTarget = null;
         cancelRaf();
         detachListeners();
