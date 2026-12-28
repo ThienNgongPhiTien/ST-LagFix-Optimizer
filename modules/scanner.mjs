@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
@@ -8,12 +9,13 @@ import { parseConfigYaml, listUserHandles, resolveStWorkspace } from './st-works
 import { sidecarUpToDate, inspectCorePatches } from './core-patch-inspector.mjs';
 import { inspectGitConflicts } from './vanilla-baseline.mjs';
 import { parseCapacityToMB, synthesizeScanChecklist, computeHealthScore } from './scan-checklist.mjs';
+import { buildBloatReport } from './bloat-inspector.mjs';
 
 export { parseConfigYaml, listUserHandles, sidecarUpToDate, parseCapacityToMB, synthesizeScanChecklist, computeHealthScore };
 
 const MB = 1024 * 1024;
 const KB = 1024;
-const SCAN_CACHE_VERSION = 'v12.3.0';
+const SCAN_CACHE_VERSION = 'v15.4.0';
 const SCAN_CACHE_MAX_FILES = 4000;
 const SCAN_STAT_CONCURRENCY = 10;
 const _memScanCaches = new Map();
@@ -343,13 +345,8 @@ async function getDirSizeStats(dirPath, maxFiles = 50000) {
 /**
  * Collects raw workspace facts (filesystem, caches, config, core hooks) without building UI checklist items.
  * NEVER reads or modifies secrets.json.
- * @param {string} rawStPath Path to SillyTavern root folder
- * @param {object} sysInfo Output of getSystemInfo()
- * @param {string} [requestedUser] Optional user handle
- */
-/**
  * @param {string} rawStPath
- * @param {Record<string, any>} sysInfo
+ * @param {Record<string, any>} [sysInfo]
  * @param {string} [requestedUser]
  * @returns {Promise<({ ok: true } & Record<string, any>) | { ok: false, error: string }>}
  */
@@ -410,6 +407,9 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         disabledThScriptsBloat: null,
         heavyEnabledThScripts: null,
         heavyGlobalRegexes: null,
+        heavyEnabledThList: [],
+        heavyGlobalRegexList: [],
+        disabledThBloatList: [],
         cotRedosCount: 0,
         cotPatchedCount: 0,
         ejsPresent: false,
@@ -435,7 +435,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             for (const f of fs.readdirSync(userDir)) {
                 if (/^settings\.json\.\d+$/.test(f)) {
                     const st = fs.statSync(path.join(userDir, f));
-                    settingsStats.orphanTempFiles.push({ name: f, sizeMB: +(st.size / MB).toFixed(2) });
+                    settingsStats.orphanTempFiles.push({ name: f, sizeBytes: st.size, sizeMB: +(st.size / MB).toFixed(2) });
                 }
             }
         } catch {}
@@ -525,20 +525,22 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                     else if (isPatchedCotRedos(item.content)) settingsStats.cotPatchedCount++;
                 });
                 if (disabledThBytes >= 6 * MB) {
-                    disabledThItems.sort((a, b) => b.bytes - a.bytes);
+                    disabledThItems.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
                     settingsStats.disabledThScriptsBloat = {
                         count: disabledThCount,
                         totalMB: +(disabledThBytes / MB).toFixed(2),
                         topNames: disabledThItems.slice(0, 3).map((x) => ({ name: x.name, mb: x.mb })),
                     };
+                    settingsStats.disabledThBloatList = disabledThItems.slice(0, 5).map(({ name, bytes, mb }) => ({ name, bytes, mb }));
                 }
                 if (enabledThBytes >= 3 * MB) {
-                    enabledThItems.sort((a, b) => b.bytes - a.bytes);
+                    enabledThItems.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
                     settingsStats.heavyEnabledThScripts = {
                         count: enabledThCount,
                         totalMB: +(enabledThBytes / MB).toFixed(2),
                         topNames: enabledThItems.slice(0, 3).map((x) => ({ name: x.name, mb: x.mb })),
                     };
+                    settingsStats.heavyEnabledThList = enabledThItems.slice(0, 5).map(({ name, bytes, mb }) => ({ name, bytes, mb }));
                 }
                 const globalRegexList = settingsObj?.extension_settings?.regex;
                 if (Array.isArray(globalRegexList)) {
@@ -558,12 +560,13 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         }
                     }
                     if (heavyRx.length > 0) {
-                        heavyRx.sort((a, b) => b.bytes - a.bytes);
+                        heavyRx.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
                         settingsStats.heavyGlobalRegexes = {
                             count: heavyRx.length,
                             totalKB: Math.round(heavyRxBytes / KB),
                             topNames: heavyRx.slice(0, 3).map(({ name, kb, userInput }) => ({ name, kb, userInput })),
                         };
+                        settingsStats.heavyGlobalRegexList = heavyRx.slice(0, 5).map(({ name, bytes, kb, userInput }) => ({ name, bytes, kb, userInput }));
                     }
                 }
 
@@ -651,7 +654,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
     const globalExtDir = path.join(stPath, 'public', 'scripts', 'extensions', 'third-party');
 
     const scanPresetsAsync = async () => {
-        /** @type {{ totalFiles: number, totalMB: number, bloatedPresets: Array<Record<string, any>>, bloatedTotalMB: number, cotRedosPresets: string[], cotPatchedPresets: number }} */
+        /** @type {{ totalFiles: number, totalMB: number, bloatedPresets: Array<Record<string, any>>, bloatedTotalMB: number, cotRedosPresets: string[], cotPatchedPresets: number, topPresets: Array<{ file: string, fileMB: number, mqznMB: number }> }} */
         const stats = {
             totalFiles: 0,
             totalMB: 0,
@@ -659,6 +662,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             bloatedTotalMB: 0,
             cotRedosPresets: [],
             cotPatchedPresets: 0,
+            topPresets: [],
         };
         if (!fs.existsSync(presetsDir)) return stats;
         try {
@@ -710,9 +714,12 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 }
             });
 
+            /** @type {Array<{ file: string, fileMB: number, mqznMB: number }>} */
+            const allPresets = [];
             for (let i = 0; i < files.length; i++) {
                 const r = perFile[i];
                 if (!r) continue;
+                allPresets.push({ file: files[i], fileMB: r.fileMB, mqznMB: r.mqznMB });
                 if (r.mqznMB > 0) {
                     stats.bloatedPresets.push({ file: files[i], fileMB: r.fileMB, mqznMB: r.mqznMB });
                     stats.bloatedTotalMB = +(stats.bloatedTotalMB + r.mqznMB).toFixed(2);
@@ -721,24 +728,29 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 else if (r.hasPatchedCot) stats.cotPatchedPresets++;
             }
             stats.totalMB = +(totalBytes / MB).toFixed(2);
+            allPresets.sort((a, b) => b.fileMB - a.fileMB || a.file.localeCompare(b.file));
+            stats.topPresets = allPresets.slice(0, 5);
         } catch {}
         return stats;
     };
 
     const scanWorldsAsync = async () => {
-        /** @type {{ totalFiles: number, scriptBoundWorlds: number, cotRedosWorlds: string[], cotPatchedWorlds: number, bloatedWorlds: Array<Record<string, any>>, bloatedTotalMB: number }} */
+        /** @type {{ totalFiles: number, totalMB: number, scriptBoundWorlds: number, cotRedosWorlds: string[], cotPatchedWorlds: number, bloatedWorlds: Array<Record<string, any>>, bloatedTotalMB: number, topWorlds: Array<{ file: string, fileMB: number, mqznMB: number }> }} */
         const stats = {
             totalFiles: 0,
+            totalMB: 0,
             scriptBoundWorlds: 0,
             cotRedosWorlds: [],
             cotPatchedWorlds: 0,
             bloatedWorlds: [],
             bloatedTotalMB: 0,
+            topWorlds: [],
         };
         if (!fs.existsSync(worldsDir)) return stats;
         try {
             const wFiles = (await fs.promises.readdir(worldsDir)).filter(f => f.toLowerCase().endsWith('.json'));
             stats.totalFiles = wFiles.length;
+            let totalBytes = 0;
             const thNeedle = Buffer.from('"tavern_helper"');
             const cotNeedle = Buffer.from('extractAndSaveReasoning');
             const mqznNeedle = Buffer.from('mqzn_chat_data');
@@ -747,6 +759,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 const fp = path.join(worldsDir, f);
                 try {
                     const st = await fs.promises.stat(fp);
+                    totalBytes += st.size;
                     if (st.size < 256) return null;
                     const cached = getScanCacheEntry(scanCache, fp, st.mtimeMs, st.size);
                     if (cached) return cached;
@@ -794,9 +807,12 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 }
             });
 
+            /** @type {Array<{ file: string, fileMB: number, mqznMB: number }>} */
+            const allWorlds = [];
             for (let i = 0; i < wFiles.length; i++) {
                 const r = perWorld[i];
                 if (!r) continue;
+                allWorlds.push({ file: wFiles[i], fileMB: r.fileMB, mqznMB: r.mqznMB });
                 if (r.scriptBound) stats.scriptBoundWorlds++;
                 if (r.mqznMB > 0) {
                     stats.bloatedWorlds.push({ file: wFiles[i], fileMB: r.fileMB, mqznMB: r.mqznMB });
@@ -805,18 +821,22 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 if (r.hasUnpatchedCot) stats.cotRedosWorlds.push(wFiles[i]);
                 else if (r.hasPatchedCot) stats.cotPatchedWorlds++;
             }
+            stats.totalMB = +(totalBytes / MB).toFixed(2);
+            allWorlds.sort((a, b) => b.fileMB - a.fileMB || a.file.localeCompare(b.file));
+            stats.topWorlds = allWorlds.slice(0, 5);
         } catch {}
         return stats;
     };
 
     const scanCardsAsync = async () => {
-        /** @type {{ cardCount: number, totalPngMB: number, totalJsonMB: number, totalCardUtf16MB: number, largeCards: Array<{ file: string, pngMB: number, jsonMB: number }>, duplicateCardScripts: Array<Record<string, any>>, cotRedosCards: string[], cotPatchedCards: number, disabledRegexBloatCards: Array<{ file: string, count: number, totalMB: number }> }} */
+        /** @type {{ cardCount: number, totalPngMB: number, totalJsonMB: number, totalCardUtf16MB: number, largeCards: Array<{ file: string, pngMB: number, jsonMB: number }>, topCards: Array<{ file: string, pngBytes: number, pngMB: number, jsonMB: number }>, duplicateCardScripts: Array<Record<string, any>>, cotRedosCards: string[], cotPatchedCards: number, disabledRegexBloatCards: Array<{ file: string, count: number, totalMB: number }> }} */
         const stats = {
             cardCount: 0,
             totalPngMB: 0,
             totalJsonMB: 0,
             totalCardUtf16MB: 0,
             largeCards: [],
+            topCards: [],
             duplicateCardScripts: [],
             cotRedosCards: [],
             cotPatchedCards: 0,
@@ -840,7 +860,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
 
                     const card = await readCardJsonFastFromFileAsync(fp);
                     if (!card) {
-                        const emptyRes = { pngBytes: st.size, jsonBytes: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, hasPatchedCot: false, disabledRegexBloat: null };
+                        const emptyRes = { pngBytes: st.size, pngMB: +(st.size / MB).toFixed(2), jsonBytes: 0, jsonMB: 0, jsonChars: 0, isLarge: false, scripts: [], hasCot: false, hasPatchedCot: false, disabledRegexBloat: null };
                         setScanCacheEntry(scanCache, fp, st.mtimeMs, st.size, emptyRes);
                         return emptyRes;
                     }
@@ -895,13 +915,19 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                 }
             });
 
+            /** @type {Array<{ file: string, pngBytes: number, pngMB: number, jsonMB: number }>} */
+            const allCards = [];
             for (let i = 0; i < files.length; i++) {
                 const r = perCard[i];
                 if (!r) continue;
+                const pngBytes = r.pngBytes || 0;
+                const pngMB = r.pngMB ?? +(pngBytes / MB).toFixed(2);
+                const jsonMB = r.jsonMB || 0;
+                allCards.push({ file: files[i], pngBytes, pngMB, jsonMB });
                 totalJsonBytes += r.jsonBytes || 0;
                 totalJsonChars += r.jsonChars || 0;
                 if (r.isLarge) {
-                    stats.largeCards.push({ file: files[i], pngMB: r.pngMB, jsonMB: r.jsonMB });
+                    stats.largeCards.push({ file: files[i], pngMB, jsonMB });
                 }
                 if (r.hasCot) stats.cotRedosCards.push(files[i]);
                 else if (r.hasPatchedCot) stats.cotPatchedCards++;
@@ -933,6 +959,8 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             stats.totalJsonMB = +(totalJsonBytes / MB).toFixed(2);
             stats.totalCardUtf16MB = +((totalJsonChars * 2) / MB).toFixed(2);
             stats.largeCards.sort((a, b) => b.pngMB - a.pngMB);
+            allCards.sort((a, b) => b.pngBytes - a.pngBytes || a.file.localeCompare(b.file));
+            stats.topCards = allCards.slice(0, 5);
             stats.disabledRegexBloatCards.sort((a, b) => b.totalMB - a.totalMB);
             stats.disabledRegexBloatCards = stats.disabledRegexBloatCards.slice(0, 8);
         } catch {}
@@ -984,6 +1012,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             disabledCardRegexBloat: [],
             heavySettingsKeys: (settingsStats.heavyKeys || []).slice(0, 6),
             bloatedChats: [],
+            topBigChats: [],
             noManifestExtFolders: [],
             userImages: { count: 0, totalMB: 0 },
         };
@@ -1049,7 +1078,13 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
                         }
                     } catch {}
                 });
-                bigChats.sort((a, b) => b.sz - a.sz);
+                bigChats.sort((a, b) => b.sz - a.sz || a.file.localeCompare(b.file));
+                xray.topBigChats = bigChats.slice(0, 5).map((c) => ({
+                    char: c.char,
+                    file: c.file,
+                    fileMB: +(c.sz / MB).toFixed(1),
+                    sizeBytes: c.sz,
+                }));
                 const top8 = bigChats.slice(0, 8);
                 const topRes = await runPool(top8, 4, async (c) => {
                     try {
@@ -1171,9 +1206,9 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
  * Performs a comprehensive, strictly read-only diagnostic scan of a SillyTavern installation.
  * NEVER reads or modifies secrets.json.
  * @param {string} rawStPath Path to SillyTavern root folder
- * @param {object} sysInfo Output of getSystemInfo()
+ * @param {object} [sysInfo] Output of getSystemInfo()
  * @param {string} [requestedUser] Optional user handle
- * @returns {Promise<{ ok: boolean, error?: string, scanMs?: number, stPath?: string, stVersion?: string, dataRoot?: string, userHandles?: string[], userHandle?: string, stRunning?: boolean, hasGit?: boolean, gitConflicts?: object, config?: object, recommendations?: object, currentServerRamMB?: number, healthScore?: number, lagProfiler?: object, ultraLite?: object, xray?: object, stats?: object, checks?: import('./scan-checklist.mjs').ScanCheckItem[] }>}
+ * @returns {Promise<{ ok: boolean, error?: string, scanMs?: number, stPath?: string, stVersion?: string, dataRoot?: string, userHandles?: string[], userHandle?: string, stRunning?: boolean, hasGit?: boolean, gitConflicts?: object, config?: object, recommendations?: object, currentServerRamMB?: number, healthScore?: number, lagProfiler?: object, ultraLite?: object, xray?: object, bloatReport?: import('./bloat-inspector.mjs').BloatReport, stats?: object, checks?: import('./scan-checklist.mjs').ScanCheckItem[] }>}
  */
 export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
     const facts = await collectWorkspaceFacts(rawStPath, sysInfo, requestedUser);
@@ -1183,6 +1218,7 @@ export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
         ...facts,
         sysInfo,
     }));
+    const bloatReport = buildBloatReport(facts);
 
     return {
         ok: true,
@@ -1210,6 +1246,7 @@ export async function scanSillyTavern(rawStPath, sysInfo, requestedUser = '') {
             renderDepth: facts.settingsStats.renderDepth,
         },
         xray: facts.xray,
+        bloatReport,
         stats: {
             settings: facts.settingsStats,
             presets: facts.presetsStats,
