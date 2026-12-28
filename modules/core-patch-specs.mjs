@@ -116,8 +116,6 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
-        ['templates/st-companion-relay.mjs', 'plugins/st-lagfix-server/st-companion-relay.mjs', 'plugins/st-lagfix-server/st-companion-relay.mjs'],
-        ['templates/st-lite-companion-ui.mjs', 'plugins/st-lagfix-server/st-lite-companion-ui.mjs', 'plugins/st-lagfix-server/st-lite-companion-ui.mjs'],
     ],
 };
 

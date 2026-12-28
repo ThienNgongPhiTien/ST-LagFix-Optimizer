@@ -493,114 +493,9 @@ function createMockEnv() {
     return { doc, win, nav, copiedTexts };
 }
 
-function createMockHost(initialStatus = {}) {
-    /** @type {Set<Function>} */
-    const subs = new Set();
-    let tokenSeq = 1;
-    let status = {
-        state: 'idle',
-        running: false,
-        hostId: 'host-1',
-        pairToken: '',
-        pin: '',
-        pinRequired: false,
-        expiresAt: 0,
-        epoch: 1,
-        clientCount: 0,
-        error: '',
-        ...initialStatus,
-    };
-
-    /** @type {any[]} */
-    const startCalls = [];
-    let stopCalls = 0;
-    /** @type {any[]} */
-    const rotateCalls = [];
-    let revokeCalls = 0;
-
-    const emit = () => {
-        const snapshot = { ...status };
-        for (const cb of subs) cb(snapshot);
-    };
-
-    const host = {
-        async start(opts = {}) {
-            startCalls.push(opts);
-            status = {
-                ...status,
-                state: 'standby',
-                running: true,
-                pairToken: `PairTokenInitial0000${tokenSeq++}`,
-                pin: opts.pinRequired ? '482915' : '',
-                pinRequired: Boolean(opts.pinRequired),
-                expiresAt: Date.now() + 300_000,
-                error: '',
-            };
-            emit();
-            return { ...status };
-        },
-        stop() {
-            stopCalls++;
-            status = {
-                ...status,
-                state: 'idle',
-                running: false,
-                pairToken: '',
-                pin: '',
-                clientCount: 0,
-            };
-            emit();
-        },
-        isRunning: () => status.running,
-        getStatus: () => ({ ...status }),
-        subscribeStatus(/** @type {Function} */ cb) {
-            subs.add(cb);
-            return () => {
-                subs.delete(cb);
-            };
-        },
-        async rotatePairing(opts = {}) {
-            rotateCalls.push(opts);
-            const pinReq = typeof opts.pinRequired === 'boolean' ? opts.pinRequired : status.pinRequired;
-            status = {
-                ...status,
-                pairToken: `PairTokenRotated0000${tokenSeq++}`,
-                pinRequired: pinReq,
-                pin: pinReq ? '482915' : '',
-                expiresAt: Date.now() + 300_000,
-            };
-            emit();
-            return { ok: true, pairToken: status.pairToken, pin: status.pin, pinRequired: status.pinRequired, expiresAt: status.expiresAt };
-        },
-        async revokeAll() {
-            revokeCalls++;
-            status = {
-                ...status,
-                epoch: status.epoch + 1,
-                pairToken: `PairTokenRevoked0000${tokenSeq++}`,
-                clientCount: 0,
-                state: status.running ? 'standby' : 'idle',
-                expiresAt: Date.now() + 300_000,
-            };
-            emit();
-            return { ok: true, epoch: status.epoch, pairToken: status.pairToken, pin: status.pin, pinRequired: status.pinRequired, expiresAt: status.expiresAt };
-        },
-        destroy() {
-            subs.clear();
-        },
-        _setStatus(/** @type {Record<string, any>} */ patch) {
-            status = { ...status, ...patch };
-            emit();
-        },
-        _stats() {
-            return { startCalls, stopCalls, rotateCalls, revokeCalls, subscriberCount: subs.size };
-        },
-    };
-    return host;
-}
-
 test('V15.0-T4-1 (QR V5–V6 Capacity & V1–V4 Bit Parity)', () => {
-    assert.equal(typeof qrWidget.buildLiteCompanionQrUrl, 'function');
+    assert.equal('buildLiteCompanionQrUrl' in qrWidget, false);
+    assert.equal('LITE_COMPANION_ENDPOINT' in qrWidget, false);
     assert.equal(typeof qrWidget.encodeCompactQrMatrix, 'function');
     assert.equal(typeof qrWidget.renderCompactQrSvg, 'function');
 
@@ -623,7 +518,7 @@ test('V15.0-T4-1 (QR V5–V6 Capacity & V1–V4 Bit Parity)', () => {
     const v5Spec = { version: 5, size: 37, alignCenter: 30, dataCodewords: 86, ecPerBlock: 24, blocks: 2, remainderBits: 7 };
     const v6Spec = { version: 6, size: 41, alignCenter: 34, dataCodewords: 108, ecPerBlock: 16, blocks: 4, remainderBits: 7 };
 
-    const url75 = 'http://198.51.100.250:8000/api/plugins/st-lagfix-server/lite#t=AbCdEfGhIjKl';
+    const url75 = 'http://198.51.100.250:8000/?lan=1&device=mobile&profile=turbo-1234567890123';
     assert.equal(new TextEncoder().encode(url75).length, 75);
     const m75 = qrWidget.encodeCompactQrMatrix(url75);
     assert.equal(assertIsoQrMatrixValidAndDecode(m75, v5Spec), url75);
@@ -631,7 +526,7 @@ test('V15.0-T4-1 (QR V5–V6 Capacity & V1–V4 Bit Parity)', () => {
     const url84 = 'a'.repeat(84);
     assert.equal(assertIsoQrMatrixValidAndDecode(qrWidget.encodeCompactQrMatrix(url84), v5Spec), url84);
 
-    const url85 = 'http://198.51.100.250:8000/api/plugins/st-lagfix-server/lite#t=AbCdEfGhIjKlMnOpQrStUv';
+    const url85 = 'http://198.51.100.250:8000/?lan=1&device=mobile&profile=turbo-12345678901234567890123';
     assert.equal(new TextEncoder().encode(url85).length, 85);
     const m85 = qrWidget.encodeCompactQrMatrix(url85);
     assert.equal(assertIsoQrMatrixValidAndDecode(m85, v6Spec), url85);
@@ -651,21 +546,11 @@ test('V15.0-T4-1 (QR V5–V6 Capacity & V1–V4 Bit Parity)', () => {
     assert.throws(() => qrWidget.encodeCompactQrMatrix('x'.repeat(107)), RangeError);
     assert.throws(() => qrWidget.renderCompactQrSvg('x'.repeat(107)), RangeError);
     assert.throws(() => qrWidget.encodeCompactQrMatrix('á'.repeat(54)), RangeError);
-
-    const built = qrWidget.buildLiteCompanionQrUrl('http://198.51.100.250:8000///', 'AbCdEfGhIjKlMnOpQrStUv');
-    assert.equal(built, 'http://198.51.100.250:8000/api/plugins/st-lagfix-server/lite#t=AbCdEfGhIjKlMnOpQrStUv');
-    assert.equal(built.includes('#t='), true);
-    assert.equal(built.includes('?t='), false);
-
-    const encodedTokenUrl = qrWidget.buildLiteCompanionQrUrl('https://203.0.113.5:8443/', 'a+b/c=d');
-    assert.equal(encodedTokenUrl, 'https://203.0.113.5:8443/api/plugins/st-lagfix-server/lite#t=a%2Bb%2Fc%3Dd');
-    assert.equal(encodedTokenUrl.includes('?t='), false);
 });
 
-test('V15.0-T4-2 (2-Mode Modal Lifecycle, Auto-Host Start, PIN Toggle, Revoke & Tab Switch)', async () => {
+test('V15.0-T4-2 (1-Mode Real ST LAN QR Modal Lifecycle, IP Selector, Copy, Esc/Scrim/Close & XSS Safety)', async () => {
     assert.equal(typeof qrWidget.createLanQrModal, 'function');
     const env = createMockEnv();
-    const host = createMockHost();
     let fetchCount = 0;
     /** @type {any[]} */
     const stateChanges = [];
@@ -682,7 +567,6 @@ test('V15.0-T4-2 (2-Mode Modal Lifecycle, Auto-Host Start, PIN Toggle, Revoke & 
         hasSubnetWhitelist: true,
         whitelistMatchesPrimarySubnet: true,
         hasLegacyWhitelistTxt: false,
-        companionLiteSupported: true,
         enableUserAccounts: false,
         primary: {
             name: maliciousNic,
@@ -739,7 +623,6 @@ test('V15.0-T4-2 (2-Mode Modal Lifecycle, Auto-Host Start, PIN Toggle, Revoke & 
                 json: async () => lanInfoPayload,
             });
         },
-        ensureCompanionHost: async () => host,
         onStateChange: (s) => stateChanges.push(s),
     });
 
@@ -747,10 +630,7 @@ test('V15.0-T4-2 (2-Mode Modal Lifecycle, Auto-Host Start, PIN Toggle, Revoke & 
     await modal.open();
 
     assert.equal(modal.isOpen(), true);
-    assert.equal(modal.getMode(), 'lite');
     assert.equal(fetchCount, 1);
-    assert.equal(host._stats().startCalls.length, 1);
-    assert.equal(host.isRunning(), true);
 
     const backdrop = env.doc.getElementById('st_sb_lan_qr_modal_backdrop');
     assert.ok(backdrop);
@@ -759,197 +639,102 @@ test('V15.0-T4-2 (2-Mode Modal Lifecycle, Auto-Host Start, PIN Toggle, Revoke & 
     assert.equal(backdrop.getAttribute('aria-modal'), 'true');
     assert.equal(backdrop.getAttribute('aria-labelledby'), 'st_sb_qr_modal_title');
 
-    const statusBadge = env.doc.getElementById('st_sb_qr_host_status');
+    // Companion-only elements must NOT exist
+    assert.equal(env.doc.getElementById('st_sb_qr_tab_lite'), null);
+    assert.equal(env.doc.getElementById('st_sb_qr_tab_full'), null);
+    assert.equal(env.doc.getElementById('st_sb_qr_host_status'), null);
+    assert.equal(env.doc.getElementById('st_sb_qr_pin_box'), null);
+    assert.equal(env.doc.getElementById('st_sb_qr_lite_panel'), null);
+
     const svgBox = env.doc.getElementById('st_sb_qr_svg_box');
     const urlCode = env.doc.getElementById('st_sb_qr_url_code');
     const copyBtn = env.doc.getElementById('st_sb_qr_copy_btn');
-    const pinToggle = env.doc.getElementById('st_sb_qr_pin_toggle');
-    const pinCode = env.doc.getElementById('st_sb_qr_pin_code');
-    const pinBox = env.doc.getElementById('st_sb_qr_pin_box');
-    const revokeBtn = env.doc.getElementById('st_sb_qr_revoke_btn');
-    const hostToggle = env.doc.getElementById('st_sb_qr_host_toggle');
     const nicSelect = env.doc.getElementById('st_sb_qr_nic_select');
-    const fullTab = env.doc.getElementById('st_sb_qr_tab_full');
-    const liteTab = env.doc.getElementById('st_sb_qr_tab_lite');
     const refreshBtn = env.doc.getElementById('st_sb_qr_modal_refresh');
+    const descEl = env.doc.getElementById('st_sb_qr_full_desc');
 
-    assert.ok(statusBadge && svgBox && urlCode && copyBtn && pinToggle && pinCode && pinBox && revokeBtn && hostToggle && nicSelect && fullTab && liteTab && refreshBtn);
-    assert.match(statusBadge.textContent, /Đang chờ điện thoại/);
+    assert.ok(svgBox && urlCode && copyBtn && nicSelect && refreshBtn && descEl);
     assert.ok(svgBox.innerHTML.startsWith('<svg '));
-    const initialUrl = urlCode.textContent;
-    assert.equal(initialUrl, qrWidget.buildLiteCompanionQrUrl('http://198.51.100.250:8000', host.getStatus().pairToken));
-    assert.equal(initialUrl.includes('#t='), true);
-    assert.equal(initialUrl.includes('?t='), false);
+    assert.equal(urlCode.textContent, 'http://198.51.100.250:8000');
 
     backdrop.walk((/** @type {MockElement} */ el) => {
         assert.equal(el.innerHTML.includes('<img'), false, `Raw <img found in #${el.id}`);
     });
 
     await copyBtn.dispatchEvent('click');
-    assert.deepEqual(env.copiedTexts, [initialUrl]);
-
-    host._setStatus({ state: 'active', clientCount: 2 });
-    assert.match(statusBadge.textContent, /2 thiết bị đang kết nối/);
-
-    assert.equal(pinBox.style.display, 'none');
-    pinToggle.checked = true;
-    await pinToggle.dispatchEvent('change');
-    assert.equal(host._stats().rotateCalls.length, 1);
-    assert.deepEqual(host._stats().rotateCalls[0], { pinRequired: true });
-    assert.notEqual(pinBox.style.display, 'none');
-    assert.equal(pinCode.textContent, '482 - 915');
-    assert.notEqual(urlCode.textContent, initialUrl);
-
-    const beforeRevokeUrl = urlCode.textContent;
-    await revokeBtn.dispatchEvent('click');
-    assert.equal(host._stats().revokeCalls, 1);
-    assert.notEqual(urlCode.textContent, beforeRevokeUrl);
-    assert.match(statusBadge.textContent, /Đang chờ điện thoại/);
+    assert.deepEqual(env.copiedTexts, ['http://198.51.100.250:8000']);
 
     nicSelect.value = 'http://203.0.113.10:8000';
     await nicSelect.dispatchEvent('change');
     assert.equal(fetchCount, 1);
-    assert.ok(urlCode.textContent.startsWith('http://203.0.113.10:8000/api/plugins/st-lagfix-server/lite#t='));
-
-    await fullTab.dispatchEvent('click');
-    assert.equal(modal.getMode(), 'full');
-    assert.equal(fetchCount, 1, 'Switching to Full tab must reuse cached /lan-info');
     assert.equal(urlCode.textContent, 'http://203.0.113.10:8000');
     assert.ok(svgBox.innerHTML.startsWith('<svg '));
 
     await refreshBtn.dispatchEvent('click');
     assert.equal(fetchCount, 2, 'Refresh button must re-fetch /lan-info');
 
-    await liteTab.dispatchEvent('click');
-    assert.equal(modal.getMode(), 'lite');
+    // Re-entrant open() while already open must not refetch redundantly
+    await modal.open();
     assert.equal(fetchCount, 2);
-
-    host._setStatus({ state: 'other_tab', running: false, pairToken: '' });
-    const takeoverBtn = env.doc.getElementById('st_sb_qr_takeover_btn');
-    assert.ok(takeoverBtn);
-    assert.notEqual(takeoverBtn.style.display, 'none');
-    assert.match(statusBadge.textContent, /Tab PC khác/);
-    await takeoverBtn.dispatchEvent('click');
-    assert.deepEqual(host._stats().startCalls.at(-1), { force: true });
-    assert.equal(host.isRunning(), true);
-    assert.equal(takeoverBtn.style.display, 'none');
 
     await env.doc.dispatchEvent('keydown', { key: 'Escape' });
     assert.equal(modal.isOpen(), false);
     assert.equal(env.doc.listenerCount('keydown'), 0);
     assert.equal(env.win.listenerCount('keydown'), 0);
-    assert.equal(host._stats().stopCalls, 0, 'Closing modal via Escape must NOT stop running PC Host');
-    assert.equal(host.isRunning(), true);
 
-    await modal.open('lite');
+    await modal.open();
     assert.equal(modal.isOpen(), true);
     const closeBtn = env.doc.getElementById('st_sb_qr_modal_close');
     assert.ok(closeBtn);
     await closeBtn.dispatchEvent('click');
     assert.equal(modal.isOpen(), false);
-    assert.equal(host._stats().stopCalls, 0, 'Closing modal via close button must NOT stop running PC Host');
 
-    await modal.open('lite');
+    await modal.open();
     assert.equal(modal.isOpen(), true);
     await backdrop.dispatchEvent('click', { target: backdrop });
     assert.equal(modal.isOpen(), false);
-    assert.equal(host._stats().stopCalls, 0, 'Closing modal via backdrop click must NOT stop running PC Host');
-    assert.equal(host.isRunning(), true);
-
-    await modal.open('lite');
-    host._setStatus({ state: 'replaced', running: false, pairToken: '' });
-    assert.notEqual(takeoverBtn.style.display, 'none');
-    await takeoverBtn.dispatchEvent('click');
-    assert.deepEqual(host._stats().startCalls.at(-1), { force: true });
-    assert.equal(host.isRunning(), true);
-
-    hostToggle.checked = false;
-    await hostToggle.dispatchEvent('change');
-    assert.equal(host._stats().stopCalls, 1, 'Explicit toggle OFF must stop PC Host');
-    assert.equal(host.isRunning(), false);
-    assert.match(statusBadge.textContent, /Đã tắt/);
 
     assert.ok(stateChanges.length > 0);
     modal.destroy();
     assert.equal(modal.isOpen(), false);
-    assert.equal(host._stats().subscriberCount, 0, 'destroy() must unsubscribe host status listener');
     assert.equal(env.doc.getElementById('st_sb_lan_qr_modal_backdrop'), null, 'destroy() must remove modal DOM');
 });
 
-test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, Legacy Plugin, Listen OFF, Multi-User)', async () => {
+test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, 403 Loopback, Listen OFF, Non-JSON & Legacy nics Payload)', async () => {
     {
         const env = createMockEnv();
-        let hostRequested = 0;
         const modal = qrWidget.createLanQrModal({
             doc: env.doc,
             win: env.win,
             nav: env.nav,
             fetchFn: async () => /** @type {any} */ ({ ok: false, status: 404, json: async () => ({}) }),
-            ensureCompanionHost: async () => {
-                hostRequested++;
-                return createMockHost();
-            },
         });
-        await modal.open('lite');
-        assert.equal(hostRequested, 0, 'Must not start host when /lan-info returns 404');
-        const fallbackEl = env.doc.getElementById('st_sb_qr_lite_fallback');
-        const switchBtn = env.doc.getElementById('st_sb_qr_fallback_to_full');
-        assert.ok(fallbackEl && switchBtn);
-        assert.notEqual(fallbackEl.style.display, 'none');
-        assert.match(fallbackEl.textContent, /st-lagfix-server|enableServerPlugins/i);
-        await switchBtn.dispatchEvent('click');
-        assert.equal(modal.getMode(), 'full');
+        await modal.open();
+        const errorEl = env.doc.getElementById('st_sb_qr_error');
+        assert.ok(errorEl);
+        assert.notEqual(errorEl.style.display, 'none');
+        assert.match(errorEl.textContent, /st-lagfix-server|enableServerPlugins/i);
         modal.destroy();
     }
 
     {
         const env = createMockEnv();
-        let hostRequested = 0;
         const modal = qrWidget.createLanQrModal({
             doc: env.doc,
             win: env.win,
             nav: env.nav,
-            fetchFn: async () => /** @type {any} */ ({
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    ok: true,
-                    listen: true,
-                    port: 8000,
-                    sslEnabled: false,
-                    whitelistMode: true,
-                    hasLanWhitelist: true,
-                    hasLegacyWhitelistTxt: false,
-                    primary: { name: 'Wi-Fi', address: '198.51.100.20', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' },
-                    interfaces: [{ name: 'Wi-Fi', address: '198.51.100.20', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' }],
-                    urls: [{ name: 'Wi-Fi', address: '198.51.100.20', subnetCidr: '198.51.100.0/24', url: 'http://198.51.100.20:8000', isVirtual: false, tag: 'Wi-Fi' }],
-                }),
-            }),
-            ensureCompanionHost: async () => {
-                hostRequested++;
-                return createMockHost();
-            },
+            fetchFn: async () => /** @type {any} */ ({ ok: false, status: 403, json: async () => ({}) }),
         });
-        await modal.open('lite');
-        assert.equal(hostRequested, 0, 'Must not start host when server plugin lacks companionLiteSupported');
-        const fallbackEl = env.doc.getElementById('st_sb_qr_lite_fallback');
-        const switchBtn = env.doc.getElementById('st_sb_qr_fallback_to_full');
-        assert.ok(fallbackEl && switchBtn);
-        assert.notEqual(fallbackEl.style.display, 'none');
-        assert.match(fallbackEl.textContent, /cập nhật|phiên bản cũ/i);
-        await switchBtn.dispatchEvent('click');
-        assert.equal(modal.getMode(), 'full');
-        const urlCode = env.doc.getElementById('st_sb_qr_url_code');
-        const svgBox = env.doc.getElementById('st_sb_qr_svg_box');
-        assert.ok(urlCode && svgBox);
-        assert.equal(urlCode.textContent, 'http://198.51.100.20:8000');
-        assert.ok(svgBox.innerHTML.startsWith('<svg '));
+        await modal.open();
+        const errorEl = env.doc.getElementById('st_sb_qr_error');
+        assert.ok(errorEl);
+        assert.notEqual(errorEl.style.display, 'none');
+        assert.match(errorEl.textContent, /127\.0\.0\.1|localhost/);
         modal.destroy();
     }
 
     {
         const env = createMockEnv();
-        const host = createMockHost();
         const modal = qrWidget.createLanQrModal({
             doc: env.doc,
             win: env.win,
@@ -966,37 +751,29 @@ test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, Legacy Plugin, Lis
                     whitelistMode: true,
                     hasLanWhitelist: false,
                     hasLegacyWhitelistTxt: true,
-                    companionLiteSupported: true,
-                    enableUserAccounts: true,
                     primary: null,
                     interfaces: [],
                     urls: [],
                 }),
             }),
-            ensureCompanionHost: async () => host,
         });
-        await modal.open('lite');
+        await modal.open();
         const listenWarn = env.doc.getElementById('st_sb_qr_listen_warn');
         const legacyWarn = env.doc.getElementById('st_sb_qr_legacy_warn');
-        const multiUserNote = env.doc.getElementById('st_sb_qr_multiuser_note');
         const urlCode = env.doc.getElementById('st_sb_qr_url_code');
         const svgBox = env.doc.getElementById('st_sb_qr_svg_box');
-        assert.ok(listenWarn && legacyWarn && multiUserNote && urlCode && svgBox);
+        assert.ok(listenWarn && legacyWarn && urlCode && svgBox);
         assert.notEqual(listenWarn.style.display, 'none');
         assert.match(listenWarn.textContent, /listen: false/);
         assert.match(listenWarn.textContent, /ST-LagFix Optimizer/);
         assert.notEqual(legacyWarn.style.display, 'none');
-        assert.notEqual(multiUserNote.style.display, 'none');
-        assert.match(multiUserNote.textContent, /\/login/);
-        assert.match(multiUserNote.textContent, /403/);
-        assert.ok(urlCode.textContent.startsWith('http://127.0.0.1:8000/api/plugins/st-lagfix-server/lite#t='));
+        assert.equal(urlCode.textContent, 'http://127.0.0.1:8000');
         assert.ok(svgBox.innerHTML.startsWith('<svg '));
         modal.destroy();
     }
 
     {
         const env = createMockEnv();
-        let hostRequested = 0;
         const modal = qrWidget.createLanQrModal({
             doc: env.doc,
             win: env.win,
@@ -1008,23 +785,17 @@ test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, Legacy Plugin, Lis
                     throw new SyntaxError('Unexpected token <');
                 },
             }),
-            ensureCompanionHost: async () => {
-                hostRequested++;
-                return createMockHost();
-            },
         });
-        await modal.open('lite');
-        assert.equal(hostRequested, 0, 'Must not start host on non-JSON /lan-info response');
-        const fallbackEl = env.doc.getElementById('st_sb_qr_lite_fallback');
-        assert.ok(fallbackEl);
-        assert.notEqual(fallbackEl.style.display, 'none');
-        assert.match(fallbackEl.textContent, /st-lagfix-server|enableServerPlugins/i);
+        await modal.open();
+        const errorEl = env.doc.getElementById('st_sb_qr_error');
+        assert.ok(errorEl);
+        assert.notEqual(errorEl.style.display, 'none');
+        assert.match(errorEl.textContent, /JSON|enableServerPlugins/i);
         modal.destroy();
     }
 
     {
         const env = createMockEnv();
-        const host = createMockHost();
         const modal = qrWidget.createLanQrModal({
             doc: env.doc,
             win: env.win,
@@ -1042,167 +813,20 @@ test('V15.0-T4-3 (Graceful Fallbacks — Plugin Disabled 404, Legacy Plugin, Lis
                     nics: [
                         { name: 'Wi-Fi', ip: '203.0.113.55', family: 'IPv4', isPrivate: true },
                     ],
-                    companionLiteSupported: true,
-                    enableUserAccounts: false,
                 }),
             }),
-            ensureCompanionHost: async () => host,
         });
-        await modal.open('full');
-        assert.equal(modal.getMode(), 'full');
-        assert.equal(host._stats().startCalls.length, 0, 'Opening directly in full mode must not auto-start host');
-        const urlCode = env.doc.getElementById('st_sb_qr_url_code');
-        const legacyWarn = env.doc.getElementById('st_sb_qr_legacy_warn');
-        assert.ok(urlCode && legacyWarn);
-        assert.equal(urlCode.textContent, 'http://203.0.113.55:8123');
-        assert.notEqual(legacyWarn.style.display, 'none');
-        modal.destroy();
-    }
-});
-
-test('V15.0-T4-4 (Review Hardening — lastError, Action Errors, CSS Vars, Concurrent Acquire, 403 & Re-entrant Open)', async () => {
-    const sampleLanInfo = {
-        ok: true,
-        hostPlatform: 'win32',
-        listen: true,
-        port: 8000,
-        sslEnabled: false,
-        whitelistMode: true,
-        hasLanWhitelist: true,
-        hasLegacyWhitelistTxt: false,
-        companionLiteSupported: true,
-        enableUserAccounts: false,
-        primary: { name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' },
-        interfaces: [{ name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', isVirtual: false, tag: 'Wi-Fi' }],
-        urls: [{ name: 'Wi-Fi', address: '198.51.100.77', subnetCidr: '198.51.100.0/24', url: 'http://198.51.100.77:8000', isVirtual: false, tag: 'Wi-Fi' }],
-    };
-
-    // 1. status.lastError parity + rotatePairing/revokeAll { ok: false, error } + --st-cc-* CSS custom properties + re-entrant open()
-    {
-        const env = createMockEnv();
-        const host = createMockHost();
-        let fetchCount = 0;
-
-        host.rotatePairing = async () => ({ ok: false, error: 'CSRF expired' });
-        host.revokeAll = async () => ({ ok: false, error: 'Host offline' });
-
-        const modal = qrWidget.createLanQrModal({
-            doc: env.doc,
-            win: env.win,
-            nav: env.nav,
-            fetchFn: async () => {
-                fetchCount++;
-                return /** @type {any} */ ({ ok: true, status: 200, json: async () => sampleLanInfo });
-            },
-            ensureCompanionHost: async () => host,
-        });
-
-        await modal.open('lite');
-        assert.equal(fetchCount, 1);
-
+        await modal.open();
         const backdrop = env.doc.getElementById('st_sb_lan_qr_modal_backdrop');
         assert.ok(backdrop);
         for (const prop of ['--st-cc-bg', '--st-cc-surface', '--st-cc-surface-elev', '--st-cc-border', '--st-cc-text', '--st-cc-muted', '--st-cc-accent', '--st-cc-accent-hover']) {
             assert.ok(backdrop.style.getPropertyValue(prop), `Missing CSS custom property ${prop}`);
         }
-
-        const errorEl = env.doc.getElementById('st_sb_qr_error');
-        const pinToggle = env.doc.getElementById('st_sb_qr_pin_toggle');
-        const revokeBtn = env.doc.getElementById('st_sb_qr_revoke_btn');
-        const statusBadge = env.doc.getElementById('st_sb_qr_host_status');
-        const svgBox = env.doc.getElementById('st_sb_qr_svg_box');
-        assert.ok(errorEl && pinToggle && revokeBtn && statusBadge && svgBox);
-
-        pinToggle.checked = true;
-        await pinToggle.dispatchEvent('change');
-        assert.notEqual(errorEl.style.display, 'none');
-        assert.match(errorEl.textContent, /CSRF expired/);
-
-        await revokeBtn.dispatchEvent('click');
-        assert.notEqual(errorEl.style.display, 'none');
-        assert.match(errorEl.textContent, /Host offline/);
-
-        // Re-entrant open('full') while already open switches mode without redundant /lan-info fetch & clears actionError
-        await modal.open('full');
-        assert.equal(modal.getMode(), 'full');
-        assert.equal(fetchCount, 1, 'Re-entrant open() while already open must not refetch /lan-info');
-        assert.equal(errorEl.style.display, 'none');
-
-        await modal.open('lite');
-        assert.equal(fetchCount, 1);
-
-        // status.lastError fallback when status.error is empty
-        host._setStatus({ state: 'error', running: false, pairToken: '', error: '', lastError: 'SSE stream dropped' });
-        assert.match(statusBadge.textContent, /SSE stream dropped/);
-        assert.match(svgBox.textContent, /SSE stream dropped/);
-
-        modal.destroy();
-    }
-
-    // 2. Concurrent acquireHost() coalescing: ensureCompanionHost & subscribeStatus invoked only once
-    {
-        const env = createMockEnv();
-        const host = createMockHost();
-        let ensureCalls = 0;
-        let subscribeCalls = 0;
-        const origSub = host.subscribeStatus.bind(host);
-        host.subscribeStatus = (cb) => {
-            subscribeCalls++;
-            return origSub(cb);
-        };
-
-        const { promise: deferredHost, resolve: resolveHost } = Promise.withResolvers();
-
-        const modal = qrWidget.createLanQrModal({
-            doc: env.doc,
-            win: env.win,
-            nav: env.nav,
-            fetchFn: async () => /** @type {any} */ ({ ok: true, status: 200, json: async () => sampleLanInfo }),
-            ensureCompanionHost: () => {
-                ensureCalls++;
-                return deferredHost;
-            },
-        });
-
-        const openPromise = modal.open('lite');
-        // Allow fetchLanInfo() to resolve and enter acquireHost()
-        await new Promise((r) => setTimeout(r, 10));
-        const takeoverBtn = env.doc.getElementById('st_sb_qr_takeover_btn');
-        assert.ok(takeoverBtn);
-        const concurrentTakeover = takeoverBtn.dispatchEvent('click');
-
-        resolveHost(host);
-        await Promise.all([openPromise, concurrentTakeover]);
-
-        assert.equal(ensureCalls, 1, 'Concurrent acquireHost() must call ensureCompanionHost only once');
-        assert.equal(subscribeCalls, 1, 'Concurrent acquireHost() must subscribeStatus only once');
-        assert.equal(host._stats().subscriberCount, 1);
-        modal.destroy();
-        assert.equal(host._stats().subscriberCount, 0);
-    }
-
-    // 3. HTTP 403 hides fallbackToFullBtn, while 404 restores inline-flex
-    {
-        const env = createMockEnv();
-        let currentStatus = 403;
-        const modal = qrWidget.createLanQrModal({
-            doc: env.doc,
-            win: env.win,
-            nav: env.nav,
-            fetchFn: async () => /** @type {any} */ ({ ok: false, status: currentStatus, json: async () => ({}) }),
-        });
-
-        await modal.open('lite');
-        const fallbackEl = env.doc.getElementById('st_sb_qr_lite_fallback');
-        const fallbackBtn = env.doc.getElementById('st_sb_qr_fallback_to_full');
-        const refreshBtn = env.doc.getElementById('st_sb_qr_modal_refresh');
-        assert.ok(fallbackEl && fallbackBtn && refreshBtn);
-        assert.notEqual(fallbackEl.style.display, 'none');
-        assert.equal(fallbackBtn.style.display, 'none', '403 loopback error must hide fallbackToFullBtn');
-
-        currentStatus = 404;
-        await refreshBtn.dispatchEvent('click');
-        assert.equal(fallbackBtn.style.display, 'inline-flex', 'Non-403 error must restore fallbackToFullBtn');
+        const urlCode = env.doc.getElementById('st_sb_qr_url_code');
+        const legacyWarn = env.doc.getElementById('st_sb_qr_legacy_warn');
+        assert.ok(urlCode && legacyWarn);
+        assert.equal(urlCode.textContent, 'http://203.0.113.55:8123');
+        assert.notEqual(legacyWarn.style.display, 'none');
         modal.destroy();
     }
 });

@@ -1,11 +1,16 @@
 // @ts-check
 import fs from 'node:fs';
 import path from 'node:path';
-import { deployTemplateSidecars, patchJsFile, writeFileAtomic } from '../patch-primitives.mjs';
+import { deployTemplateSidecars, patchJsFile, pruneLegacyFiles, writeFileAtomic } from '../patch-primitives.mjs';
 import { CORE_PATCH_SIDECARS, isCoreHookApplied } from '../core-patch-specs.mjs';
 import { updateConfigYamlText } from './config-and-settings.mjs';
 import { applyAnchorReplacements } from './wave-http-boot-patch.mjs';
 import { findFunctionBlock } from '../structural-patcher.mjs';
+
+export const LEGACY_SERVER_PLUGIN_FILES = Object.freeze([
+    'st-companion-relay.mjs',
+    'st-lite-companion-ui.mjs',
+]);
 
 /**
  * Extracts a balanced `fnName(...)` call expression following `await` inside a function body.
@@ -1065,6 +1070,16 @@ function unblockGeneration(type) {
         const pluginDeploy = await deployTemplateSidecars(stPath, backup, CORE_PATCH_SIDECARS.patch_v10_server_plugin, { forceOverwrite });
         if (pluginDeploy.appliedLabels.length > 0) appliedParts.push(...pluginDeploy.appliedLabels);
         if (pluginDeploy.failedReasons.length > 0) failedParts.push(...pluginDeploy.failedReasons);
+        if (pluginDeploy.failedReasons.length === 0) {
+            const pluginDir = path.join(stPath, 'plugins', 'st-lagfix-server');
+            const pruneRes = pruneLegacyFiles(pluginDir, LEGACY_SERVER_PLUGIN_FILES, backup);
+            if (pruneRes.pruned.length > 0) {
+                appliedParts.push(`dọn sidecar cũ (${pruneRes.pruned.join(', ')})`);
+            }
+            if (pruneRes.errors.length > 0) {
+                failedParts.push(...pruneRes.errors.map((e) => `plugins/st-lagfix-server/${e}`));
+            }
+        }
 
         if (fs.existsSync(configPath)) {
             try {

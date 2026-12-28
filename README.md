@@ -114,15 +114,14 @@ Công cụ giúp tự động phân tích cấu hình máy (**CPU, RAM, GPU, SSD
 - **Ngăn thu gọn 3 nút nhanh + Trung Tâm Điều Khiển 6 Tab:** Mở **Extensions → ⚡ ST-SpeedBoost** giờ chỉ hiện tóm tắt trạng thái, điểm sức khỏe gần nhất *(lưu cache 24 giờ)* và 3 công tắc hay dùng nhất (**Bộ Gom Nút Nổi**, **Chế Độ Siêu Nhẹ Di Động / LAN**, **Đứng Chữ Khi Streaming**); bấm **Mở Trung Tâm Điều Khiển ST-LagFix** để mở bảng 6 Tab (*Tổng Quan, Nút Nổi, Di Động & LAN, Mượt & Hiển Thị, RAM & Cache, Nâng Cao & Log*) theo chuẩn modal trên PC / full-sheet trên di động (`100%` cục bộ, không quét nặng khi chỉ mở ngăn Extensions).
 - **Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`):** Mặc định **TẮT** *(trên di động tự gợi ý 1 chạm khi có `>= 3` nút nổi che khung chat)*; gom gọn nút nổi và pill bên thứ 3 vào **Tay Cầm Mép** *(di động)* hoặc **Nút Tròn FAB** *(PC)* mà **không nhân bản hay di chuyển node DOM gốc**, giữ nguyên 100% sự kiện click, tự nhả khi widget bung popup tại chỗ và hỗ trợ **Danh sách loại trừ** chọn nhanh hoặc nhập tay `#id`/`.class`/từ khóa *(lưu 100% trong `localStorage`, `0` ghi `settings.json`)*.
 
-### 📱 Chơi ST Gốc Trên Điện Thoại (Siêu Tối Ưu `v15.2.0`) & Mobile Lite Companion (`/lite`)
+### 📱 Chơi ST Gốc Trên Điện Thoại Qua Wi-Fi LAN (Siêu Tối Ưu iOS & Android)
 
-- **🌐 Giao Diện SillyTavern Gốc `100%` — Siêu Tối Ưu Chống Tràn RAM iOS/Mobile LAN (`v15.2.0`):** Mở trực tiếp `http://<lan-ip>:8000` trên điện thoại để dùng **giống hệt 100% giao diện ST gốc** (đủ 9 thanh công cụ, cài đặt, World Info, Persona và mọi bảng thẻ nhân vật) nhờ 4 lớp tối ưu tự động chạy riêng cho thiết bị di động (`0` ảnh hưởng PC):
+- **🌐 Giao Diện SillyTavern Gốc `100%` — Siêu Tối Ưu Chống Tràn RAM iOS/Mobile LAN:** Mở trực tiếp `http://<lan-ip>:8000` trên điện thoại để dùng **giống hệt 100% giao diện ST gốc** (đủ 9 thanh công cụ, cài đặt, World Info, Persona và mọi bảng thẻ nhân vật) nhờ 4 lớp tối ưu tự động chạy riêng cho thiết bị di động (`0` ảnh hưởng PC):
   - **Chặn tạm script toàn cục (`TH-script--*`) nặng `>= 150 KB` chỉ trên di động** (giữ sống 100% script của thẻ đang chơi, `TH-message--*` và lõi MVU/Zod; có bảng **Bật ngay / Chặn trên ĐT** từng script trong Tab 3).
   - **Tự động bật Siêu Gọn Extension (`Auto Mobile Slim`)** trên iOS / Mobile LAN (bỏ qua extension PC ngoài lõi, giữ nguyên 100% extension tích hợp sẵn, nhóm lõi & `generate_interceptor`; 1 chạm khôi phục trong `localStorage`).
   - **Rút gọn truyền tải LAN không mất dữ liệu (`Lossless Wire-Dehydration`):** cắt tạm siêu dữ liệu phình nặng của extension đã tắt & trường nặng ở tầng chat cũ hơn `15` tầng mới nhất khi gửi sang điện thoại, **tự hoàn nguyên 100% theo SHA-256 trên PC khi lưu** (chặn lưu HTTP `409` nếu sai lệch).
   - **Tự bật Bộ Gom Nút Nổi (Tay Cầm Mép Phải)** & hạ mức dựng ban đầu xuống `6`/`4` tin trên Mobile LAN.
-- **⚡ Tùy Chọn Phụ — Mobile Lite Companion (`/lite`, `< 72 KB`, nén `gzip`):** Mở SillyTavern trên tab PC gánh lõi, điện thoại quét QR mở `/lite` siêu nhẹ (`0` iframe sống, `< 800` nút DOM, cuộn chạm `60+ FPS`, Optimistic UI khung hình 0, chiếu khung `<iframe>` tương tác từ PC, đồng bộ màu chủ đề/CSS thẻ, xem bảng MVU HTML thuần).
-- **📲 Nút 📱 Mã QR Điện Thoại 1 Chạm & LagLog Giữ Log Qua F5:** Nằm ngay trong hộp thu gọn `ST-SpeedBoost` trên PC (`localhost`); chuyển nhanh giữa **QR ST Gốc (Siêu Tối Ưu Mobile)** và **QR Lite Companion** (token `#t=` → cookie `HttpOnly`, tùy chọn PIN 6 số, thu hồi thiết bị 1 chạm); LagLog tự giữ log qua F5 (`<= 220 KB` / 24 giờ).
+- **📲 Nút 📱 Mã QR Điện Thoại 1 Chạm & LagLog Giữ Log Qua F5:** Nằm ngay trong hộp thu gọn `ST-SpeedBoost` trên PC (`localhost`) — quét 1 chạm mở thẳng SillyTavern gốc qua Wi-Fi LAN (`http://<lan-ip>:<port>`) trên cả iPhone và Android (hỗ trợ chọn card mạng LAN, sao chép link & cảnh báo cấu hình `listen`/`whitelist`); LagLog tự giữ log qua F5 (`<= 220 KB` / 24 giờ).
 
 ---
 
@@ -220,7 +219,6 @@ Nếu gặp lỗi khi chạy tool, khác phiên bản ST, hoặc mở thẻ nào
 - [**`docs/V14.2_LOW_RAM_MOBILE_DESIGN.md`**](docs/V14.2_LOW_RAM_MOBILE_DESIGN.md) — Thiết kế chế độ siêu nhẹ cho máy di động RAM thấp (2–3 GB), bộ lọc extension cục bộ & tăng tốc tải lại HTTP LAN.
 - [**`docs/V14.3_ANDROID_LAN_DESIGN.md`**](docs/V14.3_ANDROID_LAN_DESIGN.md) — Thiết kế hỗ trợ toàn diện Wi-Fi LAN cho Android (máy khách nhiều trình duyệt & máy chủ Termux 11+).
 - [**`docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md`**](docs/V14.4_CONTROL_CENTER_DOCK_DESIGN.md) — Thiết kế Bộ Gom Nút Nổi Tiện Ích (`Hardened Zero-Reparenting v2`) & Trung Tâm Điều Khiển ST-LagFix 6 Tab.
-- [**`docs/V15.0_LITE_COMPANION_DESIGN.md`**](docs/V15.0_LITE_COMPANION_DESIGN.md) — Thiết kế Mobile Lite Companion (`/lite`), Cầu Nối PC Host & Popup Mã QR Điện Thoại 1 Chạm.
 - **Công cụ kiểm tra tự động (Bug Hunter):** Chạy **`Chay-San-Bug.bat`** *(hoặc `bash Chay-San-Bug.sh`)* để test trên bản sao dữ liệu cách ly (`--dataRoot`), không đụng dữ liệu gốc.
 
 ---

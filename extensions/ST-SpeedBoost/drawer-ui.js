@@ -322,10 +322,6 @@ export function createDrawerUi(handle = {}) {
     let lanQrHandle = null;
     /** @type {ReturnType<typeof createLanQrModal> | null} */
     let lanQrModal = null;
-    /** @type {Promise<any> | null} */
-    let companionHostPromise = null;
-    /** @type {any} */
-    let companionHostHandle = null;
     /** @type {(() => void) | null} */
     let cleanupFn = null;
 
@@ -337,41 +333,17 @@ export function createDrawerUi(handle = {}) {
         }
     };
 
-    const ensureCompanionHost = () => {
-        if (!companionHostPromise) {
-            companionHostPromise = import('./companion-host.js')
-                .then(({ createCompanionHost }) => {
-                    const host = createCompanionHost({
-                        win: window,
-                        doc: document,
-                        fetchFn: (input, init) => fetch(input, init),
-                    });
-                    companionHostHandle = host;
-                    return host;
-                })
-                .catch((err) => {
-                    companionHostPromise = null;
-                    throw err;
-                });
-        }
-        return companionHostPromise;
-    };
-
-    /**
-     * @param {'lite' | 'full'} [initialMode]
-     */
-    const openLanQrModal = async (initialMode = 'lite') => {
+    const openLanQrModal = async () => {
         if (!lanQrModal) {
             lanQrModal = createLanQrModal({
                 doc: document,
                 win: window,
                 nav: typeof navigator !== 'undefined' ? navigator : window?.navigator,
                 fetchFn: (input, init) => fetch(input, init),
-                ensureCompanionHost,
                 onStateChange: () => syncLanQrModalTheme(),
             });
         }
-        await lanQrModal.open(initialMode);
+        await lanQrModal.open();
         syncLanQrModalTheme();
     };
 
@@ -526,7 +498,7 @@ export function createDrawerUi(handle = {}) {
                     ${SVG_LIGHTNING}
                     <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
                   </button>
-                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR kết nối điện thoại (Chế độ Siêu Nhẹ Lite hoặc ST Đầy Đủ)">
+                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android">
                     <span aria-hidden="true">📱</span>
                     <span>Mã QR Điện Thoại</span>
                   </button>` : ''}
@@ -678,7 +650,7 @@ export function createDrawerUi(handle = {}) {
         const mobileTabHtml = `
           <div class="st-cc-card">
             <h3 class="st-cc-card-title">Kết Nối Điện Thoại Qua Wi-Fi LAN</h3>
-            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">⚡ Mở Popup Mã QR 2 Chế Độ (Lite / ST Đầy Đủ)</button></div>` : ''}
+            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">📱 Mở Popup Mã QR Điện Thoại (SillyTavern LAN)</button></div>` : ''}
             <div id="st_sb_lan_qr_mount" style="display:none;"></div>
             <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>).</div>
           </div>
@@ -1425,10 +1397,10 @@ export function createDrawerUi(handle = {}) {
             controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_open_center_btn'));
         });
         document.getElementById('st_sb_open_qr_modal_btn')?.addEventListener('click', () => {
-            openLanQrModal('lite').catch(() => {});
+            openLanQrModal().catch(() => {});
         });
         document.getElementById('st_sb_tab3_open_qr_modal_btn')?.addEventListener('click', () => {
-            openLanQrModal('lite').catch(() => {});
+            openLanQrModal().catch(() => {});
         });
         document.getElementById('st_sb_quick_dock')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_dock'));
@@ -2275,9 +2247,6 @@ export function createDrawerUi(handle = {}) {
             mobileSuperOptHandle = null;
             lanQrModal?.destroy?.();
             lanQrModal = null;
-            companionHostHandle?.destroy?.();
-            companionHostHandle = null;
-            companionHostPromise = null;
             lanQrHandle?.destroy?.();
             lanQrHandle = null;
             floatingDock?.destroy?.();

@@ -513,11 +513,46 @@ export function restoreBackup(rawStPath, backupId) {
     };
 }
 
+export const LEGACY_SPEEDBOOST_FILES = Object.freeze([
+    'companion-host.js',
+]);
+
+/**
+ * Backs up and removes obsolete sidecar files in `targetDir` without throwing on missing files.
+ * @param {string} targetDir
+ * @param {readonly string[]} legacyNames
+ * @param {BackupSession | null} [backup]
+ * @returns {{ pruned: string[], errors: string[] }}
+ */
+export function pruneLegacyFiles(targetDir, legacyNames, backup = null) {
+    /** @type {string[]} */
+    const pruned = [];
+    /** @type {string[]} */
+    const errors = [];
+    for (const fileName of legacyNames || []) {
+        if (!fileName || fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) continue;
+        const absPath = path.join(targetDir, fileName);
+        if (!fs.existsSync(absPath)) continue;
+        try {
+            if (backup && typeof backup.moveToBackup === 'function') {
+                backup.moveToBackup(absPath);
+            } else {
+                backup?.backupFile?.(absPath);
+                fs.rmSync(absPath, { force: true });
+            }
+            pruned.push(fileName);
+        } catch (err) {
+            errors.push(`${fileName}: ${err?.message || err}`);
+        }
+    }
+    return { pruned, errors };
+}
+
 /**
  * @param {string} srcDir
  * @param {string} destDir
  * @param {{ backup?: BackupSession | null, requireAll?: boolean, forceOverwrite?: boolean }} [options]
- * @returns {Promise<{ ok: boolean, error?: string, copied: number }>}
+ * @returns {Promise<{ ok: boolean, error?: string, copied: number, pruned?: string[], pruneErrors?: string[] }>}
  */
 export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, requireAll = false, forceOverwrite = false } = {}) {
     if (requireAll) {
@@ -574,7 +609,13 @@ export async function deploySpeedBoostFiles(srcDir, destDir, { backup = null, re
             rollbackAll();
             return { ok: false, error: `Lỗi cú pháp ST-SpeedBoost (${failedChk.item[0]}): ${failedChk.error}`, copied: 0 };
         }
-        return { ok: true, copied };
+        const pruneRes = pruneLegacyFiles(destDir, LEGACY_SPEEDBOOST_FILES, backup);
+        return {
+            ok: true,
+            copied,
+            pruned: pruneRes.pruned,
+            ...(pruneRes.errors.length > 0 ? { pruneErrors: pruneRes.errors } : {}),
+        };
     } catch (err) {
         rollbackAll();
         return { ok: false, error: `Lỗi triển khai ST-SpeedBoost: ${err?.message || err}`, copied: 0 };

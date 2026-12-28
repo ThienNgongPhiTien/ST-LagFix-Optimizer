@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
 import {
     FLOATING_DOCK_STORAGE_KEY,
     createFloatingDockController,
@@ -13,10 +12,6 @@ import {
 import { mountMobileSuperOptControls } from '../extensions/ST-SpeedBoost/local-ext-filter.js';
 import { initIosThinClient } from '../extensions/ST-SpeedBoost/ios-thin-client.js';
 import { createLanQrModal } from '../extensions/ST-SpeedBoost/qr-lan-widget.js';
-import {
-    getLiteClientScriptSource,
-    renderLiteCompanionPage,
-} from '../templates/st-lite-companion-ui.mjs';
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1'));
 
@@ -421,7 +416,7 @@ test('V15.2-W3-3: mountMobileSuperOptControls manages TH gate mode, 1-tap loadSc
     handle.destroy();
 });
 
-test('V15.2-W3-4: QR modal Full ST tab highlights Mobile Super-Opt while keeping Lite default & /lite migrates legacy dark to st', async () => {
+test('V15.2-W3-4: Simplified 1-mode QR modal opens directly in Real ST LAN Mobile Super-Opt mode & preserves line caps', async () => {
     const { doc } = createMockDom();
     const modal = createLanQrModal({
         doc,
@@ -433,7 +428,6 @@ test('V15.2-W3-4: QR modal Full ST tab highlights Mobile Super-Opt while keeping
             json: async () => ({
                 ok: true,
                 listen: true,
-                companionLiteSupported: true,
                 recommendedIp: '192.0.2.10',
                 urls: [{ name: 'Wi-Fi', address: '192.0.2.10', subnetCidr: '192.0.2.0/24', url: 'http://192.0.2.10:8000', isVirtual: false, tag: 'Wi-Fi' }],
             }),
@@ -441,53 +435,14 @@ test('V15.2-W3-4: QR modal Full ST tab highlights Mobile Super-Opt while keeping
     });
 
     await modal.open();
-    assert.equal(modal.getMode(), 'lite');
-    const tabFull = doc.getElementById('st_sb_qr_tab_full');
+    assert.equal(doc.getElementById('st_sb_qr_tab_lite'), null);
+    assert.equal(doc.getElementById('st_sb_qr_tab_full'), null);
     const fullDesc = doc.getElementById('st_sb_qr_full_desc');
-    assert.ok(tabFull && fullDesc);
-    assert.match(tabFull.textContent, /ST Gốc.*100% Giao Diện.*Siêu Tối Ưu Mobile/);
-    assert.equal(fullDesc.style.display, 'none');
-
-    await tabFull.dispatchEvent('click');
-    assert.equal(modal.getMode(), 'full');
-    assert.equal(fullDesc.style.display, 'block');
+    const urlCode = doc.getElementById('st_sb_qr_url_code');
+    assert.ok(fullDesc && urlCode);
     assert.match(fullDesc.textContent, /Siêu Tối Ưu/);
+    assert.equal(urlCode.textContent, 'http://192.0.2.10:8000');
     modal.destroy();
-
-    // /lite legacy st_lite_theme='dark' migrates to 'st' when st_lite_theme_mode is absent
-    const html = renderLiteCompanionPage({ nonce: 'n-v152', version: '15.2.0' });
-    assert.ok(html.includes('data-lite-version'));
-    const store = createMemoryStorage({ st_lite_theme: 'dark' });
-    const docEl = { dataset: {} };
-    const bodyEl = { dataset: {} };
-    const themeToggle = { textContent: '', addEventListener() {} };
-    const fakeDoc = {
-        documentElement: docEl,
-        body: bodyEl,
-        getElementById(id) {
-            if (id === 'lt_toggle_theme') return themeToggle;
-            if (id === 'lt_theme_css' || id === 'lt_card_css') return { textContent: '' };
-            return null;
-        },
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        addEventListener() {},
-    };
-    const ctx = vm.createContext({
-        document: fakeDoc,
-        window: { location: { hash: '', pathname: '/api/plugins/st-lagfix-server/lite' }, addEventListener() {} },
-        location: { hash: '', pathname: '/api/plugins/st-lagfix-server/lite' },
-        history: { replaceState() {} },
-        localStorage: store,
-        fetch: async () => ({ ok: true, status: 200, json: async () => ({ token: 'csrf' }) }),
-        EventSource: class { addEventListener() {} close() {} },
-        setTimeout,
-        clearTimeout,
-    });
-    ctx.window.window = ctx.window;
-    vm.runInContext(getLiteClientScriptSource(), ctx);
-    assert.equal(docEl.dataset.themeMode, 'st');
-    assert.equal(store.getItem('st_lite_theme_mode'), 'st');
 
     // Line-cap & zero-diff checks
     const indexLines = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/index.js'), 'utf8').trimEnd().split(/\r?\n/).length;
