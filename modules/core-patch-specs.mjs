@@ -369,7 +369,7 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141))
             && (!src.includes("router.post('/st-save-stream', async") || src.includes('_stRehydrateJsonlFileFromDisk'))
             && (!src.includes('const _cachedChatBuf = getChatJsonBufCached(chatFilePath);') || src.includes('_stDehydrateChatJsonBufferForMobile'))
-            && (!src.includes('export async function trySaveChat(') || src.includes('_stRehydrateChatArrayFromDisk'))
+            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stRehydrateChatArrayFromDisk'))
             && (!src.includes('        if (error instanceof IntegrityMismatchError) {') || src.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
