@@ -18,6 +18,8 @@ import { createLanQrModal, mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel, mountMobileSuperOptControls } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
+import { buildWidgetPreviewEl } from './widget-icon-preview.js';
+import { mountBrowserCacheManager } from './browser-cache-manager.js';
 import { createDockElementPicker } from './dock-picker.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
 import { applyThemeToElement, createUiThemeStudio } from './theme-studio.js';
@@ -101,6 +103,19 @@ export const HIDE_FLOATING_WIDGETS_STORAGE_KEY = 'st_sb_hide_floating_widgets_v1
 function getSafeLocalStorage() {
     try {
         return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * @returns {Storage | null}
+ */
+function getSafeSessionStorage() {
+    try {
+        if (typeof globalThis.sessionStorage !== 'undefined') return globalThis.sessionStorage;
+        if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') return window.sessionStorage;
+        return null;
     } catch {
         return null;
     }
@@ -352,6 +367,8 @@ export function createDrawerUi(handle = {}) {
     let localExtFilterHandle = null;
     /** @type {ReturnType<typeof mountMobileSuperOptControls> | null} */
     let mobileSuperOptHandle = null;
+    /** @type {ReturnType<typeof mountBrowserCacheManager> | null} */
+    let browserCacheManagerHandle = null;
     /** @type {ReturnType<typeof mountInStLanQrWidget> | null} */
     let lanQrHandle = null;
     /** @type {ReturnType<typeof createLanQrModal> | null} */
@@ -1017,6 +1034,8 @@ export function createDrawerUi(handle = {}) {
               </span>
             </label>
           </div>
+
+          <div class="st-cc-card" id="st_sb_browser_cache_mount"></div>
         `;
 
         const advancedTabHtml = `
@@ -1266,6 +1285,31 @@ export function createDrawerUi(handle = {}) {
         /** @type {Record<string, any> | null} */
         let lastFullDiagReport = null;
         let fullDiagRunning = false;
+        let drawerDestroyed = false;
+
+        /** @param {boolean} shouldRefreshExisting */
+        const ensureBrowserCacheManagerMounted = (shouldRefreshExisting) => {
+            if (drawerDestroyed) return;
+            if (!browserCacheManagerHandle) {
+                const root = document.getElementById('st_sb_browser_cache_mount');
+                if (root) {
+                    try {
+                        browserCacheManagerHandle = mountBrowserCacheManager(root, {
+                            win: window,
+                            doc: document,
+                            localStorage: getSafeLocalStorage(),
+                            sessionStorage: getSafeSessionStorage(),
+                            onMutate: () => {
+                                refreshCachedHealthUi();
+                            },
+                        });
+                        browserCacheManagerHandle.refresh?.().catch(() => {});
+                    } catch {}
+                }
+            } else if (shouldRefreshExisting) {
+                browserCacheManagerHandle.refresh?.().catch(() => {});
+            }
+        };
 
         controlCenter = createControlCenterShell({
             doc: document,
@@ -1309,6 +1353,7 @@ export function createDrawerUi(handle = {}) {
                     serverRamPanel.syncHostRam();
                     runWiKeywordScan();
                     if (!serverRamPanel.hasScanData()) serverRamPanel.runServerRamScan();
+                    ensureBrowserCacheManagerMounted(true);
                 } else if (tabId === 'advanced') {
                     refreshLagLogUi();
                     refreshPreSendUi();
@@ -1435,6 +1480,9 @@ export function createDrawerUi(handle = {}) {
                     for (const w of state.widgets) {
                         const row = document.createElement('div');
                         row.className = 'st-cc-exclude-item';
+
+                        const thumbEl = buildWidgetPreviewEl(document, w.preview ?? null, w.label);
+                        if (thumbEl) row.appendChild(thumbEl);
 
                         const infoWrap = document.createElement('div');
                         infoWrap.style.minWidth = '0';
@@ -2097,9 +2145,10 @@ export function createDrawerUi(handle = {}) {
                     doc: document,
                     prefs,
                     onProgress: (step) => {
-                        if (statusEl) statusEl.textContent = `⏳ ${step}`;
+                        if (!drawerDestroyed && statusEl) statusEl.textContent = `⏳ ${step}`;
                     },
                 });
+                if (drawerDestroyed) return;
                 lastFullDiagReport = report;
                 writeCachedDiagScore(report, getSafeLocalStorage());
                 syncHealthBadges({ score: report.score, stale: false });
@@ -2125,12 +2174,12 @@ export function createDrawerUi(handle = {}) {
                     });
                 }
             } catch (err) {
-                if (statusEl) {
+                if (!drawerDestroyed && statusEl) {
                     statusEl.textContent = `❌ Chẩn đoán thất bại: ${String(err?.message || err || 'Lỗi không rõ')}`;
                 }
             } finally {
                 fullDiagRunning = false;
-                fullDiagBtn.disabled = false;
+                if (!drawerDestroyed) fullDiagBtn.disabled = false;
             }
         });
 
@@ -2463,6 +2512,7 @@ export function createDrawerUi(handle = {}) {
         };
 
         cleanupFn = () => {
+            drawerDestroyed = true;
             if (mobileBannerTimer !== null) {
                 clearTimeout(mobileBannerTimer);
                 mobileBannerTimer = null;
@@ -2475,6 +2525,8 @@ export function createDrawerUi(handle = {}) {
             localExtFilterHandle = null;
             mobileSuperOptHandle?.destroy?.();
             mobileSuperOptHandle = null;
+            browserCacheManagerHandle?.destroy?.();
+            browserCacheManagerHandle = null;
             lanQrModal?.destroy?.();
             lanQrModal = null;
             lanQrHandle?.destroy?.();
@@ -2504,6 +2556,7 @@ export function createDrawerUi(handle = {}) {
         getFloatingDock: () => floatingDock,
         getDockPicker: () => dockPicker,
         getThemeStudio: () => themeStudio,
+        getBrowserCacheManager: () => browserCacheManagerHandle,
         destroy: () => {
             cleanupFn?.();
             cleanupFn = null;

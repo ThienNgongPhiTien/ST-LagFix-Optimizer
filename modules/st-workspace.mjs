@@ -280,6 +280,8 @@ export const ST_SPEEDBOOST_FILES = [
     'ios-thin-client.js',
     'local-ext-filter.js',
     'server-ram-panel.js',
+    'browser-cache-manager.js',
+    'widget-icon-preview.js',
     'floating-dock.js',
     'dock-picker.js',
     'control-center.js',
