@@ -18,6 +18,7 @@ import { createLanQrModal, mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel, mountMobileSuperOptControls } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
+import { buildWidgetPreviewEl } from './widget-icon-preview.js';
 import { createDockElementPicker } from './dock-picker.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
 import { applyThemeToElement, createUiThemeStudio } from './theme-studio.js';
@@ -1435,6 +1436,9 @@ export function createDrawerUi(handle = {}) {
                     for (const w of state.widgets) {
                         const row = document.createElement('div');
                         row.className = 'st-cc-exclude-item';
+
+                        const thumbEl = buildWidgetPreviewEl(document, w.preview ?? null, w.label);
+                        if (thumbEl) row.appendChild(thumbEl);
 
                         const infoWrap = document.createElement('div');
                         infoWrap.style.minWidth = '0';

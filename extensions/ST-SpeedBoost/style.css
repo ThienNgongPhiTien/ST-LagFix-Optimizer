@@ -2606,6 +2606,45 @@ button.st-cc-health-badge:active {
     min-width: 0;
 }
 
+.st-cc-exclude-thumb {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--st-cc-border);
+    background: var(--st-cc-surface-elev);
+    color: var(--st-cc-text);
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.st-cc-exclude-thumb img,
+.st-cc-exclude-thumb svg {
+    display: block;
+    max-width: 28px;
+    max-height: 28px;
+    object-fit: contain;
+}
+
+.st-cc-exclude-thumb svg {
+    width: 24px;
+    height: 24px;
+}
+
+.st-cc-exclude-thumb i {
+    font-size: 18px;
+    line-height: 1;
+}
+
 .st-cc-exclude-tags {
     display: flex;
     flex-wrap: wrap;
@@ -3622,6 +3661,16 @@ button.st-cc-health-badge:active {
     }
 
     .st-theme-swatch {
+        width: 34px;
+        height: 34px;
+    }
+
+    .st-cc-exclude-item {
+        gap: 8px;
+        padding: 8px;
+    }
+
+    .st-cc-exclude-thumb {
         width: 34px;
         height: 34px;
     }

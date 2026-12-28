@@ -1,5 +1,8 @@
 // @ts-check
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
+import { extractWidgetIconPreview } from './widget-icon-preview.js';
+
+/** @typedef {import('./widget-icon-preview.js').WidgetIconPreview} WidgetIconPreview */
 
 export const FLOATING_DOCK_STORAGE_KEY = 'st_sb_floating_dock_v1';
 
@@ -157,6 +160,7 @@ const SVG_CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
  *   matchedRule: string | null,
  *   released: boolean,
  *   status: 'parked' | 'projected' | 'excluded' | 'released' | 'detected',
+ *   preview: WidgetIconPreview | null,
  * }} FloatingDockWidgetState
  *
  * @typedef {{
@@ -1375,9 +1379,12 @@ export function createFloatingDockController(opts = {}) {
      *   origRect: SimpleRect,
      *   scale: number,
      *   status: 'parked' | 'projected' | 'excluded' | 'released' | 'detected',
+     *   preview: WidgetIconPreview | null,
      * }} TrackedWidget
      */
 
+    /** @type {WeakMap<object, WidgetIconPreview>} */
+    const previewCache = new WeakMap();
     /** @type {WeakMap<object, StyleSnapshot>} */
     const snapshotMap = new WeakMap();
     /** @type {WeakMap<object, { value: string, priority: string }>} */
@@ -1794,6 +1801,7 @@ export function createFloatingDockController(opts = {}) {
                 matchedRule: excl.matchedRule,
                 released: releasedEls.has(entry.el),
                 status: entry.status,
+                preview: entry.preview ?? null,
             };
         });
         const dockedCount = config.enabled
@@ -2621,7 +2629,30 @@ export function createFloatingDockController(opts = {}) {
             candidates.push(dormantEl);
         }
 
-        /** @type {Array<{ el: any, classified: ClassifiedWidget, stillExpanded: boolean }>} */
+        /**
+         * Reads or reuses cached visual preview strictly inside Phase 1 (read-only).
+         * @param {any} el
+         * @param {string} label
+         * @returns {WidgetIconPreview | null}
+         */
+        function resolvePhase1Preview(el, label) {
+            if (!el || typeof el !== 'object') return null;
+            const cached = previewCache.get(el);
+            if (cached && !cached.imgPending) return cached;
+            try {
+                const next = extractWidgetIconPreview(el, {
+                    doc,
+                    getComputedStyleFn: getCS,
+                    label,
+                });
+                previewCache.set(el, next);
+                return next;
+            } catch {
+                return cached ?? null;
+            }
+        }
+
+        /** @type {Array<{ el: any, classified: ClassifiedWidget, stillExpanded: boolean, preview: WidgetIconPreview | null }>} */
         const discovered = [];
         /** @type {Set<any>} */
         const seenEls = new Set();
@@ -2644,15 +2675,17 @@ export function createFloatingDockController(opts = {}) {
                 if (!validPos || readCssProp(cs, 'display', 'display') === 'none' || opacity <= 0.1) {
                     continue;
                 }
+                const label = resolveFriendlyLabel(el);
                 discovered.push({
                     el,
                     classified: {
                         kind: existing.kind,
                         rect: existing.origRect,
                         fingerprint: computeWidgetFingerprint(el),
-                        label: resolveFriendlyLabel(el),
+                        label,
                     },
                     stillExpanded: false,
+                    preview: resolvePhase1Preview(el, label),
                 });
                 continue;
             }
@@ -2681,7 +2714,12 @@ export function createFloatingDockController(opts = {}) {
                 const cls = classifyFloatingWidget(el, { body, viewportW, viewportH, getComputedStyleFn: adjustedGetCS });
                 if (cls) {
                     dormantParkedEls.delete(el);
-                    discovered.push({ el, classified: cls, stillExpanded: false });
+                    discovered.push({
+                        el,
+                        classified: cls,
+                        stillExpanded: false,
+                        preview: resolvePhase1Preview(el, cls.label),
+                    });
                 }
                 continue;
             }
@@ -2691,7 +2729,12 @@ export function createFloatingDockController(opts = {}) {
                 const stillExpanded = releasedEls.has(el)
                     ? hasExpandedContent(el, cls.kind, cls.rect, 1, false)
                     : false;
-                discovered.push({ el, classified: cls, stillExpanded });
+                discovered.push({
+                    el,
+                    classified: cls,
+                    stillExpanded,
+                    preview: resolvePhase1Preview(el, cls.label),
+                });
             }
         }
 
@@ -2766,6 +2809,7 @@ export function createFloatingDockController(opts = {}) {
                 origRect: item.classified.rect,
                 scale: 1,
                 status: 'detected',
+                preview: item.preview ?? null,
             };
             const isExcluded = resolveEntryExclusion(entry, excludedSet).excluded;
 
