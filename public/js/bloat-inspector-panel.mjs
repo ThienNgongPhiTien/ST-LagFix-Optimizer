@@ -133,10 +133,9 @@ function renderOffenderChips(list) {
 
 /**
  * @param {BloatItem[]} items
- * @param {boolean} isBusy
  * @returns {string}
  */
-function renderCleanableList(items, isBusy) {
+function renderCleanableList(items) {
     if (!items.length) {
         return `<div class="bloat-empty is-clean">✅ Không có rác dọn được — kho SillyTavern đang rất sạch!</div>`;
     }
@@ -162,7 +161,6 @@ function renderCleanableList(items, isBusy) {
               class="btn-success bloat-clean-btn"
               data-check-id="${esc(item.checkId)}"
               data-bloat-id="${esc(item.id)}"
-              ${isBusy ? 'disabled' : ''}
             >${esc(item.actionLabel || 'Dọn ngay')}</button>
           </div>
         ` : ''}
@@ -513,7 +511,7 @@ export function createBloatInspectorPanel(ctx) {
             else activeTab = 'storageWatch';
         }
 
-        const isBusy = Boolean(ctx.state?.isBusy);
+        // Do not bake disabled into .bloat-clean-btn; main.mjs setBusyLock owns busy disabling via BUSY_BUTTON_SELECTOR.
         const tabsHtml = `
           <div class="bloat-tabs" role="tablist" aria-label="Nhóm phân loại rác và thủ phạm nặng máy">
             <button type="button" role="tab" id="bloatTabCleanable" class="bloat-tab ${activeTab === 'cleanable' ? 'is-active' : ''}" data-bloat-tab="cleanable" aria-selected="${activeTab === 'cleanable'}" aria-controls="bloatPanelCleanable" tabindex="${activeTab === 'cleanable' ? '0' : '-1'}">
@@ -530,7 +528,7 @@ export function createBloatInspectorPanel(ctx) {
             </button>
           </div>
           <div id="bloatPanelCleanable" role="tabpanel" aria-labelledby="bloatTabCleanable" data-bloat-panel="cleanable" class="bloat-panel ${activeTab === 'cleanable' ? '' : 'hidden'}">
-            ${renderCleanableList(cleanable, isBusy)}
+            ${renderCleanableList(cleanable)}
           </div>
           <div id="bloatPanelBrowserRam" role="tabpanel" aria-labelledby="bloatTabBrowserRam" data-bloat-panel="browserRam" class="bloat-panel ${activeTab === 'browserRam' ? '' : 'hidden'}">
             ${renderReadOnlyList(browserRam, 'browserRam')}

@@ -479,3 +479,93 @@ test('v15.4 Bloat Inspector UI & Static Safety: panel module, HTML/CSS invariant
         await new Promise((resolve) => server.close(resolve));
     }
 });
+
+test('v15.4 Bloat Inspector regressions: runWithBusy render leaves .bloat-clean-btn enabled after unlock & bare root paths are stripped', () => {
+    // 1. Simulate main.mjs runScan() -> runWithBusy(): state.isBusy = true -> panel.render(scan) -> setBusyLock(true) -> setBusyLock(false)
+    const cardEl = createMockEl();
+    const bodyEl = createMockEl();
+    const badgeEl = createMockEl();
+    const state = {
+        system: { isAndroid: false },
+        scan: null,
+        backups: [],
+        permanentBackups: [],
+        browserAudit: null,
+        browserProbe: null,
+        toolVersion: '15.4.0',
+        isBusy: true,
+    };
+
+    const panel = createBloatInspectorPanel({
+        $: (id) => ({ bloatInspectorCard: cardEl, bloatInspectorBody: bodyEl, bloatSummaryBadge: badgeEl }[id] || null),
+        state,
+        browseState: { currentDir: '', parentDir: null },
+        renderScanReport: () => {},
+        runScan: async () => {},
+        setBusyLock: () => {},
+        runWithBusy: async (fn) => fn(),
+        postMutation: async () => ({ ok: true, status: 200 }),
+    });
+
+    const report = buildBloatReport({
+        charCacheStats: { count: 3, totalBytes: 8 * MB, totalMB: 8 },
+    });
+    panel.render({
+        ok: true,
+        stPath: 'X:\\MockST',
+        userHandle: 'default-user',
+        stRunning: false,
+        config: { port: 8000 },
+        bloatReport: report,
+    });
+
+    const btnTagMatch = bodyEl.innerHTML.match(/<button\b[^>]*class="[^"]*bloat-clean-btn[^"]*"[^>]*>/);
+    assert.ok(btnTagMatch, 'Must render a .bloat-clean-btn button');
+    const renderedDisabled = /\bdisabled\b/.test(btnTagMatch[0]);
+    assert.equal(renderedDisabled, false, 'renderCleanableList must NOT bake disabled attribute while state.isBusy === true');
+
+    // Replay exact main.mjs setBusyLock(true) -> setBusyLock(false) prevDisabled lifecycle
+    const cleanBtn = { disabled: renderedDisabled, dataset: {} };
+    const setBusyLockSim = (busy) => {
+        if (busy) {
+            if (cleanBtn.dataset.prevDisabled === undefined) {
+                cleanBtn.dataset.prevDisabled = cleanBtn.disabled ? '1' : '0';
+            }
+            cleanBtn.disabled = true;
+            return;
+        }
+        if (cleanBtn.dataset.prevDisabled !== undefined) {
+            cleanBtn.disabled = cleanBtn.dataset.prevDisabled === '1';
+            delete cleanBtn.dataset.prevDisabled;
+        }
+    };
+
+    setBusyLockSim(true);
+    assert.equal(cleanBtn.disabled, true, 'Must be locked while busy');
+    assert.equal(cleanBtn.dataset.prevDisabled, '0', 'prevDisabled must capture unlocked baseline');
+    state.isBusy = false;
+    setBusyLockSim(false);
+    assert.equal(cleanBtn.disabled, false, '.bloat-clean-btn must return to disabled === false after runWithBusy finishes');
+
+    // 2. Bare trailing-slash root prefixes in sanitizeLabel / sanitizeBasename
+    const bareRootReport = buildBloatReport({
+        settingsStats: {
+            bloatedDisabledScripts: [
+                { location: 'global', name: 'X:/', sizeMB: 1.5, hasMqzn: true },
+                { location: 'global', name: 'Z:\\', sizeMB: 1.2, hasMqzn: true },
+                { location: 'global', name: '/Users/', sizeMB: 1.1, hasMqzn: true },
+                { location: 'global', name: '/home/', sizeMB: 1.0, hasMqzn: true },
+                { location: 'global', name: 'Script (/Users/) and (Y:/)', sizeMB: 0.9, hasMqzn: true },
+            ],
+        },
+        presetsStats: {
+            bloatedPresets: [
+                { file: 'X:/', fileMB: 3, mqznMB: 2 },
+                { file: '/home/', fileMB: 2.5, mqznMB: 1.5 },
+            ],
+        },
+    });
+    const serializedBare = JSON.stringify(bareRootReport);
+    assert.equal(ABS_PATH_LEAK_RE.test(serializedBare), false, `Bare root prefix leaked: ${serializedBare}`);
+    assert.equal(/\b[XYZ]:/.test(serializedBare), false, `Bare drive prefix leaked: ${serializedBare}`);
+});

@@ -13,7 +13,9 @@ export const SAFE_CLEANUP_CHECK_IDS = Object.freeze([
     'duplicate_extensions',
 ]);
 
-const ABS_PATH_FRAGMENT_RE = /(?:[A-Za-z]:[\\/][^\s"'`<>|]+|\\\\[^\s"'`<>|]+|\/(?:Users|home|var|tmp|mnt|sdcard|storage|data|opt|etc|root)\/[^\s"'`<>|]+)/gi;
+const ABS_PATH_FRAGMENT_RE = /(?:[A-Za-z]:[\\/][^\s"'`<>|]*|\\\\[^\s"'`<>|]*|\/(?:Users|home|var|tmp|mnt|sdcard|storage|data|opt|etc|root)\/[^\s"'`<>|]*)/gi;
+const DRIVE_PREFIX_RE = /^[A-Za-z]:$/;
+const BARE_UNIX_ROOT_RE = /^\/(?:Users|home|var|tmp|mnt|sdcard|storage|data|opt|etc|root)\/+$/i;
 
 /**
  * @typedef {{
@@ -100,14 +102,19 @@ function sanitizeLabel(raw, fallback = '(không tên)') {
     const s = String(raw ?? '').trim();
     if (!s) return fallback;
     const cleaned = s.replace(ABS_PATH_FRAGMENT_RE, (frag) => {
+        if (BARE_UNIX_ROOT_RE.test(frag)) return '';
         const parts = frag.split(/[\\/]+/).filter(Boolean);
-        return parts.length ? parts[parts.length - 1] : fallback;
-    });
+        const leaf = parts.length ? parts[parts.length - 1] : '';
+        if (!leaf || DRIVE_PREFIX_RE.test(leaf)) return '';
+        return leaf;
+    }).replace(/\s{2,}/g, ' ').trim();
+    if (!cleaned || DRIVE_PREFIX_RE.test(cleaned)) return fallback;
     if (cleaned.includes('\\')) {
         const parts = cleaned.split(/[\\/]+/).filter(Boolean);
-        return parts.length ? parts[parts.length - 1] : fallback;
+        const leaf = parts.length ? parts[parts.length - 1] : '';
+        return !leaf || DRIVE_PREFIX_RE.test(leaf) ? fallback : leaf;
     }
-    return cleaned || fallback;
+    return cleaned;
 }
 
 /**
@@ -118,9 +125,10 @@ function sanitizeLabel(raw, fallback = '(không tên)') {
  */
 function sanitizeBasename(raw, fallback = '(không tên)') {
     const s = String(raw ?? '').trim();
-    if (!s) return fallback;
+    if (!s || BARE_UNIX_ROOT_RE.test(s)) return fallback;
     const parts = s.split(/[\\/]+/).filter(Boolean);
     const leaf = parts.length ? parts[parts.length - 1] : '';
+    if (!leaf || DRIVE_PREFIX_RE.test(leaf)) return fallback;
     return sanitizeLabel(leaf, fallback);
 }
 
