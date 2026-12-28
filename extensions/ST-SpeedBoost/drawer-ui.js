@@ -1592,6 +1592,8 @@ export function createDrawerUi(handle = {}) {
                 pickerOpenerEl = null;
                 if (shouldReopen) {
                     controlCenter?.open('dock', opener || document.getElementById('st_sb_open_center_btn'));
+                } else if (opener && opener.isConnected !== false) {
+                    try { opener.focus?.(); } catch {}
                 }
             },
             onCancel: () => {
@@ -1602,6 +1604,8 @@ export function createDrawerUi(handle = {}) {
                 pickerOpenerEl = null;
                 if (shouldReopen) {
                     controlCenter?.open('dock', opener || document.getElementById('st_sb_open_center_btn'));
+                } else if (opener && opener.isConnected !== false) {
+                    try { opener.focus?.(); } catch {}
                 }
             },
         });

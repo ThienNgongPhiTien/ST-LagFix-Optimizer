@@ -358,7 +358,10 @@ export function createBloatInspectorPanel(ctx) {
                 if (res.updatedScan) {
                     ctx.renderScanReport(res.updatedScan);
                 }
-                toastFn(matchRes?.message || `Đã dọn xong: ${itemTitle}`, 'success', 5500);
+                const toastVariant = matchRes?.status === 'failed'
+                    ? 'error'
+                    : (matchRes?.status === 'skipped' ? 'warning' : 'success');
+                toastFn(matchRes?.message || `Đã dọn xong: ${itemTitle}`, toastVariant, 5500);
             } catch (err) {
                 toastFn(`Lỗi kết nối khi dọn rác: ${err?.message || 'Không xác định'}`, 'error', 6500);
             } finally {
