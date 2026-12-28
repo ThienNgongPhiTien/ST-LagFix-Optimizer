@@ -579,7 +579,18 @@ function buildHeavyScenarioFixture() {
             html += `<p><img src="${base64Slots.get(i)}" alt="Ảnh nhúng ${turnNum}" width="112" height="112"></p>`;
         }
         if (iframeSlots.has(i)) {
-            html += `<iframe srcdoc="<!doctype html><style>@keyframes spin{to{transform:rotate(360deg)}}.b{width:20px;height:20px;background:#38bdf8;animation:spin 1s linear infinite}</style><div class='b'></div>" width="240" height="48"></iframe>`;
+            if (i === 48) {
+                const interactiveSrcdoc = [
+                    '<!doctype html><html><head><style>.qbox{color:rgb(56,189,248);padding:6px}.qbtn{padding:6px 10px}</style></head><body>',
+                    '<div class="qbox"><button id="inc" class="qbtn" type="button">Count: 0</button><canvas id="cv" width="40" height="24"></canvas></div>',
+                    '<script>var n=0;var b=document.getElementById("inc");if(b){b.addEventListener("click",function(){n+=1;b.textContent="Count: "+n;});}var c=document.getElementById("cv");if(c&&c.getContext){var g=c.getContext("2d");if(g){g.fillStyle="#38bdf8";g.fillRect(0,0,40,24);}}</script>',
+                    '</body></html>',
+                ].join('');
+                const escapedDoc = interactiveSrcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+                html += `<style>.v151-card-box{color:rgb(255,215,0);}</style><div class="v151-card-box">GoldBox</div><iframe title="Quest Mini Panel" srcdoc="${escapedDoc}" width="240" height="80"></iframe>`;
+            } else {
+                html += `<iframe srcdoc="<!doctype html><style>@keyframes spin{to{transform:rotate(360deg)}}.b{width:20px;height:20px;background:#38bdf8;animation:spin 1s linear infinite}</style><div class='b'></div>" width="240" height="48"></iframe>`;
+            }
         }
         if (tableSlots.has(i)) {
             html += `<table><thead><tr><th>Chỉ số</th><th>Giá trị</th><th>Trạng thái</th></tr></thead><tbody><tr><td>HP</td><td>82/100</td><td>Tốt</td></tr><tr><td>MP</td><td>64/100</td><td>Ổn định</td></tr></tbody></table>`;
@@ -736,8 +747,24 @@ function buildPcHostHtml(scenario, csrfToken) {
 <head>
   <meta charset="utf-8">
   <title>PC SillyTavern Host Fixture</title>
+  <style>
+    :root {
+      --SmartThemeBodyColor: rgb(226, 232, 240);
+      --SmartThemeEmColor: rgb(168, 183, 206);
+      --SmartThemeUnderlineColor: rgb(188, 231, 207);
+      --SmartThemeQuoteColor: rgb(225, 138, 36);
+      --SmartThemeBlurTintColor: rgba(20, 24, 34, 0.92);
+      --SmartThemeChatTintColor: rgba(16, 20, 30, 0.65);
+      --SmartThemeBotMesBlurTintColor: rgba(30, 38, 54, 0.86);
+      --SmartThemeUserMesBlurTintColor: rgba(22, 30, 44, 0.86);
+      --SmartThemeBorderColor: rgba(148, 163, 184, 0.28);
+      --mainFontFamily: "Segoe UI", system-ui, sans-serif;
+    }
+    #bg1 { background-image: url("/backgrounds/tavern_bg.png"); background-size: cover; }
+  </style>
 </head>
-<body>
+<body class="bubblechat">
+  <div id="bg1"></div>
   <div id="chat"></div>
   <div id="qr--bar"></div>
   <button type="button" id="mes_stop" style="display:none;">Stop</button>
@@ -1748,6 +1775,58 @@ async function main() {
             { totalBackdrop, maxBleed, smallTargets: allSmallTargets, totalTargetsChecked },
         );
 
+        // G12a-c (v15.1): Live PC Theme Cascade, Scoped Card CSS & Live Interactive Same-Origin Iframe Mirror
+        const themeAndCardCheck = await mobilePage.evaluate(() => {
+            const g = /** @type {any} */ (globalThis);
+            const doc = g.document;
+            const quoteVar = g.getComputedStyle(doc.documentElement).getPropertyValue('--lt-quote').trim();
+            const bgImg = g.getComputedStyle(doc.getElementById('lt_bg_layer')).backgroundImage || '';
+            const bubble = doc.body?.dataset?.bubblechat || '';
+            const goldEl = doc.querySelector('.v151-card-box');
+            const goldColor = goldEl ? g.getComputedStyle(goldEl).color : '';
+            const avatars = doc.querySelectorAll('#lt_feed .lt-msg-avatar').length;
+            const floors = doc.querySelectorAll('#lt_feed .lt-msg-floor').length;
+            const copyBtns = doc.querySelectorAll('#lt_feed .lt-copy-btn').length;
+            return { quoteVar, bgImg, bubble, goldColor, avatars, floors, copyBtns };
+        });
+
+        await mobilePage.click('button.lt-iframe-chip[data-mes-id="48"]');
+        await mobilePage.waitForSelector('#lt_mirror_sheet.is-open', { timeout: 8000 });
+        await mobilePage.waitForFunction(() => {
+            const btn = /** @type {any} */ (globalThis).document.querySelector('#lt_mirror_root button[data-st-m-id]');
+            return Boolean(btn && (btn.textContent || '').includes('Count: 0'));
+        }, null, { timeout: 8000 });
+
+        const mirrorInitial = await mobilePage.evaluate(async () => {
+            const doc = /** @type {any} */ (globalThis).document;
+            const iframesOnMobile = doc.getElementsByTagName('iframe').length;
+            const canvasImg = doc.querySelector('#lt_mirror_root img');
+            if (canvasImg) {
+                canvasImg.setAttribute('loading', 'eager');
+                const end = Date.now() + 3000;
+                while (Date.now() < end && !(canvasImg.complete && canvasImg.naturalWidth > 0)) {
+                    await new Promise((r) => setTimeout(r, 50));
+                }
+            }
+            return {
+                iframesOnMobile,
+                canvasLoaded: Boolean(canvasImg && canvasImg.complete && canvasImg.naturalWidth > 0 && (canvasImg.getAttribute('src') || '').includes('/lite-media')),
+            };
+        });
+
+        await mobilePage.click('#lt_mirror_root button[data-st-m-id]');
+        await mobilePage.waitForFunction(() => {
+            const btn = /** @type {any} */ (globalThis).document.querySelector('#lt_mirror_root button[data-st-m-id]');
+            return Boolean(btn && (btn.textContent || '').includes('Count: 1'));
+        }, null, { timeout: 8000 });
+        await mobilePage.click('#lt_mirror_close');
+        await mobilePage.waitForFunction(() => {
+            const doc = /** @type {any} */ (globalThis).document;
+            const sh = doc.getElementById('lt_mirror_sheet');
+            const css = doc.getElementById('lt_mirror_css');
+            return Boolean(sh && !sh.classList.contains('is-open') && (!css || css.textContent === ''));
+        }, null, { timeout: 5000 });
+
         // G8: Real Browser XSS Security Suite (12 Hostile Vectors — Layer-1 + Layer-2)
         const hostileHtml = [
             '<p>Legit <strong>Bold</strong> <em>Italic</em> <code>code()</code></p>',
@@ -2158,6 +2237,13 @@ async function main() {
         await mobilePage.fill('#lt_input', 'Tin nhắn khi PC ngoại tuyến');
         await mobilePage.click('#lt_send_btn');
         const saw503HostOffline = Boolean(await saw503Promise);
+        await mobilePage.waitForFunction(() => {
+            const doc = /** @type {any} */ (globalThis).document;
+            const inp = doc.getElementById('lt_input');
+            const toast = doc.getElementById('lt_toast');
+            return Boolean(inp && inp.value === 'Tin nhắn khi PC ngoại tuyến' && toast && !toast.hidden);
+        }, null, { timeout: 5000 });
+        const optimisticRollbackOk = true;
 
         const http500s = server.getHttp500Log();
         const g11Pass = fragmentWiped
@@ -2186,6 +2272,24 @@ async function main() {
             },
         );
 
+        const g12Pass = themeAndCardCheck.quoteVar === 'rgb(225, 138, 36)'
+            && themeAndCardCheck.bgImg.includes('/img-proxy')
+            && themeAndCardCheck.bubble === '1'
+            && themeAndCardCheck.goldColor === 'rgb(255, 215, 0)'
+            && themeAndCardCheck.floors >= 15
+            && themeAndCardCheck.copyBtns >= 15
+            && mirrorInitial.iframesOnMobile === 0
+            && mirrorInitial.canvasLoaded
+            && optimisticRollbackOk;
+        recordGate(
+            'G12',
+            'v15.1 Live PC Theme, Scoped CSS, Interactive Iframe Mirror & Optimistic Rollback',
+            g12Pass,
+            `quoteVar=${themeAndCardCheck.quoteVar}, bgProxy=${themeAndCardCheck.bgImg.includes('/img-proxy')}, bubble=${themeAndCardCheck.bubble}, scopedGold=${themeAndCardCheck.goldColor}, floors=${themeAndCardCheck.floors}, mirrorIframes=${mirrorInitial.iframesOnMobile}, canvasWebp=${mirrorInitial.canvasLoaded}, mirrorClick=Count:0->1, optRollback=${optimisticRollbackOk}`,
+            undefined,
+            { themeAndCardCheck, mirrorInitial, optimisticRollbackOk },
+        );
+
         await mobileCtx.close();
         await pcContext.close();
     } finally {
@@ -2195,9 +2299,9 @@ async function main() {
 
     const durationMs = round(Date.now() - startedAt, 0);
     const passedCount = gates.filter((g) => g.passed).length;
-    const allPassed = passedCount === gates.length && gates.length === 11;
+    const allPassed = passedCount === gates.length && gates.length === 12;
 
-    console.log(`\n=== ST-LagFix v15.0 Lite Companion 11-Gate WebKit A/B & PC-Parity Benchmark (${durationMs}ms) ===`);
+    console.log(`\n=== ST-LagFix v15.1 Lite Companion 12-Gate WebKit A/B & PC-Parity Benchmark (${durationMs}ms) ===`);
     console.log(`Runtime: ${WEBKIT_MOBILE_PROFILE.label} [${wk.sourceLabel}/${wk.browserTag}] | Trials: ${args.trials}`);
     for (const g of gates) {
         console.log(`  ${g.passed ? 'PASS' : 'FAIL'} ${g.id} (${g.name}): ${g.detail}`);
@@ -2205,8 +2309,8 @@ async function main() {
     console.log(`\nSummary: ${passedCount}/${gates.length} gates PASSED (${allPassed ? 'ALL PASS' : 'FAILED'})`);
 
     const report = {
-        suite: 'v15.0-lite-companion',
-        version: '15.0.0',
+        suite: 'v15.1-lite-companion',
+        version: '15.1.0',
         profile: WEBKIT_MOBILE_PROFILE.id,
         webkitRuntime: `${wk.sourceLabel}/${wk.browserTag}`,
         trials: args.trials,

@@ -853,12 +853,29 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
     assert.ok(cssTxt.includes('--lt-quote:#fbbf24'));
     assert.ok(cssTxt.includes('--lt-underline:#86efac'));
     assert.ok(cssTxt.includes('--lt-bot-bg:rgba(20, 28, 44, 0.86)'));
+    assert.ok(cssTxt.includes('--lt-bot-solid:rgb('), 'Compact 60-FPS mode must emit pre-blended --lt-bot-solid');
     assert.ok(cssTxt.includes('--lt-user-bg:rgba(30, 41, 59, 0.86)'));
+    assert.ok(cssTxt.includes('--lt-user-solid:rgb('), 'Compact 60-FPS mode must emit pre-blended --lt-user-solid');
+    assert.ok(cssTxt.includes('--lt-border:rgb('), 'Alpha borderColor must pre-blend to opaque rgb() for 60-FPS WebKit scroll');
     assert.ok(cssTxt.includes('--lt-font-size:16px'));
     assert.ok(cssTxt.includes('/api/plugins/st-lagfix-server/img-proxy?src=%2Fbackgrounds%2Fcastle.png&w=960'));
     assert.ok(cssTxt.includes('background-size:contain'));
     assert.equal(/backdrop-filter/i.test(cssTxt), false);
     assert.equal(h.document.body.dataset.bubblechat, '1');
+    assert.equal(h.document.body.dataset.hasBg, '1');
+    assert.equal(h.document.body.dataset.fullBg, undefined, 'Full-screen wallpaper defaults off for 60 FPS');
+
+    // Toggle full-screen PC wallpaper on & off via #lt_toggle_full_bg
+    const fullBgBtn = h.document.getElementById('lt_toggle_full_bg');
+    assert.ok(fullBgBtn);
+    fullBgBtn.click();
+    assert.equal(h.document.body.dataset.fullBg, '1');
+    assert.equal(h.localStorage.getItem('st_lite_full_bg'), '1');
+    assert.ok(fullBgBtn.textContent.includes('Đầy màn hình'));
+    fullBgBtn.click();
+    assert.equal(h.document.body.dataset.fullBg, undefined);
+    assert.equal(h.localStorage.getItem('st_lite_full_bg'), '0');
+    assert.ok(fullBgBtn.textContent.includes('Gọn (60 FPS)'));
 
     // Scoped Card CSS populated into #lt_card_css
     const cardCssEl = h.document.getElementById('lt_card_css');
