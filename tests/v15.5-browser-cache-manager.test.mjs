@@ -1054,6 +1054,7 @@ test('V15.5-2.10: Help toggle, JSON Export download, HTTP LAN / WebKit tab notic
 
     const createdBlobs = [];
     const revokedUrls = [];
+    const scheduledRevokes = [];
     const lanWin = {
         navigator: {},
         caches: undefined,
@@ -1061,6 +1062,10 @@ test('V15.5-2.10: Help toggle, JSON Export download, HTTP LAN / WebKit tab notic
             deleteDatabase() { return {}; },
         },
         __ST_V9_PRESET_MIRROR__: { active: true },
+        setTimeout(fn) {
+            scheduledRevokes.push(fn);
+            return { unref() {} };
+        },
         Blob: class MockBlob {
             constructor(parts, options) {
                 this.parts = parts;
@@ -1093,9 +1098,12 @@ test('V15.5-2.10: Help toggle, JSON Export download, HTTP LAN / WebKit tab notic
     assert.equal(mount.querySelector('[data-group-id="prefix:other"]'), null);
     assert.equal(mount.querySelector('[data-group-id="protected:st-lagfix"]'), null);
 
-    // Export JSON triggers download & revokes URL
+    // Export JSON triggers download & defers URL revocation for WebKit safety
     mount.querySelector('#st_bc_export_btn')?.click();
     assert.equal(createdBlobs.length, 1);
+    assert.deepEqual(revokedUrls, []);
+    assert.equal(scheduledRevokes.length, 1);
+    scheduledRevokes[0]();
     assert.deepEqual(revokedUrls, ['blob:mock-backup']);
     const exported = JSON.parse(createdBlobs[0].parts[0]);
     assert.equal(exported.count, 3);

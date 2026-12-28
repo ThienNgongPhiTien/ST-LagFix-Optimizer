@@ -1289,6 +1289,7 @@ export function createDrawerUi(handle = {}) {
 
         /** @param {boolean} shouldRefreshExisting */
         const ensureBrowserCacheManagerMounted = (shouldRefreshExisting) => {
+            if (drawerDestroyed) return;
             if (!browserCacheManagerHandle) {
                 const root = document.getElementById('st_sb_browser_cache_mount');
                 if (root) {

@@ -4259,11 +4259,11 @@ button.st-cc-health-badge:active {
 }
 
 [data-st-scheme="light"] .st-bc-status.is-err,
-[data-st-scheme="light"] .st-bc-btn-danger,
-[data-st-scheme="light"] .st-bc-btn-del-group,
-[data-st-scheme="light"] .st-bc-btn-del-key,
-[data-st-scheme="light"] .st-bc-btn-del-cache,
-[data-st-scheme="light"] .st-bc-btn-del-idb {
+[data-st-scheme="light"] .st-bc-btn-danger:not(:disabled),
+[data-st-scheme="light"] .st-bc-btn-del-group:not(:disabled),
+[data-st-scheme="light"] .st-bc-btn-del-key:not(:disabled),
+[data-st-scheme="light"] .st-bc-btn-del-cache:not(:disabled),
+[data-st-scheme="light"] .st-bc-btn-del-idb:not(:disabled) {
     color: #b91c1c;
 }
 

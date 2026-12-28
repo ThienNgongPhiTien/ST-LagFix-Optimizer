@@ -1830,6 +1830,7 @@ export function mountBrowserCacheManager(mountEl, opts = {}) {
     });
 
     on(exportBtn, 'click', () => {
+        rescanWebStorages();
         const json = exportStorageBackupJson(localStore);
         const count = localReport.totalKeys;
         try {
@@ -1847,7 +1848,11 @@ export function mountBrowserCacheManager(mountEl, opts = {}) {
                 link.click?.();
                 link.remove?.();
                 if (typeof UrlApi.revokeObjectURL === 'function') {
-                    UrlApi.revokeObjectURL(url);
+                    const st = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+                    const tid = st(() => {
+                        try { UrlApi.revokeObjectURL(url); } catch {}
+                    }, 1000);
+                    if (tid && typeof tid === 'object' && typeof tid.unref === 'function') tid.unref();
                 }
             }
             setStatus(`Đã xuất bản sao lưu JSON (${count} khóa).`, 'ok');
