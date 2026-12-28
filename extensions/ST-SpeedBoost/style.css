@@ -1600,26 +1600,34 @@ button.st-cc-health-badge:active {
 
 .st-cc-quick-list.st-cc-bento-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
-    gap: 7px;
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+    gap: 6px;
     align-items: stretch;
 }
 
 .st-cc-bento-stack {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 6px;
     min-width: 0;
 }
 
-.st-cc-sr-check {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: 0;
-    padding: 0;
-    opacity: 0;
-    pointer-events: none;
+.st-cc-sr-check,
+.st-cc-bento-tile > input.st-cc-sr-check[type="checkbox"] {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 1px !important;
+    height: 1px !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    opacity: 0 !important;
+    overflow: hidden !important;
+    clip-path: inset(50%) !important;
+    pointer-events: none !important;
 }
 
 .st-cc-quick-row {
@@ -1676,14 +1684,15 @@ button.st-cc-health-badge:active {
 }
 
 .st-cc-bento-tile--main {
-    min-height: 112px;
-    padding: 11px;
+    min-height: 0;
+    padding: 9px 10px;
+    gap: 6px;
 }
 
 .st-cc-bento-tile--sub {
     flex: 1 1 auto;
-    padding: 8px 9px;
-    gap: 5px;
+    padding: 7px 9px;
+    gap: 4px;
 }
 
 .st-cc-bento-top,
