@@ -1688,6 +1688,41 @@ test('V14.4.2: Tab 2 shows default-excluded .acu-desk-pet with 1-click "Gom vào
     });
 });
 
+test('V15.3.1: Tab 2 shows default-excluded #lhlv-fab with 1-click "Gom vào khay" opt-in button', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    await withIntegrationGlobals(env, async () => {
+        const fab = env.doc.createElement('div');
+        fab.id = 'lhlv-fab';
+        fab.setAttribute('title', 'Main Card Dashboard');
+        fab.style.position = 'fixed';
+        fab.style.left = '24px';
+        fab.style.top = '260px';
+        fab.getBoundingClientRect = () => ({ left: 24, top: 260, width: 60, height: 60, right: 84, bottom: 320 });
+        env.body.appendChild(fab);
+
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        const dockToggle = env.doc.getElementById('st_sb_dock_enabled');
+        dockToggle.checked = true;
+        dockToggle.dispatchEvent({ type: 'change', target: dockToggle });
+
+        const optInBtn = env.doc.querySelector('[data-default-excluded="1"]');
+        assert.ok(optInBtn, 'Tab 2 must render default-excluded #lhlv-fab row with data-default-excluded="1"');
+        assert.match(optInBtn.textContent, /Gom vào khay/i);
+        assert.equal(fab.getAttribute('data-st-dock'), null, '#lhlv-fab stays free until user opts in');
+
+        optInBtn.click();
+        assert.equal(fab.getAttribute('data-st-dock'), 'parked', 'Clicking "Gom vào khay" must dock #lhlv-fab immediately');
+        assert.equal(env.doc.querySelector('[data-default-excluded="1"]'), null);
+
+        /** @type {any} */ (ui).destroy?.();
+    });
+});
+
 test('V14.4.2-Theme: Control Center header shortcut, Tab 2 Theme Studio live preview & dock border re-sync on toggle', async () => {
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
 

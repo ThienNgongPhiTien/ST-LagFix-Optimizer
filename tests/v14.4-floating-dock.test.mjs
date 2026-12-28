@@ -2006,3 +2006,161 @@ test('V14.5.1: parked widgets stay hidden after closing panels (visibility reset
 
     ctrl.destroy();
 });
+
+// ---------------------------------------------------------------------------
+// 11. V15.3.1 Regressions — Default exclusion for #lhlv-fab main emblem FAB
+//     + slim vertical edge tabs (18x64) inside pointer-events:none roots
+// ---------------------------------------------------------------------------
+test('V15.3.1-1: #lhlv-fab is excluded by default like .acu-desk-pet with persistent 1-click opt-in and reset', async () => {
+    const { DEFAULT_EXCLUDED_RULES, createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    assert.equal(DEFAULT_EXCLUDED_RULES.includes('#lhlv-fab'), true, 'DEFAULT_EXCLUDED_RULES must include #lhlv-fab');
+
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+    const mainFab = makeFixedWidget({
+        id: 'lhlv-fab',
+        title: 'Main Card Dashboard',
+        left: 24,
+        top: 260,
+        width: 60,
+        height: 60,
+        inlineStyle: { left: '24px', top: '260px' },
+    });
+    env.body.appendChild(mainFab);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+
+    const stateDefault = ctrl.getState();
+    assert.equal(stateDefault.dockedCount, 0, '#lhlv-fab must stay outside the dock by default');
+    assert.equal(mainFab.getAttribute('data-st-dock'), null);
+    const fabInfo = stateDefault.widgets.find((w) => w.id === 'lhlv-fab');
+    assert.ok(fabInfo);
+    assert.equal(fabInfo.excluded, true);
+    assert.equal(fabInfo.excludedBy, 'default');
+    assert.equal(fabInfo.matchedRule, '#lhlv-fab');
+
+    ctrl.setWidgetExcluded(fabInfo.fingerprint, false);
+    assert.equal(ctrl.getState().dockedCount, 1, '1-click opt-in must dock #lhlv-fab immediately');
+    assert.equal(mainFab.getAttribute('data-st-dock'), 'parked');
+    const persisted = JSON.parse(env.storage.getItem('st_sb_floating_dock_v1') || '{}');
+    assert.ok(Array.isArray(persisted.includedDefaults) && persisted.includedDefaults.includes('#lhlv-fab'));
+
+    ctrl.destroy();
+    const ctrl2 = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl2.setEnabled(true);
+    assert.equal(ctrl2.getState().dockedCount, 1, 'Opt-in for #lhlv-fab must persist across reload');
+
+    ctrl2.resetExcluded();
+    assert.equal(ctrl2.getState().dockedCount, 0, 'resetExcluded() must restore default exclusion for #lhlv-fab');
+    assert.equal(mainFab.getAttribute('data-st-dock'), null);
+    assert.equal(mainFab.style.getPropertyValue('left'), '24px');
+
+    ctrl2.destroy();
+});
+
+test('V15.3.1-2: slim vertical edge tabs (18x64) dock cleanly even beside an open sibling modal while tiny dots & tall sidebars stay rejected', async () => {
+    const {
+        classifyFloatingWidget,
+        createFloatingDockController,
+    } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+    const opts = { body: env.body, viewportW: 1280, viewportH: 800, getComputedStyleFn: env.getComputedStyleFn };
+
+    // Positive slim vertical edge tabs
+    const edgeTab = makeFixedWidget({
+        id: 'sfn-edge-bar',
+        classes: ['sfn-edge-bar'],
+        title: 'Edge Forum Tab',
+        left: 1262,
+        top: 200,
+        width: 18,
+        height: 64,
+        textContent: 'Forum',
+    });
+    const tallerTab = makeFixedWidget({
+        id: 'ext-tall-edge-tab',
+        left: 1256,
+        top: 320,
+        width: 24,
+        height: 110,
+        title: 'Side Tab',
+    });
+
+    // Negative controls that must STILL be rejected
+    const tinyDot = makeFixedWidget({ id: 'tiny-dot', left: 1260, top: 40, width: 16, height: 16 });
+    const smallBadge = makeFixedWidget({ id: 'small-badge', left: 1260, top: 80, width: 18, height: 28 });
+    const thinSplitter = makeFixedWidget({ id: 'thin-splitter', left: 1270, top: 120, width: 10, height: 80 });
+    const tallSidebar = makeFixedWidget({ id: 'tall-sidebar', left: 1260, top: 100, width: 18, height: 300 });
+
+    assert.equal(classifyFloatingWidget(edgeTab, opts)?.kind, 'icon');
+    assert.equal(classifyFloatingWidget(tallerTab, opts)?.kind, 'icon');
+    assert.equal(classifyFloatingWidget(tinyDot, opts), null, '16x16 tiny dot must stay rejected');
+    assert.equal(classifyFloatingWidget(smallBadge, opts), null, '18x28 small badge must stay rejected');
+    assert.equal(classifyFloatingWidget(thinSplitter, opts), null, '10x80 ultra-thin splitter must stay rejected');
+    assert.equal(classifyFloatingWidget(tallSidebar, opts), null, '18x300 tall sidebar must stay rejected');
+
+    // Mount #sfn-edge-bar inside a pointer-events:none fixed root alongside an open modal containing a visible <textarea>
+    const forumRoot = createMockElement('div', {
+        id: 'ext-forum-root',
+        rect: { left: 0, top: 0, width: 0, height: 0 },
+        computed: { position: 'fixed', display: 'inline', pointerEvents: 'none', zIndex: '2147483646' },
+    });
+    const siblingModal = makeFixedWidget({
+        tag: 'section',
+        classes: ['sfn-phone'],
+        left: 820,
+        top: 32,
+        width: 440,
+        height: 700,
+    });
+    siblingModal.appendChild(createMockElement('textarea', {
+        id: 'sfn-reply-content',
+        rect: { left: 840, top: 500, width: 380, height: 80 },
+    }));
+    forumRoot.appendChild(edgeTab);
+    forumRoot.appendChild(siblingModal);
+    env.body.appendChild(forumRoot);
+
+    let clicks = 0;
+    edgeTab.addEventListener('click', () => { clicks++; });
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+
+    const parked = ctrl.getState();
+    assert.equal(parked.dockedCount, 1, 'Slim vertical edge tab must be docked while sibling modal with textarea is ignored');
+    assert.equal(edgeTab.getAttribute('data-st-dock'), 'parked');
+    assert.equal(edgeTab.style.getPropertyValue('visibility'), 'hidden');
+    assert.equal(edgeTab.style.getPropertyPriority('visibility'), 'important');
+    assert.equal(edgeTab.style.getPropertyValue('pointer-events'), 'none');
+    assert.equal(edgeTab.style.getPropertyPriority('pointer-events'), 'important');
+    assert.equal(siblingModal.getAttribute('data-st-dock'), null);
+
+    // Open dock -> projects edgeTab with right:auto !important and sensible icon scale (46/64)
+    ctrl.open();
+    assert.equal(edgeTab.getAttribute('data-st-dock'), 'projected');
+    assert.equal(edgeTab.style.getPropertyValue('right'), 'auto');
+    assert.equal(edgeTab.style.getPropertyPriority('right'), 'important');
+    assert.equal(edgeTab.style.getPropertyValue('visibility'), 'visible');
+    assert.equal(edgeTab.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(edgeTab.style.getPropertyValue('transform'), `scale(${46 / 64})`);
+
+    // Click inside dock -> original click listener fires and dock auto-collapses
+    edgeTab.click();
+    env.doc.dispatchEvent({ type: 'click', target: edgeTab, composedPath: () => [edgeTab, forumRoot, env.body] });
+    assert.equal(clicks, 1);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ctrl.getState().isOpen, false);
+    assert.equal(edgeTab.getAttribute('data-st-dock'), 'parked');
+
+    // Disable dock -> lossless restore
+    ctrl.setEnabled(false);
+    assert.equal(edgeTab.getAttribute('data-st-dock'), null);
+    assert.equal(edgeTab.style.getPropertyValue('right'), '');
+    assert.equal(edgeTab.style.getPropertyValue('left'), '');
+    assert.equal(edgeTab.style.getPropertyValue('visibility'), '');
+    assert.equal(edgeTab.style.getPropertyValue('pointer-events'), '');
+
+    ctrl.destroy();
+});

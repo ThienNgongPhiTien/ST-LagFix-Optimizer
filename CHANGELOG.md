@@ -4,6 +4,18 @@
 
 ---
 
+## [15.3.1] - 2026-12-29 — Tinh Chỉnh Bộ Gom Nút Nổi (Giữ Nổi Mặc Định `#lhlv-fab` & Hỗ Trợ Thẻ Dọc Bám Mép Mảnh)
+
+> Bản vá gọn cải thiện độ thông minh khi nhận diện và loại trừ mặc định của **Bộ Gom Nút Nổi (Floating Dock)** trong `ST-SpeedBoost`. Giữ nguyên **`0 npm install`**, `PolyForm Strict License 1.0.0`, `SAVE-SAFETY-INVARIANTS.md` (`0` lần ghi `POST /api/settings/save`, `100%` nguyên bản prompt & lưu dữ liệu), `extensions/ST-SpeedBoost/index.js` (`628/650` dòng), `modules/patcher.mjs` (`598/600` dòng) và `extensions/ST-SpeedBoost/server-ram-panel.js` (`0` dòng thay đổi).
+
+- **🧲 Loại Trừ Mặc Định Nút Bảng Chính `#lhlv-fab` ([extensions/ST-SpeedBoost/floating-dock.js](extensions/ST-SpeedBoost/floating-dock.js)):**
+  - Bổ sung `'#lhlv-fab'` vào `DEFAULT_EXCLUDED_RULES` (cùng cơ chế với `.acu-desk-pet`): mặc định luôn giữ nổi bên ngoài để người dùng bấm mở bảng điều khiển chính của thẻ nhanh chóng, đồng thời vẫn hiển thị trong **Tab 2 (Bộ Gom Nút Nổi)** với nút 1 chạm **"Gom vào khay"** (tự lưu qua `includedDefaults` và khôi phục mặc định khi bấm **"Đặt lại loại trừ"**).
+- **📐 Nhận Diện & Gom Gọn Thẻ Dọc Bám Mép Mảnh (`14–44px × 36–140px`) ([extensions/ST-SpeedBoost/floating-dock.js](extensions/ST-SpeedBoost/floating-dock.js)):**
+  - Mở rộng `classifyFloatingWidget()` nhận thêm các thẻ dọc bám mép màn hình siêu mảnh (ví dụ tab cạnh `18×64px` dạng `#sfn-edge-bar`) vào khay gom mà vẫn chặn sạch chấm nhỏ (`16×16px`), huy hiệu nhỏ (`18×28px`), vạch chia mỏng (`10×80px`) và thanh bên cao (`18×300px`).
+  - Tách kiểm tra từ chối cấu trúc (`isStructurallyDenyListed`) khi duyệt khung bọc trong suốt `pointer-events: none` / `0×0` để vẫn tìm và gom được nút nổi ngay cả khi hộp thoại anh em bên trong cùng khung bọc đang mở ô nhập chữ (bản thân hộp thoại và ô nhập vẫn bị chặn tuyệt đối bởi `isDenyListedElement`).
+- **🧪 Kiểm Thử Hồi Quy ([tests/v14.4-floating-dock.test.mjs](tests/v14.4-floating-dock.test.mjs), [tests/v14.4-drawer-integration.test.mjs](tests/v14.4-drawer-integration.test.mjs)):**
+  - Bổ sung 3 ca kiểm thử cho `#lhlv-fab` mặc định giữ nổi + gom 1 chạm/đặt lại, và thẻ dọc bám mép `18×64px` đặt cạnh hộp thoại chứa `<textarea>` mở sẵn (`41/41 PASS`, `oxlint` + `typecheck` = `0` lỗi).
+
 ## [15.3.0] - 2026-12-28 — Tăng Tốc Toàn Diện SillyTavern Gốc Trên Điện Thoại (Android & iPhone LAN): Cache Nén 2–16 MB + TTL 300s, Dàn Tải Mượt 100% Extension/Script, WebP Thumbnail & Tải Lười Avatar Persona
 
 > Bản phát hành tập trung tăng tốc triệt để **giao diện SillyTavern gốc `100%`** trên cả **Android và iPhone qua Wi-Fi LAN** mà không cần tắt các extension hay script bên thứ 3 theo mặc định, đồng thời lược bỏ toàn bộ tầng Lite Companion cũ để giảm mạnh độ phức tạp bảo trì. Giữ nguyên **`0 npm install`**, `PolyForm Strict License 1.0.0`, `SAVE-SAFETY-INVARIANTS.md` (`0` lần ghi `POST /api/settings/save` từ extension, `100%` nguyên bản từng byte prompt & lưu dữ liệu), `extensions/ST-SpeedBoost/index.js` (`628/650` dòng), `modules/patcher.mjs` (`598/600` dòng) và `extensions/ST-SpeedBoost/server-ram-panel.js` (`0` dòng thay đổi).
