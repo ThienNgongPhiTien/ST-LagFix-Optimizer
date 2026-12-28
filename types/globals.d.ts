@@ -24,6 +24,9 @@ interface StLagFixGlobals {
     __ST_PRE_DEFER_TH_IFRAME__?: (el: any, text: string, meta?: any) => boolean;
     __ST_V9_CANCEL_TH_IFRAME__?: (el: any) => void;
     __ST_V9_WRITE_TH_IFRAME_NOW__?: (el: any, html: string) => void;
+    __ST_V9_DISABLE_MOBILE_TH_SCRIPT_GATE__?: boolean;
+    __ST_V9_MOBILE_TH_GATE__?: Record<string, any>;
+    __ST_V9_FLUSH_TH_IFRAMES__?: () => Record<string, any>;
 
     __ST_SERVER_RAM_BUS__?: {
         caches: Record<string, any>;
@@ -146,6 +149,9 @@ declare var __ST_V9_IFRAME_SCHED_STATS__: Record<string, any> | undefined;
 declare var __ST_PRE_DEFER_TH_IFRAME__: ((el: any, text: string, meta?: any) => boolean) | undefined;
 declare var __ST_V9_CANCEL_TH_IFRAME__: ((el: any) => void) | undefined;
 declare var __ST_V9_WRITE_TH_IFRAME_NOW__: ((el: any, html: string) => void) | undefined;
+declare var __ST_V9_DISABLE_MOBILE_TH_SCRIPT_GATE__: boolean | undefined;
+declare var __ST_V9_MOBILE_TH_GATE__: Record<string, any> | undefined;
+declare var __ST_V9_FLUSH_TH_IFRAMES__: (() => Record<string, any>) | undefined;
 
 declare var __ST_SERVER_RAM_BUS__: ({ caches: Record<string, any>; [key: string]: any }) | undefined;
 declare var __ST_SERVER_RAM_CFG__: Record<string, any> | null | undefined;

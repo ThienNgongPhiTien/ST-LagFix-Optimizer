@@ -326,6 +326,7 @@ test('V15.2-W1-2: shouldGateMobileThScript & createThIframeScheduler mobile gate
         assert.equal(isCriticalMvuCoreThScript({ id: 'TH-script--MVU Engine--mvu-core-id' }, 'console.log(1)'), true);
         assert.equal(isCriticalMvuCoreThScript({ id: 'TH-script--Schema--s1' }, 'registerMvuSchema(schema)'), true);
         assert.equal(isCriticalMvuCoreThScript({ id: 'TH-script--Updater--s2' }, 'MagVarUpdate()'), true);
+        assert.equal(isCriticalMvuCoreThScript({ id: 'TH-script--Provider--s3' }, 'window.Mvu = { version: 2 };'), true);
         // Existing P146 desktop bypass remains untouched
         assert.equal(shouldBypassThIframeStagger({ id: 'TH-script--Global Decorative--global-word-overlay' }, ''), true);
 
@@ -467,13 +468,36 @@ test('V15.2-W1-2: shouldGateMobileThScript & createThIframeScheduler mobile gate
             false,
         );
 
-        // Catalog unavailable fallback: never gates inside #chat
+        // Catalog unavailable fallback: fail closed even outside #chat so card scripts are never accidentally gated
         delete globalThis.SillyTavern;
         writeMobileThGateConfig({ mode: 'auto', thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES, allowedIds: [], blockedIds: [] }, store);
         assert.equal(
             shouldGateMobileThScript({ id: 'TH-script--Inline--in1', closest: (sel) => (sel === '#chat' ? {} : null) }, heavyPayload, { storage: store, env: mobileEnv }).gate,
             false,
         );
+        assert.deepEqual(
+            shouldGateMobileThScript({ id: 'TH-script--Unknown--u1' }, heavyPayload, { storage: store, env: mobileEnv }),
+            {
+                gate: false,
+                reason: 'no_global_catalog',
+                meta: {
+                    rawId: 'TH-script--Unknown--u1',
+                    scriptName: 'Unknown',
+                    scriptId: 'u1',
+                },
+            },
+        );
+
+        // Disconnected element skip on loadScriptNow & purge on cancelQueued
+        const disconnectedEl = { id: 'TH-script--Global Overlay--heavy-global-overlay', dataset: {}, isConnected: false };
+        assert.equal(sched.setSrcdoc(disconnectedEl, heavyPayload), 'mobile_gated');
+        assert.equal(sched.loadScriptNow('heavy-global-overlay'), false);
+        assert.equal(sched.getEntries().some((e) => e.scriptId === 'heavy-global-overlay' && e.gated), false);
+
+        const removableEl = { id: 'TH-script--Global Overlay--heavy-global-overlay', dataset: {}, isConnected: true };
+        assert.equal(sched.setSrcdoc(removableEl, heavyPayload), 'mobile_gated');
+        assert.equal(sched.cancelQueued(removableEl), true);
+        assert.equal(sched.getEntries().some((e) => e.scriptId === 'heavy-global-overlay'), false);
 
         // Settings untouched
         assert.equal(saveCalls, 0);

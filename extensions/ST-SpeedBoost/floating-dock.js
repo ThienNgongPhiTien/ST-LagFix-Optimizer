@@ -213,13 +213,24 @@ function clampEdgeYPercent(raw) {
 }
 
 /**
+ * @param {unknown} hostname
+ * @returns {boolean}
+ */
+function isLoopbackDockHost(hostname) {
+    const clean = String(hostname ?? '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.+$/, '');
+    if (!clean) return true;
+    return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1' || clean.endsWith('.localhost');
+}
+
+/**
  * @param {boolean} isMobile
+ * @param {boolean} [isLan]
  * @returns {FloatingDockConfig}
  */
-function createDefaultConfig(isMobile) {
+function createDefaultConfig(isMobile, isLan = false) {
     return {
         version: 1,
-        enabled: false,
+        enabled: Boolean(isMobile && isLan),
         style: isMobile ? 'handle' : 'fab',
         edge: 'right',
         edgeYPercent: EDGE_Y_DEFAULT,
@@ -287,10 +298,11 @@ function sanitizeExcludedList(rawList) {
 /**
  * @param {any} raw
  * @param {boolean} isMobile
+ * @param {boolean} [isLan]
  * @returns {FloatingDockConfig}
  */
-function normalizeConfig(raw, isMobile) {
-    const def = createDefaultConfig(isMobile);
+function normalizeConfig(raw, isMobile, isLan = false) {
+    const def = createDefaultConfig(isMobile, isLan);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def;
     if (raw.version !== undefined && raw.version !== 1) return def;
     return {
@@ -322,23 +334,24 @@ function resolveDefaultStorage(win) {
 
 /**
  * @param {Pick<Storage, 'getItem'> | null | undefined} [storage]
- * @param {{ isMobile?: boolean }} [opts]
+ * @param {{ isMobile?: boolean, isLan?: boolean }} [opts]
  * @returns {FloatingDockConfig}
  */
 export function readFloatingDockConfig(storage = undefined, opts = undefined) {
     const isMobile = Boolean(opts?.isMobile);
+    const isLan = Boolean(opts?.isLan);
     const store = storage === undefined ? resolveDefaultStorage() : storage;
     try {
-        if (!store || typeof store.getItem !== 'function') return createDefaultConfig(isMobile);
+        if (!store || typeof store.getItem !== 'function') return createDefaultConfig(isMobile, isLan);
         const raw = store.getItem(FLOATING_DOCK_STORAGE_KEY);
-        if (!raw || typeof raw !== 'string') return createDefaultConfig(isMobile);
+        if (!raw || typeof raw !== 'string') return createDefaultConfig(isMobile, isLan);
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.version !== 1) {
-            return createDefaultConfig(isMobile);
+            return createDefaultConfig(isMobile, isLan);
         }
-        return normalizeConfig(parsed, isMobile);
+        return normalizeConfig(parsed, isMobile, isLan);
     } catch {
-        return createDefaultConfig(isMobile);
+        return createDefaultConfig(isMobile, isLan);
     }
 }
 
@@ -1266,6 +1279,7 @@ function nowMs() {
  *   doc?: any,
  *   storage?: any,
  *   isMobile?: boolean,
+ *   isLan?: boolean,
  *   onStateChange?: ((snap: FloatingDockState) => void) | null,
  *   onBeforeEnable?: (() => void) | null,
  * }} [opts]
@@ -1276,10 +1290,11 @@ export function createFloatingDockController(opts = {}) {
     const doc = opts.doc ?? (typeof document !== 'undefined' ? document : win?.document ?? null);
     const storage = opts.storage === undefined ? resolveDefaultStorage(win) : opts.storage;
     const isMobile = typeof opts.isMobile === 'boolean' ? opts.isMobile : detectMobileEnv(win);
+    const isLan = typeof opts.isLan === 'boolean' ? opts.isLan : !isLoopbackDockHost(win?.location?.hostname);
     const onStateChange = typeof opts.onStateChange === 'function' ? opts.onStateChange : null;
     const onBeforeEnable = typeof opts.onBeforeEnable === 'function' ? opts.onBeforeEnable : null;
 
-    let config = readFloatingDockConfig(storage, { isMobile });
+    let config = readFloatingDockConfig(storage, { isMobile, isLan });
     let isOpen = false;
     let page = 0;
     let totalPages = 1;

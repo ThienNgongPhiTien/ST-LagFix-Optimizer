@@ -370,7 +370,7 @@ test('V14.2-4 activation & tier wiring: ultra vs standard vs off globals, DOM cl
         assert.equal(ctrl.tier, 'ultra');
         assert.equal(globalThis.__ST_IOS_THIN_CLIENT__, true);
         assert.equal(globalThis.__ST_IOS_THIN_TIER__, 'ultra');
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 10);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 4);
         assert.equal(env.docEl.classList.contains('st-ios-jetsam-guard'), true);
         assert.equal(env.docEl.classList.contains('st-ios-ultra-lite'), true);
         assert.equal(wiCap, 800);
@@ -382,7 +382,7 @@ test('V14.2-4 activation & tier wiring: ultra vs standard vs off globals, DOM cl
         assert.equal(ctrl.tier, 'standard');
         assert.equal(globalThis.__ST_IOS_THIN_CLIENT__, true);
         assert.equal(globalThis.__ST_IOS_THIN_TIER__, 'standard');
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 16);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 6);
         assert.equal(env.docEl.classList.contains('st-ios-jetsam-guard'), true);
         assert.equal(env.docEl.classList.contains('st-ios-ultra-lite'), false);
         assert.equal(wiCap, 1500);
@@ -401,7 +401,7 @@ test('V14.2-4 activation & tier wiring: ultra vs standard vs off globals, DOM cl
         assert.equal(ctrl.mode, 'standard');
         assert.equal(ctrl.tier, 'standard');
         assert.equal(globalThis.__ST_IOS_THIN_TIER__, 'standard');
-        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 16);
+        assert.equal(globalThis.__ST_LOCAL_CHAT_TRUNCATION__, 6);
         assert.equal(env.docEl.classList.contains('st-ios-jetsam-guard'), true);
         assert.equal(env.docEl.classList.contains('st-ios-ultra-lite'), false);
         assert.equal(env.getSaveSettingsCalls(), 0);

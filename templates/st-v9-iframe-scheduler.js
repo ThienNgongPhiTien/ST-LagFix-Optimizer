@@ -191,7 +191,7 @@ export const DEFAULT_MOBILE_TH_GATE_BYTES = 150 * 1024;
 const MIN_MOBILE_TH_GATE_BYTES = 16384;
 const MAX_MOBILE_TH_GATE_BYTES = 4194304;
 const MOBILE_CRITICAL_MVU_ID_RE = /(?:^|[^a-z])(?:mvu|zod|magvar)(?:$|[^a-z])/i;
-const MOBILE_CRITICAL_MVU_BODY_RE = /\b(?:MagVarUpdate|registerMvuSchema|global_Mvu_initialized)\b/;
+const MOBILE_CRITICAL_MVU_BODY_RE = /\b(?:MagVarUpdate|registerMvuSchema|global_Mvu_initialized)\b|(?:window|globalThis|parent)\.Mvu\s*=/;
 
 /**
  * @param {unknown} rawList
@@ -420,8 +420,8 @@ export function shouldGateMobileThScript(el, text, opts = {}) {
             if (!isGlobalThScriptId(meta.scriptId, () => ctx)) {
                 return { gate: false, reason: 'not_global_script', meta };
             }
-        } else if (!meta.scriptId || textStr.length < cfg.thresholdBytes || el?.closest?.('#chat')) {
-            return { gate: false, reason: 'not_global_script', meta };
+        } else {
+            return { gate: false, reason: 'no_global_catalog', meta };
         }
     }
     if (cfg.allowedIds.includes(meta.scriptId) || cfg.allowedIds.includes(meta.rawId)) {
@@ -726,6 +726,13 @@ export function createThIframeScheduler({
             }
         }
         if (!entry || entry.loaded || !entry.el) return false;
+        if (entry.el.isConnected === false) {
+            entry.text = '';
+            mobileScriptMap.delete(entry.id);
+            stats.skippedDisconnected++;
+            emitUpdate();
+            return false;
+        }
         const payload = entry.text;
         entry.text = '';
         entry.loaded = true;
@@ -801,7 +808,7 @@ export function createThIframeScheduler({
                     const catalog = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
                     const isGlobalForLog = Array.isArray(catalog)
                         ? isGlobalThScriptId(scriptMeta.scriptId, () => ctx)
-                        : (gateDecision?.reason !== 'not_global_script' && gateDecision?.reason !== 'not_th_script' && !el?.closest?.('#chat'));
+                        : (gateDecision?.reason !== 'not_global_script' && gateDecision?.reason !== 'not_th_script' && gateDecision?.reason !== 'no_global_catalog' && !el?.closest?.('#chat'));
                     if (isGlobalForLog) {
                         if (el && el.dataset && 'stMobileThGated' in el.dataset) {
                             delete el.dataset.stMobileThGated;
@@ -896,13 +903,27 @@ export function createThIframeScheduler({
             return pending ? pending.val : null;
         },
         cancelQueued(el) {
-            if (!el || !pendingMap.has(el)) return false;
-            pendingMap.delete(el);
-            for (let i = queue.length - 1; i >= 0; i--) {
-                if (queue[i]?.el === el) queue.splice(i, 1);
+            if (!el) return false;
+            let removed = false;
+            if (pendingMap.has(el)) {
+                pendingMap.delete(el);
+                for (let i = queue.length - 1; i >= 0; i--) {
+                    if (queue[i]?.el === el) queue.splice(i, 1);
+                }
+                removed = true;
             }
-            emitUpdate();
-            return true;
+            for (const [key, entry] of mobileScriptMap.entries()) {
+                if (entry.el === el || entry.el?.isConnected === false) {
+                    entry.text = '';
+                    if (entry.el?.dataset && 'stMobileThGated' in entry.el.dataset) {
+                        delete entry.el.dataset.stMobileThGated;
+                    }
+                    mobileScriptMap.delete(key);
+                    if (entry.el === el) removed = true;
+                }
+            }
+            if (removed) emitUpdate();
+            return removed;
         },
         writeImmediate(el, val) {
             if (!el) return false;

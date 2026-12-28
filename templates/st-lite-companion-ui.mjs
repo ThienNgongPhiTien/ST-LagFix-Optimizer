@@ -296,7 +296,7 @@ on(W,'pageshow',function(ev){if(!S.needPair&&((ev&&ev.persisted)||!S.es||S.es.re
 }
 function boot(){
 var sm=lsGet(MODE_KEY),lt=lsGet(THEME_KEY);
-applyThemeMode((sm==='st'||sm==='light'||sm==='dark')?sm:(lt==='light'||lt==='dark'?lt:'st'));
+applyThemeMode((sm==='st'||sm==='light'||sm==='dark')?sm:(lt==='light'?'light':'st'));
 applyFullBg(lsGet(FBG_KEY)==='1');
 applyExtPref(lsGet(EXT_KEY)==='1');
 wireEvents();

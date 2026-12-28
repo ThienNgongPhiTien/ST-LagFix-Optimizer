@@ -1335,6 +1335,8 @@ export function createLanQrModal(opts = {}) {
     /** @type {any} */
     let tabFullBtn = null;
     /** @type {any} */
+    let fullDescEl = null;
+    /** @type {any} */
     let litePanelEl = null;
     /** @type {any} */
     let hostStatusEl = null;
@@ -1640,6 +1642,7 @@ export function createLanQrModal(opts = {}) {
         const origin = selectedEntry ? selectedEntry.url : '';
 
         if (isLite) {
+            if (fullDescEl) fullDescEl.style.display = 'none';
             errorEl.style.display = 'none';
 
             if (lanInfoError) {
@@ -1752,6 +1755,7 @@ export function createLanQrModal(opts = {}) {
 
         litePanelEl.style.display = 'none';
         liteFallbackEl.style.display = 'none';
+        if (fullDescEl) fullDescEl.style.display = 'block';
 
         if (lanInfoError) {
             bodyEl.style.display = 'none';
@@ -2017,11 +2021,24 @@ export function createLanQrModal(opts = {}) {
         tabFullBtn.style.fontSize = '12px';
         tabFullBtn.style.fontWeight = '600';
         tabFullBtn.style.cursor = 'pointer';
-        tabFullBtn.textContent = '🌐 Giao Diện ST Đầy Đủ';
+        tabFullBtn.textContent = '🌐 ST Gốc (100% Giao Diện • Siêu Tối Ưu Mobile)';
 
         tabBar.appendChild(tabLiteBtn);
         tabBar.appendChild(tabFullBtn);
         dialog.appendChild(tabBar);
+
+        fullDescEl = doc.createElement('div');
+        fullDescEl.id = 'st_sb_qr_full_desc';
+        fullDescEl.style.display = 'none';
+        fullDescEl.style.padding = '8px 10px';
+        fullDescEl.style.borderRadius = '8px';
+        fullDescEl.style.background = 'rgba(16,185,129,0.12)';
+        fullDescEl.style.border = '1px solid rgba(52,211,153,0.38)';
+        fullDescEl.style.color = '#d1fae5';
+        fullDescEl.style.fontSize = '12px';
+        fullDescEl.style.lineHeight = '1.45';
+        fullDescEl.textContent = 'Mở giao diện SillyTavern gốc giống hệt PC (đủ 9 tab & bảng thẻ) kèm tự động Siêu Tối Ưu iOS/Mobile LAN (chặn script toàn cục nặng, lọc extension PC ngoài lõi, rút gọn truyền tải LAN không mất save & gom nút nổi).';
+        dialog.appendChild(fullDescEl);
 
         liteFallbackEl = doc.createElement('div');
         liteFallbackEl.id = 'st_sb_qr_lite_fallback';
