@@ -654,7 +654,7 @@ export function createCompanionRelay({
     loadJimp = null,
     renderLitePage = null,
     nowFn = () => Date.now(),
-    version = '15.0.0',
+    version = '15.1.0',
 } = {}) {
     /** @type {Map<string, CompanionRoom>} */
     const rooms = new Map();
@@ -887,6 +887,7 @@ export function createCompanionRelay({
             res.setHeader?.('Cache-Control', 'no-store');
             res.setHeader?.('X-Content-Type-Options', 'nosniff');
             res.setHeader?.('Content-Security-Policy', csp);
+            res.setHeader?.('Vary', 'Accept-Encoding');
             const html = typeof renderLitePage === 'function'
                 ? renderLitePage({ nonce, version })
                 : defaultRenderLitePage({ nonce, version });
@@ -894,7 +895,6 @@ export function createCompanionRelay({
             const acceptEncoding = Array.isArray(rawAe) ? rawAe.join(', ') : String(rawAe || '');
             if (/\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/i.test(acceptEncoding) && typeof res?.end === 'function') {
                 const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 });
-                res.setHeader?.('Vary', 'Accept-Encoding');
                 res.setHeader?.('Content-Encoding', 'gzip');
                 res.setHeader?.('Content-Length', String(gz.length));
                 return res.status(200).end(gz);

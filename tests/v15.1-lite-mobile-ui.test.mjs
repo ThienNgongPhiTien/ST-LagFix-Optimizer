@@ -913,6 +913,7 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
     themeBtn.click();
     assert.equal(h.localStorage.getItem('st_lite_theme_mode'), 'light');
     assert.equal(h.document.documentElement.dataset.theme, 'light');
+    assert.equal(h.document.body.dataset.hasBg, undefined, 'Light override must clear data-has-bg so topbar is not transparent');
     assert.equal(themeCssEl.textContent, '', 'Light override must clear #lt_theme_css');
     themeBtn.click();
     assert.equal(h.localStorage.getItem('st_lite_theme_mode'), 'dark');
@@ -958,7 +959,7 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
             swipeId: 0,
             swipeCount: 1,
             html: '<p>Safe</p>',
-            scopedCss: '@import url(https://evil.test/pwn.css); .lt-msg[data-mes-id="0"] .bad{position:fixed;backdrop-filter:blur(10px);background:url(javascript:alert(1))} .lt-msg[data-mes-id="0"] .good{color:#38bdf8}',
+            scopedCss: '@import url(https://evil.test/pwn.css); body{display:none} .lt-app{display:none} .lt-msg[data-mes-id="0"] + .lt-msg{display:none} .lt-msg[data-mes-id="0"] .bad{position:fixed;backdrop-filter:blur(10px);background:url(javascript:alert(1))} .lt-msg[data-mes-id="0"] .good{color:#38bdf8}',
             reasoningHtml: '',
             strippedIframes: 0,
         }],
@@ -971,7 +972,8 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
     const secThemeCss = themeCssEl.textContent;
     assert.equal(/@import|javascript:|expression|backdrop-filter|evil\.test/i.test(secThemeCss), false, `Hostile theme CSS leaked: ${secThemeCss}`);
     const secCardCss = cardCssEl.textContent;
-    assert.equal(/@import|javascript:|expression|backdrop-filter|position\s*:\s*fixed|evil\.test/i.test(secCardCss), false, `Hostile card CSS leaked: ${secCardCss}`);
+    assert.equal(/@import|javascript:|expression|backdrop-filter|position\s*:\s*fixed|evil\.test|body\{|\.lt-app\{|\+\s*\.lt-msg/i.test(secCardCss), false, `Hostile card CSS leaked: ${secCardCss}`);
+    assert.ok(secCardCss.includes('.lt-msg[data-mes-id="0"] .good'), 'Safe scoped card CSS must be preserved');
 
     // + Chat mới button in Switcher Sheet dispatches new_chat, closes sheet, shows toast
     h.document.getElementById('lt_btn_switch')?.click();
@@ -1278,7 +1280,7 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
             title: 'Quest HUD',
             mode: 'dom',
             interactiveCount: 4,
-            css: '@import url(https://evil.test/x.css); #lt_mirror_root .hud-bad{position:fixed;backdrop-filter:blur(8px)} #lt_mirror_root .hud-ok{color:#38bdf8;padding:6px}',
+            css: '@import url(https://evil.test/x.css); body{display:none} .lt-app{opacity:0} #lt_mirror_root .hud-bad{position:fixed;backdrop-filter:blur(8px)} #lt_mirror_root .hud-ok{color:#38bdf8;padding:6px}',
             html: [
                 '<div class="hud-ok">',
                 '<button data-st-m-id="m0" onclick="alert(1)" formaction="javascript:alert(2)">Heal</button>',
@@ -1315,8 +1317,8 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
         }
     }
 
-    // Layer-2 mirror CSS strips @import / backdrop-filter / position:fixed while keeping safe rules
-    assert.equal(/@import|backdrop-filter|position\s*:\s*fixed|evil\.test/i.test(mirrorCss.textContent), false);
+    // Layer-2 mirror CSS strips @import / backdrop-filter / position:fixed / unscoped shell rules while keeping safe rules
+    assert.equal(/@import|backdrop-filter|position\s*:\s*fixed|evil\.test|body\{|\.lt-app\{/i.test(mirrorCss.textContent), false);
     assert.ok(mirrorCss.textContent.includes('#lt_mirror_root .hud-ok'));
 
     // Click button -> sends mirror_act click

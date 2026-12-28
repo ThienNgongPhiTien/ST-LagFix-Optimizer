@@ -1096,7 +1096,7 @@ async function startBenchServer(scenario) {
     const relay = createCompanionRelay({
         isMultiUser: false,
         renderLitePage: renderLiteCompanionPage,
-        version: '15.0.0',
+        version: '15.1.0',
     });
 
     /** @type {Map<string, Function>} */

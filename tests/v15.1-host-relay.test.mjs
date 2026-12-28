@@ -259,11 +259,12 @@ test('V15.1-W1-1: Relay gzip on GET /lite, mirror_resp forwarding + 512KB cap, a
         const liteHandler = router.getRoutes.get('/lite');
         assert.ok(liteHandler);
 
-        // Plain HTML when Accept-Encoding is absent
+        // Plain HTML when Accept-Encoding is absent (still includes Vary: Accept-Encoding)
         const plainRes = createMockRes();
         await liteHandler(createMockReq({ remoteAddress: '192.168.1.50' }), plainRes);
         assert.equal(plainRes.statusCode, 200);
         assert.equal(plainRes.getHeader('content-encoding'), undefined);
+        assert.equal(plainRes.getHeader('vary'), 'Accept-Encoding');
         assert.ok(plainRes.getText().startsWith('<!doctype html>'));
 
         // Gzipped bytes when Accept-Encoding includes gzip
@@ -505,7 +506,7 @@ test('V15.1-W1-3: sanitizeScopedCardCss enforces scoping, security allowlist, z-
         'body .card-box, html .badge { color: #123456; background-image: url("/backgrounds/tavern.png"); position: fixed; z-index: 9999; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(8px); animation: spin 1s infinite; animation-name: spin; width: expression(alert(1)); }',
         '.safe-pos { position: relative; z-index: 12; background: url("https://tracker.invalid/px.png"); border: 1px solid #333; }',
         '.bad-url { background: url("data:image/svg+xml;base64,PHN2Zz4="); color: green; }',
-        '.bad-z { z-index: auto; opacity: 0.9; }',
+        '.bad-z { z-index: auto; opacity: 0.9; --unbalanced: rgb(1, 2; }',
         '@media (max-width: 600px) { .card-box { padding: 8px; } body { display: none; } }',
         '@media (max-width: 600px) and url(javascript:1) { .card-box { color: blue; } }',
     ].join('\n');
@@ -528,6 +529,7 @@ test('V15.1-W1-3: sanitizeScopedCardCss enforces scoping, security allowlist, z-
     assert.ok(clean.includes('position:relative'));
     assert.ok(clean.includes('z-index:12'));
     assert.equal(clean.includes('z-index:auto'), false, 'Non-numeric z-index must be dropped');
+    assert.equal(clean.includes('--unbalanced'), false, 'Unbalanced parentheses in declaration must be dropped');
     assert.ok(clean.includes('opacity:0.9'));
     assert.ok(clean.includes(`@media (max-width: 600px){${scope} .card-box{padding:8px}}`), `Expected scoped @media rule, got: ${clean}`);
 

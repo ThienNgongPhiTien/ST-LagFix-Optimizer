@@ -692,13 +692,13 @@ function sanitizeCssDeclaration(rawDecl) {
         return null;
     }
 
-    const dangerousRe = /expression\s*\(|javascript:|vbscript:|behavior\b|-moz-binding|@import|[\\<>]|backdrop-filter|-webkit-backdrop-filter|\banimation(?:-name)?\b/i;
+    const dangerousRe = /expression\s*\(|javascript:|vbscript:|data:|behavior\b|-moz-binding|@import|[\\<>]|backdrop-filter|-webkit-backdrop-filter|\banimation(?:-name)?\b/i;
     if (dangerousRe.test(prop) || dangerousRe.test(rawVal)) return null;
 
     const impMatch = rawVal.match(/\s*!important\s*$/i);
     const isImportant = Boolean(impMatch);
     const valCore = impMatch ? rawVal.slice(0, impMatch.index).trim() : rawVal;
-    if (!valCore) return null;
+    if (!valCore || !hasBalancedCssDelims(valCore)) return null;
 
     if (prop === 'position') {
         const lowerPos = valCore.toLowerCase();
@@ -796,7 +796,7 @@ function sanitizeCssBlockList(css, scopeSelector, depth, budget) {
             if (atName !== 'media' || depth >= 3) continue;
             const cond = block.prelude.slice(atMatch ? atMatch[0].length : 0).trim();
             if (!cond || !/^[a-zA-Z0-9\s(),.:-]+$/.test(cond) || !hasBalancedCssDelims(cond)) continue;
-            if (/url\s*\(|javascript:|expression/i.test(cond)) continue;
+            if (/url\s*\(|javascript:|vbscript:|data:|expression/i.test(cond)) continue;
 
             const wrapperOverhead = utf8ByteLength(`@media ${cond}{}`);
             if (budget.used + wrapperOverhead >= budget.max) break;
@@ -1745,7 +1745,7 @@ function sanitizeFontFamily(raw) {
     if (!clean) return '';
     clean = clean.split(';', 1)[0];
     clean = clean.replace(/url\s*\([^)]*\)/gi, '').replace(/url\s*\(/gi, '');
-    clean = clean.replace(/expression\s*\([^)]*\)/gi, '').replace(/javascript:/gi, '');
+    clean = clean.replace(/expression\s*\([^)]*\)/gi, '').replace(/(?:javascript|vbscript|data):/gi, '');
     clean = clean.replace(/[;{}()<>\\]/g, '').trim();
     return clean.slice(0, 200);
 }
