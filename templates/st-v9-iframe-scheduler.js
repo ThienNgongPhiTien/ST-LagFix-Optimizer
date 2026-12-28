@@ -186,6 +186,256 @@ export function createVibrantCacheStore(storage = null, maxEntries = 256) {
 const CRITICAL_TH_SCRIPT_ID_RE = /(?:mvu|zod|magvar|predefine|global)/i;
 const CRITICAL_TH_SCRIPT_BODY_RE = /\b(?:initializeGlobal|MagVarUpdate|registerMvuSchema|global_Mvu_initialized|exportGlobal)\b|(?:window|globalThis|parent)\.Mvu\s*=|TavernHelper\.register/;
 
+export const MOBILE_TH_GATE_STORAGE_KEY = 'st_sb_mobile_th_gate_v1';
+export const DEFAULT_MOBILE_TH_GATE_BYTES = 150 * 1024;
+const MIN_MOBILE_TH_GATE_BYTES = 16384;
+const MAX_MOBILE_TH_GATE_BYTES = 4194304;
+const MOBILE_CRITICAL_MVU_ID_RE = /(?:^|[^a-z])(?:mvu|zod|magvar)(?:$|[^a-z])/i;
+const MOBILE_CRITICAL_MVU_BODY_RE = /\b(?:MagVarUpdate|registerMvuSchema|global_Mvu_initialized)\b/;
+
+/**
+ * @param {unknown} rawList
+ * @returns {string[]}
+ */
+function sanitizeGateIdList(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    /** @type {string[]} */
+    const out = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+    for (let i = 0; i < rawList.length; i++) {
+        const item = rawList[i];
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        out.push(trimmed);
+    }
+    return out;
+}
+
+/**
+ * @param {unknown} rawVal
+ * @returns {number}
+ */
+function clampGateThreshold(rawVal) {
+    if (rawVal === undefined || rawVal === null || rawVal === '') return DEFAULT_MOBILE_TH_GATE_BYTES;
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) return DEFAULT_MOBILE_TH_GATE_BYTES;
+    const rounded = Math.round(num);
+    if (rounded < MIN_MOBILE_TH_GATE_BYTES) return MIN_MOBILE_TH_GATE_BYTES;
+    if (rounded > MAX_MOBILE_TH_GATE_BYTES) return MAX_MOBILE_TH_GATE_BYTES;
+    return rounded;
+}
+
+/**
+ * @typedef {{ version: 1, mode: 'auto' | 'on' | 'off', thresholdBytes: number, allowedIds: string[], blockedIds: string[] }} MobileThGateConfig
+ */
+
+/**
+ * @returns {MobileThGateConfig}
+ */
+function defaultMobileThGateConfig() {
+    return {
+        version: 1,
+        mode: 'auto',
+        thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES,
+        allowedIds: [],
+        blockedIds: [],
+    };
+}
+
+/**
+ * @param {Pick<Storage, 'getItem'> | null | undefined} [storage]
+ * @returns {MobileThGateConfig}
+ */
+export function readMobileThGateConfig(storage = globalThis.localStorage) {
+    try {
+        if (!storage || typeof storage.getItem !== 'function') return defaultMobileThGateConfig();
+        const raw = storage.getItem(MOBILE_TH_GATE_STORAGE_KEY);
+        if (!raw || typeof raw !== 'string') return defaultMobileThGateConfig();
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultMobileThGateConfig();
+        const mode = parsed.mode === 'auto' || parsed.mode === 'on' || parsed.mode === 'off' ? parsed.mode : 'auto';
+        return {
+            version: 1,
+            mode,
+            thresholdBytes: clampGateThreshold(parsed.thresholdBytes),
+            allowedIds: sanitizeGateIdList(parsed.allowedIds),
+            blockedIds: sanitizeGateIdList(parsed.blockedIds),
+        };
+    } catch {
+        return defaultMobileThGateConfig();
+    }
+}
+
+/**
+ * @param {Partial<MobileThGateConfig> | null | undefined} cfg
+ * @param {Pick<Storage, 'setItem'> | null | undefined} [storage]
+ * @returns {boolean}
+ */
+export function writeMobileThGateConfig(cfg, storage = globalThis.localStorage) {
+    try {
+        if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
+        if (!storage || typeof storage.setItem !== 'function') return false;
+        const mode = cfg.mode === 'auto' || cfg.mode === 'on' || cfg.mode === 'off' ? cfg.mode : 'auto';
+        /** @type {MobileThGateConfig} */
+        const normalized = {
+            version: 1,
+            mode,
+            thresholdBytes: clampGateThreshold(cfg.thresholdBytes),
+            allowedIds: sanitizeGateIdList(cfg.allowedIds),
+            blockedIds: sanitizeGateIdList(cfg.blockedIds),
+        };
+        storage.setItem(MOBILE_TH_GATE_STORAGE_KEY, JSON.stringify(normalized));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * @param {unknown} hostname
+ * @returns {boolean}
+ */
+function isLoopbackHostname(hostname) {
+    const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h.endsWith('.localhost');
+}
+
+/**
+ * @param {any} [env]
+ * @returns {boolean}
+ */
+export function detectMobileLanClient(env = globalThis) {
+    if (!env || typeof env !== 'object') return false;
+    if (env.__ST_IOS_THIN_CLIENT__ === true) return true;
+    const nav = env.navigator || {};
+    const ua = String(nav.userAgent || '');
+    const platform = String(nav.platform || '');
+    const maxTouchPoints = Number(nav.maxTouchPoints || 0);
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    if ((platform === 'MacIntel' || /Macintosh/i.test(ua)) && maxTouchPoints > 1) return true;
+    if (!/Android|webOS|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) return false;
+    const host = String(env.location?.hostname || '').trim();
+    return host.length > 0 && !isLoopbackHostname(host);
+}
+
+/**
+ * @param {any} el
+ * @returns {{ rawId: string, scriptName: string, scriptId: string } | null}
+ */
+export function extractThScriptMeta(el) {
+    const rawId = String(el?.id || el?.name || '').trim();
+    if (!rawId.startsWith('TH-script--')) return null;
+    const rest = rawId.slice('TH-script--'.length);
+    const lastSep = rest.lastIndexOf('--');
+    if (lastSep === -1) {
+        return { rawId, scriptName: rest, scriptId: rest };
+    }
+    return {
+        rawId,
+        scriptName: rest.slice(0, lastSep),
+        scriptId: rest.slice(lastSep + 2),
+    };
+}
+
+/**
+ * @param {string} scriptId
+ * @param {(() => any) | null} [contextProvider]
+ * @returns {boolean}
+ */
+export function isGlobalThScriptId(scriptId, contextProvider) {
+    const id = String(scriptId || '').trim();
+    if (!id) return false;
+    const ctx = (typeof contextProvider === 'function' ? contextProvider() : null) ?? globalThis.SillyTavern?.getContext?.();
+    const scripts = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
+    if (!Array.isArray(scripts)) return false;
+    for (let i = 0; i < scripts.length; i++) {
+        const s = scripts[i];
+        if (!s || typeof s !== 'object') continue;
+        const key = (s.id != null && String(s.id) !== '') ? String(s.id) : (s.name != null ? String(s.name) : '');
+        if (key && key === id) return true;
+    }
+    return false;
+}
+
+/**
+ * @param {any} el
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+export function isCriticalMvuCoreThScript(el, text) {
+    const id = String(el?.id || el?.name || '');
+    if (id && MOBILE_CRITICAL_MVU_ID_RE.test(id)) return true;
+    const body = text == null ? '' : String(text);
+    return body.length > 0 && MOBILE_CRITICAL_MVU_BODY_RE.test(body);
+}
+
+/**
+ * @param {any} el
+ * @param {unknown} text
+ * @param {{
+ *   config?: MobileThGateConfig,
+ *   storage?: Pick<Storage, 'getItem'> | null,
+ *   env?: any,
+ *   isMobileLan?: boolean,
+ *   contextProvider?: (() => any) | null,
+ *   isGlobalScript?: ((meta: { rawId: string, scriptName: string, scriptId: string }, el: any, text: string) => boolean) | null,
+ * }} [opts]
+ * @returns {{ gate: boolean, reason: string, meta: { rawId: string, scriptName: string, scriptId: string } | null }}
+ */
+export function shouldGateMobileThScript(el, text, opts = {}) {
+    const meta = extractThScriptMeta(el);
+    if (globalThis.__ST_V9_DISABLE_MOBILE_TH_SCRIPT_GATE__ === true) {
+        return { gate: false, reason: 'kill_switch', meta };
+    }
+    if (!meta) {
+        return { gate: false, reason: 'not_th_script', meta: null };
+    }
+    const cfg = opts?.config || readMobileThGateConfig(opts?.storage);
+    if (cfg.mode === 'off') {
+        return { gate: false, reason: 'mode_off', meta };
+    }
+    const isMobileLan = typeof opts?.isMobileLan === 'boolean'
+        ? opts.isMobileLan
+        : detectMobileLanClient(opts?.env || globalThis);
+    if (cfg.mode === 'auto' && !isMobileLan) {
+        return { gate: false, reason: 'not_mobile_lan', meta };
+    }
+    const textStr = text == null ? '' : String(text);
+    if (isCriticalMvuCoreThScript(el, textStr)) {
+        return { gate: false, reason: 'critical_mvu_core', meta };
+    }
+    if (typeof opts?.isGlobalScript === 'function') {
+        if (!opts.isGlobalScript(meta, el, textStr)) {
+            return { gate: false, reason: 'not_global_script', meta };
+        }
+    } else {
+        const ctx = (typeof opts?.contextProvider === 'function' ? opts.contextProvider() : null) ?? globalThis.SillyTavern?.getContext?.();
+        const scripts = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
+        const hasGlobalScriptCatalog = Array.isArray(scripts);
+        if (hasGlobalScriptCatalog) {
+            if (!isGlobalThScriptId(meta.scriptId, () => ctx)) {
+                return { gate: false, reason: 'not_global_script', meta };
+            }
+        } else if (!meta.scriptId || textStr.length < cfg.thresholdBytes || el?.closest?.('#chat')) {
+            return { gate: false, reason: 'not_global_script', meta };
+        }
+    }
+    if (cfg.allowedIds.includes(meta.scriptId) || cfg.allowedIds.includes(meta.rawId)) {
+        return { gate: false, reason: 'user_allowed', meta };
+    }
+    if (cfg.blockedIds.includes(meta.scriptId) || cfg.blockedIds.includes(meta.rawId)) {
+        return { gate: true, reason: 'user_blocked', meta };
+    }
+    if (textStr.length >= cfg.thresholdBytes) {
+        return { gate: true, reason: 'heavy_global_mobile', meta };
+    }
+    return { gate: false, reason: 'below_threshold', meta };
+}
+
 /**
  * @param {any} el
  * @returns {{ isMessage: boolean, mesId: number, slot: number }}
@@ -239,6 +489,9 @@ export function shouldBypassThIframeStagger(el, val) {
  *   onUpdate?: (stats: Record<string, any>) => void,
  *   shouldBypass?: ((el: any, val: any) => boolean) | null,
  *   shouldPreDefer?: ((el: any, text: string, meta: { isMessage: boolean, mesId: number, slot: number }) => boolean) | null,
+ *   shouldGateMobileScript?: ((el: any, text: string) => { gate: boolean, reason: string, meta?: any }) | null,
+ *   storage?: Storage | null,
+ *   contextProvider?: (() => any) | null,
  * }} [options]
  */
 export function createThIframeScheduler({
@@ -256,6 +509,9 @@ export function createThIframeScheduler({
     onUpdate,
     shouldBypass = shouldBypassThIframeStagger,
     shouldPreDefer = null,
+    shouldGateMobileScript = null,
+    storage = null,
+    contextProvider = null,
 } = {}) {
     /** @type {ThIframeQueueEntry[]} */
     const queue = [];
@@ -263,6 +519,8 @@ export function createThIframeScheduler({
     const pendingMap = new Map();
     /** @type {WeakMap<object, { val: string, at: number }>} */
     const lastMountedByEl = new WeakMap();
+    /** @type {Map<string, { id: string, scriptId: string, scriptName: string, bytes: number, reason: string, el: any, text: string, gated: boolean, loaded: boolean }>} */
+    const mobileScriptMap = new Map();
     let scheduled = false;
     /** @type {any} */
     let delayTimer = null;
@@ -276,6 +534,7 @@ export function createThIframeScheduler({
         dedupedSameSrcdoc: 0,
         messageStaggered: 0,
         preDeferred: 0,
+        mobileScriptGated: 0,
     };
 
     const emitUpdate = () => {
@@ -440,10 +699,128 @@ export function createThIframeScheduler({
         scheduleNext();
     };
 
+    const getConfigStore = () => storage || (typeof globalThis !== 'undefined' ? globalThis.localStorage : null);
+
+    /**
+     * @param {string} scriptIdOrRawId
+     * @returns {boolean}
+     */
+    const loadScriptNow = (scriptIdOrRawId) => {
+        const target = String(scriptIdOrRawId || '').trim();
+        if (!target) return false;
+        let entry = mobileScriptMap.get(target) || null;
+        if (!entry) {
+            for (const candidate of mobileScriptMap.values()) {
+                if (candidate.scriptId === target && !candidate.loaded) {
+                    entry = candidate;
+                    break;
+                }
+            }
+        }
+        if (!entry) {
+            for (const candidate of mobileScriptMap.values()) {
+                if (candidate.scriptId === target) {
+                    entry = candidate;
+                    break;
+                }
+            }
+        }
+        if (!entry || entry.loaded || !entry.el) return false;
+        const payload = entry.text;
+        entry.text = '';
+        entry.loaded = true;
+        entry.gated = false;
+        entry.reason = 'loaded';
+        if (entry.el.dataset) {
+            delete entry.el.dataset.stMobileThGated;
+        }
+        stats.immediate++;
+        /** @type {(el: any, val: string) => void} */ (applySrcdoc)(entry.el, payload);
+        emitUpdate();
+        return true;
+    };
+
+    const loadAllGated = () => {
+        let count = 0;
+        for (const entry of mobileScriptMap.values()) {
+            if (!entry.loaded && loadScriptNow(entry.id)) {
+                count++;
+            }
+        }
+        return count;
+    };
+
+    const getEntries = () => {
+        const out = [];
+        for (const entry of mobileScriptMap.values()) {
+            out.push({
+                id: entry.id,
+                scriptId: entry.scriptId,
+                scriptName: entry.scriptName,
+                bytes: entry.bytes,
+                gated: entry.gated,
+                loaded: entry.loaded,
+                reason: entry.reason,
+            });
+        }
+        return out;
+    };
+
     return {
         setSrcdoc(el, val) {
             const text = val == null ? '' : String(val);
             const meta = parseThMessageOrder(el);
+            if (!meta.isMessage && typeof shouldGateMobileScript === 'function') {
+                const scriptMeta = extractThScriptMeta(el);
+                if (scriptMeta) {
+                    const gateDecision = shouldGateMobileScript(el, text);
+                    if (gateDecision && gateDecision.gate === true) {
+                        if (pendingMap.has(el)) {
+                            pendingMap.delete(el);
+                            for (let i = queue.length - 1; i >= 0; i--) {
+                                if (queue[i]?.el === el) queue.splice(i, 1);
+                            }
+                        }
+                        mobileScriptMap.set(scriptMeta.rawId, {
+                            id: scriptMeta.rawId,
+                            scriptId: scriptMeta.scriptId,
+                            scriptName: scriptMeta.scriptName,
+                            bytes: text.length,
+                            reason: String(gateDecision.reason || 'heavy_global_mobile'),
+                            el,
+                            text,
+                            gated: true,
+                            loaded: false,
+                        });
+                        if (el && el.dataset) el.dataset.stMobileThGated = '1';
+                        stats.mobileScriptGated++;
+                        emitUpdate();
+                        return 'mobile_gated';
+                    }
+                    const ctx = (typeof contextProvider === 'function' ? contextProvider() : null) ?? globalThis.SillyTavern?.getContext?.();
+                    const catalog = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
+                    const isGlobalForLog = Array.isArray(catalog)
+                        ? isGlobalThScriptId(scriptMeta.scriptId, () => ctx)
+                        : (gateDecision?.reason !== 'not_global_script' && gateDecision?.reason !== 'not_th_script' && !el?.closest?.('#chat'));
+                    if (isGlobalForLog) {
+                        if (el && el.dataset && 'stMobileThGated' in el.dataset) {
+                            delete el.dataset.stMobileThGated;
+                        }
+                        mobileScriptMap.set(scriptMeta.rawId, {
+                            id: scriptMeta.rawId,
+                            scriptId: scriptMeta.scriptId,
+                            scriptName: scriptMeta.scriptName,
+                            bytes: text.length,
+                            reason: 'loaded',
+                            el,
+                            text: '',
+                            gated: false,
+                            loaded: true,
+                        });
+                    }
+                }
+            }
+
             const threshold = meta.isMessage ? messageHeavyBytes : heavyBytes;
             const bypass = typeof shouldBypass === 'function' && shouldBypass(el, text);
 
@@ -537,6 +914,19 @@ export function createThIframeScheduler({
                 }
             }
             const meta = parseThMessageOrder(el);
+            if (!meta.isMessage) {
+                const scriptMeta = extractThScriptMeta(el);
+                if (scriptMeta && mobileScriptMap.has(scriptMeta.rawId)) {
+                    const existing = mobileScriptMap.get(scriptMeta.rawId);
+                    if (existing && !existing.loaded) {
+                        existing.text = '';
+                        existing.loaded = true;
+                        existing.gated = false;
+                        existing.reason = 'loaded';
+                    }
+                    if (el.dataset) delete el.dataset.stMobileThGated;
+                }
+            }
             if (meta.isMessage && text.length >= messageHeavyBytes) {
                 lastMountedByEl.set(el, { val: text, at: nowFn() });
             }
@@ -557,6 +947,11 @@ export function createThIframeScheduler({
             scheduled = false;
             emitUpdate();
         },
+        getEntries,
+        loadScriptNow,
+        loadAllGated,
+        getConfig: () => readMobileThGateConfig(getConfigStore()),
+        setConfig: (cfg) => writeMobileThGateConfig(cfg, getConfigStore()),
         getStats: () => ({ ...stats, queued: queue.length, maxMesId: getMaxQueuedMesId() }),
     };
 }
@@ -582,6 +977,7 @@ export function installV9IframeAndVibrantScheduler() {
         dedupedSameSrcdoc: 0,
         messageStaggered: 0,
         preDeferred: 0,
+        mobileScriptGated: 0,
     };
 
     let storage = null;
@@ -679,6 +1075,7 @@ export function installV9IframeAndVibrantScheduler() {
             stats.dedupedSameSrcdoc = s.dedupedSameSrcdoc;
             stats.messageStaggered = s.messageStaggered;
             stats.preDeferred = s.preDeferred;
+            stats.mobileScriptGated = s.mobileScriptGated || 0;
         };
 
         /** @type {ReturnType<typeof createThIframeScheduler>} */
@@ -689,6 +1086,7 @@ export function installV9IframeAndVibrantScheduler() {
             chatSwitchMaxHoldMs: 450,
             sameElDedupMs: 4000,
             perTick: 1,
+            storage,
             applySrcdoc: (el, val) => origSet.call(el, val),
             scheduleTick: (fn) => {
                 requestAnimationFrame(() => setTimeout(fn, 0));
@@ -699,6 +1097,7 @@ export function installV9IframeAndVibrantScheduler() {
                 typeof globalThis.__ST_PRE_DEFER_TH_IFRAME__ === 'function' &&
                 globalThis.__ST_PRE_DEFER_TH_IFRAME__(el, text, meta) === true
             ),
+            shouldGateMobileScript: (el, text) => shouldGateMobileThScript(el, text, { storage }),
         });
 
         /**
@@ -764,6 +1163,23 @@ export function installV9IframeAndVibrantScheduler() {
             scheduler.flushAll();
             syncStats();
             return scheduler.getStats();
+        };
+        globalThis.__ST_V9_MOBILE_TH_GATE__ = {
+            getEntries: () => scheduler.getEntries(),
+            loadScriptNow: (id) => {
+                const ok = scheduler.loadScriptNow(id);
+                syncStats();
+                return ok;
+            },
+            loadAllGated: () => {
+                const count = scheduler.loadAllGated();
+                syncStats();
+                return count;
+            },
+            getConfig: () => scheduler.getConfig(),
+            setConfig: (cfg) => scheduler.setConfig(cfg),
+            isMobileLan: () => detectMobileLanClient(),
+            getStats: () => scheduler.getStats(),
         };
     }
 

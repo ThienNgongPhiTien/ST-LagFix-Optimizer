@@ -397,6 +397,7 @@ function computeEnabledThirdPartySlugs(thirdPartyEntries, cfg) {
  *   fetchImpl?: typeof fetch,
  *   skipped?: any[],
  *   loaderActive?: boolean,
+ *   autoMobileSlim?: boolean,
  *   bootConfig?: LocalExtFilterConfig,
  *   confirmFn?: (message?: string) => boolean,
  *   reloadFn?: () => void,
@@ -418,6 +419,13 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
 
     const doc = opts.doc || containerEl.ownerDocument || globalThis.document;
     const bootConfig = opts.bootConfig || readLocalExtFilterConfig(storage);
+    const isAutoSlimBoot = (opts.autoMobileSlim !== undefined ? opts.autoMobileSlim : globalThis.__ST_LOCAL_EXT_AUTO_SLIM__) === true
+        && bootConfig.preset === 'off'
+        && bootConfig.updatedAt === 0;
+    /** @type {LocalExtFilterConfig} */
+    const effectiveBootConfig = isAutoSlimBoot
+        ? { version: 1, preset: 'mobile_slim', disabled: [], updatedAt: 0 }
+        : bootConfig;
     const confirmFn = typeof opts.confirmFn === 'function'
         ? opts.confirmFn
         : (typeof globalThis.confirm === 'function' ? globalThis.confirm.bind(globalThis) : null);
@@ -467,6 +475,11 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
     const loaderActive = (opts.loaderActive !== undefined ? opts.loaderActive : globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__) === true;
     loaderWarn.style.display = loaderActive ? 'none' : 'block';
     panel.appendChild(loaderWarn);
+
+    const autoSlimNote = doc.createElement('div');
+    autoSlimNote.id = 'st_sb_local_ext_auto_slim_note';
+    autoSlimNote.style.cssText = 'display:none; padding:6px 8px; border-radius:6px; border:1px solid rgba(56,189,248,0.45); background:rgba(56,189,248,0.14); color:#bae6fd; font-size:11.5px; line-height:1.4;';
+    panel.appendChild(autoSlimNote);
 
     const actionsRow = doc.createElement('div');
     actionsRow.style.cssText = 'display:flex; flex-wrap:wrap; gap:6px;';
@@ -534,22 +547,45 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
         return Array.isArray(list) ? list : [];
     };
 
+    /**
+     * @param {LocalExtFilterConfig} rawCfg
+     * @returns {{ isAutoSlimNow: boolean, effectiveCfg: LocalExtFilterConfig }}
+     */
+    const resolveEffectiveConfig = (rawCfg) => {
+        const isAutoSlimNow = isAutoSlimBoot && rawCfg.preset === 'off' && rawCfg.updatedAt === 0;
+        if (!isAutoSlimNow) return { isAutoSlimNow: false, effectiveCfg: rawCfg };
+        return {
+            isAutoSlimNow: true,
+            effectiveCfg: { version: 1, preset: 'mobile_slim', disabled: [], updatedAt: 0 },
+        };
+    };
+
     const refreshHeaderAndBanner = () => {
-        const cfg = readLocalExtFilterConfig(storage);
-        const modeLabel = cfg.preset === 'mobile_slim'
-            ? 'Siêu Gọn Điện Thoại'
-            : (cfg.preset === 'custom' ? 'Tùy chỉnh' : 'Tắt (Đủ 100%)');
+        const { isAutoSlimNow, effectiveCfg } = resolveEffectiveConfig(readLocalExtFilterConfig(storage));
         const skippedCount = getSkippedList().length;
+        const modeLabel = isAutoSlimNow
+            ? 'Auto Mobile Slim'
+            : (effectiveCfg.preset === 'mobile_slim'
+                ? 'Siêu Gọn Điện Thoại'
+                : (effectiveCfg.preset === 'custom' ? 'Tùy chỉnh' : 'Tắt (Đủ 100%)'));
+        if (isAutoSlimNow) {
+            autoSlimNote.style.display = 'block';
+            autoSlimNote.textContent = skippedCount > 0
+                ? `📱 Auto Mobile Slim đang tự động bật trên thiết bị di động này (đã bỏ qua ${skippedCount} extension PC không thiết yếu). Bấm "Khôi phục tất cả trên máy này" nếu muốn bật lại toàn bộ.`
+                : '📱 Auto Mobile Slim đang tự động bật trên thiết bị di động này. Bấm "Khôi phục tất cả trên máy này" nếu muốn bật lại toàn bộ.';
+        } else {
+            autoSlimNote.style.display = 'none';
+        }
         statusPill.textContent = skippedCount > 0
             ? `${modeLabel} • Đang tắt ${skippedCount}`
             : modeLabel;
-        reloadBanner.style.display = configsDiffer(cfg, bootConfig) ? 'flex' : 'none';
+        reloadBanner.style.display = configsDiffer(effectiveCfg, effectiveBootConfig) ? 'flex' : 'none';
     };
 
     const syncCheckboxesFromConfig = () => {
-        const cfg = readLocalExtFilterConfig(storage);
+        const { effectiveCfg } = resolveEffectiveConfig(readLocalExtFilterConfig(storage));
         const thirdParty = currentCatalog.filter((e) => !e.isBuiltIn);
-        const enabledSlugs = computeEnabledThirdPartySlugs(thirdParty, cfg);
+        const enabledSlugs = computeEnabledThirdPartySlugs(thirdParty, effectiveCfg);
         for (const row of rowControls) {
             row.checkbox.checked = row.entry.slug === 'st-speedboost' || enabledSlugs.has(row.entry.slug);
         }
@@ -567,10 +603,10 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
         rowControls = [];
         listEl.textContent = '';
 
-        const cfg = readLocalExtFilterConfig(storage);
+        const { effectiveCfg } = resolveEffectiveConfig(readLocalExtFilterConfig(storage));
         const builtIns = catalog.filter((e) => e.isBuiltIn);
         const thirdParty = catalog.filter((e) => !e.isBuiltIn);
-        const enabledSlugs = computeEnabledThirdPartySlugs(thirdParty, cfg);
+        const enabledSlugs = computeEnabledThirdPartySlugs(thirdParty, effectiveCfg);
         const skippedNames = new Set(getSkippedList().map((s) => String(s?.name || '').trim().toLowerCase()).filter(Boolean));
 
         summaryEl.textContent = `Tùy chọn từng Extension bên thứ 3 (${thirdParty.length})`;

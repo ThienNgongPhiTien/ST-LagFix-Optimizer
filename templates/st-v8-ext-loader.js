@@ -69,6 +69,56 @@ export function readLocalExtFilterConfig(storage) {
 }
 
 /**
+ * @param {unknown} hostname
+ * @returns {boolean}
+ */
+function isLoopbackHost(hostname) {
+    const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h.endsWith('.localhost');
+}
+
+/**
+ * @param {any} [env]
+ * @returns {boolean}
+ */
+export function detectAutoMobileSlimClient(env = globalThis) {
+    if (!env || typeof env !== 'object') return false;
+    if (env.__ST_IOS_THIN_CLIENT__ === true) return true;
+    const nav = env.navigator || {};
+    const ua = String(nav.userAgent || '');
+    const platform = String(nav.platform || '');
+    const maxTouchPoints = Number(nav.maxTouchPoints || 0);
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    if ((platform === 'MacIntel' || /Macintosh/i.test(ua)) && maxTouchPoints > 1) return true;
+    if (!/Android|webOS|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) return false;
+    const host = String(env.location?.hostname || '').trim();
+    return host.length > 0 && !isLoopbackHost(host);
+}
+
+/**
+ * @param {{ getItem?: (key: string) => string | null } | null | undefined} [storage]
+ * @param {any} [env]
+ * @returns {{ config: { version: 1, preset: 'off' | 'mobile_slim' | 'custom', disabled: string[] } | null, autoActivated: boolean }}
+ */
+export function resolveAutoLocalExtFilterConfig(storage, env = globalThis) {
+    const storeArg = storage !== undefined
+        ? storage
+        : (env && env !== globalThis ? (env.localStorage ?? null) : undefined);
+    const stored = readLocalExtFilterConfig(storeArg);
+    if (stored !== null) {
+        return { config: stored, autoActivated: false };
+    }
+    if (detectAutoMobileSlimClient(env)) {
+        return {
+            config: { version: 1, preset: 'mobile_slim', disabled: [] },
+            autoActivated: true,
+        };
+    }
+    return { config: null, autoActivated: false };
+}
+
+/**
  * @param {any[]} candidates
  * @param {{ version?: number, preset?: string, disabled?: string[] } | null | undefined} config
  * @returns {{ kept: any[], skipped: Array<{ name: string, displayName: string, reason: string, hasInterceptor: boolean }> }}
@@ -280,7 +330,16 @@ export async function activateExtensionsParallel(candidates, activateOneFn, opti
     const { concurrency = 6, localFilterConfig } = options || {};
     const list = Array.isArray(candidates) ? candidates : [];
     globalThis.__ST_V8_EXT_LOADER_FILTER_ACTIVE__ = true;
-    const filterCfg = localFilterConfig !== undefined ? localFilterConfig : readLocalExtFilterConfig();
+    let filterCfg = null;
+    let autoActivated = false;
+    if (localFilterConfig !== undefined) {
+        filterCfg = localFilterConfig;
+    } else {
+        const resolved = resolveAutoLocalExtFilterConfig(undefined, globalThis);
+        filterCfg = resolved.config;
+        autoActivated = resolved.autoActivated;
+    }
+    globalThis.__ST_LOCAL_EXT_AUTO_SLIM__ = autoActivated;
     const { kept, skipped } = filterCandidatesByLocalConfig(list, filterCfg);
     globalThis.__ST_LOCAL_EXT_SKIPPED__ = skipped;
     if (kept.length === 0) return [];
