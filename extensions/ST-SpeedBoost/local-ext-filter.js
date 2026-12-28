@@ -1037,52 +1037,56 @@ export function mountMobileSuperOptControls(container, opts = {}) {
             sizeSpan.textContent = `${sizeKb} KB`;
 
             const isGated = Boolean(entry.gated) && !entry.loaded;
+            const isCoreProtected = entry.reason === 'critical_mvu_core';
             const badge = doc.createElement('span');
             badge.style.cssText = isGated
                 ? 'padding:1px 7px; border-radius:999px; border:1px solid rgba(245,158,11,0.5); color:#fde68a; background:rgba(245,158,11,0.14);'
-                : 'padding:1px 7px; border-radius:999px; border:1px solid rgba(16,185,129,0.5); color:#6ee7b7; background:rgba(16,185,129,0.14);';
-            badge.textContent = isGated ? 'Đang chặn nhẹ RAM' : 'Đang chạy';
+                : (isCoreProtected
+                    ? 'padding:1px 7px; border-radius:999px; border:1px solid rgba(56,189,248,0.5); color:#bae6fd; background:rgba(56,189,248,0.14);'
+                    : 'padding:1px 7px; border-radius:999px; border:1px solid rgba(16,185,129,0.5); color:#6ee7b7; background:rgba(16,185,129,0.14);');
+            badge.textContent = isGated ? 'Đang chặn nhẹ RAM' : (isCoreProtected ? 'Lõi MVU/Zod (Luôn giữ)' : 'Đang chạy');
 
             metaRow.appendChild(sizeSpan);
             metaRow.appendChild(badge);
             infoWrap.appendChild(nameEl);
             infoWrap.appendChild(metaRow);
 
-            const actionBtn = doc.createElement('button');
-            actionBtn.type = 'button';
-            actionBtn.className = 'menu_button';
-            actionBtn.setAttribute('data-script-id', scriptId);
-            actionBtn.style.cssText = 'width:auto; min-width:44px; min-height:44px; margin:0; padding:6px 12px; font-size:12px; font-weight:600;';
-            actionBtn.textContent = isGated ? 'Bật ngay' : 'Chặn trên ĐT';
-
-            on(actionBtn, 'click', () => {
-                const latestCfg = readMobileThGateUiConfig(storage);
-                if (isGated) {
-                    try { gateApi?.loadScriptNow?.(scriptId); } catch {}
-                    const nextAllowed = latestCfg.allowedIds.filter((x) => x !== scriptId);
-                    nextAllowed.push(scriptId);
-                    const nextBlocked = latestCfg.blockedIds.filter((x) => x !== scriptId);
-                    writeMobileThGateUiConfig(storage, {
-                        ...latestCfg,
-                        allowedIds: nextAllowed,
-                        blockedIds: nextBlocked,
-                    });
-                } else {
-                    const nextBlocked = latestCfg.blockedIds.filter((x) => x !== scriptId);
-                    nextBlocked.push(scriptId);
-                    const nextAllowed = latestCfg.allowedIds.filter((x) => x !== scriptId);
-                    writeMobileThGateUiConfig(storage, {
-                        ...latestCfg,
-                        allowedIds: nextAllowed,
-                        blockedIds: nextBlocked,
-                    });
-                    reloadHintEl.style.display = 'block';
-                }
-                if (!destroyed) renderGateEntries();
-            }, true);
-
             row.appendChild(infoWrap);
-            row.appendChild(actionBtn);
+            if (!isCoreProtected) {
+                const actionBtn = doc.createElement('button');
+                actionBtn.type = 'button';
+                actionBtn.className = 'menu_button';
+                actionBtn.setAttribute('data-script-id', scriptId);
+                actionBtn.style.cssText = 'width:auto; min-width:44px; min-height:44px; margin:0; padding:6px 12px; font-size:12px; font-weight:600;';
+                actionBtn.textContent = isGated ? 'Bật ngay' : 'Chặn trên ĐT';
+
+                on(actionBtn, 'click', () => {
+                    const latestCfg = readMobileThGateUiConfig(storage);
+                    if (isGated) {
+                        try { gateApi?.loadScriptNow?.(scriptId); } catch {}
+                        const nextAllowed = latestCfg.allowedIds.filter((x) => x !== scriptId);
+                        nextAllowed.push(scriptId);
+                        const nextBlocked = latestCfg.blockedIds.filter((x) => x !== scriptId);
+                        writeMobileThGateUiConfig(storage, {
+                            ...latestCfg,
+                            allowedIds: nextAllowed,
+                            blockedIds: nextBlocked,
+                        });
+                    } else {
+                        const nextBlocked = latestCfg.blockedIds.filter((x) => x !== scriptId);
+                        nextBlocked.push(scriptId);
+                        const nextAllowed = latestCfg.allowedIds.filter((x) => x !== scriptId);
+                        writeMobileThGateUiConfig(storage, {
+                            ...latestCfg,
+                            allowedIds: nextAllowed,
+                            blockedIds: nextBlocked,
+                        });
+                        reloadHintEl.style.display = 'block';
+                    }
+                    if (!destroyed) renderGateEntries();
+                }, true);
+                row.appendChild(actionBtn);
+            }
             entriesListEl.appendChild(row);
         }
     };

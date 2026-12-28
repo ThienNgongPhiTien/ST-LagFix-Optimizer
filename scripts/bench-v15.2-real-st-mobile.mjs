@@ -709,7 +709,7 @@ async function startHermeticServer(fixture, tmpDir) {
             if (pathname.startsWith('/ext/')) {
                 const rel = pathname.slice('/ext/'.length);
                 const target = path.resolve(EXT_DIR, rel);
-                if (!target.startsWith(EXT_DIR) || !fs.existsSync(target)) {
+                if (!target.startsWith(EXT_DIR + path.sep) || !fs.existsSync(target)) {
                     res.writeHead(404); res.end('Not found'); return;
                 }
                 const ct = target.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
@@ -720,7 +720,7 @@ async function startHermeticServer(fixture, tmpDir) {
             if (pathname.startsWith('/tpl/')) {
                 const rel = pathname.slice('/tpl/'.length);
                 const target = path.resolve(TEMPLATES_DIR, rel);
-                if (!target.startsWith(TEMPLATES_DIR) || !fs.existsSync(target)) {
+                if (!target.startsWith(TEMPLATES_DIR + path.sep) || !fs.existsSync(target)) {
                     res.writeHead(404); res.end('Not found'); return;
                 }
                 res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
