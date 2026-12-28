@@ -12,6 +12,8 @@ export const CONTROL_CENTER_TAB_IDS = Object.freeze([
 
 const SVG_LIGHTNING = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
 const SVG_CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const SVG_ACTIVITY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+const SVG_PALETTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".8"/><circle cx="17.5" cy="10.5" r=".8"/><circle cx="8.5" cy="7.5" r=".8"/><circle cx="6.5" cy="12.5" r=".8"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>';
 
 const HEALTH_TONE_CLASSES = ['is-ok', 'is-warn', 'is-danger', 'is-idle'];
 
@@ -403,6 +405,7 @@ export function createControlCenterShell(opts) {
         safeSetAttr(modalEl, 'role', 'dialog');
         safeSetAttr(modalEl, 'aria-modal', 'true');
         safeSetAttr(modalEl, 'aria-labelledby', 'st_sb_cc_title');
+        safeSetAttr(modalEl, 'data-st-layout', 'bento');
 
         const headerEl = doc.createElement('header');
         headerEl.className = 'st-cc-header';
@@ -443,7 +446,15 @@ export function createControlCenterShell(opts) {
         quickDiagBtn.id = 'st_sb_cc_quick_diag';
         quickDiagBtn.className = 'st-cc-btn-ghost';
         safeSetAttr(quickDiagBtn, 'type', 'button');
-        quickDiagBtn.textContent = 'Chẩn đoán';
+        safeSetAttr(quickDiagBtn, 'title', 'Chạy Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)');
+        const quickDiagIconEl = doc.createElement('span');
+        quickDiagIconEl.className = 'st-cc-btn-icon';
+        safeSetAttr(quickDiagIconEl, 'aria-hidden', 'true');
+        quickDiagIconEl.innerHTML = SVG_ACTIVITY;
+        const quickDiagLabelEl = doc.createElement('span');
+        quickDiagLabelEl.textContent = 'Chẩn đoán';
+        safeAppend(quickDiagBtn, quickDiagIconEl);
+        safeAppend(quickDiagBtn, quickDiagLabelEl);
         safeAppend(actionsEl, quickDiagBtn);
 
         /** @type {any} */
@@ -453,7 +464,15 @@ export function createControlCenterShell(opts) {
             themeBtn.id = 'st_sb_cc_theme_btn';
             themeBtn.className = 'st-cc-btn-ghost st-cc-theme-shortcut';
             safeSetAttr(themeBtn, 'type', 'button');
-            themeBtn.textContent = 'Giao diện';
+            safeSetAttr(themeBtn, 'title', 'Tùy chỉnh bảng màu Trung Tâm & viền nút thu gọn');
+            const themeIconEl = doc.createElement('span');
+            themeIconEl.className = 'st-cc-btn-icon';
+            safeSetAttr(themeIconEl, 'aria-hidden', 'true');
+            themeIconEl.innerHTML = SVG_PALETTE;
+            const themeLabelEl = doc.createElement('span');
+            themeLabelEl.textContent = 'Giao diện';
+            safeAppend(themeBtn, themeIconEl);
+            safeAppend(themeBtn, themeLabelEl);
             safeAppend(actionsEl, themeBtn);
         }
 
@@ -713,6 +732,10 @@ export function createControlCenterShell(opts) {
         const trimmed = String(text ?? '').trim();
         entry.badgeEl.textContent = trimmed;
         safeSetHidden(entry.badgeEl, !trimmed);
+        if (trimmed === 'REC') safeClassAdd(entry.badgeEl, 'is-rec');
+        else safeClassRemove(entry.badgeEl, 'is-rec');
+        if (trimmed === 'Tắt') safeClassAdd(entry.badgeEl, 'is-muted');
+        else safeClassRemove(entry.badgeEl, 'is-muted');
     }
 
     /**

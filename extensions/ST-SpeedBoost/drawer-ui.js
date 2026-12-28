@@ -18,10 +18,14 @@ import { createLanQrModal, mountInStLanQrWidget } from './qr-lan-widget.js';
 import { isLoopbackHostname, normalizeIosThinClientMode } from './ios-thin-client.js';
 import { mountLocalExtFilterPanel, mountMobileSuperOptControls } from './local-ext-filter.js';
 import { createFloatingDockController, readFloatingDockConfig } from './floating-dock.js';
+import { createDockElementPicker } from './dock-picker.js';
 import { createControlCenterShell, CONTROL_CENTER_TAB_IDS } from './control-center.js';
 import { applyThemeToElement, createUiThemeStudio } from './theme-studio.js';
 
 const SVG_LIGHTNING = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+const SVG_CROSSHAIR = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>';
+const SVG_SHIELD_LITE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 12l1.8 1.8L15 10"/></svg>';
+const SVG_QR = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14v.01"/><path d="M14 20h.01"/><path d="M18 18h3v3h-3z"/></svg>';
 const SVG_TAB_OVERVIEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
 const SVG_TAB_DOCK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
 const SVG_TAB_MOBILE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
@@ -30,6 +34,7 @@ const SVG_TAB_RAM = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"
 const SVG_TAB_ADVANCED = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
 
 const HEALTH_TONE_CLASSES = ['is-ok', 'is-warn', 'is-danger', 'is-idle'];
+const RING_CIRCUMFERENCE = 213.63;
 
 /**
  * Copies diagnostic text to clipboard with an iOS HTTP-LAN compatible fallback when Clipboard API is unavailable.
@@ -227,6 +232,33 @@ function showCustomExcludeMsg(msg) {
     el.textContent = msg;
 }
 
+/** @param {string} msg */
+function showDockPickerMsg(msg) {
+    const el = document.getElementById('st_sb_dock_picker_msg');
+    if (!el) return;
+    if (!msg) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+    }
+    el.style.display = 'block';
+    el.textContent = String(msg);
+}
+
+/** @param {boolean} active */
+function setQuickPickerActiveUi(active) {
+    const btn = document.getElementById('st_sb_quick_picker_btn');
+    const dot = document.getElementById('st_sb_quick_picker_dot');
+    if (btn) btn.classList?.toggle?.('is-active', Boolean(active));
+    if (dot) dot.classList?.toggle?.('is-on', Boolean(active));
+}
+
+/** @param {any} node */
+function clearHealthToneClasses(node) {
+    if (!node) return;
+    for (const cls of HEALTH_TONE_CLASSES) node.classList?.remove?.(cls);
+}
+
 /**
  * @param {string} id
  * @param {boolean} active
@@ -312,6 +344,8 @@ export function createDrawerUi(handle = {}) {
     let controlCenter = null;
     /** @type {ReturnType<typeof createFloatingDockController> | null} */
     let floatingDock = null;
+    /** @type {ReturnType<typeof createDockElementPicker> | null} */
+    let dockPicker = null;
     /** @type {ReturnType<typeof createUiThemeStudio> | null} */
     let themeStudio = null;
     /** @type {ReturnType<typeof mountLocalExtFilterPanel> | null} */
@@ -324,12 +358,23 @@ export function createDrawerUi(handle = {}) {
     let lanQrModal = null;
     /** @type {(() => void) | null} */
     let cleanupFn = null;
+    let pickerReopenDockTab = false;
+    /** @type {any} */
+    let pickerOpenerEl = null;
 
     const syncLanQrModalTheme = () => {
         if (!themeStudio) return;
         const qrBackdrop = document.getElementById('st_sb_lan_qr_modal_backdrop');
         if (qrBackdrop) {
             applyThemeToElement(qrBackdrop, themeStudio.getConfig(), { isDock: false });
+        }
+    };
+
+    const syncDockPickerTheme = () => {
+        if (!themeStudio) return;
+        const pickerRoot = document.getElementById('st_sb_dock_picker_root');
+        if (pickerRoot) {
+            applyThemeToElement(pickerRoot, themeStudio.getConfig(), { isDock: true });
         }
     };
 
@@ -430,9 +475,9 @@ export function createDrawerUi(handle = {}) {
             || (typeof globalThis !== 'undefined' ? globalThis.__ST_SB_LOADED_VERSION__ : '')
             || '',
         ).trim();
-        const drawerTitle = resolvedVersion
-            ? `ST-SpeedBoost ${resolvedVersion.startsWith('v') ? resolvedVersion : `v${resolvedVersion}`}`
-            : 'ST-SpeedBoost • ST-LagFix';
+        const versionLabel = resolvedVersion
+            ? (resolvedVersion.startsWith('v') ? resolvedVersion : `v${resolvedVersion}`)
+            : '';
 
         const wrap = document.createElement('div');
         wrap.id = 'st_speedboost_drawer';
@@ -440,14 +485,18 @@ export function createDrawerUi(handle = {}) {
         wrap.innerHTML = `
           <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-              <b>${escHtml(drawerTitle)}</b>
+              <b>⚡ ST-SpeedBoost</b>
               <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
               <div class="st-speedboost-box st-cc-summary">
                 <div class="st-cc-summary-head">
-                  <span class="st-cc-summary-meta" id="st_sb_summary_mode">Chế độ: PC Tiêu chuẩn</span>
-                  <span class="st-cc-health-badge is-idle" id="st_sb_summary_health">Chưa đo</span>
+                  <div class="st-cc-summary-left">
+                    <span class="st-cc-summary-meta" id="st_sb_summary_mode">Chế độ: PC Tiêu chuẩn</span>
+                    <span class="st-cc-health-meter" aria-hidden="true"><span class="st-cc-health-meter-fill is-idle" id="st_sb_summary_bar_fill" style="width:0%;"></span></span>
+                    <span class="st-cc-summary-ver" id="st_sb_summary_ver"${versionLabel ? '' : ' style="display:none;"'}>${escHtml(versionLabel)}</span>
+                  </div>
+                  <button type="button" class="st-cc-health-badge is-idle st-sb-tip st-sb-tip--right" id="st_sb_summary_health" data-tip="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây)." title="Chạm để mở Trung Tâm và chạy Chẩn Đoán Tổng Thể 1 chạm (~2.5 giây).">Chưa đo</button>
                 </div>
 
                 <div class="st-cc-mobile-banner" id="st_sb_mobile_dock_banner" style="display:none;">
@@ -458,49 +507,53 @@ export function createDrawerUi(handle = {}) {
                   </div>
                 </div>
 
-                <div class="st-cc-quick-list">
-                  <label class="st-cc-quick-row" for="st_sb_quick_dock">
-                    <span class="st-cc-quick-info">
+                <div class="st-cc-quick-list st-cc-bento-grid">
+                  <label class="st-cc-quick-row st-cc-bento-tile st-cc-bento-tile--main st-sb-tip st-sb-tip--left" for="st_sb_quick_dock" id="st_sb_quick_dock_tile" data-tip="Gom gọn các nút nổi extension bên thứ 3 vào 1 khay kéo gọn mà giữ 100% chức năng gốc (chỉ lưu localStorage)." title="Gom gọn các nút nổi extension bên thứ 3 vào 1 khay kéo gọn mà giữ 100% chức năng gốc (chỉ lưu localStorage).">
+                    <input type="checkbox" id="st_sb_quick_dock" class="st-cc-sr-check" />
+                    <span class="st-cc-bento-top">
+                      <span class="st-cc-bento-icon" aria-hidden="true">${SVG_TAB_DOCK}</span>
+                      <span class="st-cc-bento-pill" id="st_sb_quick_dock_badge">Tắt</span>
+                    </span>
+                    <span class="st-cc-bento-body">
                       <span class="st-cc-quick-title">Bộ Gom Nút Nổi</span>
                       <span class="st-cc-quick-sub" id="st_sb_quick_dock_sub">Đang tắt • Giữ nút nổi gốc</span>
                     </span>
-                    <span class="st-cc-switch">
-                      <input type="checkbox" id="st_sb_quick_dock" />
-                      <span class="st-cc-switch-slider"></span>
-                    </span>
                   </label>
 
-                  <label class="st-cc-quick-row" for="st_sb_quick_thin">
-                    <span class="st-cc-quick-info">
-                      <span class="st-cc-quick-title">Chế Độ Siêu Nhẹ Di Động / LAN</span>
-                      <span class="st-cc-quick-sub" id="st_sb_quick_thin_sub">Tự động (Tắt trên PC)</span>
-                    </span>
-                    <span class="st-cc-switch">
-                      <input type="checkbox" id="st_sb_quick_thin" />
-                      <span class="st-cc-switch-slider"></span>
-                    </span>
-                  </label>
+                  <div class="st-cc-bento-stack">
+                    <button type="button" id="st_sb_quick_picker_btn" class="st-cc-bento-tile st-cc-bento-tile--sub st-sb-tip st-sb-tip--right" data-tip="Chạm trực tiếp vào nút nổi bất kỳ trên màn hình để giữ nổi (loại trừ) hoặc gom vào khay ngay lập tức." title="Chạm trực tiếp vào nút nổi bất kỳ trên màn hình để giữ nổi (loại trừ) hoặc gom vào khay ngay lập tức.">
+                      <span class="st-cc-bento-sub-head">
+                        <span class="st-cc-bento-icon" aria-hidden="true">${SVG_CROSSHAIR}</span>
+                        <span class="st-cc-bento-dot" id="st_sb_quick_picker_dot" aria-hidden="true"></span>
+                      </span>
+                      <span class="st-cc-bento-body">
+                        <span class="st-cc-quick-title">Chọn Nút Nổi</span>
+                        <span class="st-cc-quick-sub">Chạm để loại trừ / gom</span>
+                      </span>
+                    </button>
 
-                  <label class="st-cc-quick-row" for="st_sb_quick_steady">
-                    <span class="st-cc-quick-info">
-                      <span class="st-cc-quick-title">Đứng Chữ Khi Streaming</span>
-                      <span class="st-cc-quick-sub" id="st_sb_quick_steady_sub">Giữ nguyên đoạn đang đọc lúc AI viết</span>
-                    </span>
-                    <span class="st-cc-switch">
-                      <input type="checkbox" id="st_sb_quick_steady" ${prefs.streamSteadyRead ? 'checked' : ''} />
-                      <span class="st-cc-switch-slider"></span>
-                    </span>
-                  </label>
+                    <label class="st-cc-quick-row st-cc-bento-tile st-cc-bento-tile--sub st-sb-tip st-sb-tip--right ${prefs.ultraLiteMode ? 'is-active' : ''}" for="st_sb_quick_ultralite" id="st_sb_quick_ultralite_tile" data-tip="Cứu lag 1 chạm cho máy yếu (4–8 GB RAM): giới hạn 12 tin/chat, Render Depth = 1, tắt hiệu ứng nặng. Tắt đi sẽ khôi phục 100% cài đặt cũ." title="Cứu lag 1 chạm cho máy yếu (4–8 GB RAM): giới hạn 12 tin/chat, Render Depth = 1, tắt hiệu ứng nặng. Tắt đi sẽ khôi phục 100% cài đặt cũ.">
+                      <input type="checkbox" id="st_sb_quick_ultralite" class="st-cc-sr-check" ${prefs.ultraLiteMode ? 'checked' : ''} />
+                      <span class="st-cc-bento-sub-head">
+                        <span class="st-cc-bento-icon" aria-hidden="true">${SVG_SHIELD_LITE}</span>
+                        <span class="st-cc-bento-dot ${prefs.ultraLiteMode ? 'is-on' : ''}" id="st_sb_quick_ultralite_dot" aria-hidden="true"></span>
+                      </span>
+                      <span class="st-cc-bento-body">
+                        <span class="st-cc-quick-title">Siêu Đơn Giản</span>
+                        <span class="st-cc-quick-sub" id="st_sb_quick_ultralite_sub">${prefs.ultraLiteMode ? 'Đang bật • 12 tin' : 'Cứu lag 1 chạm'}</span>
+                      </span>
+                    </label>
+                  </div>
                 </div>
 
                 <div class="st-cc-cta-row">
-                  <button type="button" class="st-cc-open-cta" id="st_sb_open_center_btn">
+                  <button type="button" class="st-cc-open-cta st-sb-tip st-sb-tip--left" id="st_sb_open_center_btn" data-tip="Mở bảng đầy đủ 6 nhóm tùy chọn ST-LagFix: Chẩn đoán, Nút nổi, Di động LAN, Hiển thị, RAM/Cache và Log." title="Mở bảng đầy đủ 6 nhóm tùy chọn ST-LagFix: Chẩn đoán, Nút nổi, Di động LAN, Hiển thị, RAM/Cache và Log.">
                     ${SVG_LIGHTNING}
-                    <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
+                    <span>Trung Tâm Điều Khiển</span>
                   </button>
-                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android">
-                    <span aria-hidden="true">📱</span>
-                    <span>Mã QR Điện Thoại</span>
+                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn st-sb-tip st-sb-tip--right" id="st_sb_open_qr_modal_btn" data-tip="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android." title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android.">
+                    ${SVG_QR}
+                    <span>QR LAN</span>
                   </button>` : ''}
                 </div>
               </div>
@@ -510,35 +563,59 @@ export function createDrawerUi(handle = {}) {
         container.appendChild(wrap);
 
         const overviewTabHtml = `
-          <div class="st-cc-card">
-            <div class="st-sb-fulldiag" id="st_sb_full_diag_wrap" style="margin:0; padding:10px 12px; border-radius:8px; border:1px solid rgba(56,189,248,0.42); background:rgba(14,116,144,0.14); display:flex; flex-direction:column; gap:6px;">
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                <b class="st-cc-card-title">Chẩn Đoán Tổng Thể Trình Duyệt</b>
-                <button type="button" class="st-cc-btn-primary" id="st_sb_full_diag_btn">Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)</button>
+          <div class="st-cc-bento-hero">
+            <div class="st-cc-card st-cc-bento-card st-cc-bento-diag st-sb-fulldiag" id="st_sb_full_diag_wrap">
+              <div class="st-cc-bento-diag-head">
+                <div class="st-cc-ring-wrap" aria-hidden="true">
+                  <svg class="st-cc-ring-svg" viewBox="0 0 80 80" width="76" height="76">
+                    <circle class="st-cc-ring-track" cx="40" cy="40" r="34" fill="none" stroke-width="6"></circle>
+                    <circle class="st-cc-ring-prog is-idle" id="st_sb_cc_ring_prog" cx="40" cy="40" r="34" fill="none" stroke-width="6" stroke-linecap="round" stroke-dasharray="${RING_CIRCUMFERENCE}" stroke-dashoffset="${RING_CIRCUMFERENCE}"></circle>
+                  </svg>
+                  <span class="st-cc-ring-val" id="st_sb_cc_ring_val">--</span>
+                </div>
+                <div class="st-cc-bento-diag-head-text">
+                  <h3 class="st-cc-card-title">Chẩn Đoán Tổng Thể Trình Duyệt</h3>
+                  <div class="st-cc-card-desc">Đo nhanh ~2.5 giây: GPU, FPS thực tế, script LoAF gây khựng, DOM/&lt;iframe&gt; &amp; RAM (100% cục bộ).</div>
+                </div>
               </div>
-              <div class="st-cc-help-grid">
-                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Đo nhanh ~2.5 giây: GPU, hiệu ứng CSS mờ/mask, FPS đứng yên &amp; cuộn thực tế, script LoAF gây khựng, DOM/iframe, RAM &amp; kiểm tra tab cũ.</span></div>
-                <div class="st-cc-help-row"><strong>Khi nào nên dùng:</strong><span>Khi thấy SillyTavern giật, lag hoặc muốn gửi báo cáo kỹ thuật gọn sạch (100% không đọc nội dung chat, prompt hay API key).</span></div>
-                <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Không thay đổi giao diện hay cài đặt chat của bạn.</span></div>
+              <div class="st-cc-bento-actions">
+                <button type="button" class="st-cc-btn-primary st-cc-btn-full" id="st_sb_full_diag_btn">Chẩn Đoán Tổng Thể Trình Duyệt (1-Click)</button>
+              </div>
+              <div class="st-cc-kpi-row" aria-label="Thông số trực tiếp">
+                <div class="st-cc-kpi">
+                  <span class="st-cc-kpi-label">FPS</span>
+                  <strong class="st-cc-kpi-val" id="st_sb_cc_kpi_fps">--</strong>
+                </div>
+                <div class="st-cc-kpi">
+                  <span class="st-cc-kpi-label">DOM</span>
+                  <strong class="st-cc-kpi-val" id="st_sb_cc_kpi_dom">--</strong>
+                </div>
+                <div class="st-cc-kpi">
+                  <span class="st-cc-kpi-label">Heap</span>
+                  <strong class="st-cc-kpi-val" id="st_sb_cc_kpi_heap">--</strong>
+                </div>
               </div>
               <div id="st_sb_full_diag_status" style="display:none; font-size:12px; color:#bae6fd;"></div>
               <div id="st_sb_full_diag_box" style="display:none; padding:8px 9px; border-radius:6px; background:rgba(15,23,42,0.58); border:1px solid rgba(148,163,184,0.3); font-size:11.5px; line-height:1.45;"></div>
+              <div class="st-cc-help-grid">
+                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Đo nhanh ~2.5 giây: GPU, hiệu ứng CSS mờ/mask, FPS đứng yên &amp; cuộn thực tế, script LoAF gây khựng, DOM/&lt;iframe&gt;, RAM &amp; kiểm tra tab cũ.</span></div>
+                <div class="st-cc-help-row"><strong>Khi nào nên dùng:</strong><span>Khi thấy SillyTavern giật, lag hoặc muốn gửi báo cáo kỹ thuật gọn sạch (100% không đọc nội dung chat, prompt hay API key).</span></div>
+                <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Không thay đổi giao diện hay cài đặt chat của bạn.</span></div>
+              </div>
             </div>
-          </div>
 
-          <div class="st-cc-card">
-            <div class="st-sb-ultralite ${prefs.ultraLiteMode ? 'is-active' : ''}" id="st_sb_ultralite_box">
+            <div class="st-cc-card st-cc-bento-card st-cc-bento-ultralite st-sb-ultralite ${prefs.ultraLiteMode ? 'is-active' : ''}" id="st_sb_ultralite_box">
               <div class="st-sb-ultralite-head">
-                <b>Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)</b>
+                <h3 class="st-cc-card-title">Chế Độ Siêu Đơn Giản (Máy Cực Yếu: 4–8 GB RAM)</h3>
                 <span class="st-sb-ul-pill ${prefs.ultraLiteMode ? 'is-on' : ''}" id="st_sb_ul_pill">${prefs.ultraLiteMode ? 'ĐANG BẬT' : 'ĐANG TẮT'}</span>
               </div>
               <div class="st-cc-help-grid">
-                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Giới hạn <b>12 tin/chat</b>, <b>Render Depth = 1</b>, giữ <b>1 iframe mới nhất</b> và tắt <code>EjsTemplate.compile_workers</code> chống treo 0% CPU.</span></div>
-                <div class="st-cc-help-row"><strong>Khi nào nên bật:</strong><span>Máy RAM 4–8 GB hoặc thẻ nhân vật có quá nhiều iframe/animation gây đứng tab.</span></div>
+                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Giới hạn <b>12 tin/chat</b>, <b>Render Depth = 1</b>, giữ <b>1 &lt;iframe&gt; mới nhất</b> và tắt <code>EjsTemplate.compile_workers</code> chống treo 0% CPU.</span></div>
+                <div class="st-cc-help-row"><strong>Khi nào nên bật:</strong><span>Máy RAM 4–8 GB hoặc thẻ nhân vật có quá nhiều &lt;iframe&gt;/animation gây đứng tab.</span></div>
                 <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Bỏ ảnh nền nặng (giữ màu rìa 2 bên chính văn) và tắt animation; tắt đi sẽ khôi phục 100% cài đặt cũ.</span></div>
               </div>
               <div class="st-sb-ultralite-actions">
-                <button type="button" class="st-cc-btn-primary st-sb-ul-toggle" id="st_sb_ul_toggle">${prefs.ultraLiteMode ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản'}</button>
+                <button type="button" class="st-cc-btn-primary st-cc-btn-full st-sb-ul-toggle" id="st_sb_ul_toggle">${prefs.ultraLiteMode ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản'}</button>
               </div>
               <div class="st-sb-ul-msg" id="st_sb_ul_msg" style="display:none;"></div>
             </div>
@@ -619,9 +696,13 @@ export function createDrawerUi(handle = {}) {
           <div class="st-cc-card">
             <div class="st-cc-card-head">
               <h3 class="st-cc-card-title">Danh sách loại trừ (Không gom)</h3>
-              <button type="button" class="st-cc-btn-danger" id="st_sb_dock_reset_excluded">Đặt lại loại trừ</button>
+              <div class="st-cc-card-head-actions">
+                <button type="button" class="st-cc-btn-primary" id="st_sb_dock_picker_btn">${SVG_CROSSHAIR}<span>Chọn nút trên màn hình</span></button>
+                <button type="button" class="st-cc-btn-danger" id="st_sb_dock_reset_excluded">Đặt lại loại trừ</button>
+              </div>
             </div>
-            <div class="st-cc-card-desc">Bấm 1 chạm để giữ riêng một nút nổi bên ngoài khay, hoặc nhập thủ công <code>#id</code>, <code>.class</code> hay tên nút để tự loại trừ cả các nút tải trễ.</div>
+            <div class="st-cc-card-desc">Bấm <b>Chọn nút trên màn hình</b> để chạm trực tiếp nút nổi cần giữ riêng/gom vào khay, bấm 1 chạm ở danh sách bên dưới, hoặc nhập thủ công <code>#id</code>, <code>.class</code> hay tên nút để tự loại trừ cả các nút tải trễ.</div>
+            <div class="st-cc-card-desc st-cc-picker-msg" id="st_sb_dock_picker_msg" style="display:none;"></div>
 
             <div class="st-cc-exclude-list" id="st_sb_dock_widget_list"></div>
 
@@ -650,7 +731,7 @@ export function createDrawerUi(handle = {}) {
         const mobileTabHtml = `
           <div class="st-cc-card">
             <h3 class="st-cc-card-title">Kết Nối Điện Thoại (Android &amp; iPhone qua Wi-Fi LAN)</h3>
-            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">📱 Mở Popup Mã QR Điện Thoại (Android &amp; iPhone • SillyTavern LAN)</button></div>` : ''}
+            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">${SVG_QR}<span>Mở Popup Mã QR Điện Thoại (Android &amp; iPhone • SillyTavern LAN)</span></button></div>` : ''}
             <div id="st_sb_lan_qr_mount" style="display:none;"></div>
             <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>). Chế độ mặc định cân bằng cho <b>Điện thoại (Android &amp; iPhone qua Wi-Fi LAN)</b>: <b>Đủ 100% extension &amp; script thứ 3, tự dàn tải mượt</b>; các bộ chặn nặng bên dưới đều là tùy chọn bật thêm cho máy RAM yếu.</div>
           </div>
@@ -669,6 +750,11 @@ export function createDrawerUi(handle = {}) {
               <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
                 Áp dụng đồng nhất cho Điện thoại (Android &amp; iPhone qua Wi-Fi LAN) ở chế độ cân bằng mặc định: Đủ 100% extension &amp; script thứ 3, tự dàn tải mượt (giảm blur GPU, tạm dừng animation khi ẩn tab, ảo hóa chat &amp; ảnh WebP; tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
               </span>
+              <div class="st-cc-help-grid" id="st_sb_ios_thin_help">
+                <div class="st-cc-help-row"><strong>Tác dụng:</strong><span>Giảm tải GPU/VRAM, tạm dừng animation khi ẩn tab, ảo hóa khung chat &amp; nén ảnh hiển thị WebP — giữ đủ 100% extension và script thứ 3 (chỉ lưu riêng trong <code>localStorage</code> trên trình duyệt máy này).</span></div>
+                <div class="st-cc-help-row"><strong>Khi nào nên bật:</strong><span>Chọn <b>Tự động</b> (khuyên dùng) để tự tắt trên PC / Termux RAM cao và tự bật khi mở qua Wi-Fi LAN; chọn <b>Standard</b> cho điện thoại 4–8 GB RAM hoặc iPad; chọn <b>Ultra</b> cho máy 2–3 GB RAM hay bị văng tab; chọn <b>Tắt</b> trên PC hoặc khi cần giữ 100% hiệu ứng gốc.</span></div>
+                <div class="st-cc-help-row"><strong>Ảnh hưởng giao diện:</strong><span>Mức <b>Standard</b> chỉ bỏ hiệu ứng mờ và bóng nặng GPU; mức <b>Ultra</b> thu gọn số tin hiển thị và tắt toàn bộ animation/ảnh nền nặng để ưu tiên chống sập trình duyệt.</span></div>
+              </div>
             </div>
 
             <div class="st-speedboost-row" style="flex-direction:column; align-items:stretch; gap:6px;">
@@ -1041,18 +1127,116 @@ export function createDrawerUi(handle = {}) {
         const syncHealthBadges = (info) => {
             controlCenter?.updateHealthBadge(info);
             const sumEl = document.getElementById('st_sb_summary_health');
-            if (!sumEl) return;
-            for (const cls of HEALTH_TONE_CLASSES) sumEl.classList?.remove?.(cls);
+            const barEl = document.getElementById('st_sb_summary_bar_fill');
+            const ringProg = document.getElementById('st_sb_cc_ring_prog');
+            const ringVal = document.getElementById('st_sb_cc_ring_val');
+
+            clearHealthToneClasses(sumEl);
+            clearHealthToneClasses(barEl);
+            clearHealthToneClasses(ringProg);
+
             if (!info || info.score == null || !Number.isFinite(Number(info.score))) {
-                sumEl.textContent = 'Chưa đo';
-                sumEl.classList?.add?.('is-idle');
+                if (sumEl) {
+                    sumEl.textContent = 'Chưa đo';
+                    sumEl.classList?.add?.('is-idle');
+                }
+                if (barEl) {
+                    if (barEl.style) barEl.style.width = '0%';
+                    barEl.classList?.add?.('is-idle');
+                }
+                if (ringProg) {
+                    safeSetAttr(ringProg, 'stroke-dashoffset', String(RING_CIRCUMFERENCE));
+                    ringProg.classList?.add?.('is-idle');
+                }
+                if (ringVal) ringVal.textContent = '--';
+                controlCenter?.updateTabBadge('overview', '');
                 return;
             }
+
             const score = Math.max(0, Math.min(100, Math.round(Number(info.score))));
-            sumEl.textContent = info.stale ? `${score}/100 (cũ)` : `${score}/100`;
-            if (score >= 80) sumEl.classList?.add?.('is-ok');
-            else if (score >= 55) sumEl.classList?.add?.('is-warn');
-            else sumEl.classList?.add?.('is-danger');
+            const toneCls = score >= 80 ? 'is-ok' : (score >= 55 ? 'is-warn' : 'is-danger');
+            if (sumEl) {
+                sumEl.textContent = info.stale ? `${score}/100 (cũ)` : `${score}/100`;
+                sumEl.classList?.add?.(toneCls);
+            }
+            if (barEl) {
+                if (barEl.style) barEl.style.width = `${score}%`;
+                barEl.classList?.add?.(toneCls);
+            }
+            if (ringProg) {
+                const offset = +(RING_CIRCUMFERENCE * (1 - score / 100)).toFixed(2);
+                safeSetAttr(ringProg, 'stroke-dashoffset', String(offset));
+                ringProg.classList?.add?.(toneCls);
+            }
+            if (ringVal) ringVal.textContent = String(score);
+            controlCenter?.updateTabBadge('overview', `${score}/100`);
+        };
+
+        const refreshOverviewKpis = () => {
+            const fpsEl = document.getElementById('st_sb_cc_kpi_fps');
+            const domEl = document.getElementById('st_sb_cc_kpi_dom');
+            const heapEl = document.getElementById('st_sb_cc_kpi_heap');
+            if (!fpsEl && !domEl && !heapEl) return;
+
+            if (fpsEl) {
+                const perf = lastFullDiagReport?.metrics?.perf;
+                const scrollFps = Number(perf?.scroll?.fps);
+                const idleFps = Number(perf?.idle?.fps);
+                if (Number.isFinite(scrollFps) && scrollFps > 0) {
+                    fpsEl.textContent = `${Math.round(scrollFps)}`;
+                } else if (Number.isFinite(idleFps) && idleFps > 0) {
+                    fpsEl.textContent = `${Math.round(idleFps)}`;
+                } else {
+                    fpsEl.textContent = '--';
+                }
+            }
+            if (domEl) {
+                let domCount = null;
+                try {
+                    if (typeof document.getElementsByTagName === 'function') {
+                        const all = document.getElementsByTagName('*');
+                        if (all && Number.isFinite(Number(all.length))) domCount = Number(all.length);
+                    }
+                } catch {}
+                const diagDom = Number(lastFullDiagReport?.metrics?.dom?.domCount);
+                if (domCount === null && Number.isFinite(diagDom)) {
+                    domCount = diagDom;
+                }
+                domEl.textContent = domCount !== null ? domCount.toLocaleString('vi-VN') : '--';
+            }
+            if (heapEl) {
+                let heapMB = null;
+                try {
+                    const used = Number(performance?.memory?.usedJSHeapSize);
+                    if (Number.isFinite(used) && used > 0) heapMB = Math.round(used / 1048576);
+                } catch {}
+                const diagHeap = Number(lastFullDiagReport?.metrics?.runtime?.heapUsedMB);
+                if (heapMB === null && Number.isFinite(diagHeap)) {
+                    heapMB = Math.round(diagHeap);
+                }
+                heapEl.textContent = heapMB !== null ? `${heapMB} MB` : 'n/a';
+            }
+        };
+
+        const syncUltraLiteQuickUi = () => {
+            const on = Boolean(prefs.ultraLiteMode);
+            syncCheckboxChecked('st_sb_quick_ultralite', on);
+            const tile = document.getElementById('st_sb_quick_ultralite_tile');
+            const dot = document.getElementById('st_sb_quick_ultralite_dot');
+            const sub = document.getElementById('st_sb_quick_ultralite_sub');
+            if (tile) tile.classList?.toggle?.('is-active', on);
+            if (dot) dot.classList?.toggle?.('is-on', on);
+            if (sub) sub.textContent = on ? 'Đang bật • 12 tin' : 'Cứu lag 1 chạm';
+
+            const box = document.getElementById('st_sb_ultralite_box');
+            const pill = document.getElementById('st_sb_ul_pill');
+            const btn = document.getElementById('st_sb_ul_toggle');
+            if (box) box.classList?.toggle?.('is-active', on);
+            if (pill) {
+                pill.classList?.toggle?.('is-on', on);
+                pill.textContent = on ? 'ĐANG BẬT' : 'ĐANG TẮT';
+            }
+            if (btn) btn.textContent = on ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản';
         };
 
         const refreshCachedHealthUi = () => {
@@ -1100,13 +1284,15 @@ export function createDrawerUi(handle = {}) {
             },
             onOpenChange: (isOpen) => {
                 if (isOpen) {
-                    syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
                     syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
+                    syncUltraLiteQuickUi();
                 }
             },
             onTabActivate: (tabId) => {
                 if (tabId === 'overview') {
                     updateStatsUi?.();
+                    refreshOverviewKpis();
+                    syncUltraLiteQuickUi();
                     refreshScrollWarnUi();
                     refreshCachedHealthUi();
                 } else if (tabId === 'dock') {
@@ -1117,7 +1303,6 @@ export function createDrawerUi(handle = {}) {
                     refreshImgProxyUi();
                 } else if (tabId === 'render') {
                     syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
-                    syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
                 } else if (tabId === 'ram') {
                     serverRamPanel.refreshServerRamUi();
                     refreshWiCacheUi();
@@ -1141,7 +1326,10 @@ export function createDrawerUi(handle = {}) {
             doc: document,
             win: window,
             storage: getSafeLocalStorage(),
-            onChange: () => syncLanQrModalTheme(),
+            onChange: () => {
+                syncLanQrModalTheme();
+                syncDockPickerTheme();
+            },
         });
         const themeStudioMount = document.getElementById('st_sb_theme_studio_mount');
         if (themeStudioMount) {
@@ -1185,14 +1373,21 @@ export function createDrawerUi(handle = {}) {
             themeStudio?.applyToDockRoot();
             const cfg = state.config;
             const quickDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_dock'));
+            const quickDockTile = document.getElementById('st_sb_quick_dock_tile');
+            const quickDockBadge = document.getElementById('st_sb_quick_dock_badge');
             const tabDock = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_enabled'));
             const quickDockSub = document.getElementById('st_sb_quick_dock_sub');
             if (quickDock) quickDock.checked = cfg.enabled;
+            if (quickDockTile) quickDockTile.classList?.toggle?.('is-active', Boolean(cfg.enabled));
+            if (quickDockBadge) {
+                quickDockBadge.classList?.toggle?.('is-on', Boolean(cfg.enabled));
+                quickDockBadge.textContent = cfg.enabled ? `${state.dockedCount} nút` : 'Tắt';
+            }
             if (tabDock) tabDock.checked = cfg.enabled;
             if (quickDockSub) {
                 const styleLabel = cfg.style === 'handle' ? 'Tay cầm mép' : 'Nút tròn FAB';
                 if (cfg.enabled) {
-                    quickDockSub.textContent = `Đang bật • Đã gom ${state.dockedCount} nút (${styleLabel})`;
+                    quickDockSub.textContent = `Đang bật • ${styleLabel}`;
                 } else if (state.totalDetected > 0) {
                     quickDockSub.textContent = `Đang tắt • Phát hiện ${state.totalDetected} nút nổi`;
                 } else {
@@ -1200,7 +1395,7 @@ export function createDrawerUi(handle = {}) {
                 }
             }
 
-            controlCenter?.updateTabBadge('dock', cfg.enabled && state.dockedCount > 0 ? String(state.dockedCount) : '');
+            controlCenter?.updateTabBadge('dock', cfg.enabled ? String(state.dockedCount) : 'Tắt');
 
             const bannerEl = document.getElementById('st_sb_mobile_dock_banner');
             const bannerTextEl = document.getElementById('st_sb_mobile_dock_banner_text');
@@ -1376,6 +1571,49 @@ export function createDrawerUi(handle = {}) {
             },
         });
 
+        dockPicker = createDockElementPicker({
+            win: window,
+            doc: document,
+            floatingDock,
+            onBeforeStart: () => {
+                if (controlCenter?.isOpen()) {
+                    controlCenter.close();
+                }
+                setQuickPickerActiveUi(true);
+                queueMicrotask(() => syncDockPickerTheme());
+            },
+            onComplete: (payload) => {
+                setQuickPickerActiveUi(false);
+                if (floatingDock) renderDockUi(floatingDock.getState());
+                showDockPickerMsg(payload?.message || '');
+                const shouldReopen = pickerReopenDockTab;
+                const opener = pickerOpenerEl;
+                pickerReopenDockTab = false;
+                pickerOpenerEl = null;
+                if (shouldReopen) {
+                    controlCenter?.open('dock', opener || document.getElementById('st_sb_dock_picker_btn'));
+                }
+            },
+            onCancel: () => {
+                setQuickPickerActiveUi(false);
+                const shouldReopen = pickerReopenDockTab;
+                const opener = pickerOpenerEl;
+                pickerReopenDockTab = false;
+                pickerOpenerEl = null;
+                if (shouldReopen) {
+                    controlCenter?.open('dock', opener || document.getElementById('st_sb_dock_picker_btn'));
+                }
+            },
+        });
+
+        const startDockPicker = (/** @type {boolean} */ reopenDockTab, /** @type {any} */ openerEl) => {
+            if (!dockPicker) return;
+            pickerReopenDockTab = Boolean(reopenDockTab);
+            pickerOpenerEl = openerEl || null;
+            dockPicker.start();
+            syncDockPickerTheme();
+        };
+
         const submitCustomExclusion = () => {
             const input = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_dock_custom_exclude_input'));
             if (!input || !floatingDock) return;
@@ -1396,6 +1634,10 @@ export function createDrawerUi(handle = {}) {
             }
         };
 
+        document.getElementById('st_sb_summary_health')?.addEventListener('click', (ev) => {
+            controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_summary_health'));
+            document.getElementById('st_sb_full_diag_btn')?.click();
+        });
         document.getElementById('st_sb_open_center_btn')?.addEventListener('click', (ev) => {
             controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_open_center_btn'));
         });
@@ -1408,6 +1650,25 @@ export function createDrawerUi(handle = {}) {
         document.getElementById('st_sb_quick_dock')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_dock'));
             if (cb) floatingDock?.setEnabled(cb.checked);
+        });
+        document.getElementById('st_sb_quick_picker_btn')?.addEventListener('click', (ev) => {
+            startDockPicker(false, ev?.currentTarget || document.getElementById('st_sb_quick_picker_btn'));
+        });
+        document.getElementById('st_sb_dock_picker_btn')?.addEventListener('click', (ev) => {
+            startDockPicker(Boolean(controlCenter?.isOpen()), ev?.currentTarget || document.getElementById('st_sb_dock_picker_btn'));
+        });
+        document.getElementById('st_sb_quick_ultralite')?.addEventListener('change', (ev) => {
+            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_ultralite'));
+            if (!cb) return;
+            const next = Boolean(cb.checked);
+            if (typeof setUltraLiteMode === 'function') {
+                setUltraLiteMode(next, { syncStSettings: true });
+            } else {
+                prefs.ultraLiteMode = next;
+                savePrefs?.();
+            }
+            syncUltraLiteQuickUi();
+            refreshSummaryUi();
         });
         document.getElementById('st_sb_dock_enabled')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_dock_enabled'));
@@ -1525,8 +1786,6 @@ export function createDrawerUi(handle = {}) {
         const refreshIosThinUi = () => {
             const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('st_sb_ios_thin_mode'));
             const hint = document.getElementById('st_sb_ios_thin_hint');
-            const quickThin = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_thin'));
-            const quickThinSub = document.getElementById('st_sb_quick_thin_sub');
             const mode = normalizeIosThinClientMode(prefs.iosThinClient);
             const tier = getActiveThinTier();
             if (sel && sel.value !== mode) sel.value = mode;
@@ -1538,29 +1797,6 @@ export function createDrawerUi(handle = {}) {
                         : 'Đang TẮT trên máy này');
                 hint.textContent = `${stateLabel}. Áp dụng đồng nhất cho Điện thoại (Android & iPhone qua Wi-Fi LAN) ở chế độ cân bằng mặc định: Đủ 100% extension & script thứ 3, tự dàn tải mượt; chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng máy chủ.`;
             }
-
-            let quickChecked = false;
-            let quickSub = 'Đang tắt';
-            if (mode === 'ultra') {
-                quickChecked = true;
-                quickSub = 'Di động Siêu nhẹ (Ultra)';
-            } else if (mode === 'standard') {
-                quickChecked = true;
-                quickSub = 'Di động Tiêu chuẩn (Standard)';
-            } else if (mode === 'auto') {
-                if (tier === 'ultra') {
-                    quickChecked = true;
-                    quickSub = 'Tự động (Đang bật: Ultra)';
-                } else if (tier === 'standard') {
-                    quickChecked = true;
-                    quickSub = 'Tự động (Đang bật: Standard)';
-                } else {
-                    quickChecked = false;
-                    quickSub = 'Tự động (Tắt trên PC)';
-                }
-            }
-            if (quickThin) quickThin.checked = quickChecked;
-            if (quickThinSub) quickThinSub.textContent = quickSub;
         };
 
         /** @param {string} rawVal */
@@ -1588,15 +1824,6 @@ export function createDrawerUi(handle = {}) {
         document.getElementById('st_sb_ios_thin_mode')?.addEventListener('change', (ev) => {
             const val = /** @type {HTMLSelectElement | null} */ (ev.currentTarget)?.value || 'auto';
             applyIosThinMode(val);
-        });
-        document.getElementById('st_sb_quick_thin')?.addEventListener('change', (ev) => {
-            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_thin'));
-            if (!cb) return;
-            const target = resolveQuickThinToggleTarget(cb.checked, {
-                isMobileUa: Boolean(isMobileUa),
-                hostname: getActiveHostname(),
-            });
-            applyIosThinMode(target);
         });
 
         const hideFloatingCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_hide_floating_widgets'));
@@ -1641,18 +1868,12 @@ export function createDrawerUi(handle = {}) {
         const syncSteadyReadFromUi = (nextChecked) => {
             prefs.streamSteadyRead = Boolean(nextChecked);
             const tabCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_stream_steady_read'));
-            const quickCb = /** @type {HTMLInputElement | null} */ (document.getElementById('st_sb_quick_steady'));
             if (tabCb && tabCb.checked !== prefs.streamSteadyRead) tabCb.checked = prefs.streamSteadyRead;
-            if (quickCb && quickCb.checked !== prefs.streamSteadyRead) quickCb.checked = prefs.streamSteadyRead;
             savePrefs();
             syncStreamSteadyRead?.();
         };
         document.getElementById('st_sb_stream_steady_read')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_stream_steady_read'));
-            if (cb) syncSteadyReadFromUi(cb.checked);
-        });
-        document.getElementById('st_sb_quick_steady')?.addEventListener('change', (ev) => {
-            const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_steady'));
             if (cb) syncSteadyReadFromUi(cb.checked);
         });
 
@@ -1755,6 +1976,7 @@ export function createDrawerUi(handle = {}) {
 
             if (!p || typeof p.getSummary !== 'function') {
                 if (hdrBadge) hdrBadge.style.display = 'none';
+                controlCenter?.updateTabBadge('advanced', '');
                 btnsEl.style.display = 'none';
                 if (hintEl) hintEl.style.display = 'none';
                 statusEl.innerHTML = '<span style="opacity:0.75;"><b>LagLog:</b> Chưa cài bộ ghi ST-LagProfiler (cài từ tool ST-LagFix Optimizer nếu cần đo nguyên nhân lag).</span>';
@@ -1767,6 +1989,7 @@ export function createDrawerUi(handle = {}) {
             }
 
             const enabled = p.isEnabled ? p.isEnabled() : true;
+            controlCenter?.updateTabBadge('advanced', enabled ? 'REC' : '');
             const s = p.getSummary();
             btnsEl.style.display = 'flex';
             if (hintEl) hintEl.style.display = 'block';
@@ -1848,7 +2071,10 @@ export function createDrawerUi(handle = {}) {
             window.__ST_LAG_PROFILER__?.reset?.();
             refreshLagLogUi();
         });
-        document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', runLagDoctorUi);
+        document.getElementById('st_sb_lag_doctor_btn')?.addEventListener('click', () => {
+            runLagDoctorUi();
+            refreshOverviewKpis();
+        });
 
         const fullDiagBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('st_sb_full_diag_btn'));
         fullDiagBtn?.addEventListener('click', async () => {
@@ -1873,6 +2099,7 @@ export function createDrawerUi(handle = {}) {
                 lastFullDiagReport = report;
                 writeCachedDiagScore(report, getSafeLocalStorage());
                 syncHealthBadges({ score: report.score, stale: false });
+                refreshOverviewKpis();
                 if (statusEl) {
                     statusEl.textContent = `✅ Hoàn tất chẩn đoán — Điểm sức khỏe: ${report.score}/100`;
                 }
@@ -2143,7 +2370,7 @@ export function createDrawerUi(handle = {}) {
                 if (!isOpen) return;
                 refreshSummaryUi();
                 refreshIosThinUi();
-                syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
+                syncUltraLiteQuickUi();
                 syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
                 refreshCachedHealthUi();
                 if (floatingDock) {
@@ -2190,19 +2417,13 @@ export function createDrawerUi(handle = {}) {
 
         document.getElementById('st_sb_ul_toggle')?.addEventListener('click', () => {
             setUltraLiteMode(!prefs.ultraLiteMode, { syncStSettings: true });
+            syncUltraLiteQuickUi();
+            refreshSummaryUi();
         });
 
         refreshFn = (msgText = '') => {
-            const box = document.getElementById('st_sb_ultralite_box');
-            const pill = document.getElementById('st_sb_ul_pill');
-            const btn = document.getElementById('st_sb_ul_toggle');
+            syncUltraLiteQuickUi();
             const msgEl = document.getElementById('st_sb_ul_msg');
-            if (box) box.classList.toggle('is-active', !!prefs.ultraLiteMode);
-            if (pill) {
-                pill.classList.toggle('is-on', !!prefs.ultraLiteMode);
-                pill.textContent = prefs.ultraLiteMode ? 'ĐANG BẬT' : 'ĐANG TẮT';
-            }
-            if (btn) btn.textContent = prefs.ultraLiteMode ? 'Tắt Chế Độ Siêu Đơn Giản' : 'Bật Chế Độ Siêu Đơn Giản';
             if (msgEl && msgText) {
                 msgEl.textContent = msgText;
                 msgEl.style.display = 'block';
@@ -2216,7 +2437,6 @@ export function createDrawerUi(handle = {}) {
             syncCheckboxChecked('st_sb_offscreen_dehyd', prefs.offscreenDehydration !== false);
             syncCheckboxChecked('st_sb_gpu_lite', prefs.gpuLiteMode);
             syncCheckboxChecked('st_sb_stream_steady_read', prefs.streamSteadyRead);
-            syncCheckboxChecked('st_sb_quick_steady', prefs.streamSteadyRead);
             syncCheckboxChecked('st_sb_compute_worker', prefs.computeWorker !== false);
             syncCheckboxChecked('st_sb_worker_tokenizer', prefs.workerTokenizer !== false && !prefs.ultraLiteMode);
             syncCheckboxChecked('st_sb_console_guard', prefs.consoleLogGuard !== false);
@@ -2226,6 +2446,7 @@ export function createDrawerUi(handle = {}) {
             syncCheckboxChecked('st_sb_presend_tracer', prefs.preSendTracer === true);
             syncCheckboxChecked('st_sb_hide_floating_widgets', syncHideFloatingWidgetsFromStorage());
             refreshSummaryUi();
+            refreshOverviewKpis();
             refreshIosThinUi();
             refreshImgProxyUi();
             refreshScrollWarnUi();
@@ -2244,6 +2465,8 @@ export function createDrawerUi(handle = {}) {
             }
             window.removeEventListener?.('st-lag-profiler-ready', onLagProfilerReady);
             window.removeEventListener?.('st-wi-cache-ready', onWiCacheReady);
+            dockPicker?.destroy?.();
+            dockPicker = null;
             localExtFilterHandle?.destroy?.();
             localExtFilterHandle = null;
             mobileSuperOptHandle?.destroy?.();
@@ -2275,6 +2498,7 @@ export function createDrawerUi(handle = {}) {
         refreshDrawerAllUi: (msgText = '') => refreshFn?.(msgText),
         getControlCenter: () => controlCenter,
         getFloatingDock: () => floatingDock,
+        getDockPicker: () => dockPicker,
         getThemeStudio: () => themeStudio,
         destroy: () => {
             cleanupFn?.();
