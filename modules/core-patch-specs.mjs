@@ -369,7 +369,8 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141))
             && (!src.includes("router.post('/st-save-stream', async") || src.includes('_stRehydrateJsonlFileFromDisk'))
             && (!src.includes('const _cachedChatBuf = getChatJsonBufCached(chatFilePath);') || src.includes('_stDehydrateChatJsonBufferForMobile'))
-            && (!src.includes('export async function trySaveChat(') || src.includes('_stRehydrateChatArrayFromDisk'));
+            && (!src.includes('export async function trySaveChat(') || src.includes('_stRehydrateChatArrayFromDisk'))
+            && (!src.includes('        if (error instanceof IntegrityMismatchError) {') || src.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
         const hasLegacySaveDispatchCli = src.includes('result = await _stSendStreamSave();')
@@ -507,7 +508,7 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") || src.includes('_stSwipeLocalVarsV14'))
         && (!src.includes('function getMessageTextHTML(') || src.includes('_stSwipeHtmlLruV14'))
         && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14'))
-        && (!src.includes('export async function getSettings(') || /export async function getSettings\([\s\S]{0,800}X-ST-Mobile-Hydrate/.test(src)),
+        && (!src.includes('export async function getSettings(') || /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,600}X-ST-Mobile-Hydrate/.test(src)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
         && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)

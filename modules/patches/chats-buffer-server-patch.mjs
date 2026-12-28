@@ -867,7 +867,7 @@ const STREAM_SAVE_CODE = [
     '                if (_rehydRes.savedHeaderObj) {',
     '                    savedHeaderObj = _rehydRes.savedHeaderObj;',
     '                    savedHeaderSlug = savedHeaderObj?.chat_metadata?.integrity;',
-    "                    savedHeaderRawBytes = Buffer.byteLength(JSON.stringify(savedHeaderObj), 'utf8');",
+    "                    savedHeaderRawBytes = Number.isFinite(_rehydRes.savedHeaderRawBytes) ? _rehydRes.savedHeaderRawBytes : Buffer.byteLength(JSON.stringify(savedHeaderObj), 'utf8');",
     '                }',
     '                try { if (fs.existsSync(_oldTmp)) await fs.promises.unlink(_oldTmp); } catch {}',
     '            }',
@@ -1421,6 +1421,11 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
             out = out.replace(oldVaultLine, "stSqliteStore.saveVaultSnapshotAsync(filePath, typeof getBackupKey === 'function' ? getBackupKey(cardName) : cardName, _stFinalJsonl,");
             didChange = true;
         }
+        const oldBkThreshold = 'if (jsonlData && jsonlData.length > 48 * 1024 * 1024) {';
+        if (out.includes(oldBkThreshold)) {
+            out = out.replace(oldBkThreshold, 'if (_stFinalJsonl && _stFinalJsonl.length > 48 * 1024 * 1024) {');
+            didChange = true;
+        }
         const oldBkLine1 = 'getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);';
         if (out.includes(oldBkLine1)) {
             out = out.replace(oldBkLine1, 'getBackupFunction(handle, cardName)(backupDirectory, cardName, _stFinalJsonl);');
@@ -1690,7 +1695,7 @@ function patchBackupsSearchAndRoutes(src) {
         }
     }
 
-    if (out.includes('        if (error instanceof IntegrityMismatchError) {') && !out.includes('_stMobileRehydrateError')) {
+    if (out.includes('        if (error instanceof IntegrityMismatchError) {') && !out.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {')) {
         out = out.replaceAll(
             '        if (error instanceof IntegrityMismatchError) {',
             [

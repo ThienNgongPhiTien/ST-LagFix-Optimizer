@@ -378,10 +378,29 @@ export function registerV8SettingsPatchRoute(router, deps) {
             const sharedQueues = getSharedSettingsQueues();
             const prevQueue = sharedQueues.get(pathToSettings) || Promise.resolve();
             const runTask = prevQueue.then(async () => {
-                const entry = deps.readSettingsCached(pathToSettings);
+                const isMobilePatch = hasAnyMobileRefFast(patch);
+                let entry;
+                let parsed;
+                try {
+                    entry = deps.readSettingsCached(pathToSettings);
+                } catch (readErr) {
+                    if (isMobilePatch) {
+                        parsedSettingsCache.delete(pathToSettings);
+                        throw new MobileRehydrateError(`Missing or unreadable settings file for mobile delta rehydration: ${readErr?.message || readErr}`);
+                    }
+                    throw readErr;
+                }
                 let cached = parsedSettingsCache.get(pathToSettings);
                 if (!cached || cached.mtimeMs !== entry.mtimeMs || cached.size !== entry.size) {
-                    const parsed = JSON.parse(entry.raw);
+                    try {
+                        parsed = JSON.parse(entry.raw);
+                    } catch (parseErr) {
+                        if (isMobilePatch) {
+                            parsedSettingsCache.delete(pathToSettings);
+                            throw new MobileRehydrateError(`Corrupt settings file for mobile delta rehydration: ${parseErr?.message || parseErr}`);
+                        }
+                        throw parseErr;
+                    }
                     cached = {
                         mtimeMs: entry.mtimeMs,
                         size: entry.size,
@@ -399,7 +418,7 @@ export function registerV8SettingsPatchRoute(router, deps) {
                 }
 
                 let effectivePatch = patch;
-                if (hasAnyMobileRefFast(patch)) {
+                if (isMobilePatch) {
                     try {
                         const rehydrated = rehydrateSettingsDeltaPatch(patch, cached.serializer.getObject());
                         effectivePatch = rehydrated.patch;

@@ -167,11 +167,11 @@ export function hasAnyMobileRefFast(input) {
         seen.add(node);
 
         if (Array.isArray(node)) {
-            if (depth >= MAX_REF_SCAN_DEPTH) continue;
+            if (depth >= MAX_REF_SCAN_DEPTH) return true;
             for (let i = 0; i < node.length; i++) {
                 const item = node[i];
                 if (typeof item === 'string') {
-                    if (item.startsWith(MOBILE_STR_REF_PREFIX) && parseMobileStrRef(item) !== null) return true;
+                    if (item.includes(MOBILE_STR_REF_PREFIX)) return true;
                 } else if (item && typeof item === 'object') {
                     stack.push({ node: item, depth: depth + 1 });
                 }
@@ -182,13 +182,13 @@ export function hasAnyMobileRefFast(input) {
         if (hasOwn(node, MOBILE_REF_KEY) || isMobileRefObj(node)) {
             return true;
         }
-        if (depth >= MAX_REF_SCAN_DEPTH) continue;
+        if (depth >= MAX_REF_SCAN_DEPTH) return true;
 
         const vals = Object.values(node);
         for (let i = 0; i < vals.length; i++) {
             const v = vals[i];
             if (typeof v === 'string') {
-                if (v.startsWith(MOBILE_STR_REF_PREFIX) && parseMobileStrRef(v) !== null) return true;
+                if (v.includes(MOBILE_STR_REF_PREFIX)) return true;
             } else if (v && typeof v === 'object') {
                 stack.push({ node: v, depth: depth + 1 });
             }
@@ -663,20 +663,23 @@ async function flushWriteChunks(fh, chunks) {
  * @param {string} tmpFilePath
  * @param {string} diskFilePath
  * @param {string} outFilePath
- * @returns {Promise<{ writtenBytes: number, rehydratedCount: number, savedHeaderObj: any }>}
+ * @returns {Promise<{ writtenBytes: number, rehydratedCount: number, savedHeaderObj: any, savedHeaderRawBytes: number }>}
  */
 export async function rehydrateJsonlFileFromDisk(tmpFilePath, diskFilePath, outFilePath) {
     const diskRawLines = await readDiskJsonlRawLinesAsync(diskFilePath);
     const getDiskLineObj = createDiskLineParser(diskRawLines);
 
-    const rs = fs.createReadStream(tmpFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
-    const rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
     const outFh = await fs.promises.open(outFilePath, 'w');
+    /** @type {ReturnType<typeof fs.createReadStream> | null} */
+    let rs = null;
+    /** @type {ReturnType<typeof readline.createInterface> | null} */
+    let rl = null;
 
     let lineIdx = 0;
     let writtenBytes = 0;
     let rehydratedCount = 0;
     let savedHeaderObj = null;
+    let savedHeaderRawBytes = 0;
     let completed = false;
     let outClosed = false;
     /** @type {Buffer[]} */
@@ -684,6 +687,8 @@ export async function rehydrateJsonlFileFromDisk(tmpFilePath, diskFilePath, outF
     let pendingBytes = 0;
 
     try {
+        rs = fs.createReadStream(tmpFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
+        rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
         for await (const line of rl) {
             const tr = stripBomStr(line).trim();
             if (!tr) continue;
@@ -715,7 +720,10 @@ export async function rehydrateJsonlFileFromDisk(tmpFilePath, diskFilePath, outF
                 outLine = JSON.stringify(obj);
             }
 
-            if (lineIdx === 0) savedHeaderObj = obj;
+            if (lineIdx === 0) {
+                savedHeaderObj = obj;
+                savedHeaderRawBytes = Buffer.byteLength(outLine, 'utf8');
+            }
 
             const chunkBuf = Buffer.from((lineIdx === 0 ? '' : '\n') + outLine, 'utf8');
             writtenBytes += chunkBuf.length;
@@ -737,10 +745,10 @@ export async function rehydrateJsonlFileFromDisk(tmpFilePath, diskFilePath, outF
         await outFh.close();
         outClosed = true;
         completed = true;
-        return { writtenBytes, rehydratedCount, savedHeaderObj };
+        return { writtenBytes, rehydratedCount, savedHeaderObj, savedHeaderRawBytes };
     } finally {
-        try { rl.close(); } catch {}
-        try { rs.destroy(); } catch {}
+        try { if (rl) rl.close(); } catch {}
+        try { if (rs) rs.destroy(); } catch {}
         if (!outClosed) {
             try { await outFh.close(); } catch {}
         }

@@ -22,9 +22,7 @@ import {
     MOBILE_STR_REF_PREFIX,
     MobileRehydrateError,
     PROTECTED_SETTINGS_EXT_KEYS,
-    dehydrateChatHeaderForMobile,
     dehydrateChatJsonBufferForMobile,
-    dehydrateOldChatMessageForMobile,
     dehydrateSettingsForMobile,
     hasAnyMobileRefFast,
     isMobileHydrateRequest,
@@ -679,7 +677,7 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
         const getSettingsMatch = patchedScript.match(/export async function getSettings\([\s\S]*?\n\}/);
         assert.ok(getSettingsMatch);
         const getSettingsFnCode = getSettingsMatch[0].replace(/^export /, '');
-        const runGetSettings = async ({ ua, platform = 'Win32', touch = 0, host = '127.0.0.1', thin, optOut = false }) => {
+        const runGetSettings = async ({ ua, platform = 'Win32', touch = 0, host = '127.0.0.1', thin, optOut = false, thinPrefOff = false }) => {
             const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
             const prevLoc = Object.getOwnPropertyDescriptor(globalThis, 'location');
             const prevLs = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -695,7 +693,13 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
                 });
                 Object.defineProperty(globalThis, 'localStorage', {
                     configurable: true,
-                    value: { getItem: (k) => (optOut && k === 'st_sb_mobile_hydrate_v1' ? 'off' : null) },
+                    value: {
+                        getItem: (k) => {
+                            if (optOut && k === 'st_sb_mobile_hydrate_v1') return 'off';
+                            if (thinPrefOff && k === 'st_speedboost_prefs_v2') return JSON.stringify({ iosThinClientMode: 'off' });
+                            return null;
+                        },
+                    },
                 });
                 if (thin === undefined) delete globalThis.__ST_IOS_THIN_CLIENT__;
                 else globalThis.__ST_IOS_THIN_CLIENT__ = thin;
@@ -762,6 +766,25 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
             optOut: true,
         });
         assert.equal('X-ST-Mobile-Hydrate' in optOutHeaders, false);
+
+        const thinPrefOffHeaders = await runGetSettings({
+            ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+            host: '192.0.2.10',
+            thin: true,
+            thinPrefOff: true,
+        });
+        assert.equal('X-ST-Mobile-Hydrate' in thinPrefOffHeaders, false);
+
+        // Verify /save and /group/save both have 409 MobileRehydrateError catch BEFORE IntegrityMismatchError
+        const saveIdx = patchedChats.indexOf("router.post('/save'");
+        const groupSaveIdx = patchedChats.indexOf("router.post('/group/save'");
+        assert.ok(saveIdx >= 0 && groupSaveIdx > saveIdx);
+        const saveSlice = patchedChats.slice(saveIdx, groupSaveIdx);
+        const groupSaveSlice = patchedChats.slice(groupSaveIdx);
+        const rehyd409Anchor = 'if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {';
+        const integrityAnchor = 'if (error instanceof IntegrityMismatchError) {';
+        assert.ok(saveSlice.includes(rehyd409Anchor) && saveSlice.indexOf(rehyd409Anchor) < saveSlice.indexOf(integrityAnchor));
+        assert.ok(groupSaveSlice.includes(rehyd409Anchor) && groupSaveSlice.indexOf(rehyd409Anchor) < groupSaveSlice.indexOf(integrityAnchor));
 
         // Verify patched settings.js /get isolates PC _stSettingsRespBufCache from mobile dehydration
         // and patched /save rehydrates both _stRawSettingsJson and body and rejects mismatches with 409
@@ -903,5 +926,119 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
             delete globalThis.__MOCK_EXPRESS__;
             delete globalThis.__MOCK_USER_DIR__;
         }
+    });
+});
+
+test('V15.2-W2-5: Fail-closed depth-70 & malformed refs, missing/corrupt settings 409, and non-canonical stream header bytes', async () => {
+    const { fullArr, fullJsonl } = buildHeavyChatFixture();
+
+    await withTmp('st-w2-hardening-', async (dir) => {
+        const diskPath = path.join(dir, 'chat.jsonl');
+        const spacedHeader = `{   "user_name": "Player", "character_name": "Companion", "chat_metadata": { "integrity": "slug-w2-integrity-001", "note": "spaced" }   }`;
+        const spacedJsonl = [spacedHeader, ...fullArr.slice(1).map((m) => JSON.stringify(m))].join('\n');
+        fs.writeFileSync(diskPath, spacedJsonl, 'utf8');
+
+        // 1. Non-canonical header spacing preserves exact savedHeaderRawBytes in rehydrateJsonlFileFromDisk
+        const streamIn = path.join(dir, 'stream-spaced.tmp');
+        const streamOut = path.join(dir, 'stream-spaced.out');
+        fs.writeFileSync(streamIn, spacedJsonl, 'utf8');
+        const streamRes = await rehydrateJsonlFileFromDisk(streamIn, diskPath, streamOut);
+        assert.equal(streamRes.savedHeaderRawBytes, Buffer.byteLength(spacedHeader, 'utf8'));
+        assert.notEqual(streamRes.savedHeaderRawBytes, Buffer.byteLength(JSON.stringify(streamRes.savedHeaderObj), 'utf8'));
+
+        // 2. Depth-70 nested ref and malformed refs fail closed with MobileRehydrateError (409)
+        const deepLeaf = { [MOBILE_REF_KEY]: 'v1', kind: 'msg_field', idx: 0, field: 'variables', sha256: 'a'.repeat(64) };
+        let deepObj = deepLeaf;
+        for (let i = 0; i < 70; i++) {
+            deepObj = { nested: deepObj };
+        }
+        assert.equal(hasAnyMobileRefFast(deepObj), true);
+
+        const deepChat = structuredClone(fullArr);
+        deepChat[2].extra = deepObj;
+        assert.throws(
+            () => rehydrateChatArrayFromDisk(deepChat, diskPath),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+
+        const badStrChat = structuredClone(fullArr);
+        badStrChat[2].extra = { token: `${MOBILE_STR_REF_PREFIX}bad` };
+        assert.equal(hasAnyMobileRefFast(badStrChat), true);
+        assert.throws(
+            () => rehydrateChatArrayFromDisk(badStrChat, diskPath),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+
+        const badObjChat = structuredClone(fullArr);
+        badObjChat[2].extra = { [MOBILE_REF_KEY]: 'bad' };
+        assert.equal(hasAnyMobileRefFast(badObjChat), true);
+        assert.throws(
+            () => rehydrateChatArrayFromDisk(badObjChat, diskPath),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+
+        fs.writeFileSync(streamIn, badStrChat.map((x) => JSON.stringify(x)).join('\n'), 'utf8');
+        await assert.rejects(
+            () => rehydrateJsonlFileFromDisk(streamIn, diskPath, path.join(dir, 'bad-str.out')),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+
+        const diskSetObj = { theme: 'Classic', extension_settings: { tavern_helper: { script: { scripts: [] } } } };
+        assert.throws(
+            () => rehydrateSettingsObjectFromDisk({ extension_settings: { a: { [MOBILE_REF_KEY]: 'bad' } } }, diskSetObj),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+        assert.throws(
+            () => rehydrateSettingsDeltaPatch({ extSet: { bad: `${MOBILE_STR_REF_PREFIX}bad` } }, diskSetObj),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+        assert.throws(
+            () => rehydrateSettingsDeltaPatch({ extSet: { deep: deepObj } }, diskSetObj),
+            (err) => err instanceof MobileRehydrateError && err.statusCode === 409,
+        );
+
+        // 3. /st-v8-patch returns HTTP 409 when settings.json is missing or corrupt for a mobile delta patch
+        const settingsPath = path.join(dir, 'settings.json');
+        const routes = new Map();
+        registerV8SettingsPatchRoute(
+            { post: (p, fn) => routes.set(p, fn) },
+            {
+                SETTINGS_FILE: 'settings.json',
+                readSettingsCached: (fp) => {
+                    const raw = fs.readFileSync(fp, 'utf8');
+                    const st = fs.statSync(fp);
+                    return { raw, mtimeMs: st.mtimeMs, size: st.size };
+                },
+                writeSettingsCoalesced: () => {},
+            },
+        );
+        const patchHandler = routes.get('/st-v8-patch');
+        assert.ok(patchHandler);
+        const invokePatch = async (body) => {
+            const out = { statusCode: 200, jsonBody: null, status(c) { this.statusCode = c; return this; }, json(b) { this.jsonBody = b; return this; } };
+            await patchHandler({ body, user: { directories: { root: dir }, profile: { handle: 'default' } } }, out);
+            return out;
+        };
+
+        const mobileRefPatch = {
+            extSet: {
+                'heavy-ext-demo': {
+                    [MOBILE_REF_KEY]: 'v1',
+                    kind: 'set_ext',
+                    key: 'heavy-ext-demo',
+                    sha256: sha256JsonValue({ big: 1 }),
+                    bytes: 9,
+                },
+            },
+        };
+        const missingSetRes = await invokePatch(mobileRefPatch);
+        assert.equal(missingSetRes.statusCode, 409);
+        assert.equal(missingSetRes.jsonBody.code, 'MOBILE_REHYDRATE_CONFLICT');
+
+        fs.writeFileSync(settingsPath, '{not-valid-json', 'utf8');
+        const corruptSetRes = await invokePatch(mobileRefPatch);
+        assert.equal(corruptSetRes.statusCode, 409);
+        assert.equal(corruptSetRes.jsonBody.code, 'MOBILE_REHYDRATE_CONFLICT');
+        void fullJsonl;
     });
 });
