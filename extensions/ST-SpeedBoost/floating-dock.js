@@ -904,12 +904,13 @@ function readInlineCssProp(el, camel, kebab) {
 
 /**
  * Fast inline-style rejection before invoking getComputedStyle/getBoundingClientRect.
- * Parked dock elements set inline visibility:hidden intentionally, so visibility is skipped for them.
+ * Pass checkVisibility=false for wrapper/container scans because CSS visibility:visible on a child
+ * overrides an ancestor's visibility:hidden.
  * @param {any} el
- * @param {boolean} allowParkedVisibility
+ * @param {boolean} checkVisibility
  * @returns {boolean}
  */
-function isInlineHiddenFast(el, allowParkedVisibility) {
+function isInlineHiddenFast(el, checkVisibility) {
     if (!el) return true;
     if (el.hidden === true) return true;
     if (readInlineCssProp(el, 'display', 'display') === 'none') return true;
@@ -918,7 +919,7 @@ function isInlineHiddenFast(el, allowParkedVisibility) {
         const op = Number.parseFloat(rawOp);
         if (Number.isFinite(op) && op <= 0.1) return true;
     }
-    if (!allowParkedVisibility || safeGetAttr(el, 'data-st-dock') !== 'parked') {
+    if (checkVisibility && safeGetAttr(el, 'data-st-dock') !== 'parked') {
         const vis = readInlineCssProp(el, 'visibility', 'visibility');
         if (vis === 'hidden' || vis === 'collapse') return true;
     }

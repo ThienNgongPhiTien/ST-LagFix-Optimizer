@@ -35,6 +35,30 @@ function rgbToHsl(rgb) {
 const VIBRANT_TARGET_MAX_DIM = 32;
 
 /**
+ * Checks whether an image can be drawn onto a shared canvas without tainting its origin-clean flag.
+ * @param {any} img
+ * @param {string} [pageOrigin]
+ * @returns {boolean}
+ */
+function isVibrantOriginCleanForSharedCanvas(img, pageOrigin) {
+    if (!img || typeof img !== 'object') return false;
+    const cors = String(img.crossOrigin || '').trim().toLowerCase();
+    if (cors === 'anonymous' || cors === 'use-credentials') return true;
+    const rawSrc = String(img.currentSrc || img.src || '').trim();
+    if (!rawSrc) return false;
+    if (rawSrc.startsWith('data:') || rawSrc.startsWith('blob:')) return true;
+    if (rawSrc.startsWith('//')) return false;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawSrc)) return true;
+    const origin = pageOrigin || (typeof location !== 'undefined' ? String(location?.origin || '') : '');
+    if (!origin || origin === 'null') return false;
+    try {
+        return new URL(rawSrc, origin).origin === origin;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Computes downscaled canvas dimensions and Vibrant sampling quality so avatar palette extraction stays fast.
  * @param {number} nw
  * @param {number} nh
@@ -1170,22 +1194,41 @@ export function installV9IframeAndVibrantScheduler() {
             stats.vibrantMisses++;
             let srcArg = img;
             let qArg = quality;
+            let usedSharedCanvas = false;
             try {
                 const nw = Number(img?.naturalWidth || img?.width || 0);
                 const nh = Number(img?.naturalHeight || img?.height || 0);
                 const sample = computeVibrantSampleParams(nw, nh, quality);
-                if (sample.shouldDownscale) {
+                const pageOrigin = typeof window !== 'undefined' ? String(window.location?.origin || '') : '';
+                if (sample.shouldDownscale && isVibrantOriginCleanForSharedCanvas(img, pageOrigin)) {
                     const surface = getSharedCanvas(sample.width, sample.height);
                     if (surface) {
                         surface.ctx.drawImage(img, 0, 0, sample.width, sample.height);
                         srcArg = surface.canvas;
                         qArg = sample.quality;
+                        usedSharedCanvas = true;
                         stats.vibrantDownscaled++;
                     }
                 }
-            } catch {}
+            } catch {
+                if (srcArg === sharedCanvas) {
+                    sharedCanvas = null;
+                    sharedCtx = null;
+                }
+                srcArg = img;
+                qArg = quality;
+                usedSharedCanvas = false;
+            }
 
-            const inst = new RealVibrant(srcArg, colorCount, qArg);
+            let inst;
+            try {
+                inst = new RealVibrant(srcArg, colorCount, qArg);
+            } catch (err) {
+                if (!usedSharedCanvas) throw err;
+                sharedCanvas = null;
+                sharedCtx = null;
+                inst = new RealVibrant(img, colorCount, quality);
+            }
             if (key && inst && typeof inst.swatches === 'function') {
                 const ser = serializeSwatches(inst.swatches());
                 if (ser) store.set(key, ser);

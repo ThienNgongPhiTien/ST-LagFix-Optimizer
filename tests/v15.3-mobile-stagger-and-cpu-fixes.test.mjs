@@ -321,9 +321,16 @@ test('V15.3-W2-2: Vibrant helper caps <= 32x32 with qArg >= 2 and wrapper reuses
         let canvasesCreated = 0;
         let getContextOpts = null;
         let clearRectCalls = 0;
+        let drawImageCalls = 0;
         const vibrantCalls = [];
+        let taintedCanvasRef = null;
 
         function MockVibrant(srcArg, colorCount, quality) {
+            if (srcArg && srcArg === taintedCanvasRef) {
+                const err = new Error('The canvas has been tainted by cross-origin data.');
+                err.name = 'SecurityError';
+                throw err;
+            }
             vibrantCalls.push({
                 isCanvas: srcArg?.tagName === 'CANVAS',
                 w: srcArg?.width ?? srcArg?.naturalWidth,
@@ -341,13 +348,13 @@ test('V15.3-W2-2: Vibrant helper caps <= 32x32 with qArg >= 2 and wrapper reuses
             localStorage: storage,
             Vibrant: MockVibrant,
             navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-            location: { hostname: '127.0.0.1' },
+            location: { hostname: '127.0.0.1', origin: 'http://127.0.0.1:8000' },
         };
         const mockDoc = {
             createElement(tag) {
                 if (String(tag).toLowerCase() === 'canvas') {
                     canvasesCreated++;
-                    return {
+                    const canvasObj = {
                         tagName: 'CANVAS',
                         width: 0,
                         height: 0,
@@ -355,10 +362,16 @@ test('V15.3-W2-2: Vibrant helper caps <= 32x32 with qArg >= 2 and wrapper reuses
                             getContextOpts = opts;
                             return {
                                 clearRect() { clearRectCalls++; },
-                                drawImage() {},
+                                drawImage(imgArg) {
+                                    drawImageCalls++;
+                                    if (imgArg?.__simulateTaint) {
+                                        taintedCanvasRef = canvasObj;
+                                    }
+                                },
                             };
                         },
                     };
+                    return canvasObj;
                 }
                 return { tagName: String(tag).toUpperCase() };
             },
@@ -388,19 +401,46 @@ test('V15.3-W2-2: Vibrant helper caps <= 32x32 with qArg >= 2 and wrapper reuses
             assert.ok(call.quality >= 2 && call.quality <= 4);
         }
 
+        // Cross-origin image without crossOrigin skips sharedCanvas so it cannot taint it
+        const drawsBeforeCors = drawImageCalls;
+        const xOriginInst = new mockWin.Vibrant({ currentSrc: 'https://cdn.example.test/remote.png', naturalWidth: 512, naturalHeight: 512 }, 64, 5);
+        assert.ok(xOriginInst);
+        assert.equal(drawImageCalls, drawsBeforeCors, 'Cross-origin image without CORS must not draw onto sharedCanvas');
+        assert.equal(vibrantCalls[5].isCanvas, false);
+
+        // Tainted canvas SecurityError resets sharedCanvas and falls back cleanly; next avatar recovers on a fresh canvas
+        const taintedInst = new mockWin.Vibrant({
+            currentSrc: '/thumbnail?type=avatar&file=redirect_taint.png',
+            naturalWidth: 512,
+            naturalHeight: 512,
+            __simulateTaint: true,
+        }, 64, 5);
+        assert.deepEqual(taintedInst.swatches().Vibrant.getRgb(), [120, 80, 200]);
+        assert.equal(vibrantCalls[6].isCanvas, false, 'SecurityError fallback must invoke RealVibrant with raw img');
+
+        const recoveredInst = new mockWin.Vibrant({
+            currentSrc: '/thumbnail?type=avatar&file=after_taint.png',
+            naturalWidth: 512,
+            naturalHeight: 512,
+        }, 64, 5);
+        assert.deepEqual(recoveredInst.swatches().Vibrant.getRgb(), [120, 80, 200]);
+        assert.equal(canvasesCreated, 2, 'Shared canvas must be recreated after taint reset');
+        assert.equal(vibrantCalls[7].isCanvas, true, 'Subsequent same-origin avatar must resume downscaled sampling');
+        assert.ok(vibrantCalls[7].w <= 32 && vibrantCalls[7].h <= 32);
+
         // Cache hit skips RealVibrant completely
         const cachedInst = new mockWin.Vibrant({ currentSrc: '/thumbnail?type=avatar&file=card_0.png', naturalWidth: 512, naturalHeight: 512 }, 64, 5);
         assert.deepEqual(cachedInst.swatches().Vibrant.getRgb(), [120, 80, 200]);
-        assert.equal(vibrantCalls.length, 5);
+        assert.equal(vibrantCalls.length, 8);
         assert.equal(globalThis.__ST_V9_IFRAME_SCHED_STATS__.vibrantHits, 1);
 
         // Kill-switch bypasses cache & downscaling
         globalThis.__ST_V9_DISABLE_VIBRANT_CACHE__ = true;
         const rawInst = new mockWin.Vibrant({ currentSrc: '/thumbnail?type=avatar&file=card_0.png', naturalWidth: 512, naturalHeight: 512 }, 64, 5);
         assert.ok(rawInst);
-        assert.equal(vibrantCalls.length, 6);
-        assert.equal(vibrantCalls[5].isCanvas, false);
-        assert.equal(vibrantCalls[5].quality, 5);
+        assert.equal(vibrantCalls.length, 9);
+        assert.equal(vibrantCalls[8].isCanvas, false);
+        assert.equal(vibrantCalls[8].quality, 5);
     } finally {
         if (prevWin === undefined) delete globalThis.window;
         else globalThis.window = prevWin;
@@ -484,9 +524,13 @@ test('V15.3-W2-3: primeSettingsBaseline defers on mobile browsers, cancels clean
         resetSettingsDeltaState();
         assert.equal(await resetPromise, false);
 
-        // 3e. options.immediate === true bypasses deferral even on mobile
+        // 3e. options.immediate === true cancels a pending deferred timer and runs immediately
+        const pendingBeforeImmediate = primeSettingsBaseline(payload, { deferMs: 5000 });
+        const tImm = Date.now();
         const immediateRes = await primeSettingsBaseline(payload, { immediate: true, deferMs: 5000 });
         assert.equal(immediateRes, true);
+        assert.ok((Date.now() - tImm) < 500, 'immediate: true must cancel pending deferred timer without waiting');
+        assert.equal(await pendingBeforeImmediate, false);
     } finally {
         resetSettingsDeltaState();
         if (prevWin === undefined) delete globalThis.window;
@@ -571,19 +615,33 @@ test('V15.3-W2-4: Floating Dock skips getComputedStyle on hidden inline nodes, a
     const parkedCls = classifyFloatingWidget(parkedIcon, { body, viewportW: 390, viewportH: 844, getComputedStyleFn: countingGetCS });
     assert.equal(parkedCls?.kind, 'icon');
 
-    // 4b. rescan Phase 1 fast-reject & deferInitialRescan + bootSettleMs coalescing
+    // 4b. rescan Phase 1 fast-reject (display:none/opacity:0/hidden) while preserving visibility:hidden wrapper walk + deferInitialRescan coalescing
     const dockBody = createMockEl('body');
     const hiddenBodyChild = createMockEl('div', { id: 'hidden-node', inline: { display: 'none' } });
-    const hiddenVisChild = createMockEl('div', { id: 'hidden-vis', inline: { visibility: 'hidden' } });
+    const hiddenAttrChild = createMockEl('div', { id: 'hidden-attr', hidden: true });
     const hiddenOpChild = createMockEl('div', { id: 'hidden-op', inline: { opacity: '0' } });
+    const visHiddenWrapper = createMockEl('div', {
+        id: 'vis-hidden-wrapper',
+        inline: { visibility: 'hidden' },
+        computed: { position: 'static', display: 'block', visibility: 'hidden', opacity: '1', pointerEvents: 'none' },
+        rect: { left: 0, top: 0, width: 0, height: 0 },
+    });
+    const visibleChildFab = createMockEl('div', {
+        id: 'ext-fab-vis-child',
+        inline: { visibility: 'visible' },
+        computed: { position: 'fixed', display: 'flex', visibility: 'visible', opacity: '1', pointerEvents: 'auto' },
+        rect: { left: 12, top: 180, width: 44, height: 44 },
+    });
+    visHiddenWrapper.appendChild(visibleChildFab);
     const validFab = createMockEl('div', {
         id: 'ext-fab-1',
         computed: { position: 'fixed', display: 'flex', visibility: 'visible', opacity: '1', pointerEvents: 'auto' },
         rect: { left: 12, top: 100, width: 44, height: 44 },
     });
     dockBody.appendChild(hiddenBodyChild);
-    dockBody.appendChild(hiddenVisChild);
+    dockBody.appendChild(hiddenAttrChild);
     dockBody.appendChild(hiddenOpChild);
+    dockBody.appendChild(visHiddenWrapper);
     dockBody.appendChild(validFab);
 
     const dockCsCounts = new Map();
@@ -666,13 +724,14 @@ test('V15.3-W2-4: Floating Dock skips getComputedStyle on hidden inline nodes, a
     assert.ok(latestTimer);
     latestTimer.fn();
 
-    assert.equal(ctrl.getState().dockedCount, 1);
+    assert.equal(ctrl.getState().dockedCount, 2);
     assert.equal(validFab.getAttribute('data-st-dock'), 'parked');
+    assert.equal(visibleChildFab.getAttribute('data-st-dock'), 'parked', 'visibility:visible fixed child inside visibility:hidden wrapper must be discovered');
     assert.equal(dockCsCounts.get(hiddenBodyChild) || 0, 0);
-    assert.equal(dockCsCounts.get(hiddenVisChild) || 0, 0);
+    assert.equal(dockCsCounts.get(hiddenAttrChild) || 0, 0);
     assert.equal(dockCsCounts.get(hiddenOpChild) || 0, 0);
     assert.equal(hiddenBodyChild._rectCalls, 0);
-    assert.equal(hiddenVisChild._rectCalls, 0);
+    assert.equal(hiddenAttrChild._rectCalls, 0);
     assert.equal(hiddenOpChild._rectCalls, 0);
     ctrl.destroy();
 });

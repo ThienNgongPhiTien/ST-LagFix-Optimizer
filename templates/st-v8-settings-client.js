@@ -1103,7 +1103,13 @@ export async function primeSettingsBaseline(
     if (defaultCoordinator.baselineSynced) return false;
     if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) return false;
     if (primeBaselineInFlight) return primeBaselineInFlight;
-    if (pendingPrimePromise) return pendingPrimePromise;
+    if (pendingPrimePromise) {
+        if (immediate === true) {
+            cancelPendingPrime();
+        } else {
+            return pendingPrimePromise;
+        }
+    }
 
     const shouldDefer = immediate !== true
         && typeof window !== 'undefined'
