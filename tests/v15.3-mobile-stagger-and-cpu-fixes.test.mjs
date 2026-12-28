@@ -958,7 +958,14 @@ test('V15.3-W2-5b: Mobile TH iframe scheduler staggers >=1KB scripts, prioritize
     assert.equal(applied[4].id, elGlobalHeavy.id);
     assert.equal(sched.getStats().queued, 0);
 
-    // 4. Opt-in Mobile TH Gate ('auto') still gates heavy global scripts when explicitly enabled by user
+    // 4. Global MVU core script keeps critical_mvu_core protection reason even under default mode: 'off'
+    const elGlobalMvu = { id: 'TH-script--Global MVU--glob-mvu', dataset: {} };
+    globalCatalog.push({ id: 'glob-mvu', name: 'Global MVU' });
+    assert.equal(sched.setSrcdoc(elGlobalMvu, 'x'.repeat(120000)), 'immediate');
+    const loggedGlobalMvu = sched.getEntries().find((e) => e.scriptId === 'glob-mvu');
+    assert.equal(loggedGlobalMvu?.reason, 'critical_mvu_core');
+
+    // 5. Opt-in Mobile TH Gate ('auto') still gates heavy global scripts when explicitly enabled by user
     const optInStore = createMemoryStorage();
     writeMobileThGateConfig({ mode: 'auto', thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES, allowedIds: [], blockedIds: [] }, optInStore);
     const decision = shouldGateMobileThScript(elGlobalHeavy, 'H'.repeat(200000), {

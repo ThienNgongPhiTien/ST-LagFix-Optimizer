@@ -944,7 +944,7 @@ export function createThIframeScheduler({
                         scriptId: scriptMeta.scriptId,
                         scriptName: scriptMeta.scriptName,
                         bytes: text.length,
-                        reason: gateDecision?.reason === 'critical_mvu_core' ? 'critical_mvu_core' : 'loaded',
+                        reason: (gateDecision?.reason === 'critical_mvu_core' || isCriticalMvuCoreThScript(el, text)) ? 'critical_mvu_core' : 'loaded',
                         el,
                         text: '',
                         gated: false,

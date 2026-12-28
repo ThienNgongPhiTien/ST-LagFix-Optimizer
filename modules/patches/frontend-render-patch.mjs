@@ -467,10 +467,17 @@ async function patchScriptJs(stPath, backup, incompatibleFiles, appliedParts, fa
             const getSettingsFn = findFunctionBlock(out, 'getSettings');
             const getSetHdrRe = /^([ \t]*)headers:\s*getRequestHeaders\(\),/m;
             if (getSettingsFn && !getSettingsFn.bodyText.includes('X-ST-Mobile-Hydrate') && getSetHdrRe.test(getSettingsFn.bodyText)) {
-                const mobileHydrateExpr = "(() => { try { if (typeof localStorage !== 'undefined') { if (localStorage?.getItem?.('st_sb_mobile_hydrate_v1') === 'off') return false; const _p = JSON.parse(localStorage?.getItem?.('st_speedboost_prefs_v2') || '{}'); if (_p?.iosThinClientMode === 'off') return false; } } catch {} return globalThis.__ST_IOS_THIN_CLIENT__ === true || (typeof navigator !== 'undefined' && typeof location !== 'undefined' && (/iPhone|iPad|iPod|Android|Mobile/i.test(navigator?.userAgent || '') || (navigator?.platform === 'MacIntel' && (navigator?.maxTouchPoints || 0) > 1)) && Boolean(location?.hostname) && !/^(?:127\\.0\\.0\\.1|localhost|::1|\\[::1\\])$/i.test(location.hostname)); })()";
+                const mobileHydrateExpr = "(() => { try { if (typeof localStorage !== 'undefined') { if (localStorage?.getItem?.('st_sb_mobile_hydrate_v1') === 'off') return false; const _p = JSON.parse(localStorage?.getItem?.('st_speedboost_prefs_v2') || '{}'); if (_p?.iosThinClient === 'off' || _p?.iosThinClientMode === 'off') return false; } } catch {} return globalThis.__ST_IOS_THIN_CLIENT__ === true || (typeof navigator !== 'undefined' && typeof location !== 'undefined' && (/iPhone|iPad|iPod|Android|Mobile/i.test(navigator?.userAgent || '') || (navigator?.platform === 'MacIntel' && (navigator?.maxTouchPoints || 0) > 1)) && Boolean(location?.hostname) && !/^(?:127\\.0\\.0\\.1|localhost|::1|\\[::1\\])$/i.test(location.hostname)); })()";
                 const updatedBody = getSettingsFn.bodyText.replace(
                     getSetHdrRe,
                     (_, indent) => `${indent}headers: (${mobileHydrateExpr}) ? { ...getRequestHeaders(), 'X-ST-Mobile-Hydrate': '1' } : getRequestHeaders(),`,
+                );
+                out = out.slice(0, getSettingsFn.bodyStart) + updatedBody + out.slice(getSettingsFn.bodyEnd);
+                didChange = true;
+            } else if (getSettingsFn && getSettingsFn.bodyText.includes("if (_p?.iosThinClientMode === 'off') return false;")) {
+                const updatedBody = getSettingsFn.bodyText.replace(
+                    "if (_p?.iosThinClientMode === 'off') return false;",
+                    () => "if (_p?.iosThinClient === 'off' || _p?.iosThinClientMode === 'off') return false;",
                 );
                 out = out.slice(0, getSettingsFn.bodyStart) + updatedBody + out.slice(getSettingsFn.bodyEnd);
                 didChange = true;

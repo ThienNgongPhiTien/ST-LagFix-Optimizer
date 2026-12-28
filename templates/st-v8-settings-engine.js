@@ -1180,8 +1180,8 @@ export async function maybeEncodeThumbWebp(entry, req, jimpLoader = null) {
 
     const ct = origContentType.toLowerCase();
     if (ct !== 'image/png' && ct !== 'image/jpeg') return passthrough(false);
-    if (!acceptsWebpHeader(req?.headers?.accept ?? req?.headers?.Accept)) return passthrough(false);
     if (ct === 'image/png' && isAnimatedPngThumb(origBuf)) return passthrough(false);
+    if (!acceptsWebpHeader(req?.headers?.accept ?? req?.headers?.Accept)) return passthrough(true);
 
     const filePath = String(entry.path || '');
     const keyBase = filePath || origEtag || 'thumb';
@@ -1231,7 +1231,8 @@ export async function maybeEncodeThumbWebp(entry, req, jimpLoader = null) {
                 varyAccept: true,
             };
         } catch {
-            return passthrough(false);
+            if (epoch === thumbWebpEpoch) putThumbWebpCache(cacheKey, null, origEtag, filePath);
+            return passthrough(true);
         } finally {
             thumbWebpActiveJobs = Math.max(0, thumbWebpActiveJobs - 1);
             thumbWebpInFlight.delete(cacheKey);

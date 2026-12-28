@@ -110,7 +110,7 @@ const MACROS2_SPECS = [
     },
 ];
 
-const HAS_MOBILE_HYDRATE_GET_SETTINGS_RE = /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,600}X-ST-Mobile-Hydrate/;
+const HAS_MOBILE_HYDRATE_GET_SETTINGS_RE = /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,300}iosThinClient === 'off'[\s\S]{0,600}X-ST-Mobile-Hydrate/;
 
 const FE_RENDER_SPECS = [
     {

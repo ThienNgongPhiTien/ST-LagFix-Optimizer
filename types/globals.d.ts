@@ -107,6 +107,8 @@ interface StLagFixGlobals {
     __ST_V8_EXT_LOADER_FILTER_ACTIVE__?: boolean;
     __ST_LOCAL_EXT_SKIPPED__?: Array<{ name: string; displayName: string; reason: string; hasInterceptor: boolean }>;
     __ST_LOCAL_EXT_AUTO_SLIM__?: boolean;
+    __ST_LOCAL_EXT_STAGGERED__?: number;
+    __ST_V8_DISABLE_MOBILE_EXT_STAGGER__?: boolean;
 }
 
 interface Window extends StLagFixGlobals {

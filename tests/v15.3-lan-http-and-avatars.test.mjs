@@ -453,13 +453,14 @@ test('V15.3-W3-3: maybeEncodeThumbWebp (loopback bypass, <6KB skip, WebP + Vary:
         assert.equal(tinyRes.buf, tinyEnt.buf);
         assert.equal(jimpCalls, 0);
 
-        // 3. No Accept: image/webp skips Jimp
+        // 3. No Accept: image/webp skips Jimp but emits Vary: Accept for eligible static LAN PNG/JPEG
         const noWebpAccept = await maybeEncodeThumbWebp(
             largeEnt,
             { socket: { remoteAddress: '192.0.2.99' }, headers: { accept: 'image/png,image/jpeg' } },
             mockJimpLoader,
         );
         assert.equal(noWebpAccept.isWebp, false);
+        assert.equal(noWebpAccept.varyAccept, true);
         assert.equal(jimpCalls, 0);
 
         // 4. Animated APNG skips Jimp
@@ -518,6 +519,31 @@ test('V15.3-W3-3: maybeEncodeThumbWebp (loopback bypass, <6KB skip, WebP + Vary:
         );
         assert.equal(bigWebpRes2.isWebp, false);
         assert.equal(jimpCalls, 2);
+
+        // 6b. Jimp throw is negative-cached so repeated LAN requests don't re-decode and throw
+        store.invalidate(pngPath);
+        let throwingCalls = 0;
+        const throwingJimpLoader = async () => ({
+            async read() {
+                throwingCalls++;
+                throw new Error('corrupt thumb');
+            },
+        });
+        const errRes1 = await maybeEncodeThumbWebp(
+            largeEnt,
+            { socket: { remoteAddress: '192.0.2.99' }, headers: { accept: 'image/webp' } },
+            throwingJimpLoader,
+        );
+        const errRes2 = await maybeEncodeThumbWebp(
+            largeEnt,
+            { socket: { remoteAddress: '192.0.2.99' }, headers: { accept: 'image/webp' } },
+            throwingJimpLoader,
+        );
+        assert.equal(errRes1.isWebp, false);
+        assert.equal(errRes1.varyAccept, true);
+        assert.equal(errRes2.isWebp, false);
+        assert.equal(errRes2.varyAccept, true);
+        assert.equal(throwingCalls, 1);
 
         // 7. Kill-switch ST_V8_DISABLE_THUMB_WEBP=1 bypasses completely
         store.invalidate(pngPath);

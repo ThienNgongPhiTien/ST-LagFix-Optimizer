@@ -677,7 +677,7 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
         const getSettingsMatch = patchedScript.match(/export async function getSettings\([\s\S]*?\n\}/);
         assert.ok(getSettingsMatch);
         const getSettingsFnCode = getSettingsMatch[0].replace(/^export /, '');
-        const runGetSettings = async ({ ua, platform = 'Win32', touch = 0, host = '127.0.0.1', thin, optOut = false, thinPrefOff = false }) => {
+        const runGetSettings = async ({ ua, platform = 'Win32', touch = 0, host = '127.0.0.1', thin, optOut = false, thinPrefOff = false, legacyThinPrefOff = false }) => {
             const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
             const prevLoc = Object.getOwnPropertyDescriptor(globalThis, 'location');
             const prevLs = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -696,7 +696,8 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
                     value: {
                         getItem: (k) => {
                             if (optOut && k === 'st_sb_mobile_hydrate_v1') return 'off';
-                            if (thinPrefOff && k === 'st_speedboost_prefs_v2') return JSON.stringify({ iosThinClientMode: 'off' });
+                            if (thinPrefOff && k === 'st_speedboost_prefs_v2') return JSON.stringify({ iosThinClient: 'off' });
+                            if (legacyThinPrefOff && k === 'st_speedboost_prefs_v2') return JSON.stringify({ iosThinClientMode: 'off' });
                             return null;
                         },
                     },
@@ -774,6 +775,14 @@ test('V15.2-W2-4: End-to-end patch application smoke test across chats/settings 
             thinPrefOff: true,
         });
         assert.equal('X-ST-Mobile-Hydrate' in thinPrefOffHeaders, false);
+
+        const legacyThinPrefOffHeaders = await runGetSettings({
+            ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148',
+            host: '192.0.2.10',
+            thin: true,
+            legacyThinPrefOff: true,
+        });
+        assert.equal('X-ST-Mobile-Hydrate' in legacyThinPrefOffHeaders, false);
 
         // Verify /save and /group/save both have 409 MobileRehydrateError catch BEFORE IntegrityMismatchError
         const saveIdx = patchedChats.indexOf("router.post('/save'");
