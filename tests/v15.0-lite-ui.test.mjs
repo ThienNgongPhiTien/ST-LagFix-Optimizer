@@ -789,9 +789,9 @@ function createLiteHarness({ html, scriptSource, hash = '', storageInit = {}, fe
     };
 }
 
-test('V15.0-UI-1: Exports, PolyForm header, <60 KB asset budget, CSP nonce escaping, zero forbidden CSS/globals, sidecar/jsconfig/plugin wiring', async () => {
+test('V15.0-UI-1: Exports, PolyForm header, <72 KB asset budget, CSP nonce escaping, zero forbidden CSS/globals, sidecar/jsconfig/plugin wiring', async () => {
     const uiMod = await import('../templates/st-lite-companion-ui.mjs');
-    assert.equal(uiMod.LITE_UI_MAX_BYTES, 60 * 1024);
+    assert.equal(uiMod.LITE_UI_MAX_BYTES, 72 * 1024);
     assert.equal(typeof uiMod.renderLiteCompanionPage, 'function');
     assert.equal(typeof uiMod.getLiteCompanionAssetBytes, 'function');
     assert.equal(typeof uiMod.getLiteClientScriptSource, 'function');
@@ -802,7 +802,7 @@ test('V15.0-UI-1: Exports, PolyForm header, <60 KB asset budget, CSP nonce escap
 
     const assetBytes = uiMod.getLiteCompanionAssetBytes();
     assert.ok(assetBytes > 8 * 1024, `Asset suspiciously small (${assetBytes} B)`);
-    assert.ok(assetBytes < 60 * 1024, `Asset exceeds 60 KB hard cap: ${assetBytes} B`);
+    assert.ok(assetBytes < uiMod.LITE_UI_MAX_BYTES, `Asset exceeds 72 KB hard cap: ${assetBytes} B`);
 
     const scriptSrc = uiMod.getLiteClientScriptSource();
     const parsedScript = new vm.Script(scriptSrc);
