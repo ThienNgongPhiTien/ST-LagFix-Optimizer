@@ -6,6 +6,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import zlib from 'node:zlib';
+import {
+    DEFAULT_KEEP_RECENT_MSGS,
+    MobileRehydrateError,
+    dehydrateChatHeaderForMobile,
+    dehydrateOldChatMessageForMobile,
+    hasAnyMobileRefFast,
+    isMobileHydrateRequest,
+    rehydrateDeltaTailLinesFromDisk,
+} from './st-v15-mobile-hydrate.js';
 
 const EMPTY_ARRAY_BUF = Buffer.from('[]', 'utf8');
 const OPEN_BUF = Buffer.from('[', 'utf8');
@@ -199,8 +208,40 @@ export async function processChatDeltaSave(params, deps) {
 
     const runQueued = typeof deps.enqueueFileOp === 'function' ? deps.enqueueFileOp : enqueueFileOp;
     return await runQueued(chatFilePath, async () => {
+        const hasMobileRefs = validLines.some((ln) => hasAnyMobileRefFast(ln));
+        if (op === 'append' && hasMobileRefs) {
+            return {
+                status: 409,
+                payload: { error: 'Cannot append dehydrated mobile references', code: 'MOBILE_REHYDRATE_CONFLICT' },
+            };
+        }
+
         if (!fs.existsSync(chatFilePath)) {
-            return { status: 409, payload: { ok: false, needFullSave: true, reason: 'missing_file' } };
+            return {
+                status: 409,
+                payload: {
+                    ok: false,
+                    needFullSave: true,
+                    reason: 'missing_file',
+                    ...(hasMobileRefs ? { code: 'MOBILE_REHYDRATE_CONFLICT' } : {}),
+                },
+            };
+        }
+
+        let effectiveLines = validLines;
+        if (op === 'replace_tail' && hasMobileRefs) {
+            try {
+                const rehydrated = await rehydrateDeltaTailLinesFromDisk(validLines, fromLine, chatFilePath);
+                effectiveLines = rehydrated.lines;
+            } catch (err) {
+                if (err instanceof MobileRehydrateError || err?.statusCode === 409) {
+                    return {
+                        status: 409,
+                        payload: { error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' },
+                    };
+                }
+                throw err;
+            }
         }
 
         if (!force && typeof deps.checkChatIntegrity === 'function') {
@@ -318,13 +359,13 @@ export async function processChatDeltaSave(params, deps) {
                 outClosed = true;
                 return { status: 409, payload: { ok: false, needFullSave: true, reason: 'line_count_mismatch' } };
             }
-            const tailChunk = (needSep ? '\n' : '') + validLines.join('\n');
+            const tailChunk = (needSep ? '\n' : '') + effectiveLines.join('\n');
             await outFh.write(tailChunk, null, 'utf8');
             await outFh.sync();
             await outFh.close();
             outClosed = true;
 
-            const targetLines = fromLine + validLines.length;
+            const targetLines = fromLine + effectiveLines.length;
             const validatedBytes = await verifyAtomicChatTmp(tmpPath, targetLines);
             if (!force && st.size >= 4096 && expectedLines >= 4 && targetLines <= 2 && validatedBytes < st.size * 0.4) {
                 if (deps.guardChatSizeDrop) {
@@ -907,6 +948,12 @@ export async function streamNdjsonChatResponse(response, chatFilePath, fileSize,
     };
 
     try {
+        const useMobileHydrate = isMobileHydrateRequest(req);
+        let dehydrateMsgCutoff = -1;
+        if (useMobileHydrate) {
+            const totalLines = await countNonEmptyJsonlLines(chatFilePath);
+            dehydrateMsgCutoff = Math.max(0, totalLines - 1) - DEFAULT_KEEP_RECENT_MSGS;
+        }
         rs = fs.createReadStream(chatFilePath, { encoding: 'utf8', highWaterMark: 1024 * 1024 });
         rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
         response.once('close', onClose);
@@ -952,11 +999,30 @@ export async function streamNdjsonChatResponse(response, chatFilePath, fileSize,
             });
         }
 
+        let lineIdx = 0;
         for await (const line of rl) {
             if (isAborted || response.destroyed || response.writableEnded) break;
             const tr = line.trim();
             if (!tr) continue;
-            const payload = tr + '\n';
+            let outLine = tr;
+            if (useMobileHydrate) {
+                try {
+                    if (lineIdx === 0) {
+                        const hdrObj = JSON.parse(tr);
+                        const res = dehydrateChatHeaderForMobile(hdrObj);
+                        if (res.dehydratedCount > 0) outLine = JSON.stringify(res.obj);
+                    } else {
+                        const msgIdx = lineIdx - 1;
+                        if (msgIdx < dehydrateMsgCutoff) {
+                            const msgObj = JSON.parse(tr);
+                            const res = dehydrateOldChatMessageForMobile(msgObj, msgIdx);
+                            if (res.dehydratedCount > 0) outLine = JSON.stringify(res.obj);
+                        }
+                    }
+                } catch {}
+            }
+            lineIdx++;
+            const payload = outLine + '\n';
             if (compressor) {
                 if (compressor.destroyed) break;
                 await streamWriteChunk(compressor, payload);

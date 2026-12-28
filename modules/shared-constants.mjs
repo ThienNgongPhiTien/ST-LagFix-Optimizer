@@ -71,6 +71,7 @@ export const ST_GLOBAL_KEYS = Object.freeze({
     IOS_THIN_CONTROLLER: '__ST_IOS_THIN_CONTROLLER__',
     V8_EXT_LOADER_FILTER_ACTIVE: '__ST_V8_EXT_LOADER_FILTER_ACTIVE__',
     LOCAL_EXT_SKIPPED: '__ST_LOCAL_EXT_SKIPPED__',
+    LOCAL_EXT_AUTO_SLIM: '__ST_LOCAL_EXT_AUTO_SLIM__',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */

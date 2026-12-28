@@ -888,6 +888,25 @@ function patchThinClientHooks(src) {
         changed = true;
     }
 
+    if (!/\/api\/chats\/get[\s\S]{0,500}X-ST-Mobile-Hydrate/.test(out)) {
+        const getChatCacheAnchor = [
+            "        const response = await fetch('/api/chats/get', {",
+            "            method: 'POST',",
+            "            headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', ...(globalThis.__ST_IOS_THIN_CLIENT__ === true ? { 'X-ST-Thin': '1' } : {}) },",
+            "            cache: 'no-cache',",
+        ].join('\n');
+        if (out.includes(getChatCacheAnchor)) {
+            out = out.replace(
+                getChatCacheAnchor,
+                () => [
+                    getChatCacheAnchor,
+                    "            ...((globalThis.__ST_IOS_THIN_CLIENT__ === true && (typeof localStorage === 'undefined' || localStorage?.getItem?.('st_sb_mobile_hydrate_v1') !== 'off')) ? { headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', 'X-ST-Thin': '1', 'X-ST-Mobile-Hydrate': '1' } } : {}),",
+                ].join('\n'),
+            );
+            changed = true;
+        }
+    }
+
     if (!out.includes('_stThinCharsFetchV141')) {
         const oldGetCharsFetch = [
             'export async function getCharacters() {',

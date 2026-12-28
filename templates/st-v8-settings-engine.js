@@ -5,6 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import {
+    MobileRehydrateError,
+    hasAnyMobileRefFast,
+    rehydrateSettingsDeltaPatch,
+} from './st-v15-mobile-hydrate.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PARSED_SETTINGS_CACHE = 8;
@@ -393,8 +398,21 @@ export function registerV8SettingsPatchRoute(router, deps) {
                     parsedSettingsCache.set(pathToSettings, cached);
                 }
 
+                let effectivePatch = patch;
+                if (hasAnyMobileRefFast(patch)) {
+                    try {
+                        const rehydrated = rehydrateSettingsDeltaPatch(patch, cached.serializer.getObject());
+                        effectivePatch = rehydrated.patch;
+                    } catch (rehydErr) {
+                        if (rehydErr instanceof MobileRehydrateError || rehydErr?.statusCode === 409) {
+                            parsedSettingsCache.delete(pathToSettings);
+                        }
+                        throw rehydErr;
+                    }
+                }
+
                 const tSer0 = performance.now();
-                const { obj: merged, serialized, patchedKeys, heavyChangedKeys } = cached.serializer.applyPatchAndSerialize(patch);
+                const { obj: merged, serialized, patchedKeys, heavyChangedKeys } = cached.serializer.applyPatchAndSerialize(effectivePatch);
                 const serializeMs = +(performance.now() - tSer0).toFixed(2);
 
                 try {
@@ -427,6 +445,12 @@ export function registerV8SettingsPatchRoute(router, deps) {
             const outcome = await runTask;
             return response.json(outcome);
         } catch (err) {
+            if (err instanceof MobileRehydrateError || err?.statusCode === 409) {
+                return response.status(409).json({
+                    error: err.message,
+                    code: err.code || 'MOBILE_REHYDRATE_CONFLICT',
+                });
+            }
             console.error('[ST-LagFix v8 settings patch]', err);
             return response.status(500).json({ error: err?.message || 'Settings patch error' });
         }

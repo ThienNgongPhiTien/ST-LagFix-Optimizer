@@ -103,6 +103,7 @@ interface StLagFixGlobals {
     __ST_IOS_THIN_CONTROLLER__?: Record<string, any> | null;
     __ST_V8_EXT_LOADER_FILTER_ACTIVE__?: boolean;
     __ST_LOCAL_EXT_SKIPPED__?: Array<{ name: string; displayName: string; reason: string; hasInterceptor: boolean }>;
+    __ST_LOCAL_EXT_AUTO_SLIM__?: boolean;
 }
 
 interface Window extends StLagFixGlobals {
@@ -195,6 +196,7 @@ declare var __ST_IOS_EMERGENCY_TRIM__: (() => void) | undefined;
 declare var __ST_IOS_THIN_CONTROLLER__: Record<string, any> | null | undefined;
 declare var __ST_V8_EXT_LOADER_FILTER_ACTIVE__: boolean | undefined;
 declare var __ST_LOCAL_EXT_SKIPPED__: Array<{ name: string; displayName: string; reason: string; hasInterceptor: boolean }> | undefined;
+declare var __ST_LOCAL_EXT_AUTO_SLIM__: boolean | undefined;
 
 declare var SillyTavern: any;
 declare var $: any;
