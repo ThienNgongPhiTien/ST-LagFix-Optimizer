@@ -744,8 +744,9 @@ test('V15.1-W2-1 (Budget, CSP Nonce Style Slots & Zero Prohibitions)', async () 
     assert.equal(/<(?:script|link)\b[^>]+(?:https?:)?\/\//i.test(html), false, 'Zero external script/stylesheet URLs');
     assert.equal(/@import\s+/i.test(html), false, 'Zero @import');
 
-    // Required touch target rules >= 44px and 16px composer
+    // Required touch target rules >= 44px, narrow-screen sheet title shrink & 16px composer
     assert.ok(html.includes('min-width:44px;min-height:44px;'));
+    assert.ok(/\.lt-sheet-title\{[^}]*min-width:0;[^}]*flex:1;/.test(html), '.lt-sheet-title must include min-width:0;flex:1;');
     assert.ok(html.includes('id="lt_toast"') && html.includes('role="status"') && html.includes('aria-live="polite"'));
     assert.ok(html.includes('id="lt_mirror_sheet"') && html.includes('role="dialog"'));
     assert.ok(html.includes('id="lt_btn_new_chat"'));
@@ -798,7 +799,7 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
             botBg: 'rgba(20, 28, 44, 0.86)',
             userBg: 'rgba(30, 41, 59, 0.86)',
             borderColor: 'rgba(148, 163, 184, 0.22)',
-            fontFamily: 'Inter, system-ui, sans-serif',
+            fontFamily: '"Noto Sans", "Segoe UI", "Helvetica Neue", "Liberation Sans", "DejaVu Sans", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Source Han Sans", Inter, system-ui, sans-serif',
             fontSizePx: 16,
             bubblechat: true,
             bgUrl: '/api/plugins/st-lagfix-server/img-proxy?src=%2Fbackgrounds%2Fcastle.png&w=960',
@@ -841,10 +842,12 @@ test('V15.1-W2-2 (Live PC Theme, Scoped Card CSS, Avatar, #floor, Copy & +Chat m
         choices: [],
     });
 
-    // Live PC Theme applied to #lt_theme_css + bubblechat + #lt_bg_layer
+    // Live PC Theme applied to #lt_theme_css with :root[data-theme]{ specificity + bubblechat + #lt_bg_layer
     const themeCssEl = h.document.getElementById('lt_theme_css');
     assert.ok(themeCssEl);
     const cssTxt = themeCssEl.textContent;
+    assert.ok(cssTxt.includes(':root[data-theme]{'), `Expected :root[data-theme]{ selector in: ${cssTxt}`);
+    assert.ok(cssTxt.includes('--lt-font:"Noto Sans"'), 'Font family up to 200 chars must be preserved');
     assert.ok(cssTxt.includes('--lt-text:#f8fafc'), `Expected --lt-text in: ${cssTxt}`);
     assert.ok(cssTxt.includes('--lt-em:#93c5fd'));
     assert.ok(cssTxt.includes('--lt-quote:#fbbf24'));
@@ -1064,22 +1067,41 @@ test('V15.1-W2-3 (Optimistic UI Frame-0 & Rollback)', async () => {
     assert.equal(inp.value, 'Offline text', '503 rollback restores text to #lt_input');
     assert.ok(!toast.hidden && toast.textContent.length > 0);
 
-    // Test successful send reconciles seamlessly on snapshot
+    // Test successful send reconciles seamlessly on snapshot, while interleaved snapshot before cmd_ack failure still rolls back!
     inp.value = 'Confirmed message';
     sendBtn.click();
+    const confirmedReqId = sentCmds[sentCmds.length - 1].reqId;
     assert.ok(feed.querySelector('[data-optimistic="1"]'));
     pendingFetchResolvers.shift()?.();
     await h.flushMicrotasks();
     emitBaseSnapshot();
     assert.equal(feed.querySelector('[data-optimistic="1"]'), null, 'Snapshot reconciles optimistic state');
+    es.emit('cmd_ack', { reqId: confirmedReqId, ok: true });
 
-    // 2) swipe: Frame-0 data-busy + in-place counter update ('Đang tạo...' at end) + rollback on cmd_ack error
+    inp.value = 'Must survive interleaved snapshot';
+    sendBtn.click();
+    const interleavedReqId = sentCmds[sentCmds.length - 1].reqId;
+    assert.equal(inp.value, '');
+    pendingFetchResolvers.shift()?.();
+    await h.flushMicrotasks();
+    emitBaseSnapshot();
+    es.emit('cmd_ack', { reqId: interleavedReqId, ok: false, error: 'Interleaved send rejected' });
+    assert.equal(inp.value, 'Must survive interleaved snapshot', 'Interleaved snapshot must not wipe in-flight send rollback');
+    assert.equal(h.localStorage.getItem('st_lite_draft:chat-opt'), 'Must survive interleaved snapshot');
+    assert.ok(!toast.hidden && toast.textContent.includes('Interleaved send rejected'));
+    inp.value = '';
+    h.localStorage.removeItem('st_lite_draft:chat-opt');
+
+    // 2) swipe: Frame-0 data-busy + in-place counter update + duplicate-click guard + rollback on cmd_ack error
     const swipeNext = feed.querySelector('[data-act="swipe-next"]');
     const latestCard = feed.querySelector('[data-mes-id="1"]');
     assert.ok(swipeNext && latestCard);
+    const cmdsBeforeSwipe = sentCmds.length;
     swipeNext.click();
     assert.equal(latestCard.dataset.busy, '1');
     assert.equal(latestCard.querySelector('.lt-swipe-counter')?.textContent, 'Đang tạo...');
+    swipeNext.click();
+    assert.equal(sentCmds.length, cmdsBeforeSwipe + 1, 'optSwipe must ignore clicks while card is busy');
     const swipeReqId = sentCmds[sentCmds.length - 1].reqId;
     pendingFetchResolvers.shift()?.();
     await h.flushMicrotasks();
@@ -1124,6 +1146,8 @@ test('V15.1-W2-3 (Optimistic UI Frame-0 & Rollback)', async () => {
     assert.equal(feed.querySelector('.lt-edit-area'), null, 'Edit save exits edit mode at frame 0');
     const editedCard = feed.querySelector('[data-mes-id="1"]');
     assert.ok(editedCard && editedCard.dataset.optimistic === '1');
+    const optActionBtns = editedCard.querySelectorAll('.lt-msg-actions .lt-btn');
+    assert.ok(optActionBtns.length > 0 && optActionBtns.every((b) => b.disabled), '.lt-msg-actions buttons must be disabled while isOpt is true');
     assert.ok(editedCard.textContent.includes('Optimistic edit <img onerror=alert(1)>'));
     assert.equal(editedCard.querySelectorAll('img').length, 0, 'Optimistic edit uses safe textContent');
     const editReqId = sentCmds[sentCmds.length - 1].reqId;
@@ -1159,6 +1183,7 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
 
     /** @type {any[]} */
     const sentCmds = [];
+    let nextCmdStatus = 202;
     const h = createLiteHarness({
         html,
         scriptSource,
@@ -1167,7 +1192,9 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
             if (url === '/api/plugins/st-lagfix-server/lite-cmd') {
                 const body = JSON.parse(String(init?.body || '{}'));
                 sentCmds.push(body);
-                return { ok: true, status: 202, json: async () => ({ ok: true, reqId: body.reqId }) };
+                const st = nextCmdStatus;
+                nextCmdStatus = 202;
+                return { ok: st >= 200 && st < 300, status: st, json: async () => ({ ok: st >= 200 && st < 300, reqId: body.reqId }) };
             }
             return { ok: true, status: 200, json: async () => ({ ok: true }) };
         },
@@ -1318,7 +1345,14 @@ test('V15.1-W2-4 (Interactive Mirror Sheet + Layer-2 Mirror XSS Defense)', async
     assert.equal(sentCmds[sentCmds.length - 1].type, 'mirror_act');
     assert.deepEqual(sentCmds[sentCmds.length - 1].payload, { mesId: 5, iframeIdx: 0, targetId: 'm3', action: 'input', value: 'Aria' });
 
-    // Refresh button sends mirror_open again
+    // Refresh button sends mirror_open again and handles 503 error status cleanly
+    nextCmdStatus = 503;
+    h.document.getElementById('lt_mirror_refresh')?.click();
+    await h.flushMicrotasks();
+    assert.equal(sentCmds[sentCmds.length - 1].type, 'mirror_open');
+    assert.ok(mirrorStatus.textContent.includes('HOST_OFFLINE'), `Refresh 503 must update #lt_mirror_status: ${mirrorStatus.textContent}`);
+    assert.equal(mirrorStatus.dataset.tone, 'danger');
+
     h.document.getElementById('lt_mirror_refresh')?.click();
     await h.flushMicrotasks();
     assert.equal(sentCmds[sentCmds.length - 1].type, 'mirror_open');
