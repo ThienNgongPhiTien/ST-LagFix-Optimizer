@@ -1,4 +1,5 @@
 // @ts-check
+/*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import { api, esc } from './api-client.mjs';
 import {
     getPlatformUi,
@@ -16,6 +17,7 @@ import { loadChatImportCharacters, initChatToolsPanel } from './chat-tools-panel
 import { initModals, openWebFolderBrowser, openLogModal, downloadCurrentLog, getPreferredPermanentEnabled, getPreferredPermanentCapMB, getPreferredPermanentMaxCount, refreshPermanentBackupViews, showConfirm, showToast } from './modals.mjs';
 import { initV10Panels, refreshTelemetrySummary } from './v10-panels.mjs';
 import { initLanPanel, refreshLanPanel } from './lan-panel.mjs';
+import { createBloatInspectorPanel } from './bloat-inspector-panel.mjs';
 
 /**
  * @typedef {object} UiContext
@@ -27,6 +29,8 @@ import { initLanPanel, refreshLanPanel } from './lan-panel.mjs';
  * @property {(busy: boolean) => void} setBusyLock
  * @property {<T>(fn: () => Promise<T>) => Promise<T | null>} runWithBusy
  * @property {(url: string, payload?: Record<string, any>) => Promise<{ ok: boolean, status: number, error?: string, cancelled?: boolean, [key: string]: any }>} postMutation
+ * @property {typeof showConfirm} [showConfirm]
+ * @property {typeof showToast} [showToast]
  */
 
 /** @type {DashboardState} */
@@ -58,7 +62,7 @@ const BUSY_BUTTON_IDS = [
     'btnScanForeignMeta',
     'btnScan',
 ];
-const BUSY_BUTTON_SELECTOR = '.btn-restore-one, .btn-perm-create, .btn-perm-restore, .btn-perm-delete, .btn-clean-foreign-file';
+const BUSY_BUTTON_SELECTOR = '.btn-restore-one, .btn-perm-create, .btn-perm-restore, .btn-perm-delete, .btn-clean-foreign-file, .bloat-clean-btn';
 
 /**
  * Collects all actionable UI buttons subject to the global busy lock.
@@ -409,7 +413,7 @@ function renderScanReport(scan) {
     }
 
     const prof = scan.lagProfiler || { installed: false };
-    const latestVer = state.toolVersion || '15.3.1';
+    const latestVer = state.toolVersion || '15.4.0';
     const profilerBadge = $('profilerBadge');
     const btnInstallProfiler = $('btnInstallProfiler');
     const btnRemoveProfiler = $('btnRemoveProfiler');
@@ -566,7 +570,7 @@ function renderScanReport(scan) {
             xrLines.push(`• <strong>Thư mục thiếu <code>manifest.json</code> (gây cảnh báo mỗi lần bật ST):</strong> ${xr.noManifestExtFolders.map(n => `<code>${esc(n)}</code>`).join(', ')}`);
         }
         if (xr.userImages?.totalMB >= 50) {
-            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '15.3.1')}.`);
+            xrLines.push(`• <strong>Kho ảnh <code>user/images/</code>:</strong> ${xr.userImages.count.toLocaleString('vi-VN')} ảnh (${xr.userImages.totalMB} MB) — đã có HTTP cache 7 ngày + tải lười ảnh trong ST-SpeedBoost v${esc(state.toolVersion || '15.4.0')}.`);
         }
         if (xrLines.length) {
             alerts.push(`<div class="alert alert-amber"><div>🩻</div><div><strong>Soi X-Quang Phình Ngầm (Chỉ đọc — tool tuyệt đối không tự xóa dữ liệu chat/extension):</strong><br>${xrLines.join('<br>')}</div></div>`);
@@ -664,6 +668,7 @@ function renderScanReport(scan) {
 
     document.querySelectorAll('.fix-cb').forEach(cb => cb.addEventListener('change', updateSelectedCount));
     updateSelectedCount();
+    bloatInspectorPanel.render(scan);
     if (state.isBusy) setBusyLock(true);
 }
 
@@ -988,7 +993,11 @@ const ctx = {
     setBusyLock,
     runWithBusy,
     postMutation,
+    showConfirm,
+    showToast,
 };
+
+const bloatInspectorPanel = createBloatInspectorPanel(ctx);
 
 $('btnRefreshHw')?.addEventListener('click', () => loadSystem(true));
 $('btnBrowse')?.addEventListener('click', async () => {

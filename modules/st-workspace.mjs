@@ -281,6 +281,7 @@ export const ST_SPEEDBOOST_FILES = [
     'local-ext-filter.js',
     'server-ram-panel.js',
     'floating-dock.js',
+    'dock-picker.js',
     'control-center.js',
     'theme-studio.js',
 ];

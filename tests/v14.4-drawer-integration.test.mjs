@@ -1009,6 +1009,8 @@ async function withIntegrationGlobals(env, fn) {
 function makeDefaultDrawerHandle(env, overrides = {}) {
     let savePrefsCalls = 0;
     let steadySyncCalls = 0;
+    /** @type {Array<{ enable: boolean, opts: any }>} */
+    const ultraLiteCalls = [];
     const prefs = {
         contentVisibility: true,
         smoothGpuBoost: true,
@@ -1023,7 +1025,7 @@ function makeDefaultDrawerHandle(env, overrides = {}) {
     const handle = {
         prefs,
         stats: {},
-        env: { isMobileUa: Boolean(overrides.isMobileUa), hostRamCacheKey: 'k', toolVersion: overrides.toolVersion || '14.4.0' },
+        env: { isMobileUa: Boolean(overrides.isMobileUa), hostRamCacheKey: 'k', toolVersion: overrides.toolVersion || '15.4.0' },
         hostRam: {
             detectWiCacheHardware: () => ({ tier: 'PC', recommended: 5000, maxSafe: 25000, heapLimitMB: 4096 }),
             getHostRamGB: () => null,
@@ -1046,7 +1048,10 @@ function makeDefaultDrawerHandle(env, overrides = {}) {
             syncStreamSteadyRead: () => { steadySyncCalls++; },
             installFreeCropHook() {},
             syncMobileWorldSelect2() {},
-            setUltraLiteMode() {},
+            setUltraLiteMode: (enable, opts) => {
+                ultraLiteCalls.push({ enable: Boolean(enable), opts });
+                prefs.ultraLiteMode = Boolean(enable);
+            },
             updateStatsUi() {},
         },
         ...overrides.extra,
@@ -1056,6 +1061,7 @@ function makeDefaultDrawerHandle(env, overrides = {}) {
         prefs,
         getSavePrefsCalls: () => savePrefsCalls,
         getSteadySyncCalls: () => steadySyncCalls,
+        getUltraLiteCalls: () => ultraLiteCalls,
     };
 }
 
@@ -1072,12 +1078,12 @@ test('V14.4-5: resolveQuickThinToggleTarget handles Mobile, LAN, and PC loopback
     assert.equal(drawerMod.resolveQuickThinToggleTarget(true, { isMobileUa: false, hostname: 'localhost' }), 'standard');
 });
 
-test('V14.4-5 (A3): 3 quick toggles stay 2-way synced with Tab 2/3/4 controls with 0 saveSettingsDebounced', async () => {
+test('V14.4-5 / V15.4-W2: Bento outer controls stay 2-way synced with Tab 1/2/3/4 controls with 0 saveSettingsDebounced', async () => {
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
     const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
 
-    // Scenario A: PC loopback
     const pcEnv = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    pcEnv.addFloatingWidget({ id: 'ext_bento_w1', title: 'Bento Widget 1', left: 16, top: 140 });
     await withIntegrationGlobals(pcEnv, () => {
         const setModeCalls = [];
         globalThis.__ST_IOS_THIN_CONTROLLER__ = {
@@ -1095,100 +1101,75 @@ test('V14.4-5 (A3): 3 quick toggles stay 2-way synced with Tab 2/3/4 controls wi
                 }
             },
         };
-        const ctx = makeDefaultDrawerHandle(pcEnv, { isMobileUa: false });
+        const ctx = makeDefaultDrawerHandle(pcEnv, { isMobileUa: false, toolVersion: '15.4.0' });
         const ui = createDrawerUi(ctx.handle);
         assert.equal(ui.mountNativeDrawer(), true);
 
+        const hdrTitle = pcEnv.doc.querySelector('#st_speedboost_drawer .inline-drawer-header b');
+        const verEl = pcEnv.doc.getElementById('st_sb_summary_ver');
         const quickDock = pcEnv.doc.getElementById('st_sb_quick_dock');
+        const quickDockBadge = pcEnv.doc.getElementById('st_sb_quick_dock_badge');
         const tabDock = pcEnv.doc.getElementById('st_sb_dock_enabled');
-        const quickThin = pcEnv.doc.getElementById('st_sb_quick_thin');
-        const quickThinSub = pcEnv.doc.getElementById('st_sb_quick_thin_sub');
+        const quickPickerBtn = pcEnv.doc.getElementById('st_sb_quick_picker_btn');
+        const quickUl = pcEnv.doc.getElementById('st_sb_quick_ultralite');
+        const quickUlSub = pcEnv.doc.getElementById('st_sb_quick_ultralite_sub');
+        const tabUlBtn = pcEnv.doc.getElementById('st_sb_ul_toggle');
+        const tabUlPill = pcEnv.doc.getElementById('st_sb_ul_pill');
         const tabThinSel = pcEnv.doc.getElementById('st_sb_ios_thin_mode');
-        const quickSteady = pcEnv.doc.getElementById('st_sb_quick_steady');
         const tabSteady = pcEnv.doc.getElementById('st_sb_stream_steady_read');
 
-        assert.ok(quickDock && tabDock && quickThin && quickThinSub && tabThinSel && quickSteady && tabSteady);
+        assert.ok(
+            hdrTitle && verEl && quickDock && quickDockBadge && tabDock
+            && quickPickerBtn && quickUl && quickUlSub && tabUlBtn && tabUlPill
+            && tabThinSel && tabSteady,
+        );
+        assert.equal(hdrTitle.textContent, '⚡ ST-SpeedBoost');
+        assert.ok(pcEnv.doc.getElementById('st_sb_hdr_badge'), '#st_sb_hdr_badge must remain mounted inside header <b>');
+        assert.equal(verEl.textContent, 'v15.4.0');
 
-        // 1) Quick Dock <-> Tab 2 Dock
+        // 1) Quick Dock <-> Tab 2 Dock + pill badge
+        assert.equal(quickDockBadge.textContent, 'Tắt');
         quickDock.checked = true;
         quickDock.dispatchEvent('change');
         assert.equal(tabDock.checked, true);
+        assert.equal(quickDockBadge.textContent, '1 nút');
         assert.equal(JSON.parse(pcEnv.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').enabled, true);
 
         tabDock.checked = false;
         tabDock.dispatchEvent('change');
         assert.equal(quickDock.checked, false);
+        assert.equal(quickDockBadge.textContent, 'Tắt');
         assert.equal(JSON.parse(pcEnv.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}').enabled, false);
 
-        // 2) Quick Thin on PC loopback -> 'standard' on ON, 'off' on OFF
-        assert.equal(quickThin.checked, false);
-        assert.match(quickThinSub.textContent, /Tự động.*Tắt/i);
-        quickThin.checked = true;
-        quickThin.dispatchEvent('change');
-        assert.equal(ctx.prefs.iosThinClient, 'standard');
-        assert.equal(tabThinSel.value, 'standard');
-        assert.deepEqual(setModeCalls, ['standard']);
-        assert.match(quickThinSub.textContent, /Standard/i);
+        // 2) Quick Ultra-Lite <-> prefs.ultraLiteMode <-> Tab 1 #st_sb_ul_toggle
+        assert.equal(quickUl.checked, false);
+        assert.equal(quickUlSub.textContent, 'Cứu lag 1 chạm');
+        quickUl.checked = true;
+        quickUl.dispatchEvent('change');
+        assert.equal(ctx.prefs.ultraLiteMode, true);
+        assert.equal(ctx.getUltraLiteCalls().length, 1);
+        assert.deepEqual(ctx.getUltraLiteCalls()[0], { enable: true, opts: { syncStSettings: true } });
+        assert.equal(quickUlSub.textContent, 'Đang bật • 12 tin');
+        assert.equal(tabUlPill.textContent, 'ĐANG BẬT');
 
+        tabUlBtn.click();
+        assert.equal(ctx.prefs.ultraLiteMode, false);
+        assert.equal(quickUl.checked, false);
+        assert.equal(quickUlSub.textContent, 'Cứu lag 1 chạm');
+        assert.equal(tabUlPill.textContent, 'ĐANG TẮT');
+
+        // 3) Tab 3 Thin-Client & Tab 4 Steady-Read still work with 0 saveSettingsDebounced
         tabThinSel.value = 'ultra';
         tabThinSel.dispatchEvent({ type: 'change', currentTarget: tabThinSel });
-        assert.equal(quickThin.checked, true);
-        assert.match(quickThinSub.textContent, /Ultra/i);
+        assert.equal(ctx.prefs.iosThinClient, 'ultra');
+        assert.deepEqual(setModeCalls, ['ultra']);
 
-        quickThin.checked = false;
-        quickThin.dispatchEvent('change');
-        assert.equal(ctx.prefs.iosThinClient, 'off');
-        assert.equal(tabThinSel.value, 'off');
-        assert.equal(quickThin.checked, false);
-
-        // 3) Quick Steady <-> Tab 4 Steady
-        quickSteady.checked = true;
-        quickSteady.dispatchEvent('change');
+        tabSteady.checked = true;
+        tabSteady.dispatchEvent('change');
         assert.equal(ctx.prefs.streamSteadyRead, true);
-        assert.equal(tabSteady.checked, true);
         assert.equal(ctx.getSteadySyncCalls(), 1);
 
-        tabSteady.checked = false;
-        tabSteady.dispatchEvent('change');
-        assert.equal(ctx.prefs.streamSteadyRead, false);
-        assert.equal(quickSteady.checked, false);
-        assert.equal(ctx.getSteadySyncCalls(), 2);
-
-        assert.equal(pcEnv.getSaveSettingsCalls(), 0, 'Quick toggles must never call saveSettingsDebounced');
-        /** @type {any} */ (ui).destroy?.();
-    });
-
-    // Scenario B: Mobile LAN -> toggling quick Thin ON selects 'auto'
-    const mobEnv = createIntegrationEnv({ isMobileUa: true, hostname: '192.168.1.20' });
-    await withIntegrationGlobals(mobEnv, () => {
-        const setModeCalls = [];
-        globalThis.__ST_IOS_THIN_CONTROLLER__ = {
-            setMode(m) {
-                setModeCalls.push(m);
-                if (m === 'off') {
-                    delete globalThis.__ST_IOS_THIN_CLIENT__;
-                    globalThis.__ST_IOS_THIN_TIER__ = 'off';
-                } else {
-                    globalThis.__ST_IOS_THIN_CLIENT__ = true;
-                    globalThis.__ST_IOS_THIN_TIER__ = m === 'ultra' ? 'ultra' : 'standard';
-                }
-            },
-        };
-        const ctx = makeDefaultDrawerHandle(mobEnv, { isMobileUa: true, prefs: { iosThinClient: 'off' } });
-        const ui = createDrawerUi(ctx.handle);
-        assert.equal(ui.mountNativeDrawer(), true);
-
-        const quickThin = mobEnv.doc.getElementById('st_sb_quick_thin');
-        const tabThinSel = mobEnv.doc.getElementById('st_sb_ios_thin_mode');
-        assert.equal(quickThin.checked, false);
-
-        quickThin.checked = true;
-        quickThin.dispatchEvent('change');
-        assert.equal(ctx.prefs.iosThinClient, 'auto');
-        assert.equal(tabThinSel.value, 'auto');
-        assert.deepEqual(setModeCalls, ['auto']);
-        assert.equal(quickThin.checked, true);
-        assert.equal(mobEnv.getSaveSettingsCalls(), 0);
+        assert.equal(pcEnv.getSaveSettingsCalls(), 0, 'Bento and tab controls must never call saveSettingsDebounced directly');
         /** @type {any} */ (ui).destroy?.();
     });
 });
@@ -1395,42 +1376,44 @@ test('V14.4-5: Tab 2 custom exclusion UI adds, removes, resets customExcluded ru
     });
 });
 
-test('V14.4-5 fix-round-1: external #st-steady-read-pill toggle syncs #st_sb_quick_steady on drawer open and max-limit vs duplicate exclusion messages differ', async () => {
+test('V14.4-5 fix-round-1: external prefs sync on drawer/Control Center open and max-limit vs duplicate exclusion messages differ', async () => {
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
     const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
 
     const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
     await withIntegrationGlobals(env, async () => {
-        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, prefs: { streamSteadyRead: false } });
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, prefs: { streamSteadyRead: false, ultraLiteMode: false } });
         const ui = createDrawerUi(ctx.handle);
         assert.equal(ui.mountNativeDrawer(), true);
 
-        const quickSteady = env.doc.getElementById('st_sb_quick_steady');
+        const quickUl = env.doc.getElementById('st_sb_quick_ultralite');
         const tabSteady = env.doc.getElementById('st_sb_stream_steady_read');
         const toggleEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-toggle');
         const iconEl = env.doc.querySelector('#st_speedboost_drawer .inline-drawer-icon');
-        assert.ok(quickSteady && tabSteady && toggleEl && iconEl);
-        assert.equal(quickSteady.checked, false);
+        assert.ok(quickUl && tabSteady && toggleEl && iconEl);
+        assert.equal(quickUl.checked, false);
         assert.equal(tabSteady.checked, false);
 
-        // Simulate external #st-steady-read-pill toggle (index.js only updates prefs & #st_sb_stream_steady_read)
+        // Simulate external prefs mutations (e.g. #st-steady-read-pill or ST settings sync)
         ctx.prefs.streamSteadyRead = true;
-        tabSteady.checked = true;
-        assert.equal(quickSteady.checked, false, 'Precondition: quick toggle is stale before drawer opens');
+        ctx.prefs.ultraLiteMode = true;
+        assert.equal(quickUl.checked, false, 'Precondition: outer Ultra-Lite checkbox is stale before drawer opens');
+        assert.equal(tabSteady.checked, false, 'Precondition: Tab 4 Steady checkbox is stale before drawer opens');
 
         iconEl.classList.add('up');
         toggleEl.click();
         await Promise.resolve();
         await Promise.resolve();
-        assert.equal(quickSteady.checked, true, 'Opening Extensions drawer must sync #st_sb_quick_steady from prefs.streamSteadyRead');
+        assert.equal(quickUl.checked, true, 'Opening Extensions drawer must sync #st_sb_quick_ultralite from prefs.ultraLiteMode');
+        assert.equal(tabSteady.checked, true, 'Opening Extensions drawer must sync #st_sb_stream_steady_read from prefs.streamSteadyRead');
 
-        // External flip back to false + opening Control Center Tab 4 (render) syncs both checkboxes
+        // External flip back to false + opening Control Center Tab 4 (render) syncs both
         ctx.prefs.streamSteadyRead = false;
-        tabSteady.checked = false;
+        ctx.prefs.ultraLiteMode = false;
         env.doc.getElementById('st_sb_open_center_btn').click();
         env.doc.getElementById('st_sb_cc_tab_render').click();
-        assert.equal(quickSteady.checked, false, 'Opening Control Center / Tab 4 must also sync #st_sb_quick_steady');
-        assert.equal(tabSteady.checked, false);
+        assert.equal(quickUl.checked, false, 'Opening Control Center must sync #st_sb_quick_ultralite');
+        assert.equal(tabSteady.checked, false, 'Opening Control Center Tab 4 must sync #st_sb_stream_steady_read');
 
         // Duplicate vs max-limit (100 rules) distinction in #st_sb_dock_custom_exclude_msg
         const input = env.doc.getElementById('st_sb_dock_custom_exclude_input');
@@ -1818,8 +1801,10 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
         const tab3QrBtn = envPc.doc.getElementById('st_sb_tab3_open_qr_modal_btn');
         const lanQrMount = envPc.doc.getElementById('st_sb_lan_qr_mount');
         assert.ok(openCenterBtn, '#st_sb_open_center_btn must exist');
+        assert.match(openCenterBtn.textContent, /Trung Tâm Điều Khiển/);
         assert.ok(qrBtn, '#st_sb_open_qr_modal_btn must render on PC loopback');
-        assert.match(qrBtn.textContent, /Mã QR Điện Thoại/);
+        assert.match(qrBtn.textContent, /QR LAN/);
+        assert.ok(qrBtn.querySelector('svg'), '#st_sb_open_qr_modal_btn must use inline SVG icon');
         assert.ok(openCenterBtn.parentElement?.classList?.contains('st-cc-cta-row'), '#st_sb_open_center_btn must be wrapped in .st-cc-cta-row');
         assert.equal(qrBtn.parentElement, openCenterBtn.parentElement, '#st_sb_open_qr_modal_btn must sit beside #st_sb_open_center_btn inside .st-cc-cta-row');
         assert.ok(tab3QrBtn, 'Tab 3 must render #st_sb_tab3_open_qr_modal_btn on PC loopback');
@@ -1886,4 +1871,152 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
     const patcherLines = fs.readFileSync(path.join(REPO_ROOT, 'modules/patcher.mjs'), 'utf8').split(/\r?\n/).length;
     assert.ok(indexLines < 650, `index.js must stay < 650 lines (got ${indexLines})`);
     assert.ok(patcherLines < 600, `patcher.mjs must stay < 600 lines (got ${patcherLines})`);
+});
+
+test('V15.4-W2: Bento Cockpit outer tooltips, health click-to-diag, SVG ring, KPIs, live tab badges, Element Picker wiring & Tab 3 help box', async () => {
+    const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
+    const { writeCachedDiagScore } = await import('../extensions/ST-SpeedBoost/browser-doctor.js');
+    const { FLOATING_DOCK_STORAGE_KEY } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+
+    const env = createIntegrationEnv({ isMobileUa: false, hostname: '127.0.0.1' });
+    const targetWidget = env.addFloatingWidget({ id: 'ext_pick_target', title: 'Target Widget', left: 20, top: 200 });
+
+    await withIntegrationGlobals(env, async () => {
+        writeCachedDiagScore({ score: 91, grade: 'ok' }, env.localStorage, Date.now());
+        let lagEnabled = true;
+        /** @type {any} */ (env.win).__ST_LAG_PROFILER__ = {
+            isEnabled: () => lagEnabled,
+            getSummary: () => ({ version: '1.2', realFreezeCount: 0, maxFreezeMs: 0, slowApiCount: 0, heapMB: 120, reloadCount: 0 }),
+            getPreSendTraces: () => [],
+        };
+
+        const ctx = makeDefaultDrawerHandle(env, { isMobileUa: false, toolVersion: '15.4.0' });
+        const ui = createDrawerUi(ctx.handle);
+        assert.equal(ui.mountNativeDrawer(), true);
+
+        // 1) All 6 outer Bento controls carry crisp data-tip + title tooltips
+        for (const id of [
+            'st_sb_summary_health',
+            'st_sb_quick_dock_tile',
+            'st_sb_quick_picker_btn',
+            'st_sb_quick_ultralite_tile',
+            'st_sb_open_center_btn',
+            'st_sb_open_qr_modal_btn',
+        ]) {
+            const el = env.doc.getElementById(id);
+            assert.ok(el, `Outer control #${id} must exist`);
+            assert.ok(el.classList.contains('st-sb-tip'), `#${id} must carry .st-sb-tip class`);
+            assert.ok(String(el.getAttribute('data-tip') || '').trim().length >= 12, `#${id} must carry non-empty data-tip`);
+            assert.ok(String(el.getAttribute('title') || '').trim().length >= 12, `#${id} must carry non-empty title`);
+        }
+
+        // 2) Health progress bar, SVG circular ring & live tab badges sync with cached score + Dock + LagLog
+        const healthBtn = env.doc.getElementById('st_sb_summary_health');
+        const barFill = env.doc.getElementById('st_sb_summary_bar_fill');
+        const ringProg = env.doc.getElementById('st_sb_cc_ring_prog');
+        const ringVal = env.doc.getElementById('st_sb_cc_ring_val');
+        assert.equal(healthBtn.tagName, 'BUTTON');
+        assert.equal(healthBtn.classList.contains('st-sb-tip--bottom'), true, '#st_sb_summary_health must open tooltip downward inside drawer');
+        assert.equal(env.doc.getElementById('st_sb_open_qr_modal_btn')?.classList.contains('st-sb-tip--right'), false, '#st_sb_open_qr_modal_btn must not use right-anchored tooltip when flex-wrapping');
+        assert.equal(healthBtn.textContent, '91/100');
+        assert.equal(barFill.style.width, '91%');
+        assert.equal(ringVal.textContent, '91');
+        assert.ok(Number(ringProg.getAttribute('stroke-dashoffset')) < 30, 'SVG ring dashoffset must reflect 91/100');
+        assert.equal(ringProg.classList.contains('is-ok'), true);
+
+        const overviewBadge = env.doc.getElementById('st_sb_cc_tab_overview')?.querySelector('.st-cc-tab-badge');
+        const dockBadge = env.doc.getElementById('st_sb_cc_tab_dock')?.querySelector('.st-cc-tab-badge');
+        const advBadge = env.doc.getElementById('st_sb_cc_tab_advanced')?.querySelector('.st-cc-tab-badge');
+        assert.equal(overviewBadge?.textContent, '91/100');
+        assert.equal(dockBadge?.textContent, 'Tắt');
+        assert.equal(advBadge?.textContent, 'REC');
+
+        // KPI cells exist inside Bento Overview hero
+        assert.ok(env.doc.querySelector('.st-cc-bento-hero'), 'Control Center overview must render .st-cc-bento-hero');
+        assert.ok(env.doc.getElementById('st_sb_cc_kpi_fps'));
+        assert.ok(env.doc.getElementById('st_sb_cc_kpi_dom'));
+        assert.ok(env.doc.getElementById('st_sb_cc_kpi_heap'));
+        assert.notEqual(env.doc.getElementById('st_sb_cc_kpi_dom')?.textContent, '--');
+
+        // 3) Clicking #st_sb_summary_health opens Control Center 'overview' & triggers #st_sb_full_diag_btn click
+        let diagTriggered = 0;
+        env.doc.getElementById('st_sb_full_diag_btn')?.addEventListener('click', () => { diagTriggered++; });
+        healthBtn.click();
+        assert.equal(ui.getControlCenter()?.isOpen(), true);
+        assert.equal(ui.getControlCenter()?.getActiveTab(), 'overview');
+        assert.equal(diagTriggered, 1, 'Clicking #st_sb_summary_health must trigger #st_sb_full_diag_btn for 1-tap diagnosis');
+        ui.getControlCenter()?.close();
+
+        // 4) Outer Bento #st_sb_quick_picker_btn launches Element Picker, applies theme, excludes widget & updates #st_sb_dock_picker_msg
+        env.doc.getElementById('st_sb_quick_picker_btn')?.click();
+        assert.equal(ui.getDockPicker()?.isActive(), true, 'Clicking #st_sb_quick_picker_btn must start dockPicker');
+        const pickerRoot = env.doc.getElementById('st_sb_dock_picker_root');
+        assert.ok(pickerRoot, '#st_sb_dock_picker_root must mount when picker starts');
+        assert.ok(pickerRoot.getAttribute('data-st-theme'), '#st_sb_dock_picker_root must receive theme attributes');
+
+        targetWidget.click();
+        env.doc.getElementById('st_sb_picker_exclude_btn')?.click();
+        assert.equal(ui.getDockPicker()?.isActive(), false);
+        assert.equal(ui.getControlCenter()?.isOpen(), false, 'Outer picker must not pop open Control Center on completion');
+        const savedAfterOuterPick = JSON.parse(env.storageMap.get(FLOATING_DOCK_STORAGE_KEY) || '{}');
+        assert.ok(savedAfterOuterPick.customExcluded?.includes('#ext_pick_target'), 'Picker must persist #ext_pick_target');
+        const pickerMsg = env.doc.getElementById('st_sb_dock_picker_msg');
+        assert.match(pickerMsg?.textContent || '', /#ext_pick_target/);
+
+        // 5) Tab 2 #st_sb_dock_picker_btn closes Control Center temporarily & re-opens 'dock' tab on completion/cancel
+        ui.getControlCenter()?.open('dock');
+        assert.equal(ui.getControlCenter()?.isOpen(), true);
+        env.doc.getElementById('st_sb_dock_picker_btn')?.click();
+        assert.equal(ui.getControlCenter()?.isOpen(), false, 'Launching picker from Tab 2 must temporarily close Control Center');
+        assert.equal(ui.getDockPicker()?.isActive(), true);
+
+        env.doc.getElementById('st_sb_picker_cancel_btn')?.click();
+        assert.equal(ui.getDockPicker()?.isActive(), false);
+        assert.equal(ui.getControlCenter()?.isOpen(), true, 'Cancelling Tab 2 picker must re-open Control Center');
+        assert.equal(ui.getControlCenter()?.getActiveTab(), 'dock');
+
+        // Closing Control Center after Tab 2 picker restores focus to external opener (#st_sb_open_center_btn), not hidden modal button
+        ui.getControlCenter()?.close();
+        assert.equal(env.doc.activeElement, env.doc.getElementById('st_sb_open_center_btn'));
+
+        // 6) Tab 3 explicit 3-line Vietnamese help box under #st_sb_ios_thin_mode
+        const thinHelp = env.doc.getElementById('st_sb_ios_thin_help');
+        assert.ok(thinHelp, 'Tab 3 must render #st_sb_ios_thin_help 3-line help box');
+        const helpRows = thinHelp.querySelectorAll('.st-cc-help-row');
+        assert.equal(helpRows.length, 3);
+        assert.match(thinHelp.textContent, /Tác dụng:/);
+        assert.match(thinHelp.textContent, /Khi nào nên bật:/);
+        assert.match(thinHelp.textContent, /Ảnh hưởng giao diện:/);
+
+        // 7) Disabling LagLog clears REC badge; destroy() cleans up active picker
+        lagEnabled = false;
+        ui.refreshDrawerAllUi();
+        assert.equal(advBadge?.hidden, true);
+        env.doc.getElementById('st_sb_quick_picker_btn')?.click();
+        assert.equal(ui.getDockPicker()?.isActive(), true);
+        /** @type {any} */ (ui).destroy?.();
+        assert.equal(env.doc.getElementById('st_sb_dock_picker_root'), null, 'destroy() must tear down active picker');
+        assert.equal(env.getSaveSettingsCalls(), 0);
+    });
+
+    // 8) Static CSS checks for Wave 2 Bento, pure CSS tooltip, picker z-index 10070 & zero title clipping
+    const fullCss = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const section = extractV144Section(fullCss);
+    assert.ok(section.includes('.st-cc-bento-grid'), 'style.css must style .st-cc-bento-grid');
+    assert.ok(section.includes('.st-cc-bento-hero'), 'style.css must style .st-cc-bento-hero');
+    assert.ok(section.includes('.st-sb-tip[data-tip]'), 'style.css must style .st-sb-tip[data-tip]');
+    assert.match(section, /\.st-sb-tip\[data-tip\]::after\s*\{[^}]*visibility:\s*hidden/s, 'Idle tooltips must set visibility: hidden');
+    assert.match(section, /\.st-sb-tip\[data-tip\]::after\s*\{[^}]*max-width:\s*min\(215px,\s*72vw\)/s, 'Tooltips must clamp max-width to min(215px, 72vw)');
+    assert.match(section, /\.st-sb-tip--bottom\[data-tip\]::after\s*\{[^}]*top:\s*calc\(100%\s*\+\s*8px\)/s, 'Downward tooltip modifier must position below element');
+    assert.match(section, /\.st-sb-tip\[data-tip\]:focus-within::after\s*\{[^}]*visibility:\s*visible/s, 'Keyboard focus-within must reveal label Bento tooltips');
+    assert.match(section, /@media\s*\(\s*hover:\s*none\s*\)/, 'style.css must disable hover tooltips on touch devices');
+    assert.match(section, /\.st-picker-root[^{]*\{[^}]*position:\s*fixed[^}]*z-index:\s*10070\b/s, '.st-picker-root must sit at z-index 10070');
+
+    for (const bentoSel of ['.st-cc-card-title', '.st-cc-card-desc', '.st-cc-quick-title', '.st-cc-quick-sub', '.st-cc-bento-tile']) {
+        const re = new RegExp(`\\${bentoSel}\\s*\\{([^}]*)\\}`, 'g');
+        for (const m of section.matchAll(re)) {
+            assert.equal(/text-overflow\s*:\s*ellipsis/i.test(m[1]), false, `${bentoSel} must NEVER clip text with ellipsis`);
+            assert.equal(/white-space\s*:\s*nowrap/i.test(m[1]), false, `${bentoSel} must NEVER force nowrap clipping`);
+        }
+    }
 });
