@@ -5,6 +5,7 @@ export const FLOATING_DOCK_STORAGE_KEY = 'st_sb_floating_dock_v1';
 
 export const DEFAULT_EXCLUDED_RULES = Object.freeze([
     '.acu-desk-pet',
+    '#lhlv-fab',
 ]);
 
 export const DOCK_STYLE_PROPS = Object.freeze([
@@ -763,7 +764,7 @@ function findMatchingDefaultRule(entry) {
  * @param {any} el
  * @returns {boolean}
  */
-export function isDenyListedElement(el) {
+function isStructurallyDenyListed(el) {
     if (!el || typeof el !== 'object') return true;
     const tag = String(el.tagName || '').toUpperCase();
     if (!tag || DENY_TAGS.has(tag)) return true;
@@ -786,8 +787,16 @@ export function isDenyListedElement(el) {
     if (role === 'dialog' || role === 'status' || role === 'alert') return true;
     if (String(safeGetAttr(el, 'aria-modal') || '').toLowerCase() === 'true') return true;
 
-    if (containsVisibleEditable(el)) return true;
+    return false;
+}
 
+/**
+ * @param {any} el
+ * @returns {boolean}
+ */
+export function isDenyListedElement(el) {
+    if (isStructurallyDenyListed(el)) return true;
+    if (containsVisibleEditable(el)) return true;
     return false;
 }
 
@@ -977,12 +986,19 @@ export function classifyFloatingWidget(el, opts) {
 
     /** @type {'icon' | 'pill' | null} */
     let kind = null;
-    if (
+    const isStandardIcon = (
         width >= 20 && width <= 96
         && height >= 20 && height <= 96
         && width < viewportW * 0.35
         && height < viewportH * 0.20
-    ) {
+    );
+    const isSlimVerticalTab = (
+        width >= 14 && width <= 44
+        && height >= 36 && height <= 140
+        && height >= width * 1.8
+        && height < viewportH * 0.25
+    );
+    if (isStandardIcon || isSlimVerticalTab) {
         kind = 'icon';
     } else if (
         width >= 97 && width <= 190
@@ -1670,7 +1686,7 @@ export function createFloatingDockController(opts = {}) {
                         const inlineH = Number.parseFloat(
                             typeof style?.getPropertyValue === 'function' ? style.getPropertyValue('height') : (style?.height || ''),
                         );
-                        if (Number.isFinite(inlineW) && inlineW >= 20 && Number.isFinite(inlineH) && inlineH >= 20) {
+                        if (Number.isFinite(inlineW) && inlineW >= 14 && Number.isFinite(inlineH) && inlineH >= 20) {
                             const nextScale = Math.min(1, 46 / Math.max(inlineW, inlineH));
                             const nextLeft = Math.round(slot.centerX - (inlineW * nextScale) / 2);
                             const nextTop = Math.round(slot.centerY - (inlineH * nextScale) / 2);
@@ -2543,7 +2559,7 @@ export function createFloatingDockController(opts = {}) {
             const curItem = scanQueue.shift();
             if (!curItem) break;
             const { node, depth } = curItem;
-            if (!node || node === rootEl || isDenyListedElement(node)) continue;
+            if (!node || node === rootEl || isStructurallyDenyListed(node)) continue;
 
             const existing = trackedByEl.get(node);
             if ((existing && (existing.status === 'parked' || existing.status === 'projected')) || dormantParkedEls.has(node)) {
