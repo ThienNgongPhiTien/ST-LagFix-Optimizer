@@ -198,6 +198,7 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     SLICED_SETTINGS_SAVE_V113: '_stSlicedSettingsSaveV113',
     THUMB_ETAG_V52: '_stThumbEtagV52',
     THUMB_MISSING_CACHE_V114: '_stThumbMissingCacheV114',
+    THUMB_WEBP_LAN_V153: '_stThumbWebpLanV153',
     ASYNC_PRESET_SAVE_V52: '_stAsyncPresetSaveV52',
     PRESET_BUF_SEND_V6: '_stPresetBufSendV6',
     FAST_SQUASH_V119: '_stFastSquashV119',

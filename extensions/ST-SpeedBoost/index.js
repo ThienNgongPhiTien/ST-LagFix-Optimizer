@@ -7,7 +7,7 @@ import {
     installStyleNoopGuard, installTabAntiResetGuard, installTabRamWarning,
     installTabResetForensics, installThirdPartyRuntimeGuards,
 } from './runtime-guards.js';
-import { createChatViewportController } from './chat-viewport.js';
+import { applyCharListLazyImages as applyLazyAvatarImages, createChatViewportController } from './chat-viewport.js';
 import { createStreamSteadyReadController } from './stream-steady-read.js';
 import { createEditorBooster } from './editor-booster.js';
 import { installLargeChatImportButton } from './large-import.js';
@@ -125,7 +125,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '15.2.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '15.3.0', v9CompatMode: Boolean(prefs.v9CompatMode) });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,
@@ -188,27 +188,7 @@ import { createDrawerUi } from './drawer-ui.js';
     }
 
     function applyCharListLazyImages() {
-        const enabled = !!prefs.charListBoost;
-        /** @param {Element | DocumentFragment | null} root */ const setImgAttrs = (root) => {
-            root?.querySelectorAll?.('img').forEach((img) => {
-                if (enabled) {
-                    img.setAttribute('loading', 'lazy');
-                    img.setAttribute('decoding', 'async');
-                } else {
-                    img.removeAttribute('loading');
-                    img.removeAttribute('decoding');
-                }
-            });
-        };
-        for (const id of ['character_template', 'group_select_template', 'group_member_template']) {
-            const tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById(id));
-            if (tpl) setImgAttrs(tpl.content || tpl);
-        }
-        const listEl = document.getElementById('rm_print_characters_block');
-        if (listEl) {
-            setImgAttrs(listEl);
-            installCharImportScrollHelper(listEl);
-        }
+        applyLazyAvatarImages({ enabled: !!prefs.charListBoost, doc: document, onCharListEl: installCharImportScrollHelper });
     }
 
     function applyCssModes() {

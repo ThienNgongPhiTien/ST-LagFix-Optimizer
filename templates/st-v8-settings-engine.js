@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import {
     MobileRehydrateError,
@@ -987,6 +988,260 @@ function detectThumbContentType(buf) {
     return isPng ? 'image/png' : (isWebp ? 'image/webp' : 'image/jpeg');
 }
 
+const THUMB_WEBP_MIN_BYTES = 6144;
+const THUMB_WEBP_MAX_ENTRIES = 192;
+const THUMB_WEBP_MAX_BYTES = 8 * 1024 * 1024;
+const THUMB_WEBP_RATIO_CAP = 0.88;
+const THUMB_WEBP_QUALITY = 82;
+const THUMB_WEBP_MAX_CONCURRENT = 2;
+
+/** @type {Map<string, { buf: Buffer | null, bytes: number, etag: string, filePath: string }>} */
+const thumbWebpCache = new Map();
+/** @type {Map<string, Promise<{ buf: Buffer, contentType: string, etag: string, isWebp: boolean, varyAccept: boolean }>>} */
+const thumbWebpInFlight = new Map();
+let thumbWebpUsedBytes = 0;
+let thumbWebpHits = 0;
+let thumbWebpMisses = 0;
+let thumbWebpActiveJobs = 0;
+let thumbWebpEpoch = 0;
+/** @type {Promise<any> | null} */
+let defaultThumbJimpPromise = null;
+
+/**
+ * @param {string | undefined} [filePath]
+ * @returns {void}
+ */
+export function clearThumbWebpCache(filePath) {
+    thumbWebpEpoch++;
+    if (!filePath) {
+        thumbWebpCache.clear();
+        thumbWebpUsedBytes = 0;
+        thumbWebpHits = 0;
+        thumbWebpMisses = 0;
+        return;
+    }
+    const prefix = `${filePath}:`;
+    for (const [key, val] of thumbWebpCache) {
+        if (val.filePath === filePath || key.startsWith(prefix)) {
+            thumbWebpUsedBytes = Math.max(0, thumbWebpUsedBytes - val.bytes);
+            thumbWebpCache.delete(key);
+        }
+    }
+}
+
+/**
+ * @returns {{ entries: number, usedBytes: number, maxEntries: number, maxBytes: number, hits: number, misses: number }}
+ */
+export function getThumbWebpCacheStats() {
+    return {
+        entries: thumbWebpCache.size,
+        usedBytes: thumbWebpUsedBytes,
+        maxEntries: THUMB_WEBP_MAX_ENTRIES,
+        maxBytes: THUMB_WEBP_MAX_BYTES,
+        hits: thumbWebpHits,
+        misses: thumbWebpMisses,
+    };
+}
+
+/**
+ * @param {string | string[] | undefined} acceptHeader
+ * @returns {boolean}
+ */
+function acceptsWebpHeader(acceptHeader) {
+    const raw = (Array.isArray(acceptHeader) ? acceptHeader.join(',') : String(acceptHeader || '')).toLowerCase();
+    if (!raw || !raw.includes('image/webp')) return false;
+    for (const part of raw.split(',')) {
+        const [mime, ...params] = part.trim().split(';');
+        if (mime.trim() !== 'image/webp') continue;
+        const qParam = params.find((p) => /^q\s*=/.test(p.trim()));
+        if (qParam) {
+            const qVal = Number(qParam.split('=')[1]);
+            if (!Number.isFinite(qVal) || qVal <= 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @param {Buffer} buf
+ * @returns {boolean}
+ */
+function isAnimatedPngThumb(buf) {
+    if (
+        !Buffer.isBuffer(buf)
+        || buf.length < 24
+        || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47
+        || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
+    ) {
+        return false;
+    }
+    let offset = 8;
+    while (offset + 8 <= buf.length) {
+        const chunkLen = buf.readUInt32BE(offset);
+        const chunkType = buf.subarray(offset + 4, offset + 8).toString('latin1');
+        if (chunkType === 'acTL') return true;
+        if (chunkType === 'IDAT' || chunkType === 'IEND') break;
+        const nextOffset = offset + 12 + chunkLen;
+        if (chunkLen > buf.length || nextOffset <= offset) break;
+        offset = nextOffset;
+    }
+    return false;
+}
+
+/**
+ * @param {string | undefined} baseEtag
+ * @returns {string}
+ */
+function buildThumbWebpEtag(baseEtag) {
+    const raw = String(baseEtag || '');
+    if (!raw) return '';
+    if (raw.endsWith('"')) return `${raw.slice(0, -1)}-w"`;
+    return `${raw}-w`;
+}
+
+/**
+ * @param {string} key
+ * @param {Buffer | null} buf
+ * @param {string} etag
+ * @param {string} filePath
+ */
+function putThumbWebpCache(key, buf, etag, filePath) {
+    const bytes = buf ? buf.length : 0;
+    if (bytes > THUMB_WEBP_MAX_BYTES) return;
+    const prev = thumbWebpCache.get(key);
+    if (prev) {
+        thumbWebpUsedBytes = Math.max(0, thumbWebpUsedBytes - prev.bytes);
+        thumbWebpCache.delete(key);
+    }
+    while (
+        thumbWebpCache.size > 0
+        && (thumbWebpCache.size >= THUMB_WEBP_MAX_ENTRIES || (thumbWebpUsedBytes + bytes) > THUMB_WEBP_MAX_BYTES)
+    ) {
+        const oldestKey = thumbWebpCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = thumbWebpCache.get(oldestKey);
+        thumbWebpUsedBytes = Math.max(0, thumbWebpUsedBytes - (oldest?.bytes || 0));
+        thumbWebpCache.delete(oldestKey);
+    }
+    thumbWebpCache.set(key, { buf, bytes, etag, filePath });
+    thumbWebpUsedBytes += bytes;
+}
+
+/**
+ * @returns {Promise<any>}
+ */
+function loadDefaultThumbJimp() {
+    if (defaultThumbJimpPromise) return defaultThumbJimpPromise;
+    defaultThumbJimpPromise = (async () => {
+        const candidates = [
+            new URL('./jimp.js', import.meta.url).href,
+            pathToFileURL(path.join(process.cwd(), 'src', 'jimp.js')).href,
+        ];
+        for (const href of candidates) {
+            try {
+                const mod = await import(href);
+                const Jimp = mod?.Jimp || mod?.default;
+                if (Jimp && typeof Jimp.read === 'function') return Jimp;
+            } catch {}
+        }
+        return null;
+    })();
+    return defaultThumbJimpPromise;
+}
+
+/**
+ * Lazily transcodes eligible `/thumbnail` PNG/JPEG buffers to in-memory WebP for non-loopback LAN clients.
+ * Bypasses PC loopback with 0 overhead and never mutates any disk file.
+ * @param {{ buf: Buffer, contentType?: string, etag?: string, path?: string, mtimeMs?: number, size?: number } | null | undefined} entry
+ * @param {any} req
+ * @param {(() => Promise<any>) | null} [jimpLoader]
+ * @returns {Promise<{ buf: Buffer, contentType: string, etag: string, isWebp: boolean, varyAccept: boolean }>}
+ */
+export async function maybeEncodeThumbWebp(entry, req, jimpLoader = null) {
+    const origBuf = entry?.buf;
+    const origContentType = String(entry?.contentType || (Buffer.isBuffer(origBuf) ? detectThumbContentType(origBuf) : 'application/octet-stream'));
+    const origEtag = String(entry?.etag || '');
+    const passthrough = (varyAccept = false) => ({
+        buf: /** @type {Buffer} */ (origBuf),
+        contentType: origContentType,
+        etag: origEtag,
+        isWebp: false,
+        varyAccept,
+    });
+
+    if (process.env.ST_V8_DISABLE_THUMB_WEBP === '1') return passthrough(false);
+    if (!entry || !Buffer.isBuffer(origBuf) || origBuf.length < THUMB_WEBP_MIN_BYTES) return passthrough(false);
+
+    const ip = String(req?.socket?.remoteAddress || req?.ip || '');
+    const isLoopback = !req?.headers?.['x-forwarded-for']
+        && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');
+    if (isLoopback) return passthrough(false);
+
+    const ct = origContentType.toLowerCase();
+    if (ct !== 'image/png' && ct !== 'image/jpeg') return passthrough(false);
+    if (!acceptsWebpHeader(req?.headers?.accept ?? req?.headers?.Accept)) return passthrough(false);
+    if (ct === 'image/png' && isAnimatedPngThumb(origBuf)) return passthrough(false);
+
+    const filePath = String(entry.path || '');
+    const keyBase = filePath || origEtag || 'thumb';
+    const cacheKey = `${keyBase}:${entry.mtimeMs ?? 0}:${entry.size ?? origBuf.length}`;
+
+    const cached = thumbWebpCache.get(cacheKey);
+    if (cached) {
+        thumbWebpCache.delete(cacheKey);
+        thumbWebpCache.set(cacheKey, cached);
+        thumbWebpHits++;
+        if (cached.buf) {
+            return {
+                buf: cached.buf,
+                contentType: 'image/webp',
+                etag: cached.etag || buildThumbWebpEtag(origEtag),
+                isWebp: true,
+                varyAccept: true,
+            };
+        }
+        return passthrough(true);
+    }
+
+    const shared = thumbWebpInFlight.get(cacheKey);
+    if (shared) return shared;
+    if (thumbWebpActiveJobs >= THUMB_WEBP_MAX_CONCURRENT) return passthrough(true);
+
+    thumbWebpMisses++;
+    thumbWebpActiveJobs++;
+    const epoch = thumbWebpEpoch;
+    const job = (async () => {
+        try {
+            const Jimp = typeof jimpLoader === 'function' ? await jimpLoader() : await loadDefaultThumbJimp();
+            if (!Jimp || typeof Jimp.read !== 'function') return passthrough(false);
+            const image = await Jimp.read(origBuf);
+            const webpBuf = await image.getBuffer('image/webp', { quality: THUMB_WEBP_QUALITY });
+            if (!Buffer.isBuffer(webpBuf) || webpBuf.length === 0 || webpBuf.length >= origBuf.length * THUMB_WEBP_RATIO_CAP) {
+                if (epoch === thumbWebpEpoch) putThumbWebpCache(cacheKey, null, origEtag, filePath);
+                return passthrough(true);
+            }
+            const webpEtag = buildThumbWebpEtag(origEtag);
+            if (epoch === thumbWebpEpoch) putThumbWebpCache(cacheKey, webpBuf, webpEtag, filePath);
+            return {
+                buf: webpBuf,
+                contentType: 'image/webp',
+                etag: webpEtag,
+                isWebp: true,
+                varyAccept: true,
+            };
+        } catch {
+            return passthrough(false);
+        } finally {
+            thumbWebpActiveJobs = Math.max(0, thumbWebpActiveJobs - 1);
+            thumbWebpInFlight.delete(cacheKey);
+        }
+    })();
+
+    thumbWebpInFlight.set(cacheKey, job);
+    return job;
+}
+
 /**
  * @param {{ cache?: Map<string, any>, calcMaxBytes?: ((mb: number) => number) | null }} [options]
  */
@@ -1027,6 +1282,7 @@ export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
 
     const invalidate = (p) => {
         missingCache.clear();
+        clearThumbWebpCache(p);
         const prev = cache.get(p);
         if (prev) {
             usedBytes = Math.max(0, usedBytes - prev.size);
@@ -1039,7 +1295,7 @@ export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
         const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
         if (maxBytes <= 0) {
             const buf = fs.readFileSync(filePath);
-            return { buf, etag, contentType: detectThumbContentType(buf) };
+            return { path: filePath, mtimeMs: st.mtimeMs, size: buf.length, buf, etag, contentType: detectThumbContentType(buf) };
         }
         const hit = cache.get(filePath);
         if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
@@ -1051,7 +1307,7 @@ export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
         misses++;
         const buf = fs.readFileSync(filePath);
         const contentType = detectThumbContentType(buf);
-        const entry = { mtimeMs: st.mtimeMs, size: buf.length, buf, etag, contentType };
+        const entry = { path: filePath, mtimeMs: st.mtimeMs, size: buf.length, buf, etag, contentType };
         if (buf.length > 0 && buf.length <= Math.min(2 * 1024 * 1024, maxBytes)) {
             if (hit) {
                 usedBytes = Math.max(0, usedBytes - hit.size);
@@ -1090,6 +1346,7 @@ export function createThumbRamCache({ cache = new Map(), calcMaxBytes } = {}) {
         clear: () => {
             cache.clear();
             missingCache.clear();
+            clearThumbWebpCache();
             usedBytes = 0;
             hits = 0;
             misses = 0;

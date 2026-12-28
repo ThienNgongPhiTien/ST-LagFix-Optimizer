@@ -1,6 +1,6 @@
 {
   "name": "st-lagfix-optimizer",
-  "version": "15.2.0",
+  "version": "15.3.0",
   "description": "SillyTavern performance optimizer, lag/freeze fixer, save-safety guard, and isolated live Bug Hunter suite",
   "private": true,
   "type": "module",

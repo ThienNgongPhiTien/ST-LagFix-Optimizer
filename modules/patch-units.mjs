@@ -77,9 +77,9 @@ const RAM_CACHE_SPECS = [
         file: 'src/endpoints/thumbnails.js',
         isApplied: (s) => isCoreHookApplied('patch_ram_caches', 'src/endpoints/thumbnails.js', s),
         canApply: (s) => s.includes('export const publicRouter = express.Router()') && (s.includes("return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });") || s.includes('const thumbRamCache = new Map()')),
-        appliedDetail: 'endpoints/thumbnails.js: Đã bật RAM cache Thumbnail + ETag/304 + Negative Cache file thiếu 30s (v11.4.0)',
+        appliedDetail: 'endpoints/thumbnails.js: Đã bật RAM cache Thumbnail + ETag/304 + WebP Mobile LAN + Negative Cache file thiếu 30s (v15.3.0)',
         needDetail: (s) => s.includes('const thumbRamCache = new Map()')
-            ? 'endpoints/thumbnails.js: Nâng cấp thêm ETag/304 & cache âm 30s chống spam log file thumbnail bị thiếu (v11.4.0)'
+            ? 'endpoints/thumbnails.js: Nâng cấp thêm nén WebP trên RAM cho Mobile LAN, ETag/304 & cache âm 30s (v15.3.0)'
             : 'endpoints/thumbnails.js: Đang đọc file ảnh thumbnail từ đĩa mỗi lần cuộn danh sách thẻ',
     },
 ];

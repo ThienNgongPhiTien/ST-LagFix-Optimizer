@@ -592,7 +592,10 @@ export function initIosThinClient(opts = {}) {
     };
 
     const onVisibilityChange = () => {
-        if (destroyed || !shouldAttachRuntime() || doc?.visibilityState !== 'hidden') return;
+        if (destroyed || !shouldAttachRuntime()) return;
+        const isHidden = doc?.visibilityState === 'hidden';
+        try { doc?.documentElement?.classList?.toggle?.('st-page-hidden', isHidden); } catch {}
+        if (!isHidden) return;
         clearDraftTimer();
         saveRecoveryNow();
         runEmergencyTrim();
@@ -712,6 +715,7 @@ export function initIosThinClient(opts = {}) {
         }
         if (runtimeListenersBound) {
             runtimeListenersBound = false;
+            try { doc?.documentElement?.classList?.remove?.('st-page-hidden'); } catch {}
             try {
                 doc?.removeEventListener?.('DOMContentLoaded', onDomReady);
                 doc?.removeEventListener?.('input', onInput);

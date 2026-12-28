@@ -916,6 +916,66 @@ export function applyLazyChatMedia(rootEl, opts = {}) {
     }
 }
 
+export const LAZY_AVATAR_TEMPLATE_IDS = Object.freeze([
+    'character_template',
+    'group_select_template',
+    'group_member_template',
+    'user_avatar_template',
+    'inline_avatar_template',
+]);
+
+export const LAZY_AVATAR_CONTAINER_IDS = Object.freeze([
+    'rm_print_characters_block',
+    'user_avatar_block',
+    'persona_connections_list',
+]);
+
+/**
+ * Sets or removes `loading="lazy"` and `decoding="async"` on character, group, persona, and inline avatar templates/containers.
+ * @param {{ enabled?: boolean, doc?: Document | null, onCharListEl?: ((listEl: Element) => void) | null }} [opts]
+ * @returns {number}
+ */
+export function applyCharListLazyImages({
+    enabled = true,
+    doc = typeof document !== 'undefined' ? document : null,
+    onCharListEl = null,
+} = {}) {
+    if (!doc || typeof doc.getElementById !== 'function') return 0;
+    const isEnabled = Boolean(enabled);
+    let touched = 0;
+    /** @param {any} root */
+    const setImgAttrs = (root) => {
+        const imgs = root?.querySelectorAll?.('img');
+        if (!imgs) return;
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            if (!img) continue;
+            if (isEnabled) {
+                img.setAttribute('loading', 'lazy');
+                img.setAttribute('decoding', 'async');
+            } else {
+                img.removeAttribute('loading');
+                img.removeAttribute('decoding');
+            }
+            touched++;
+        }
+    };
+    for (let i = 0; i < LAZY_AVATAR_TEMPLATE_IDS.length; i++) {
+        const tpl = /** @type {HTMLTemplateElement | null} */ (doc.getElementById(LAZY_AVATAR_TEMPLATE_IDS[i]));
+        if (tpl) setImgAttrs(tpl.content || tpl);
+    }
+    for (let i = 0; i < LAZY_AVATAR_CONTAINER_IDS.length; i++) {
+        const id = LAZY_AVATAR_CONTAINER_IDS[i];
+        const container = doc.getElementById(id);
+        if (!container) continue;
+        setImgAttrs(container);
+        if (id === 'rm_print_characters_block' && typeof onCharListEl === 'function') {
+            onCharListEl(container);
+        }
+    }
+    return touched;
+}
+
 /**
  * @typedef {{
  *   html: string,

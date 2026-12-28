@@ -457,7 +457,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('caches.thumbnails')
         && src.includes('Math.round(mb * 0.03)')
         && src.includes(PATCH_ANCHOR_MARKERS.THUMB_ETAG_V52)
-        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_MISSING_CACHE_V114),
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_MISSING_CACHE_V114)
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_WEBP_LAN_V153),
     'patch_openai_presets_lazy::src/endpoints/presets.js': (src) =>
         src.includes("router.post('/st-get-openai'")
         && src.includes('caches.presets')

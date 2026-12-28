@@ -436,11 +436,11 @@ test('V14.2-3 HTTP-LAN static cache: computeStaticCacheControl rules, exclusions
     assert.equal(computeStaticCacheControl('/css/style.css', '', true), 'no-cache');
     assert.equal(computeStaticCacheControl('/scripts/mod.mjs', '', true), 'no-cache');
 
-    // LAN non-loopback .js / .mjs / .css under /scripts/ and /css/ get max-age=30
-    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false), 'public, max-age=30');
-    assert.equal(computeStaticCacheControl('/scripts/sub/mod.mjs', '', false), 'public, max-age=30');
-    assert.equal(computeStaticCacheControl('/css/style.css', '', false), 'public, max-age=30');
-    assert.equal(computeStaticCacheControl('/scripts/sub/theme.css', '', false), 'public, max-age=30');
+    // LAN non-loopback .js / .mjs / .css under /scripts/ and /css/ get max-age=300
+    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false), 'public, max-age=300');
+    assert.equal(computeStaticCacheControl('/scripts/sub/mod.mjs', '', false), 'public, max-age=300');
+    assert.equal(computeStaticCacheControl('/css/style.css', '', false), 'public, max-age=300');
+    assert.equal(computeStaticCacheControl('/scripts/sub/theme.css', '', false), 'public, max-age=300');
 
     // Never-cache exclusions even on LAN or with ?v=123
     for (const [p, q] of [
@@ -473,8 +473,8 @@ test('V14.2-3 HTTP-LAN static cache: computeStaticCacheControl rules, exclusions
     assert.equal(computeStaticCacheControl('/css/style.css', '', false, '0'), 'no-cache');
     assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, '60'), 'public, max-age=60');
     assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, '99999'), 'public, max-age=3600');
-    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, 'invalid'), 'public, max-age=30');
-    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, ''), 'public, max-age=30');
+    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, 'invalid'), 'public, max-age=300');
+    assert.equal(computeStaticCacheControl('/scripts/app.js', '', false, ''), 'public, max-age=300');
 
     // Live middleware verification with ETag + Cache-Control
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-v142-http-'));
@@ -524,12 +524,12 @@ test('V14.2-3 HTTP-LAN static cache: computeStaticCacheControl rules, exclusions
 
         const lanJs = await invokeStatic('/scripts/app.js', '192.168.1.3');
         assert.equal(lanJs.passedNext, false);
-        assert.equal(lanJs.res.headers['cache-control'], 'public, max-age=30');
+        assert.equal(lanJs.res.headers['cache-control'], 'public, max-age=300');
         assert.ok(lanJs.res.headers.etag?.startsWith('W/"'));
 
         const lanCss = await invokeStatic('/css/style.css', '192.168.1.3');
         assert.equal(lanCss.passedNext, false);
-        assert.equal(lanCss.res.headers['cache-control'], 'public, max-age=30');
+        assert.equal(lanCss.res.headers['cache-control'], 'public, max-age=300');
         assert.ok(lanCss.res.headers.etag?.startsWith('W/"'));
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });

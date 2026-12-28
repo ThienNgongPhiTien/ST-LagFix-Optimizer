@@ -465,7 +465,7 @@ export function mountLocalExtFilterPanel(containerEl, opts = {}) {
     const hintEl = doc.createElement('span');
     hintEl.className = 'st-speedboost-hint';
     hintEl.style.marginTop = '0';
-    hintEl.textContent = 'Tắt mặc định (Giữ đủ 100% ext & script — dàn tải mượt). Chỉ bật Siêu Gọn khi dùng máy RAM yếu; chỉ lưu riêng trên thiết bị này (localStorage), hoàn toàn không sửa settings.json trên PC.';
+    hintEl.textContent = 'Chế độ cân bằng mặc định (Tắt chặn): Đủ 100% extension & script thứ 3, tự dàn tải mượt trên Điện thoại (Android & iPhone qua Wi-Fi LAN). Chỉ bật Siêu Gọn (tùy chọn chặn nặng) khi dùng máy RAM yếu; chỉ lưu riêng trên máy này (localStorage), hoàn toàn không sửa settings.json PC.';
     panel.appendChild(hintEl);
 
     const loaderWarn = doc.createElement('div');
@@ -884,7 +884,7 @@ export function mountMobileSuperOptControls(container, opts = {}) {
 
     const titleA = doc.createElement('h3');
     titleA.className = 'st-cc-card-title';
-    titleA.textContent = '🛡️ Kiểm Soát Script Toàn Cục (TavernHelper) Trên Di Động';
+    titleA.textContent = '🛡️ Kiểm Soát Script Toàn Cục (TavernHelper) — Tùy Chọn Máy RAM Yếu';
     cardA.appendChild(titleA);
 
     const modeRow = doc.createElement('div');
@@ -922,7 +922,7 @@ export function mountMobileSuperOptControls(container, opts = {}) {
     const gateHint = doc.createElement('span');
     gateHint.className = 'st-speedboost-hint';
     gateHint.style.marginTop = '0';
-    gateHint.textContent = 'Tắt mặc định để giữ đủ 100% script tương tác (dàn tải mượt từng khung hình). Chỉ cần bật khi dùng máy RAM yếu; script của Thẻ nhân vật & lõi MVU/Zod luôn được giữ 100%, không sửa settings.json PC.';
+    gateHint.textContent = 'Chế độ cân bằng mặc định (Tắt chặn): Đủ 100% extension & script thứ 3, tự dàn tải mượt trên Điện thoại (Android & iPhone qua Wi-Fi LAN). Chỉ bật tùy chọn chặn script nặng này khi dùng máy RAM yếu; script Thẻ nhân vật & lõi MVU/Zod luôn giữ 100%, không sửa settings.json PC.';
     modeRow.appendChild(gateHint);
     cardA.appendChild(modeRow);
 
@@ -944,7 +944,7 @@ export function mountMobileSuperOptControls(container, opts = {}) {
 
     const titleB = doc.createElement('h3');
     titleB.className = 'st-cc-card-title';
-    titleB.textContent = '🧬 Tối Ưu Truyền Tải LAN Không Mất Dữ Liệu';
+    titleB.textContent = '🧬 Tối Ưu Truyền Tải LAN Không Mất Dữ Liệu (Android & iPhone)';
     cardB.appendChild(titleB);
 
     const hydrateLabel = doc.createElement('label');

@@ -1273,6 +1273,18 @@ html.st-mobile-lite #sheld {
     max-height: var(--st-vv-height, 100dvh);
 }
 
+html.st-ios-jetsam-guard.st-page-hidden *,
+html.st-ios-jetsam-guard.st-page-hidden *::before,
+html.st-ios-jetsam-guard.st-page-hidden *::after,
+html.st-mobile-lite.st-page-hidden *,
+html.st-mobile-lite.st-page-hidden *::before,
+html.st-mobile-lite.st-page-hidden *::after,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::before,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::after {
+    animation-play-state: paused !important;
+}
+
 /* iOS Ultra-Lite Overdraw & VRAM Shield (static root class only; keeps animationend/transitionend intact) */
 html.st-ios-ultra-lite *,
 html.st-ios-ultra-lite *::before,
