@@ -923,11 +923,13 @@ export async function applyConfigAndSettingsPatches(ctx) {
             if (!deployRes.ok) {
                 results.push({ id: 'opt_mobile_boost_ext', status: 'failed', message: deployRes.error || 'Deploy failed' });
             } else {
+                const prunedFiles = Array.isArray(deployRes.pruned) ? deployRes.pruned : [];
                 const migNote = migrated.length ? ` (đã tự gộp & dọn thư mục cũ: ${migrated.join(', ')})` : '';
+                const pruneNote = prunedFiles.length ? ` (đã dọn file cũ: ${prunedFiles.join(', ')})` : '';
                 results.push({
                     id: 'opt_mobile_boost_ext',
-                    status: deployRes.copied > 0 ? 'applied' : 'skipped',
-                    message: `Đã cài bộ gộp ST-SpeedBoost & LagLog v${TOOL_VERSION} vào 1 thư mục duy nhất (Hyper-Performance & 120Hz+ Edition: Scroll-Aware Scheduler + Hidden-Popper Guard + Regex Windowing + Safe Offscreen Iframe + Zero-Spawn .git + Fast Plain-JSON Clone + Zero-Alloc getContext + World Info Aho-Corasick + nút ⚡ Import >500MB + Virtualizer + SQLite L2)${migNote}.`,
+                    status: (deployRes.copied > 0 || prunedFiles.length > 0 || migrated.length > 0) ? 'applied' : 'skipped',
+                    message: `Đã cài bộ gộp ST-SpeedBoost & LagLog v${TOOL_VERSION} vào 1 thư mục duy nhất (Hyper-Performance & 120Hz+ Edition: Scroll-Aware Scheduler + Hidden-Popper Guard + Regex Windowing + Safe Offscreen Iframe + Zero-Spawn .git + Fast Plain-JSON Clone + Zero-Alloc getContext + World Info Aho-Corasick + nút ⚡ Import >500MB + Virtualizer + SQLite L2)${migNote}${pruneNote}.`,
                 });
             }
         } catch (err) {

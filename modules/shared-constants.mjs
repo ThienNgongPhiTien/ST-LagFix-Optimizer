@@ -101,18 +101,6 @@ export const PLUGIN_ROUTES = Object.freeze({
     PRECONNECT_LLM: '/api/plugins/st-lagfix-server/preconnect-llm',
     IMG_PROXY: '/api/plugins/st-lagfix-server/img-proxy',
     LAN_INFO: '/api/plugins/st-lagfix-server/lan-info',
-    LITE: '/api/plugins/st-lagfix-server/lite',
-    LITE_PAIR: '/api/plugins/st-lagfix-server/lite-pair',
-    LITE_STREAM: '/api/plugins/st-lagfix-server/lite-stream',
-    LITE_CMD: '/api/plugins/st-lagfix-server/lite-cmd',
-    LITE_MEDIA: '/api/plugins/st-lagfix-server/lite-media',
-    LITE_HOST_REGISTER: '/api/plugins/st-lagfix-server/lite-host-register',
-    LITE_HOST_EVENTS: '/api/plugins/st-lagfix-server/lite-host-events',
-    LITE_HOST_STATE: '/api/plugins/st-lagfix-server/lite-host-state',
-    LITE_HOST_DELTA: '/api/plugins/st-lagfix-server/lite-host-delta',
-    LITE_HOST_MEDIA: '/api/plugins/st-lagfix-server/lite-host-media',
-    LITE_HOST_ROTATE: '/api/plugins/st-lagfix-server/lite-host-rotate',
-    LITE_HOST_REVOKE: '/api/plugins/st-lagfix-server/lite-host-revoke',
 });
 
 /** @satisfies {Readonly<Record<string, string>>} */
@@ -210,6 +198,7 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     SLICED_SETTINGS_SAVE_V113: '_stSlicedSettingsSaveV113',
     THUMB_ETAG_V52: '_stThumbEtagV52',
     THUMB_MISSING_CACHE_V114: '_stThumbMissingCacheV114',
+    THUMB_WEBP_LAN_V153: '_stThumbWebpLanV153',
     ASYNC_PRESET_SAVE_V52: '_stAsyncPresetSaveV52',
     PRESET_BUF_SEND_V6: '_stPresetBufSendV6',
     FAST_SQUASH_V119: '_stFastSquashV119',

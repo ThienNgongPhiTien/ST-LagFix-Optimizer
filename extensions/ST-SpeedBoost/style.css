@@ -1273,6 +1273,18 @@ html.st-mobile-lite #sheld {
     max-height: var(--st-vv-height, 100dvh);
 }
 
+html.st-ios-jetsam-guard.st-page-hidden *,
+html.st-ios-jetsam-guard.st-page-hidden *::before,
+html.st-ios-jetsam-guard.st-page-hidden *::after,
+html.st-mobile-lite.st-page-hidden *,
+html.st-mobile-lite.st-page-hidden *::before,
+html.st-mobile-lite.st-page-hidden *::after,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::before,
+html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::after {
+    animation-play-state: paused !important;
+}
+
 /* iOS Ultra-Lite Overdraw & VRAM Shield (static root class only; keeps animationend/transitionend intact) */
 html.st-ios-ultra-lite *,
 html.st-ios-ultra-lite *::before,
@@ -1655,7 +1667,7 @@ body.st-cc-open {
     width: 100%;
 }
 
-/* 2-Mode LAN QR Modal */
+/* Real SillyTavern LAN QR Modal */
 .st-qr-modal-backdrop {
     position: fixed;
     inset: 0;
@@ -1692,80 +1704,6 @@ body.st-cc-open {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-}
-
-.st-qr-modal-tabs {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-}
-
-.st-qr-modal-tab {
-    min-height: 44px;
-    padding: 7px 10px;
-    border-radius: var(--st-cc-radius-ctrl, 8px);
-    border: 1px solid var(--st-cc-border);
-    background: var(--st-cc-surface);
-    color: var(--st-cc-text);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.st-qr-modal-tab.is-active,
-.st-qr-modal-tab[aria-selected="true"] {
-    border-color: var(--st-cc-accent);
-    background: var(--st-cc-accent-soft);
-}
-
-.st-qr-modal-lite-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--st-cc-radius-card, 10px);
-    background: var(--st-cc-surface);
-    border: 1px solid var(--st-cc-border);
-}
-
-.st-qr-modal-fallback {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--st-cc-radius-card, 10px);
-}
-
-#st_sb_qr_host_status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--st-cc-border);
-    background: var(--st-cc-surface-elev);
-    font-size: 12px;
-    font-weight: 600;
-}
-
-#st_sb_qr_pin_box {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: var(--st-cc-radius-ctrl, 8px);
-    background: var(--st-cc-surface-elev);
-    border: 1px solid var(--st-cc-accent-border);
-}
-
-#st_sb_qr_pin_code {
-    font-family: ui-monospace, monospace;
-    font-variant-numeric: tabular-nums;
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 1px;
 }
 
 #st_sb_qr_svg_box {

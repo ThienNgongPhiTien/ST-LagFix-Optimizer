@@ -45,7 +45,7 @@ test('FM4: all __ST_*__ globals shared across >=2 source files and ST_GLOBAL_KEY
         'extensions/ST-SpeedBoost',
     ];
     const files = sourceRoots.flatMap((rel) => listJsFilesRecursive(path.join(REPO_ROOT, rel)));
-    assert.ok(files.length >= 111, `Expected >=111 source JS/MJS files, found ${files.length}`);
+    assert.ok(files.length >= 107, `Expected >=107 source JS/MJS files, found ${files.length}`);
 
     const occurrences = new Map();
     for (const absFile of files) {
@@ -92,11 +92,8 @@ test('PLUGIN_ROUTES stays in parity between st-v10-server-plugin.mjs, st-v10-plu
     const PLUGIN_PREFIX = '/api/plugins/st-lagfix-server';
     const SERVER_ROUTE_FILES = new Set([
         'st-v10-server-plugin.mjs',
-        'st-companion-relay.mjs',
     ]);
     const serverSrc = readRepoFile('templates/st-v10-server-plugin.mjs');
-    const relaySrc = readRepoFile('templates/st-companion-relay.mjs');
-    const combinedServerSrc = `${serverSrc}\n${relaySrc}`;
     const pluginClientSrc = readRepoFile('templates/st-v10-plugin-client.js');
 
     // st-v10-plugin-client.js provides the generic fetchPluginFirst() adapter while
@@ -109,7 +106,7 @@ test('PLUGIN_ROUTES stays in parity between st-v10-server-plugin.mjs, st-v10-plu
         [...healthRoutesMatch[1].matchAll(/'(\/[^']+)'/g)].map((m) => m[1]),
     );
     const registeredSubpaths = new Set(
-        [...combinedServerSrc.matchAll(/router\.(?:get|post)\('(\/[^']+)'/g)].map((m) => m[1]),
+        [...serverSrc.matchAll(/router\.(?:get|post)\('(\/[^']+)'/g)].map((m) => m[1]),
     );
 
     const clientCallerFiles = [

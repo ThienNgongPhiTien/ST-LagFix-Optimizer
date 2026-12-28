@@ -1031,7 +1031,8 @@ const {
 
 `;
             const routerAnchor = 'export const publicRouter = express.Router();';
-            const newServeEtag = `        if (fs.existsSync(pathToCachedFile)) {\n            invalidateFirefoxCache(pathToCachedFile, request, response);\n            try {\n                const _tEnt = readThumbEntryCached(pathToCachedFile);\n                const _ifNoneMatch = request.headers['if-none-match'];\n                if (_ifNoneMatch && _ifNoneMatch === _tEnt.etag && !response.getHeader('Cache-Control')) {\n                    response.setHeader('ETag', _tEnt.etag);\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                    return response.sendStatus(304);\n                }\n                response.setHeader('ETag', _tEnt.etag);\n                if (!response.getHeader('Cache-Control')) {\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                }\n                response.setHeader('Content-Type', _tEnt.contentType);\n                return response.send(_tEnt.buf);\n            } catch {\n                return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });\n            }\n        }`;
+            const newServeEtag = `        if (fs.existsSync(pathToCachedFile)) {\n            invalidateFirefoxCache(pathToCachedFile, request, response);\n            try {\n                // [ST-LagFix v15.3.0] _stThumbWebpLanV153\n                const _tEnt = readThumbEntryCached(pathToCachedFile);\n                const _tOut = await maybeEncodeThumbWebp(_tEnt, request);\n                const _tEtag = _tOut.etag || _tEnt.etag;\n                if (_tOut.varyAccept) {\n                    response.vary('Accept');\n                }\n                const _ifNoneMatch = request.headers['if-none-match'];\n                if (_ifNoneMatch && _ifNoneMatch === _tEtag && !response.getHeader('Cache-Control')) {\n                    response.setHeader('ETag', _tEtag);\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                    return response.sendStatus(304);\n                }\n                response.setHeader('ETag', _tEtag);\n                if (!response.getHeader('Cache-Control')) {\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                }\n                response.setHeader('Content-Type', _tOut.contentType);\n                return response.send(_tOut.buf);\n            } catch {\n                return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });\n            }\n        }`;
+            const prevV52Serve = `        if (fs.existsSync(pathToCachedFile)) {\n            invalidateFirefoxCache(pathToCachedFile, request, response);\n            try {\n                const _tEnt = readThumbEntryCached(pathToCachedFile);\n                const _ifNoneMatch = request.headers['if-none-match'];\n                if (_ifNoneMatch && _ifNoneMatch === _tEnt.etag && !response.getHeader('Cache-Control')) {\n                    response.setHeader('ETag', _tEnt.etag);\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                    return response.sendStatus(304);\n                }\n                response.setHeader('ETag', _tEnt.etag);\n                if (!response.getHeader('Cache-Control')) {\n                    response.setHeader('Cache-Control', 'private, max-age=3600, must-revalidate');\n                }\n                response.setHeader('Content-Type', _tEnt.contentType);\n                return response.send(_tEnt.buf);\n            } catch {\n                return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });\n            }\n        }`;
             const oldV51Serve = `        if (fs.existsSync(pathToCachedFile)) {\n            invalidateFirefoxCache(pathToCachedFile, request, response);\n            try {\n                const _tBuf = readThumbBufferCached(pathToCachedFile);\n                const _isPng = _tBuf.length >= 4 && _tBuf[0] === 0x89 && _tBuf[1] === 0x50;\n                const _isWebp = _tBuf.length >= 12 && _tBuf[0] === 0x52 && _tBuf[8] === 0x57;\n                response.setHeader('Content-Type', _isPng ? 'image/png' : (_isWebp ? 'image/webp' : 'image/jpeg'));\n                return response.send(_tBuf);\n            } catch {\n                return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });\n            }\n        }`;
             const serveAnchor = `        if (fs.existsSync(pathToCachedFile)) {\n            invalidateFirefoxCache(pathToCachedFile, request, response);\n            return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });\n        }`;
             const oldMissingCheck = `        if (!fs.existsSync(pathToOriginalFile)) {\n            console.error(\`[generateThumbnail] Cannot generate thumbnail, original file not found: \${pathToOriginalFile}\`);\n            return { path: null, aspectRatio: null, resolution: null };\n        }`;
@@ -1043,7 +1044,7 @@ const {
                 const sIdx = out.indexOf('const thumbRamCache = new Map();');
                 const eIdx = out.indexOf(routerAnchor, sIdx);
                 if (sIdx >= 0 && eIdx > sIdx && (!out.includes('_stThumbMissingCache') || !out.includes('createThumbRamCache('))) {
-                    out = ensureSettingsEngineImport(out, ['createThumbRamCache']);
+                    out = ensureSettingsEngineImport(out, ['createThumbRamCache', 'maybeEncodeThumbWebp']);
                     const nextSIdx = out.indexOf('const thumbRamCache = new Map();');
                     const nextEIdx = out.indexOf(routerAnchor, nextSIdx);
                     out = out.slice(0, nextSIdx) + liveThumbDecl + out.slice(nextEIdx);
@@ -1052,16 +1053,24 @@ const {
                 if (out.includes(oldV51Serve)) {
                     out = out.replace(oldV51Serve, newServeEtag);
                     changed = true;
+                } else if (out.includes(prevV52Serve)) {
+                    out = out.replace(prevV52Serve, newServeEtag);
+                    changed = true;
                 }
                 if (out.includes(oldMissingCheck)) {
                     out = out.replace(oldMissingCheck, () => newMissingCheck);
+                    changed = true;
+                }
+                const withImports = ensureSettingsEngineImport(out, ['createThumbRamCache', 'maybeEncodeThumbWebp']);
+                if (withImports !== out) {
+                    out = withImports;
                     changed = true;
                 }
                 return changed ? { status: 'applied', content: out } : { status: 'already_applied' };
             }
             if (!src.includes(serveAnchor) || !src.includes(routerAnchor)) return { status: 'incompatible' };
             out = ensureNodeBuiltinImport(out, 'os', 'os');
-            out = ensureSettingsEngineImport(out, ['createThumbRamCache']);
+            out = ensureSettingsEngineImport(out, ['createThumbRamCache', 'maybeEncodeThumbWebp']);
             out = out.replace(routerAnchor, liveThumbDecl + routerAnchor);
             out = out.replace(serveAnchor, newServeEtag);
             if (out.includes(oldMissingCheck)) {

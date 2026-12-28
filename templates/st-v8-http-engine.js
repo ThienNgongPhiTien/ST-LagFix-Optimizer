@@ -20,6 +20,25 @@ import crypto from 'node:crypto';
  * @property {Buffer | false | null} gzipBuf
  * @property {Promise<{ encoding: 'gzip', buf: Buffer } | null> | null} gzipPromise
  * @property {number} memBytes
+ * @property {false} [compressedOnly]
+ */
+
+/**
+ * @typedef {object} LargeCompressedCacheEntry
+ * @property {string} rel
+ * @property {string} absPath
+ * @property {string} ext
+ * @property {string} contentType
+ * @property {number} size
+ * @property {number} mtimeMs
+ * @property {string} etag
+ * @property {number} checkedAt
+ * @property {Buffer | false | null} zstdBuf
+ * @property {Promise<{ encoding: 'zstd', buf: Buffer } | null> | null} zstdPromise
+ * @property {Buffer | false | null} gzipBuf
+ * @property {Promise<{ encoding: 'gzip', buf: Buffer } | null> | null} gzipPromise
+ * @property {number} memBytes
+ * @property {true} compressedOnly
  */
 
 /** @type {Record<string, string>} */
@@ -45,6 +64,9 @@ const IMG_ONLY_MIME_MAP = {
 
 const SKIP_COMPRESSED_EXT = new Set(['.woff2', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.avif']);
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_LARGE_FILE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_LARGE_COMPRESSED_BYTES = 24 * 1024 * 1024;
+const MAX_LARGE_META_ENTRIES = 256;
 const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';
 const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefined
     ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } }
@@ -52,8 +74,8 @@ const ZSTD_OPTS = HAS_ZSTD && zlib.constants?.ZSTD_c_compressionLevel !== undefi
 const NEVER_CACHE_MANIFEST_RE = /(?:^|\/)(?:asset-manifest(?:\.json)?|manifest\.json)$/i;
 const IMMUTABLE_PREFIX_RE = /^\/(?:webfonts|lib|img)\//i;
 const VERSIONED_QUERY_RE = /(?:^|&)(?:v|ver|t)=[^&]+/i;
-const LAN_SHORT_TTL_ASSET_RE = /^\/(?:scripts|css)\/.*\.(?:m?js|css|wasm)$/i;
-const DEFAULT_LAN_STATIC_MAX_AGE = 30;
+const LAN_SHORT_TTL_ASSET_RE = /^\/(?:scripts|css)\/.*\.(?:m?js|css|wasm|svg)$/i;
+const DEFAULT_LAN_STATIC_MAX_AGE = 300;
 const MAX_LAN_STATIC_MAX_AGE = 3600;
 
 /**
@@ -137,6 +159,27 @@ export function isLoopbackIp(ip, xForwardedFor) {
 }
 
 /**
+ * @param {Buffer} rawBuf
+ * @param {boolean} isZstd
+ * @returns {Promise<Buffer | null>}
+ */
+function compressBufAsync(rawBuf, isZstd) {
+    return new Promise((resolve) => {
+        const cb = (err, out) => resolve(err || !out ? null : out);
+        try {
+            if (isZstd) {
+                if (ZSTD_OPTS) zlib.zstdCompress(rawBuf, ZSTD_OPTS, cb);
+                else zlib.zstdCompress(rawBuf, cb);
+            } else {
+                zlib.gzip(rawBuf, { level: 1 }, cb);
+            }
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+/**
  * @param {number} size
  * @param {number} mtimeMs
  * @returns {string}
@@ -148,19 +191,31 @@ export function buildWeakEtag(size, mtimeMs) {
 }
 
 /**
- * @param {{ publicRoot: string, maxBytes?: number, statTtlMs?: number, maxFileBytes?: number }} options
+ * @param {{
+ *   publicRoot: string,
+ *   maxBytes?: number,
+ *   statTtlMs?: number,
+ *   maxFileBytes?: number,
+ *   maxLargeFileBytes?: number,
+ *   maxLargeCompressedBytes?: number,
+ * }} options
  */
 export function createStaticRamCache({
     publicRoot,
     maxBytes = 32 * 1024 * 1024,
     statTtlMs = 1500,
     maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+    maxLargeFileBytes = DEFAULT_MAX_LARGE_FILE_BYTES,
+    maxLargeCompressedBytes = DEFAULT_MAX_LARGE_COMPRESSED_BYTES,
 } = /** @type {any} */ ({})) {
     const resolvedRoot = path.resolve(publicRoot);
     const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
     /** @type {Map<string, StaticRamCacheEntry>} */
     const cache = new Map();
     let totalBytes = 0;
+    /** @type {Map<string, LargeCompressedCacheEntry>} */
+    const largeCache = new Map();
+    let largeTotalBytes = 0;
 
     /**
      * @param {string} relKey
@@ -173,6 +228,17 @@ export function createStaticRamCache({
         cache.delete(relKey);
     }
 
+    /**
+     * @param {string} relKey
+     * @returns {void}
+     */
+    function deleteLargeEntry(relKey) {
+        const hit = largeCache.get(relKey);
+        if (!hit) return;
+        largeTotalBytes = Math.max(0, largeTotalBytes - hit.memBytes);
+        largeCache.delete(relKey);
+    }
+
     function evictToBudget() {
         while (totalBytes > maxBytes && cache.size > 0) {
             const oldestKey = cache.keys().next().value;
@@ -181,11 +247,20 @@ export function createStaticRamCache({
         }
     }
 
+    function evictLargeToBudget() {
+        while ((largeTotalBytes > maxLargeCompressedBytes || largeCache.size > MAX_LARGE_META_ENTRIES) && largeCache.size > 0) {
+            const oldestKey = largeCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            deleteLargeEntry(oldestKey);
+        }
+    }
+
     /**
      * @param {string | undefined} rawUrlPath
-     * @returns {StaticRamCacheEntry | null}
+     * @param {boolean} allowImgOnly
+     * @returns {{ rel: string, ext: string, contentType: string, absPath: string } | null}
      */
-    function resolveAsset(rawUrlPath) {
+    function parseSafeAssetPath(rawUrlPath, allowImgOnly) {
         if (typeof rawUrlPath !== 'string' || !rawUrlPath.startsWith('/')) return null;
         if (rawUrlPath.includes('\0')) return null;
 
@@ -198,13 +273,25 @@ export function createStaticRamCache({
         if (decoded.includes('\0') || decoded.includes('..')) return null;
 
         const ext = path.extname(decoded).toLowerCase();
-        const contentType = MIME_MAP[ext] || (/^\/img\//i.test(decoded) ? IMG_ONLY_MIME_MAP[ext] : undefined);
+        const contentType = MIME_MAP[ext] || (allowImgOnly && /^\/img\//i.test(decoded) ? IMG_ONLY_MIME_MAP[ext] : undefined);
         if (!contentType) return null;
 
         const rel = decoded.replace(/^\/+/, '');
         if (!rel) return null;
         const absPath = path.resolve(resolvedRoot, rel);
         if (!absPath.startsWith(rootPrefix)) return null;
+
+        return { rel, ext, contentType, absPath };
+    }
+
+    /**
+     * @param {string | undefined} rawUrlPath
+     * @returns {StaticRamCacheEntry | null}
+     */
+    function resolveAsset(rawUrlPath) {
+        const parsed = parseSafeAssetPath(rawUrlPath, true);
+        if (!parsed) return null;
+        const { rel, ext, contentType, absPath } = parsed;
 
         const now = Date.now();
         let hit = cache.get(rel);
@@ -226,6 +313,7 @@ export function createStaticRamCache({
             return null;
         }
 
+        deleteLargeEntry(rel);
         if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
             hit.checkedAt = now;
             cache.delete(rel);
@@ -255,6 +343,144 @@ export function createStaticRamCache({
         totalBytes += entry.memBytes;
         evictToBudget();
         return entry;
+    }
+
+    /**
+     * Resolves a large compressible text/code asset (`maxFileBytes < size <= maxLargeFileBytes`) for LAN clients only.
+     * Never pins raw uncompressed bytes in RAM and always returns `null` for loopback clients.
+     * @param {string | undefined} rawUrlPath
+     * @param {{ isLoopback?: boolean }} [opts]
+     * @returns {LargeCompressedCacheEntry | null}
+     */
+    function resolveLargeLanAsset(rawUrlPath, { isLoopback = false } = {}) {
+        if (isLoopback || maxLargeFileBytes <= maxFileBytes || maxLargeCompressedBytes <= 0) return null;
+        const parsed = parseSafeAssetPath(rawUrlPath, false);
+        if (!parsed || SKIP_COMPRESSED_EXT.has(parsed.ext)) return null;
+        const { rel, ext, contentType, absPath } = parsed;
+
+        const now = Date.now();
+        const hit = largeCache.get(rel);
+        if (hit && (now - hit.checkedAt) < statTtlMs) {
+            largeCache.delete(rel);
+            largeCache.set(rel, hit);
+            return hit;
+        }
+
+        let st;
+        try {
+            st = fs.statSync(absPath);
+            if (!st.isFile() || st.size <= maxFileBytes || st.size > maxLargeFileBytes) {
+                if (hit) deleteLargeEntry(rel);
+                return null;
+            }
+        } catch {
+            if (hit) deleteLargeEntry(rel);
+            return null;
+        }
+
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+            hit.checkedAt = now;
+            largeCache.delete(rel);
+            largeCache.set(rel, hit);
+            return hit;
+        }
+
+        if (hit) deleteLargeEntry(rel);
+        /** @type {LargeCompressedCacheEntry} */
+        const entry = {
+            rel,
+            absPath,
+            ext,
+            contentType,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            etag: buildWeakEtag(st.size, st.mtimeMs),
+            checkedAt: now,
+            zstdBuf: null,
+            zstdPromise: null,
+            gzipBuf: null,
+            gzipPromise: null,
+            memBytes: 0,
+            compressedOnly: true,
+        };
+        largeCache.set(rel, entry);
+        evictLargeToBudget();
+        return entry;
+    }
+
+    /**
+     * Reads a large asset once, compresses asynchronously, immediately discards the raw buffer, and caches only the compressed bytes.
+     * @param {LargeCompressedCacheEntry} entry
+     * @param {'zstd' | 'gzip'} encoding
+     * @returns {Promise<{ encoding: 'zstd' | 'gzip', buf: Buffer } | null>}
+     */
+    function compressLargeEntryOnce(entry, encoding) {
+        const isZstd = encoding === 'zstd';
+        const existingBuf = isZstd ? entry.zstdBuf : entry.gzipBuf;
+        if (existingBuf) return Promise.resolve({ encoding, buf: existingBuf });
+        if (existingBuf === false) return Promise.resolve(null);
+        const existingPromise = isZstd ? entry.zstdPromise : entry.gzipPromise;
+        if (existingPromise) return existingPromise;
+
+        const job = (async () => {
+            try {
+                const st = await fs.promises.stat(entry.absPath);
+                if (!st.isFile() || st.size > maxLargeFileBytes || st.mtimeMs !== entry.mtimeMs || st.size !== entry.size) {
+                    if (largeCache.get(entry.rel) === entry) deleteLargeEntry(entry.rel);
+                    return null;
+                }
+                const rawBuf = await fs.promises.readFile(entry.absPath);
+                const rawLen = rawBuf.length;
+                if (rawLen === 0 || rawLen > maxLargeFileBytes) {
+                    return null;
+                }
+                const compressed = await compressBufAsync(rawBuf, isZstd);
+                if (!Buffer.isBuffer(compressed) || compressed.length === 0 || compressed.length >= rawLen) {
+                    if (isZstd) entry.zstdBuf = false;
+                    else entry.gzipBuf = false;
+                    return null;
+                }
+                if (largeCache.get(entry.rel) === entry && compressed.length <= maxLargeCompressedBytes) {
+                    if (isZstd) entry.zstdBuf = compressed;
+                    else entry.gzipBuf = compressed;
+                    largeTotalBytes += compressed.length;
+                    entry.memBytes += compressed.length;
+                    largeCache.delete(entry.rel);
+                    largeCache.set(entry.rel, entry);
+                    evictLargeToBudget();
+                }
+                return { encoding, buf: compressed };
+            } catch {
+                if (isZstd) entry.zstdBuf = false;
+                else entry.gzipBuf = false;
+                return null;
+            } finally {
+                if (isZstd) entry.zstdPromise = null;
+                else entry.gzipPromise = null;
+            }
+        })();
+
+        if (isZstd) entry.zstdPromise = /** @type {Promise<{ encoding: 'zstd', buf: Buffer } | null>} */ (job);
+        else entry.gzipPromise = /** @type {Promise<{ encoding: 'gzip', buf: Buffer } | null>} */ (job);
+        return job;
+    }
+
+    /**
+     * @param {LargeCompressedCacheEntry | null} entry
+     * @param {string | string[] | undefined} acceptEncoding
+     * @returns {Promise<{ encoding: 'zstd' | 'gzip', buf: Buffer } | null>}
+     */
+    async function getLargeCompressedBufferAsync(entry, acceptEncoding) {
+        if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return null;
+        if (HAS_ZSTD && typeof zlib.zstdCompress === 'function' && hasAcceptedEncoding(acceptEncoding, 'zstd')) {
+            const zstdRes = await compressLargeEntryOnce(entry, 'zstd');
+            if (zstdRes) return zstdRes;
+        }
+        if (typeof zlib.gzip === 'function' && hasAcceptedEncoding(acceptEncoding, 'gzip')) {
+            const gzipRes = await compressLargeEntryOnce(entry, 'gzip');
+            if (gzipRes) return gzipRes;
+        }
+        return null;
     }
 
     /**
@@ -300,12 +526,13 @@ export function createStaticRamCache({
     }
 
     /**
-     * @param {StaticRamCacheEntry | null} entry
+     * @param {StaticRamCacheEntry | LargeCompressedCacheEntry | null} entry
      * @param {string | string[] | undefined} acceptEncoding
      * @returns {Promise<{ encoding: 'zstd' | 'gzip', buf: Buffer } | null>}
      */
     function getCompressedBufferAsync(entry, acceptEncoding) {
         if (!entry || SKIP_COMPRESSED_EXT.has(entry.ext) || entry.size < 1024) return Promise.resolve(null);
+        if (entry.compressedOnly) return getLargeCompressedBufferAsync(entry, acceptEncoding);
         if (HAS_ZSTD && typeof zlib.zstdCompress === 'function' && hasAcceptedEncoding(acceptEncoding, 'zstd')) {
             if (entry.zstdBuf) return Promise.resolve({ encoding: 'zstd', buf: entry.zstdBuf });
             if (entry.zstdBuf !== false) {
@@ -372,10 +599,12 @@ export function createStaticRamCache({
 
     return {
         resolveAsset,
+        resolveLargeLanAsset,
         getCompressedBuffer,
         getCompressedBufferAsync,
-        clear: () => { cache.clear(); totalBytes = 0; },
-        stats: () => ({ entries: cache.size, totalBytes }),
+        getLargeCompressedBufferAsync,
+        clear: () => { cache.clear(); totalBytes = 0; largeCache.clear(); largeTotalBytes = 0; },
+        stats: () => ({ entries: cache.size, totalBytes, largeEntries: largeCache.size, largeTotalBytes }),
     };
 }
 
@@ -509,42 +738,78 @@ export function registerV8HttpOptimizer(app, { serverDirectory } = {}) {
     app.use(async (req, res, next) => {
         if (process.env.ST_V8_DISABLE_HTTP_OPT === '1') return next();
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-        const entry = ramCache.resolveAsset(req.originalUrl || req.url);
-        if (!entry) return next();
-
         const rawUrl = String(req.originalUrl || req.url || req.path || '');
         const qIdx = rawUrl.indexOf('?');
         const reqPath = req.path || (qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl);
         const queryStr = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
         const loopback = isLoopbackIp(req.socket?.remoteAddress, req.headers['x-forwarded-for']);
-        res.setHeader('Cache-Control', computeStaticCacheControl(reqPath, queryStr, loopback));
-        res.setHeader('ETag', entry.etag);
 
+        const entry = ramCache.resolveAsset(req.originalUrl || req.url);
+        if (entry) {
+            res.setHeader('Cache-Control', computeStaticCacheControl(reqPath, queryStr, loopback));
+            res.setHeader('ETag', entry.etag);
+
+            const inm = String(req.headers['if-none-match'] || '').trim();
+            if (inm && (inm === entry.etag || inm === '*')) {
+                res.statusCode = 304;
+                return res.end();
+            }
+
+            res.setHeader('Content-Type', entry.contentType);
+            let body = entry.rawBuf;
+
+            if (!loopback) {
+                try {
+                    const comp = await ramCache.getCompressedBufferAsync(entry, req.headers['accept-encoding']);
+                    if (comp) {
+                        res.setHeader('Content-Encoding', comp.encoding);
+                        if (typeof res.vary === 'function') res.vary('Accept-Encoding');
+                        else res.setHeader('Vary', 'Accept-Encoding');
+                        body = comp.buf;
+                    }
+                } catch {}
+            }
+
+            res.setHeader('Content-Length', body.length);
+            if (req.method === 'HEAD') {
+                res.statusCode = 200;
+                return res.end();
+            }
+            return res.status(200).end(body);
+        }
+
+        if (loopback) return next();
+        const largeEntry = ramCache.resolveLargeLanAsset(req.originalUrl || req.url, { isLoopback: false });
+        if (!largeEntry) return next();
+
+        const cacheControl = computeStaticCacheControl(reqPath, queryStr, false);
         const inm = String(req.headers['if-none-match'] || '').trim();
-        if (inm && (inm === entry.etag || inm === '*')) {
+        if (inm && (inm === largeEntry.etag || inm === '*')) {
+            res.setHeader('Cache-Control', cacheControl);
+            res.setHeader('ETag', largeEntry.etag);
+            if (typeof res.vary === 'function') res.vary('Accept-Encoding');
+            else res.setHeader('Vary', 'Accept-Encoding');
             res.statusCode = 304;
             return res.end();
         }
 
-        res.setHeader('Content-Type', entry.contentType);
-        let body = entry.rawBuf;
+        let comp = null;
+        try {
+            comp = await ramCache.getLargeCompressedBufferAsync(largeEntry, req.headers['accept-encoding']);
+        } catch {}
+        if (!comp) return next();
 
-        if (!loopback) {
-            try {
-                const comp = await ramCache.getCompressedBufferAsync(entry, req.headers['accept-encoding']);
-                if (comp) {
-                    res.setHeader('Content-Encoding', comp.encoding);
-                    res.vary('Accept-Encoding');
-                    body = comp.buf;
-                }
-            } catch {}
-        }
-
-        res.setHeader('Content-Length', body.length);
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('ETag', largeEntry.etag);
+        res.setHeader('Content-Type', largeEntry.contentType);
+        res.setHeader('Content-Encoding', comp.encoding);
+        if (typeof res.vary === 'function') res.vary('Accept-Encoding');
+        else res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', comp.buf.length);
         if (req.method === 'HEAD') {
             res.statusCode = 200;
             return res.end();
         }
-        return res.status(200).end(body);
+        return res.status(200).end(comp.buf);
     });
 }

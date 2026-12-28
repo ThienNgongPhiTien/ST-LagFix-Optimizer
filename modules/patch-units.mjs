@@ -77,9 +77,9 @@ const RAM_CACHE_SPECS = [
         file: 'src/endpoints/thumbnails.js',
         isApplied: (s) => isCoreHookApplied('patch_ram_caches', 'src/endpoints/thumbnails.js', s),
         canApply: (s) => s.includes('export const publicRouter = express.Router()') && (s.includes("return response.sendFile(file, { root: thumbnailFolder, dotfiles: 'allow' });") || s.includes('const thumbRamCache = new Map()')),
-        appliedDetail: 'endpoints/thumbnails.js: Đã bật RAM cache Thumbnail + ETag/304 + Negative Cache file thiếu 30s (v11.4.0)',
+        appliedDetail: 'endpoints/thumbnails.js: Đã bật RAM cache Thumbnail + ETag/304 + WebP Mobile LAN + Negative Cache file thiếu 30s (v15.3.0)',
         needDetail: (s) => s.includes('const thumbRamCache = new Map()')
-            ? 'endpoints/thumbnails.js: Nâng cấp thêm ETag/304 & cache âm 30s chống spam log file thumbnail bị thiếu (v11.4.0)'
+            ? 'endpoints/thumbnails.js: Nâng cấp thêm nén WebP trên RAM cho Mobile LAN, ETag/304 & cache âm 30s (v15.3.0)'
             : 'endpoints/thumbnails.js: Đang đọc file ảnh thumbnail từ đĩa mỗi lần cuộn danh sách thẻ',
     },
 ];
@@ -110,6 +110,8 @@ const MACROS2_SPECS = [
     },
 ];
 
+const HAS_MOBILE_HYDRATE_GET_SETTINGS_RE = /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,300}iosThinClient === 'off'[\s\S]{0,600}X-ST-Mobile-Hydrate/;
+
 const FE_RENDER_SPECS = [
     {
         file: 'public/script.js',
@@ -126,7 +128,8 @@ const FE_RENDER_SPECS = [
             || (s.includes('export function addCopyToCodeBlocks(messageElement) {') && !s.includes('_stHeavyCodeShieldV123'))
             || (s.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") && !s.includes('_stSwipeLocalVarsV14'))
             || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
-            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')),
+            || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14'))
+            || (s.includes('export async function getSettings(') && !HAS_MOBILE_HYDRATE_GET_SETTINGS_RE.test(s)),
         appliedDetail: 'public/script.js: Đã bật chốt hủy thế hệ chống lẫn tin nhắn khi đổi thẻ, xuất DocumentFragment cho stream HTML, lá chắn <pre><code> nặng, swipe local CSS/LRU & khôi phục DOM hủy sửa tức thì (v14.0.0)',
         needDetail: (s) => s.includes('prefetchTemplates([')
             ? 'public/script.js: Gỡ prefetchTemplates lúc khởi động để tránh tranh chấp 6 socket HTTP/1.1'
@@ -150,7 +153,9 @@ const FE_RENDER_SPECS = [
                                             || (s.includes('function getMessageTextHTML(') && !s.includes('_stSwipeHtmlLruV14'))
                                             || (s.includes('async function messageEditCancel(') && !s.includes('_stEditCancelSnapshotsV14')))
                                             ? 'public/script.js: Nâng cấp v14.0.0 (biến CSS cục bộ khi swipe, LRU HTML swipe & khôi phục tức thì DOM khi hủy sửa tin nhắn)'
-                                            : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)')))))))),
+                                            : ((s.includes('export async function getSettings(') && !HAS_MOBILE_HYDRATE_GET_SETTINGS_RE.test(s))
+                                                ? 'public/script.js: Nâng cấp v15.2.0 (gắn header X-ST-Mobile-Hydrate cho getSettings() trên Mobile LAN)'
+                                                : 'public/script.js: Tính depth khi format tin nhắn đang O(N²)'))))))))),
     },
     {
         file: 'public/scripts/PromptManager.js',

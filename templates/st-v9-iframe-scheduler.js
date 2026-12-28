@@ -32,6 +32,61 @@ function rgbToHsl(rgb) {
     return [h, s, l];
 }
 
+const VIBRANT_TARGET_MAX_DIM = 32;
+
+/**
+ * Checks whether an image can be drawn onto a shared canvas without tainting its origin-clean flag.
+ * @param {any} img
+ * @param {string} [pageOrigin]
+ * @returns {boolean}
+ */
+function isVibrantOriginCleanForSharedCanvas(img, pageOrigin) {
+    if (!img || typeof img !== 'object') return false;
+    const cors = String(img.crossOrigin || '').trim().toLowerCase();
+    if (cors === 'anonymous' || cors === 'use-credentials') return true;
+    const rawSrc = String(img.currentSrc || img.src || '').trim();
+    if (!rawSrc) return false;
+    if (rawSrc.startsWith('data:') || rawSrc.startsWith('blob:')) return true;
+    if (rawSrc.startsWith('//')) return false;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawSrc)) return true;
+    const origin = pageOrigin || (typeof location !== 'undefined' ? String(location?.origin || '') : '');
+    if (!origin || origin === 'null') return false;
+    try {
+        return new URL(rawSrc, origin).origin === origin;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Computes downscaled canvas dimensions and Vibrant sampling quality so avatar palette extraction stays fast.
+ * @param {number} nw
+ * @param {number} nh
+ * @param {number} [quality]
+ * @returns {{ shouldDownscale: boolean, width: number, height: number, quality: number }}
+ */
+export function computeVibrantSampleParams(nw, nh, quality = 5) {
+    const w = Math.max(0, Number(nw) || 0);
+    const h = Math.max(0, Number(nh) || 0);
+    const maxDim = Math.max(w, h);
+    const qArg = Math.max(2, Math.min(Number(quality) || 5, 4));
+    if (maxDim > VIBRANT_TARGET_MAX_DIM) {
+        const scale = VIBRANT_TARGET_MAX_DIM / maxDim;
+        return {
+            shouldDownscale: true,
+            width: Math.max(1, Math.round(w * scale)),
+            height: Math.max(1, Math.round(h * scale)),
+            quality: qArg,
+        };
+    }
+    return {
+        shouldDownscale: false,
+        width: w,
+        height: h,
+        quality: qArg,
+    };
+}
+
 /**
  * @param {any} img
  * @param {number} [colorCount]
@@ -238,7 +293,7 @@ function clampGateThreshold(rawVal) {
 function defaultMobileThGateConfig() {
     return {
         version: 1,
-        mode: 'auto',
+        mode: 'off',
         thresholdBytes: DEFAULT_MOBILE_TH_GATE_BYTES,
         allowedIds: [],
         blockedIds: [],
@@ -256,7 +311,7 @@ export function readMobileThGateConfig(storage = globalThis.localStorage) {
         if (!raw || typeof raw !== 'string') return defaultMobileThGateConfig();
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultMobileThGateConfig();
-        const mode = parsed.mode === 'auto' || parsed.mode === 'on' || parsed.mode === 'off' ? parsed.mode : 'auto';
+        const mode = parsed.mode === 'auto' || parsed.mode === 'on' || parsed.mode === 'off' ? parsed.mode : 'off';
         return {
             version: 1,
             mode,
@@ -278,7 +333,7 @@ export function writeMobileThGateConfig(cfg, storage = globalThis.localStorage) 
     try {
         if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
         if (!storage || typeof storage.setItem !== 'function') return false;
-        const mode = cfg.mode === 'auto' || cfg.mode === 'on' || cfg.mode === 'off' ? cfg.mode : 'auto';
+        const mode = cfg.mode === 'auto' || cfg.mode === 'on' || cfg.mode === 'off' ? cfg.mode : 'off';
         /** @type {MobileThGateConfig} */
         const normalized = {
             version: 1,
@@ -466,6 +521,7 @@ export function shouldBypassThIframeStagger(el, val) {
  *   el: any,
  *   val: string,
  *   isMessage: boolean,
+ *   isGlobalScript: boolean,
  *   mesId: number,
  *   slot: number,
  *   queuedAt: number,
@@ -481,6 +537,10 @@ export function shouldBypassThIframeStagger(el, val) {
  *   chatSwitchMaxHoldMs?: number,
  *   sameElDedupMs?: number,
  *   perTick?: number,
+ *   mobileStagger?: boolean,
+ *   mobileScriptHeavyBytes?: number,
+ *   mobileHeavyYieldMs?: number,
+ *   mobileHeavyYieldThreshold?: number,
  *   applySrcdoc?: (el: any, val: string) => void,
  *   scheduleTick?: (fn: () => void) => void,
  *   scheduleDelay?: (fn: () => void, ms: number) => any,
@@ -501,6 +561,10 @@ export function createThIframeScheduler({
     chatSwitchMaxHoldMs = 450,
     sameElDedupMs = 4000,
     perTick = 1,
+    mobileStagger = false,
+    mobileScriptHeavyBytes = 1024,
+    mobileHeavyYieldMs = 48,
+    mobileHeavyYieldThreshold = 153600,
     applySrcdoc,
     scheduleTick,
     scheduleDelay = (fn, ms) => setTimeout(fn, ms),
@@ -525,6 +589,8 @@ export function createThIframeScheduler({
     /** @type {any} */
     let delayTimer = null;
     let delayToken = 0;
+    let pendingHeavyYieldMs = 0;
+    let heavyYieldActive = false;
     const stats = {
         immediate: 0,
         staggered: 0,
@@ -552,6 +618,7 @@ export function createThIframeScheduler({
 
     const clearDelayTimer = () => {
         delayToken++;
+        heavyYieldActive = false;
         if (delayTimer !== null) {
             if (typeof clearTimeout === 'function') {
                 try { clearTimeout(delayTimer); } catch {}
@@ -591,10 +658,12 @@ export function createThIframeScheduler({
         for (let i = queue.length - 1; i >= 0; i--) {
             const entry = queue[i];
             if (!entry || pendingMap.get(entry.el) !== entry) {
+                if (entry) entry.val = '';
                 queue.splice(i, 1);
                 continue;
             }
             if (entry.el && entry.el.isConnected === false) {
+                entry.val = '';
                 pendingMap.delete(entry.el);
                 queue.splice(i, 1);
                 stats.skippedDisconnected++;
@@ -604,9 +673,36 @@ export function createThIframeScheduler({
 
     const pickNextReadyIndex = (now, switching) => {
         const maxQueuedMesId = getMaxQueuedMesId();
-        for (let i = 0; i < queue.length; i++) {
-            const entry = queue[i];
-            if (!entry.isMessage && isEntryReady(entry, now, switching, maxQueuedMesId)) return i;
+        if (mobileStagger) {
+            let bestScriptIdx = -1;
+            /** @type {ThIframeQueueEntry | null} */
+            let bestScript = null;
+            for (let i = 0; i < queue.length; i++) {
+                const entry = queue[i];
+                if (entry.isMessage || !isEntryReady(entry, now, switching, maxQueuedMesId)) continue;
+                if (!bestScript) {
+                    bestScriptIdx = i;
+                    bestScript = entry;
+                    continue;
+                }
+                if (entry.isGlobalScript !== bestScript.isGlobalScript) {
+                    if (!entry.isGlobalScript) {
+                        bestScriptIdx = i;
+                        bestScript = entry;
+                    }
+                    continue;
+                }
+                if (entry.isGlobalScript && entry.val.length < bestScript.val.length) {
+                    bestScriptIdx = i;
+                    bestScript = entry;
+                }
+            }
+            if (bestScriptIdx !== -1) return bestScriptIdx;
+        } else {
+            for (let i = 0; i < queue.length; i++) {
+                const entry = queue[i];
+                if (!entry.isMessage && isEntryReady(entry, now, switching, maxQueuedMesId)) return i;
+            }
         }
         let bestIdx = -1;
         let bestEntry = null;
@@ -632,29 +728,58 @@ export function createThIframeScheduler({
     const applyEntry = (entry) => {
         pendingMap.delete(entry.el);
         if (entry.el && entry.el.isConnected === false) {
+            entry.val = '';
             stats.skippedDisconnected++;
             return false;
         }
+        const val = entry.val;
         if (
             entry.isMessage &&
-            entry.val.length > 200 &&
+            val.length > 200 &&
             typeof shouldPreDefer === 'function' &&
-            shouldPreDefer(entry.el, entry.val, { isMessage: true, mesId: entry.mesId, slot: entry.slot }) === true
+            shouldPreDefer(entry.el, val, { isMessage: true, mesId: entry.mesId, slot: entry.slot }) === true
         ) {
+            entry.val = '';
             stats.preDeferred++;
             emitUpdate();
             return false;
         }
-        if (entry.el && entry.isMessage && entry.val.length >= messageHeavyBytes) {
-            lastMountedByEl.set(entry.el, { val: entry.val, at: nowFn() });
+        if (entry.el && entry.isMessage && val.length >= messageHeavyBytes) {
+            lastMountedByEl.set(entry.el, { val, at: nowFn() });
         }
-        /** @type {(el: any, val: string) => void} */ (applySrcdoc)(entry.el, entry.val);
+        try {
+            /** @type {(el: any, val: string) => void} */ (applySrcdoc)(entry.el, val);
+        } finally {
+            entry.val = '';
+        }
         stats.flushed++;
+        if (mobileStagger && !entry.isMessage && val.length >= mobileHeavyYieldThreshold && mobileHeavyYieldMs > 0) {
+            pendingHeavyYieldMs = mobileHeavyYieldMs;
+        }
         return true;
     };
 
     const scheduleNext = () => {
-        if (queue.length === 0) return;
+        if (queue.length === 0) {
+            pendingHeavyYieldMs = 0;
+            return;
+        }
+        if (pendingHeavyYieldMs > 0) {
+            if (!scheduled && delayTimer === null) {
+                const wait = pendingHeavyYieldMs;
+                pendingHeavyYieldMs = 0;
+                heavyYieldActive = true;
+                const token = ++delayToken;
+                delayTimer = scheduleDelay(() => {
+                    if (token !== delayToken) return;
+                    delayTimer = null;
+                    heavyYieldActive = false;
+                    drain();
+                }, wait);
+            }
+            return;
+        }
+        if (heavyYieldActive && delayTimer !== null) return;
         const now = nowFn();
         const switching = Boolean(isChatSwitching());
         const maxQueuedMesId = getMaxQueuedMesId();
@@ -777,59 +902,63 @@ export function createThIframeScheduler({
         setSrcdoc(el, val) {
             const text = val == null ? '' : String(val);
             const meta = parseThMessageOrder(el);
-            if (!meta.isMessage && typeof shouldGateMobileScript === 'function') {
-                const scriptMeta = extractThScriptMeta(el);
-                if (scriptMeta) {
-                    const gateDecision = shouldGateMobileScript(el, text);
-                    if (gateDecision && gateDecision.gate === true) {
-                        if (pendingMap.has(el)) {
-                            pendingMap.delete(el);
-                            for (let i = queue.length - 1; i >= 0; i--) {
-                                if (queue[i]?.el === el) queue.splice(i, 1);
-                            }
+            const scriptMeta = !meta.isMessage ? extractThScriptMeta(el) : null;
+            if (!meta.isMessage && typeof shouldGateMobileScript === 'function' && scriptMeta) {
+                const gateDecision = shouldGateMobileScript(el, text);
+                if (gateDecision && gateDecision.gate === true) {
+                    if (pendingMap.has(el)) {
+                        const old = pendingMap.get(el);
+                        if (old) old.val = '';
+                        pendingMap.delete(el);
+                        for (let i = queue.length - 1; i >= 0; i--) {
+                            if (queue[i]?.el === el) queue.splice(i, 1);
                         }
-                        mobileScriptMap.set(scriptMeta.rawId, {
-                            id: scriptMeta.rawId,
-                            scriptId: scriptMeta.scriptId,
-                            scriptName: scriptMeta.scriptName,
-                            bytes: text.length,
-                            reason: String(gateDecision.reason || 'heavy_global_mobile'),
-                            el,
-                            text,
-                            gated: true,
-                            loaded: false,
-                        });
-                        if (el && el.dataset) el.dataset.stMobileThGated = '1';
-                        stats.mobileScriptGated++;
-                        emitUpdate();
-                        return 'mobile_gated';
                     }
-                    const ctx = (typeof contextProvider === 'function' ? contextProvider() : null) ?? globalThis.SillyTavern?.getContext?.();
-                    const catalog = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
-                    const isGlobalForLog = Array.isArray(catalog)
-                        ? isGlobalThScriptId(scriptMeta.scriptId, () => ctx)
-                        : (gateDecision?.reason !== 'not_global_script' && gateDecision?.reason !== 'not_th_script' && gateDecision?.reason !== 'no_global_catalog' && !el?.closest?.('#chat'));
-                    if (isGlobalForLog) {
-                        if (el && el.dataset && 'stMobileThGated' in el.dataset) {
-                            delete el.dataset.stMobileThGated;
-                        }
-                        mobileScriptMap.set(scriptMeta.rawId, {
-                            id: scriptMeta.rawId,
-                            scriptId: scriptMeta.scriptId,
-                            scriptName: scriptMeta.scriptName,
-                            bytes: text.length,
-                            reason: gateDecision?.reason === 'critical_mvu_core' ? 'critical_mvu_core' : 'loaded',
-                            el,
-                            text: '',
-                            gated: false,
-                            loaded: true,
-                        });
+                    mobileScriptMap.set(scriptMeta.rawId, {
+                        id: scriptMeta.rawId,
+                        scriptId: scriptMeta.scriptId,
+                        scriptName: scriptMeta.scriptName,
+                        bytes: text.length,
+                        reason: String(gateDecision.reason || 'heavy_global_mobile'),
+                        el,
+                        text,
+                        gated: true,
+                        loaded: false,
+                    });
+                    if (el && el.dataset) el.dataset.stMobileThGated = '1';
+                    stats.mobileScriptGated++;
+                    emitUpdate();
+                    return 'mobile_gated';
+                }
+                const ctx = (typeof contextProvider === 'function' ? contextProvider() : null) ?? globalThis.SillyTavern?.getContext?.();
+                const catalog = ctx?.extensionSettings?.tavern_helper?.script?.scripts;
+                const isGlobalForLog = Array.isArray(catalog)
+                    ? isGlobalThScriptId(scriptMeta.scriptId, () => ctx)
+                    : (gateDecision?.reason !== 'not_global_script' && gateDecision?.reason !== 'not_th_script' && gateDecision?.reason !== 'no_global_catalog' && !el?.closest?.('#chat'));
+                if (isGlobalForLog) {
+                    if (el && el.dataset && 'stMobileThGated' in el.dataset) {
+                        delete el.dataset.stMobileThGated;
                     }
+                    mobileScriptMap.set(scriptMeta.rawId, {
+                        id: scriptMeta.rawId,
+                        scriptId: scriptMeta.scriptId,
+                        scriptName: scriptMeta.scriptName,
+                        bytes: text.length,
+                        reason: (gateDecision?.reason === 'critical_mvu_core' || isCriticalMvuCoreThScript(el, text)) ? 'critical_mvu_core' : 'loaded',
+                        el,
+                        text: '',
+                        gated: false,
+                        loaded: true,
+                    });
                 }
             }
 
-            const threshold = meta.isMessage ? messageHeavyBytes : heavyBytes;
-            const bypass = typeof shouldBypass === 'function' && shouldBypass(el, text);
+            const threshold = meta.isMessage
+                ? messageHeavyBytes
+                : (mobileStagger && scriptMeta ? mobileScriptHeavyBytes : heavyBytes);
+            const bypass = (mobileStagger && !meta.isMessage && shouldBypass === shouldBypassThIframeStagger)
+                ? isCriticalMvuCoreThScript(el, text)
+                : (typeof shouldBypass === 'function' && shouldBypass(el, text));
 
             if (
                 meta.isMessage &&
@@ -840,6 +969,8 @@ export function createThIframeScheduler({
                 shouldPreDefer(el, text, meta) === true
             ) {
                 if (pendingMap.has(el)) {
+                    const old = pendingMap.get(el);
+                    if (old) old.val = '';
                     pendingMap.delete(el);
                     for (let i = queue.length - 1; i >= 0; i--) {
                         if (queue[i]?.el === el) queue.splice(i, 1);
@@ -860,7 +991,11 @@ export function createThIframeScheduler({
             }
 
             if (!el || text.length < threshold || bypass) {
-                if (el && pendingMap.has(el)) pendingMap.delete(el);
+                if (el && pendingMap.has(el)) {
+                    const old = pendingMap.get(el);
+                    if (old) old.val = '';
+                    pendingMap.delete(el);
+                }
                 if (el && meta.isMessage && text.length >= threshold) {
                     lastMountedByEl.set(el, { val: text, at: nowFn() });
                 }
@@ -870,9 +1005,11 @@ export function createThIframeScheduler({
             }
 
             const now = nowFn();
+            const isGlobalScript = Boolean(mobileStagger && scriptMeta && isGlobalThScriptId(scriptMeta.scriptId, contextProvider));
             const prev = pendingMap.get(el);
             if (prev) {
                 prev.val = text;
+                prev.isGlobalScript = isGlobalScript;
                 if (prev.isMessage) {
                     prev.readyAt = Math.min(prev.queuedAt + chatSwitchMaxHoldMs, now + messageSettleMs);
                 }
@@ -886,6 +1023,7 @@ export function createThIframeScheduler({
                 el,
                 val: text,
                 isMessage: meta.isMessage,
+                isGlobalScript,
                 mesId: meta.mesId,
                 slot: meta.slot,
                 queuedAt: now,
@@ -906,6 +1044,8 @@ export function createThIframeScheduler({
             if (!el) return false;
             let removed = false;
             if (pendingMap.has(el)) {
+                const old = pendingMap.get(el);
+                if (old) old.val = '';
                 pendingMap.delete(el);
                 for (let i = queue.length - 1; i >= 0; i--) {
                     if (queue[i]?.el === el) queue.splice(i, 1);
@@ -929,6 +1069,8 @@ export function createThIframeScheduler({
             if (!el) return false;
             const text = val == null ? '' : String(val);
             if (pendingMap.has(el)) {
+                const old = pendingMap.get(el);
+                if (old) old.val = '';
                 pendingMap.delete(el);
                 for (let i = queue.length - 1; i >= 0; i--) {
                     if (queue[i]?.el === el) queue.splice(i, 1);
@@ -957,6 +1099,7 @@ export function createThIframeScheduler({
             return true;
         },
         flushAll() {
+            pendingHeavyYieldMs = 0;
             clearDelayTimer();
             purgeInvalidQueueEntries();
             while (queue.length > 0) {
@@ -965,6 +1108,7 @@ export function createThIframeScheduler({
                 if (!entry) continue;
                 applyEntry(entry);
             }
+            pendingHeavyYieldMs = 0;
             scheduled = false;
             emitUpdate();
         },
@@ -1005,6 +1149,30 @@ export function installV9IframeAndVibrantScheduler() {
     try { storage = window.localStorage; } catch {}
     const store = createVibrantCacheStore(storage, 256);
 
+    /** @type {HTMLCanvasElement | null} */
+    let sharedCanvas = null;
+    /** @type {CanvasRenderingContext2D | null} */
+    let sharedCtx = null;
+
+    /**
+     * @param {number} cw
+     * @param {number} ch
+     */
+    const getSharedCanvas = (cw, ch) => {
+        if (!sharedCanvas && typeof document.createElement === 'function') {
+            sharedCanvas = document.createElement('canvas');
+            sharedCtx = sharedCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        if (!sharedCanvas || !sharedCtx) return null;
+        if (sharedCanvas.width !== cw || sharedCanvas.height !== ch) {
+            sharedCanvas.width = cw;
+            sharedCanvas.height = ch;
+        } else if (typeof sharedCtx.clearRect === 'function') {
+            sharedCtx.clearRect(0, 0, cw, ch);
+        }
+        return { canvas: sharedCanvas, ctx: sharedCtx };
+    };
+
     const wrapVibrant = (RealVibrant) => {
         if (typeof RealVibrant !== 'function' || RealVibrant.__stV9Wrapped) return RealVibrant;
         function StV9VibrantWrapper(img, colorCount = 64, quality = 5) {
@@ -1026,28 +1194,41 @@ export function installV9IframeAndVibrantScheduler() {
             stats.vibrantMisses++;
             let srcArg = img;
             let qArg = quality;
+            let usedSharedCanvas = false;
             try {
                 const nw = Number(img?.naturalWidth || img?.width || 0);
                 const nh = Number(img?.naturalHeight || img?.height || 0);
-                const maxDim = Math.max(nw, nh);
-                if (maxDim > 64 && typeof document.createElement === 'function') {
-                    const scale = 64 / maxDim;
-                    const cw = Math.max(1, Math.round(nw * scale));
-                    const ch = Math.max(1, Math.round(nh * scale));
-                    const canvas = document.createElement('canvas');
-                    canvas.width = cw;
-                    canvas.height = ch;
-                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-                    if (ctx) {
-                        ctx.drawImage(img, 0, 0, cw, ch);
-                        srcArg = canvas;
-                        qArg = 1;
+                const sample = computeVibrantSampleParams(nw, nh, quality);
+                const pageOrigin = typeof window !== 'undefined' ? String(window.location?.origin || '') : '';
+                if (sample.shouldDownscale && isVibrantOriginCleanForSharedCanvas(img, pageOrigin)) {
+                    const surface = getSharedCanvas(sample.width, sample.height);
+                    if (surface) {
+                        surface.ctx.drawImage(img, 0, 0, sample.width, sample.height);
+                        srcArg = surface.canvas;
+                        qArg = sample.quality;
+                        usedSharedCanvas = true;
                         stats.vibrantDownscaled++;
                     }
                 }
-            } catch {}
+            } catch {
+                if (srcArg === sharedCanvas) {
+                    sharedCanvas = null;
+                    sharedCtx = null;
+                }
+                srcArg = img;
+                qArg = quality;
+                usedSharedCanvas = false;
+            }
 
-            const inst = new RealVibrant(srcArg, colorCount, qArg);
+            let inst;
+            try {
+                inst = new RealVibrant(srcArg, colorCount, qArg);
+            } catch (err) {
+                if (!usedSharedCanvas) throw err;
+                sharedCanvas = null;
+                sharedCtx = null;
+                inst = new RealVibrant(img, colorCount, quality);
+            }
             if (key && inst && typeof inst.swatches === 'function') {
                 const ser = serializeSwatches(inst.swatches());
                 if (ser) store.set(key, ser);
@@ -1099,6 +1280,7 @@ export function installV9IframeAndVibrantScheduler() {
             stats.mobileScriptGated = s.mobileScriptGated || 0;
         };
 
+        const isMobileStagger = detectMobileLanClient(window);
         /** @type {ReturnType<typeof createThIframeScheduler>} */
         const scheduler = createThIframeScheduler({
             heavyBytes: 120000,
@@ -1107,6 +1289,10 @@ export function installV9IframeAndVibrantScheduler() {
             chatSwitchMaxHoldMs: 450,
             sameElDedupMs: 4000,
             perTick: 1,
+            mobileStagger: isMobileStagger,
+            mobileScriptHeavyBytes: 1024,
+            mobileHeavyYieldMs: 48,
+            mobileHeavyYieldThreshold: 153600,
             storage,
             applySrcdoc: (el, val) => origSet.call(el, val),
             scheduleTick: (fn) => {

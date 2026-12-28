@@ -116,8 +116,6 @@ export const CORE_PATCH_SIDECARS = {
     ],
     patch_v10_server_plugin: [
         ['templates/st-v10-server-plugin.mjs', 'plugins/st-lagfix-server/index.mjs', 'plugins/st-lagfix-server/index.mjs'],
-        ['templates/st-companion-relay.mjs', 'plugins/st-lagfix-server/st-companion-relay.mjs', 'plugins/st-lagfix-server/st-companion-relay.mjs'],
-        ['templates/st-lite-companion-ui.mjs', 'plugins/st-lagfix-server/st-lite-companion-ui.mjs', 'plugins/st-lagfix-server/st-lite-companion-ui.mjs'],
     ],
 };
 
@@ -459,7 +457,8 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes('caches.thumbnails')
         && src.includes('Math.round(mb * 0.03)')
         && src.includes(PATCH_ANCHOR_MARKERS.THUMB_ETAG_V52)
-        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_MISSING_CACHE_V114),
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_MISSING_CACHE_V114)
+        && src.includes(PATCH_ANCHOR_MARKERS.THUMB_WEBP_LAN_V153),
     'patch_openai_presets_lazy::src/endpoints/presets.js': (src) =>
         src.includes("router.post('/st-get-openai'")
         && src.includes('caches.presets')
@@ -508,7 +507,7 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes("document.documentElement.style.setProperty('--slide-mes-x-start'") || src.includes('_stSwipeLocalVarsV14'))
         && (!src.includes('function getMessageTextHTML(') || src.includes('_stSwipeHtmlLruV14'))
         && (!src.includes('async function messageEditCancel(') || src.includes('_stEditCancelSnapshotsV14'))
-        && (!src.includes('export async function getSettings(') || /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,600}X-ST-Mobile-Hydrate/.test(src)),
+        && (!src.includes('export async function getSettings(') || /export async function getSettings\([\s\S]{0,800}st_speedboost_prefs_v2[\s\S]{0,300}iosThinClient === 'off'[\s\S]{0,600}X-ST-Mobile-Hydrate/.test(src)),
     'patch_frontend_render_perf::public/scripts/PromptManager.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.FAST_PROMPT_TOGGLE_V51)
         && src.includes(PATCH_ANCHOR_MARKERS.LAZY_DRAG_V7)

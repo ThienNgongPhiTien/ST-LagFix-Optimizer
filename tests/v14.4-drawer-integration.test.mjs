@@ -1745,7 +1745,7 @@ test('V14.4.2-Theme: Control Center header shortcut, Tab 2 Theme Studio live pre
     });
 });
 
-test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loopback only, opens 2-mode QR modal cleanly, and preserves index.js < 650 & CSS prohibitions', async () => {
+test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loopback only, opens 1-mode Real ST LAN QR modal cleanly, and preserves index.js < 650 & CSS prohibitions', async () => {
     const { createDrawerUi } = await import('../extensions/ST-SpeedBoost/drawer-ui.js');
 
     // 1. PC loopback (127.0.0.1)
@@ -1763,38 +1763,11 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
                     ok: true,
                     listen: true,
                     whitelistMode: false,
-                    companionLiteSupported: true,
                     port: 8000,
-                    recommendedIp: '192.168.1.50',
-                    primary: { name: 'Wi-Fi', address: '192.168.1.50', subnetCidr: '192.168.1.0/24' },
-                    urls: [{ name: 'Wi-Fi', address: '192.168.1.50', url: 'http://192.168.1.50:8000' }],
+                    recommendedIp: '198.51.100.50',
+                    primary: { name: 'Wi-Fi', address: '198.51.100.50', subnetCidr: '198.51.100.0/24' },
+                    urls: [{ name: 'Wi-Fi', address: '198.51.100.50', url: 'http://198.51.100.50:8000' }],
                 }),
-            };
-        }
-        if (u.includes('/api/plugins/st-lagfix-server/lite-host-register')) {
-            envPc.fetchCalls.push({ url: u, init });
-            return {
-                ok: true,
-                status: 200,
-                headers: { get: () => 'application/json' },
-                json: async () => ({
-                    ok: true,
-                    hostId: 'host-test-1',
-                    pairToken: 'tok-test-123456',
-                    pin: '',
-                    pinRequired: false,
-                    expiresAt: Date.now() + 600_000,
-                    epoch: 1,
-                }),
-            };
-        }
-        if (u.includes('/api/plugins/st-lagfix-server/lite-host-revoke') || u.includes('/api/plugins/st-lagfix-server/lite-host-state')) {
-            envPc.fetchCalls.push({ url: u, init });
-            return {
-                ok: true,
-                status: 200,
-                headers: { get: () => 'application/json' },
-                json: async () => ({ ok: true }),
             };
         }
         return baseFetchPc(url, init);
@@ -1818,11 +1791,6 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
         assert.ok(lanQrMount, 'Tab 3 must preserve #st_sb_lan_qr_mount for backward compatibility');
 
         assert.equal(
-            envPc.fetchCalls.some((c) => c.url.includes('lite-host-register')),
-            false,
-            'Cold drawer mount must NOT call /lite-host-register',
-        );
-        assert.equal(
             envPc.doc.getElementById('st_sb_lan_qr_modal_backdrop'),
             null,
             'QR modal must not mount before user click',
@@ -1834,19 +1802,16 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
         const qrBackdrop = envPc.doc.getElementById('st_sb_lan_qr_modal_backdrop');
         assert.ok(qrBackdrop, 'Clicking #st_sb_open_qr_modal_btn must mount #st_sb_lan_qr_modal_backdrop');
         assert.equal(qrBackdrop.style.display, 'flex', 'QR modal backdrop must open visibly');
-        assert.equal(envPc.doc.getElementById('st_sb_qr_tab_lite')?.getAttribute('aria-selected'), 'true', 'QR modal must open in lite mode by default');
-        assert.ok(
-            envPc.fetchCalls.some((c) => c.url.includes('lite-host-register')),
-            'Opening Lite QR modal must lazily load companion-host and register host',
-        );
+        assert.equal(envPc.doc.getElementById('st_sb_qr_tab_lite'), null, 'Simplified QR modal must not render Lite tab');
+        assert.equal(envPc.doc.getElementById('st_sb_qr_url_code')?.textContent, 'http://198.51.100.50:8000');
 
         envPc.doc.getElementById('st_sb_qr_modal_close')?.click();
         assert.equal(qrBackdrop.style.display, 'none', 'Closing QR modal hides backdrop');
 
         tab3QrBtn.click();
         await new Promise((r) => setTimeout(r, 20));
-        assert.equal(qrBackdrop.style.display, 'flex', 'Tab 3 shortcut button must also open QR modal in lite mode');
-        assert.equal(envPc.doc.getElementById('st_sb_qr_tab_lite')?.getAttribute('aria-selected'), 'true');
+        assert.equal(qrBackdrop.style.display, 'flex', 'Tab 3 shortcut button must also open Real ST LAN QR modal');
+        assert.equal(envPc.doc.getElementById('st_sb_qr_url_code')?.textContent, 'http://198.51.100.50:8000');
 
         /** @type {any} */ (ui).destroy?.();
         assert.equal(envPc.doc.getElementById('st_sb_lan_qr_modal_backdrop'), null, 'destroy() must tear down QR modal');
@@ -1862,15 +1827,13 @@ test('V15.0-T5: Compact drawer renders 1-tap #st_sb_open_qr_modal_btn on PC loop
         assert.ok(envLan.doc.getElementById('st_sb_open_center_btn'), '#st_sb_open_center_btn must still exist on LAN mobile');
         assert.equal(envLan.doc.getElementById('st_sb_open_qr_modal_btn'), null, '#st_sb_open_qr_modal_btn must NOT render on LAN mobile');
         assert.equal(envLan.doc.getElementById('st_sb_tab3_open_qr_modal_btn'), null, '#st_sb_tab3_open_qr_modal_btn must NOT render on LAN mobile');
-        assert.equal(envLan.fetchCalls.some((c) => c.url.includes('lite-host-register')), false);
 
         /** @type {any} */ (ui).destroy?.();
     });
 
-    // 3. Static contracts, lazy import & CSS prohibitions
+    // 3. Static contracts & CSS prohibitions (0 companion-host references)
     const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/drawer-ui.js'), 'utf8');
-    assert.equal(/^\s*import\s+[^;]*companion-host\.js/m.test(drawerSrc), false, 'drawer-ui.js must NOT eagerly import companion-host.js at top level');
-    assert.match(drawerSrc, /import\(\s*['"]\.\/companion-host\.js['"]\s*\)/, 'drawer-ui.js must dynamically import ./companion-host.js');
+    assert.equal(drawerSrc.includes('companion-host.js'), false, 'drawer-ui.js must not reference deleted companion-host.js');
 
     const fullCss = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
     const section = extractV144Section(fullCss);

@@ -105,7 +105,7 @@ test('V14.3-2 HTTP-LAN .wasm cache & compression: computeStaticCacheControl + li
 
     assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', 'v=14.3.0', false), 'public, max-age=86400');
     assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', 'v=14.3.0', true), 'public, max-age=86400');
-    assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', '', false), 'public, max-age=30');
+    assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', '', false), 'public, max-age=300');
     assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', '', true), 'no-cache');
     assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', '', false, '60'), 'public, max-age=60');
     assert.equal(computeStaticCacheControl('/scripts/st-lagfix-core.wasm', '', false, '0'), 'no-cache');
@@ -211,7 +211,7 @@ test('V14.3-2 HTTP-LAN .wasm cache & compression: computeStaticCacheControl + li
         assert.equal(lanUnversionedZstd.passedNext, false);
         assert.equal(lanUnversionedZstd.res.statusCode, 200);
         assert.equal(lanUnversionedZstd.res.headers['content-type'], 'application/wasm');
-        assert.equal(lanUnversionedZstd.res.headers['cache-control'], 'public, max-age=30');
+        assert.equal(lanUnversionedZstd.res.headers['cache-control'], 'public, max-age=300');
         assert.ok(lanUnversionedZstd.res.headers.etag?.startsWith('W/"'));
         assert.equal(lanUnversionedZstd.res.headers['content-encoding'], 'zstd');
         assert.ok(lanUnversionedZstd.res.body && lanUnversionedZstd.res.body.length < sourceWasm.length);

@@ -322,10 +322,6 @@ export function createDrawerUi(handle = {}) {
     let lanQrHandle = null;
     /** @type {ReturnType<typeof createLanQrModal> | null} */
     let lanQrModal = null;
-    /** @type {Promise<any> | null} */
-    let companionHostPromise = null;
-    /** @type {any} */
-    let companionHostHandle = null;
     /** @type {(() => void) | null} */
     let cleanupFn = null;
 
@@ -337,41 +333,17 @@ export function createDrawerUi(handle = {}) {
         }
     };
 
-    const ensureCompanionHost = () => {
-        if (!companionHostPromise) {
-            companionHostPromise = import('./companion-host.js')
-                .then(({ createCompanionHost }) => {
-                    const host = createCompanionHost({
-                        win: window,
-                        doc: document,
-                        fetchFn: (input, init) => fetch(input, init),
-                    });
-                    companionHostHandle = host;
-                    return host;
-                })
-                .catch((err) => {
-                    companionHostPromise = null;
-                    throw err;
-                });
-        }
-        return companionHostPromise;
-    };
-
-    /**
-     * @param {'lite' | 'full'} [initialMode]
-     */
-    const openLanQrModal = async (initialMode = 'lite') => {
+    const openLanQrModal = async () => {
         if (!lanQrModal) {
             lanQrModal = createLanQrModal({
                 doc: document,
                 win: window,
                 nav: typeof navigator !== 'undefined' ? navigator : window?.navigator,
                 fetchFn: (input, init) => fetch(input, init),
-                ensureCompanionHost,
                 onStateChange: () => syncLanQrModalTheme(),
             });
         }
-        await lanQrModal.open(initialMode);
+        await lanQrModal.open();
         syncLanQrModalTheme();
     };
 
@@ -526,7 +498,7 @@ export function createDrawerUi(handle = {}) {
                     ${SVG_LIGHTNING}
                     <span>Mở Trung Tâm Điều Khiển ST-LagFix</span>
                   </button>
-                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR kết nối điện thoại (Chế độ Siêu Nhẹ Lite hoặc ST Đầy Đủ)">
+                  ${isLoopbackHost ? `<button type="button" class="st-cc-qr-btn" id="st_sb_open_qr_modal_btn" title="Hiện mã QR mở trực tiếp SillyTavern qua Wi-Fi LAN trên iPhone &amp; Android">
                     <span aria-hidden="true">📱</span>
                     <span>Mã QR Điện Thoại</span>
                   </button>` : ''}
@@ -677,10 +649,10 @@ export function createDrawerUi(handle = {}) {
 
         const mobileTabHtml = `
           <div class="st-cc-card">
-            <h3 class="st-cc-card-title">Kết Nối Điện Thoại Qua Wi-Fi LAN</h3>
-            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">⚡ Mở Popup Mã QR 2 Chế Độ (Lite / ST Đầy Đủ)</button></div>` : ''}
+            <h3 class="st-cc-card-title">Kết Nối Điện Thoại (Android &amp; iPhone qua Wi-Fi LAN)</h3>
+            ${isLoopbackHost ? `<div style="margin:4px 0 8px;"><button type="button" class="st-cc-qr-btn st-cc-qr-btn--tab3" id="st_sb_tab3_open_qr_modal_btn">📱 Mở Popup Mã QR Điện Thoại (Android &amp; iPhone • SillyTavern LAN)</button></div>` : ''}
             <div id="st_sb_lan_qr_mount" style="display:none;"></div>
-            <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>).</div>
+            <div class="st-cc-card-desc">Mã QR LAN chỉ hiển thị khi bạn mở SillyTavern trực tiếp trên máy tính chủ (<code>127.0.0.1</code> / <code>localhost</code>). Chế độ mặc định cân bằng cho <b>Điện thoại (Android &amp; iPhone qua Wi-Fi LAN)</b>: <b>Đủ 100% extension &amp; script thứ 3, tự dàn tải mượt</b>; các bộ chặn nặng bên dưới đều là tùy chọn bật thêm cho máy RAM yếu.</div>
           </div>
 
           <div class="st-cc-card">
@@ -695,7 +667,7 @@ export function createDrawerUi(handle = {}) {
                 </select>
               </label>
               <span class="st-speedboost-hint" id="st_sb_ios_thin_hint" style="margin-top:0;">
-                Tối ưu cho cả iOS &amp; Android qua LAN (tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
+                Áp dụng đồng nhất cho Điện thoại (Android &amp; iPhone qua Wi-Fi LAN) ở chế độ cân bằng mặc định: Đủ 100% extension &amp; script thứ 3, tự dàn tải mượt (giảm blur GPU, tạm dừng animation khi ẩn tab, ảo hóa chat &amp; ảnh WebP; tự tắt trên PC &amp; Termux RAM cao). Chỉ lưu riêng trên trình duyệt máy này (<code>localStorage</code>), không ảnh hưởng máy chủ.
               </span>
             </div>
 
@@ -703,13 +675,13 @@ export function createDrawerUi(handle = {}) {
               <label for="st_sb_display_img_proxy" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:0;">
                 <b>Proxy thu nhỏ ảnh WebP khi hiển thị (Giảm băng thông Wi-Fi &amp; VRAM)</b>
                 <select id="st_sb_display_img_proxy" class="text_pole" style="width:auto; min-width:210px; margin:0; padding:4px 8px; font-size:12px;">
-                  <option value="auto" ${(prefs.displayImageProxy ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (Chỉ Android / LAN — PC tắt)</option>
+                  <option value="auto" ${(prefs.displayImageProxy ?? 'auto') === 'auto' ? 'selected' : ''}>Tự động (Android &amp; iPhone LAN — PC tắt)</option>
                   <option value="off" ${prefs.displayImageProxy === 'off' ? 'selected' : ''}>Tắt (100% ảnh gốc)</option>
                   <option value="on" ${prefs.displayImageProxy === 'on' ? 'selected' : ''}>Bật thủ công (Mọi thiết bị)</option>
                 </select>
               </label>
               <span class="st-speedboost-hint" id="st_sb_img_proxy_hint" style="margin-top:0;">
-                Mặc định TẮT trên PC (<code>127.0.0.1</code> / <code>localhost</code>), chỉ tự bật trên Android hoặc truy cập qua LAN. Không bao giờ sửa file ảnh gốc, bỏ qua ảnh động GIF/APNG/WebP, bấm ảnh vẫn mở bản gốc full-res.
+                Mặc định TẮT trên PC (<code>127.0.0.1</code> / <code>localhost</code>), tự bật đồng nhất cho Điện thoại (Android &amp; iPhone qua Wi-Fi LAN). Không bao giờ sửa file ảnh gốc, bỏ qua ảnh động GIF/APNG/WebP, bấm ảnh vẫn mở bản gốc full-res.
               </span>
             </div>
 
@@ -723,7 +695,7 @@ export function createDrawerUi(handle = {}) {
           </div>
 
           <div class="st-cc-card">
-            <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ Trên Thiết Bị Này</h3>
+            <h3 class="st-cc-card-title">Bộ Lọc Extension Cục Bộ (Tùy Chọn Máy RAM Yếu — Android &amp; iPhone)</h3>
             <div id="st_sb_local_ext_filter_root"></div>
           </div>
           <div id="st_sb_mobile_super_opt_root"></div>
@@ -1386,12 +1358,15 @@ export function createDrawerUi(handle = {}) {
             }
         };
 
+        const isMobileDock = detectMobileDockEnv();
         floatingDock = createFloatingDockController({
             win: window,
             doc: document,
             storage: getSafeLocalStorage(),
-            isMobile: detectMobileDockEnv(),
+            isMobile: isMobileDock,
             isLan: !isLoopbackHost && Boolean(getActiveHostname()),
+            deferInitialRescan: isMobileDock,
+            bootSettleMs: isMobileDock ? 2200 : 800,
             onBeforeEnable: () => {
                 applyHideFloatingWidgetsPref(false, prefs, document);
                 syncHideCbUi(false);
@@ -1425,10 +1400,10 @@ export function createDrawerUi(handle = {}) {
             controlCenter?.open('overview', ev?.currentTarget || document.getElementById('st_sb_open_center_btn'));
         });
         document.getElementById('st_sb_open_qr_modal_btn')?.addEventListener('click', () => {
-            openLanQrModal('lite').catch(() => {});
+            openLanQrModal().catch(() => {});
         });
         document.getElementById('st_sb_tab3_open_qr_modal_btn')?.addEventListener('click', () => {
-            openLanQrModal('lite').catch(() => {});
+            openLanQrModal().catch(() => {});
         });
         document.getElementById('st_sb_quick_dock')?.addEventListener('change', (ev) => {
             const cb = /** @type {HTMLInputElement | null} */ (ev.currentTarget || document.getElementById('st_sb_quick_dock'));
@@ -1561,7 +1536,7 @@ export function createDrawerUi(handle = {}) {
                     : (tier === 'standard'
                         ? 'Đang BẬT mức Tiêu chuẩn (Standard) trên máy này'
                         : 'Đang TẮT trên máy này');
-                hint.textContent = `${stateLabel}. Áp dụng cho iOS & Android qua LAN; chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng máy chủ.`;
+                hint.textContent = `${stateLabel}. Áp dụng đồng nhất cho Điện thoại (Android & iPhone qua Wi-Fi LAN) ở chế độ cân bằng mặc định: Đủ 100% extension & script thứ 3, tự dàn tải mượt; chỉ lưu riêng trên trình duyệt máy này (localStorage), không ảnh hưởng máy chủ.`;
             }
 
             let quickChecked = false;
@@ -1649,7 +1624,7 @@ export function createDrawerUi(handle = {}) {
                 const stateLabel = !pluginAvail
                     ? 'Đang TẮT (Server Plugin chưa bật — ảnh gốc 100%)'
                     : (activeNow ? 'Đang BẬT trên phiên này' : 'Đang TẮT trên phiên này (ảnh gốc 100%)');
-                hint.textContent = `${stateLabel}. Mặc định tự bật trên Android / LAN, tắt trên PC (127.0.0.1 / localhost). File gốc trên ổ cứng không đổi; ảnh động giữ nguyên; bấm ảnh vẫn mở full-res.`;
+                hint.textContent = `${stateLabel}. Mặc định tự bật đồng nhất cho Điện thoại (Android & iPhone qua Wi-Fi LAN), tắt trên PC (127.0.0.1 / localhost). File gốc trên ổ cứng không đổi; ảnh động giữ nguyên; bấm ảnh vẫn mở full-res.`;
             }
         };
         document.getElementById('st_sb_display_img_proxy')?.addEventListener('change', (ev) => {
@@ -2275,9 +2250,6 @@ export function createDrawerUi(handle = {}) {
             mobileSuperOptHandle = null;
             lanQrModal?.destroy?.();
             lanQrModal = null;
-            companionHostHandle?.destroy?.();
-            companionHostHandle = null;
-            companionHostPromise = null;
             lanQrHandle?.destroy?.();
             lanQrHandle = null;
             floatingDock?.destroy?.();

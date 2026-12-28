@@ -2,7 +2,6 @@
 // @ts-check
 
 export const LAN_INFO_ENDPOINT = '/api/plugins/st-lagfix-server/lan-info';
-export const LITE_COMPANION_ENDPOINT = '/api/plugins/st-lagfix-server/lite';
 
 /**
  * @typedef {{
@@ -613,20 +612,6 @@ async function copyUrlSafe(text, doc, nav) {
  */
 
 /**
- * Builds the Lite Companion QR URL placing pairToken strictly in the URL fragment (`#t=`), never query string.
- * @param {string} baseUrl
- * @param {string} pairToken
- * @returns {string}
- */
-export function buildLiteCompanionQrUrl(baseUrl, pairToken) {
-    const cleanBase = String(baseUrl ?? '').trim().split(/[?#]/)[0].replace(/\/+$/, '');
-    if (!cleanBase) return '';
-    const cleanToken = String(pairToken ?? '').trim();
-    if (!cleanToken) return `${cleanBase}${LITE_COMPANION_ENDPOINT}`;
-    return `${cleanBase}${LITE_COMPANION_ENDPOINT}#t=${encodeURIComponent(cleanToken)}`;
-}
-
-/**
  * @param {LanInfoUrlEntry} entry
  * @returns {string}
  */
@@ -1124,35 +1109,6 @@ export function mountInStLanQrWidget(containerEl, opts = {}) {
     };
 }
 
-/**
- * @typedef {{
- *   state: 'idle' | 'starting' | 'standby' | 'active' | 'other_tab' | 'replaced' | 'error' | string,
- *   running: boolean,
- *   hostId?: string,
- *   pairToken?: string,
- *   pin?: string,
- *   pinRequired?: boolean,
- *   expiresAt?: number,
- *   epoch?: number,
- *   clientCount?: number,
- *   error?: string,
- *   lastError?: string | null,
- * }} CompanionHostStatusView
- */
-
-/**
- * @typedef {{
- *   start: (opts?: { pinRequired?: boolean, force?: boolean }) => Promise<CompanionHostStatusView>,
- *   stop: () => void,
- *   isRunning: () => boolean,
- *   getStatus: () => CompanionHostStatusView,
- *   subscribeStatus: (cb: (status: CompanionHostStatusView) => void) => () => void,
- *   rotatePairing: (opts?: { pinRequired?: boolean }) => Promise<any>,
- *   revokeAll: () => Promise<any>,
- *   destroy?: () => void,
- * }} CompanionHostHandle
- */
-
 const MODAL_LISTEN_WARN_PC = 'SillyTavern đang chỉ nghe trên PC (listen: false). Hãy mở ST-LagFix Optimizer bấm 1 nút Bật LAN + mở Windows Firewall và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
 const MODAL_LISTEN_WARN_ANDROID = 'SillyTavern trên máy chủ Android (Termux) đang chỉ nghe nội bộ (listen: false). Hãy mở ST-LagFix Optimizer bấm Bật LAN + bật giữ máy (termux-wake-lock) và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
 const MODAL_LISTEN_WARN_POSIX = 'SillyTavern đang chỉ nghe nội bộ (listen: false). Hãy mở ST-LagFix Optimizer bấm Bật LAN và khởi động lại ST 1 lần; từ các lần sau bạn quét QR trực tiếp ngay tại đây.';
@@ -1216,65 +1172,18 @@ function normalizeLanInfoEntries(data) {
 }
 
 /**
- * @param {string | null | undefined} rawPin
- * @returns {string}
- */
-function formatPin6(rawPin) {
-    const clean = String(rawPin ?? '').trim();
-    if (!clean) return '';
-    const digits = clean.replace(/\D+/g, '');
-    if (digits.length === 6) {
-        return `${digits.slice(0, 3)} - ${digits.slice(3)}`;
-    }
-    return clean;
-}
-
-/**
- * @param {CompanionHostStatusView | null} status
- * @returns {{ text: string, color: string }}
- */
-function describeHostStatus(status) {
-    const state = String(status?.state || 'idle');
-    if (state === 'active') {
-        const count = Number.isFinite(Number(status?.clientCount)) && Number(status?.clientCount) > 0
-            ? Math.trunc(Number(status?.clientCount))
-            : 1;
-        return { text: `● ${count} thiết bị đang kết nối`, color: '#34d399' };
-    }
-    if (state === 'standby') {
-        return { text: '● Đang chờ điện thoại', color: '#38bdf8' };
-    }
-    if (state === 'starting') {
-        return { text: '⏳ Đang khởi động PC Host...', color: '#bae6fd' };
-    }
-    if (state === 'other_tab') {
-        return { text: '● Tab PC khác đang giữ Host', color: '#fbbf24' };
-    }
-    if (state === 'replaced') {
-        return { text: '● Tab PC khác đã tiếp quản Host', color: '#fbbf24' };
-    }
-    if (state === 'error') {
-        const detail = String(status?.error || status?.lastError || 'Không thể khởi động Host').trim();
-        return { text: `⚠️ ${detail}`, color: '#f87171' };
-    }
-    return { text: '● Đã tắt', color: '#94a3b8' };
-}
-
-/**
- * Creates a reusable 2-mode LAN QR modal (Lite Companion + Full SillyTavern LAN).
+ * Creates a clean 1-mode Real SillyTavern LAN QR modal (works directly on iPhone & Android).
  * @param {{
  *   doc?: any,
  *   win?: any,
  *   nav?: any,
  *   fetchFn?: typeof fetch,
- *   ensureCompanionHost?: () => Promise<CompanionHostHandle> | CompanionHostHandle,
- *   onStateChange?: (state: { open: boolean, mode: 'lite' | 'full', hostStatus: CompanionHostStatusView | null }) => void,
+ *   onStateChange?: (state: { open: boolean }) => void,
  * }} [opts]
  * @returns {{
- *   open: (initialMode?: 'lite' | 'full') => Promise<void>,
+ *   open: () => Promise<void>,
  *   close: () => void,
  *   isOpen: () => boolean,
- *   getMode: () => 'lite' | 'full',
  *   destroy: () => void,
  * }}
  */
@@ -1286,22 +1195,14 @@ export function createLanQrModal(opts = {}) {
     const fetchFn = typeof safeOpts.fetchFn === 'function'
         ? safeOpts.fetchFn
         : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-    const ensureCompanionHost = typeof safeOpts.ensureCompanionHost === 'function'
-        ? safeOpts.ensureCompanionHost
-        : null;
     const onStateChange = typeof safeOpts.onStateChange === 'function'
         ? safeOpts.onStateChange
         : null;
 
     let destroyed = false;
     let modalOpen = false;
-    /** @type {'lite' | 'full'} */
-    let currentMode = 'lite';
     let lanInfoLoadedThisOpen = false;
     let reqSeq = 0;
-    let userManuallyStopped = false;
-    let hostBusy = false;
-    let actionError = '';
 
     /** @type {any} */
     let lanInfo = null;
@@ -1312,15 +1213,6 @@ export function createLanQrModal(opts = {}) {
     let selectedUrl = '';
     let activeDisplayUrl = '';
 
-    /** @type {CompanionHostHandle | null} */
-    let hostHandle = null;
-    /** @type {Promise<CompanionHostHandle | null> | null} */
-    let hostAcquirePromise = null;
-    /** @type {(() => void) | null} */
-    let hostUnsub = null;
-    /** @type {CompanionHostStatusView | null} */
-    let hostStatus = null;
-
     /** @type {ReturnType<typeof setTimeout> | null} */
     let copyResetTimer = null;
 
@@ -1330,36 +1222,6 @@ export function createLanQrModal(opts = {}) {
     let refreshBtn = null;
     /** @type {any} */
     let closeBtn = null;
-    /** @type {any} */
-    let tabLiteBtn = null;
-    /** @type {any} */
-    let tabFullBtn = null;
-    /** @type {any} */
-    let fullDescEl = null;
-    /** @type {any} */
-    let litePanelEl = null;
-    /** @type {any} */
-    let hostStatusEl = null;
-    /** @type {any} */
-    let hostToggleEl = null;
-    /** @type {any} */
-    let takeoverBtn = null;
-    /** @type {any} */
-    let pinToggleEl = null;
-    /** @type {any} */
-    let revokeBtn = null;
-    /** @type {any} */
-    let pinBoxEl = null;
-    /** @type {any} */
-    let pinCodeEl = null;
-    /** @type {any} */
-    let multiUserNoteEl = null;
-    /** @type {any} */
-    let liteFallbackEl = null;
-    /** @type {any} */
-    let liteFallbackMsgEl = null;
-    /** @type {any} */
-    let fallbackToFullBtn = null;
     /** @type {any} */
     let listenWarnEl = null;
     /** @type {any} */
@@ -1372,6 +1234,8 @@ export function createLanQrModal(opts = {}) {
     let errorEl = null;
     /** @type {any} */
     let bodyEl = null;
+    /** @type {any} */
+    let nicRowEl = null;
     /** @type {any} */
     let nicSelectEl = null;
     /** @type {any} */
@@ -1388,11 +1252,7 @@ export function createLanQrModal(opts = {}) {
     const emitState = () => {
         if (!onStateChange) return;
         try {
-            onStateChange({
-                open: modalOpen,
-                mode: currentMode,
-                hostStatus: hostStatus ? { ...hostStatus } : null,
-            });
+            onStateChange({ open: modalOpen });
         } catch {}
     };
 
@@ -1435,89 +1295,6 @@ export function createLanQrModal(opts = {}) {
     const getSelectedEntry = () => {
         if (currentEntries.length === 0) return null;
         return currentEntries.find((e) => e.url === selectedUrl) || currentEntries[0];
-    };
-
-    /**
-     * @returns {Promise<CompanionHostHandle | null>}
-     */
-    const acquireHost = async () => {
-        if (hostHandle) return hostHandle;
-        if (!ensureCompanionHost) return null;
-        if (hostAcquirePromise) return hostAcquirePromise;
-        const pending = Promise.resolve()
-            .then(() => ensureCompanionHost())
-            .then((resolved) => {
-                if (destroyed) return null;
-                if (!resolved || typeof resolved.getStatus !== 'function') return null;
-                hostHandle = resolved;
-                hostStatus = resolved.getStatus();
-                if (typeof resolved.subscribeStatus === 'function') {
-                    if (hostUnsub) {
-                        try {
-                            hostUnsub();
-                        } catch {}
-                        hostUnsub = null;
-                    }
-                    hostUnsub = resolved.subscribeStatus((nextStatus) => {
-                        if (destroyed) return;
-                        hostStatus = nextStatus ? { ...nextStatus } : resolved.getStatus();
-                        render();
-                        emitState();
-                    });
-                }
-                return hostHandle;
-            })
-            .finally(() => {
-                if (hostAcquirePromise === pending) hostAcquirePromise = null;
-            });
-        hostAcquirePromise = pending;
-        return pending;
-    };
-
-    const ensureLiteHostReady = async () => {
-        if (destroyed || !modalOpen || currentMode !== 'lite') return;
-        if (lanInfoError || !lanInfo || lanInfo.companionLiteSupported !== true) return;
-        if (hostBusy) return;
-        hostBusy = true;
-        try {
-            const host = await acquireHost();
-            if (!host || destroyed) return;
-            const st = host.getStatus();
-            hostStatus = st;
-            if (!userManuallyStopped && st.state === 'idle' && !st.running) {
-                hostStatus = { ...st, state: 'starting' };
-                render();
-                try {
-                    const started = await host.start();
-                    if (!destroyed) {
-                        hostStatus = started || host.getStatus();
-                    }
-                } catch (err) {
-                    if (!destroyed) {
-                        hostStatus = {
-                            ...(host.getStatus() || { running: false }),
-                            state: 'error',
-                            running: false,
-                            error: String(err?.message || 'Không thể khởi động PC Host'),
-                        };
-                    }
-                }
-            }
-        } catch (err) {
-            if (!destroyed) {
-                hostStatus = {
-                    state: 'error',
-                    running: false,
-                    error: String(err?.message || 'Không thể tải module PC Host'),
-                };
-            }
-        } finally {
-            hostBusy = false;
-        }
-        if (!destroyed) {
-            render();
-            emitState();
-        }
     };
 
     const populateNicSelect = () => {
@@ -1626,136 +1403,7 @@ export function createLanQrModal(opts = {}) {
     const render = () => {
         if (!backdropEl || destroyed) return;
 
-        const isLite = currentMode === 'lite';
-        tabLiteBtn.setAttribute('aria-selected', isLite ? 'true' : 'false');
-        tabFullBtn.setAttribute('aria-selected', isLite ? 'false' : 'true');
-        tabLiteBtn.classList.toggle('is-active', isLite);
-        tabFullBtn.classList.toggle('is-active', !isLite);
-        tabLiteBtn.style.background = isLite ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.5)';
-        tabLiteBtn.style.borderColor = isLite ? 'rgba(56,189,248,0.65)' : 'rgba(148,163,184,0.28)';
-        tabFullBtn.style.background = !isLite ? 'rgba(52,211,153,0.2)' : 'rgba(15,23,42,0.5)';
-        tabFullBtn.style.borderColor = !isLite ? 'rgba(52,211,153,0.65)' : 'rgba(148,163,184,0.28)';
-
         renderWarnings();
-
-        const selectedEntry = getSelectedEntry();
-        const origin = selectedEntry ? selectedEntry.url : '';
-
-        if (isLite) {
-            if (fullDescEl) fullDescEl.style.display = 'none';
-            errorEl.style.display = 'none';
-
-            if (lanInfoError) {
-                litePanelEl.style.display = 'none';
-                bodyEl.style.display = 'none';
-                liteFallbackEl.style.display = 'flex';
-                if (lanInfoError.status === 403) {
-                    liteFallbackMsgEl.textContent = '⚠️ Chỉ hiển thị mã QR khi mở SillyTavern trực tiếp trên máy tính (127.0.0.1 / localhost).';
-                    fallbackToFullBtn.style.display = 'none';
-                } else {
-                    liteFallbackMsgEl.textContent = '⚠️ Chế độ Lite Companion cần Server Plugin st-lagfix-server và cấu hình enableServerPlugins: true trong config.yaml (sau đó khởi động lại SillyTavern). Bạn có thể cài/bật 1 chạm trong ST-LagFix Optimizer hoặc chuyển sang Giao Diện ST Đầy Đủ (LAN).';
-                    fallbackToFullBtn.style.display = 'inline-flex';
-                }
-                return;
-            }
-
-            if (lanInfo && lanInfo.companionLiteSupported !== true) {
-                litePanelEl.style.display = 'none';
-                bodyEl.style.display = 'none';
-                liteFallbackEl.style.display = 'flex';
-                liteFallbackMsgEl.textContent = '⚠️ Server Plugin st-lagfix-server hiện tại là phiên bản cũ (chưa hỗ trợ Lite Companion). Hãy mở ST-LagFix Optimizer để cập nhật Server Plugin và khởi động lại SillyTavern 1 lần, hoặc dùng tạm Giao Diện ST Đầy Đủ (LAN).';
-                fallbackToFullBtn.style.display = 'inline-flex';
-                return;
-            }
-
-            liteFallbackEl.style.display = 'none';
-            litePanelEl.style.display = 'flex';
-
-            const st = hostStatus || { state: 'idle', running: false, pairToken: '', pin: '', pinRequired: false, clientCount: 0, error: '' };
-            const badge = describeHostStatus(st);
-            hostStatusEl.textContent = badge.text;
-            hostStatusEl.style.color = badge.color;
-
-            const isRunning = Boolean(st.running) || st.state === 'starting';
-            hostToggleEl.checked = isRunning;
-            hostToggleEl.disabled = hostBusy;
-            hostToggleEl.setAttribute('aria-checked', isRunning ? 'true' : 'false');
-
-            const needsTakeover = st.state === 'other_tab' || st.state === 'replaced';
-            takeoverBtn.style.display = needsTakeover ? 'inline-flex' : 'none';
-            takeoverBtn.disabled = hostBusy;
-
-            const pinEnabled = Boolean(st.pinRequired);
-            pinToggleEl.checked = pinEnabled;
-            pinToggleEl.disabled = hostBusy || !st.running;
-            pinToggleEl.setAttribute('aria-checked', pinEnabled ? 'true' : 'false');
-            revokeBtn.disabled = hostBusy || !st.running;
-
-            const formattedPin = pinEnabled ? formatPin6(st.pin) : '';
-            if (formattedPin) {
-                pinCodeEl.textContent = formattedPin;
-                pinBoxEl.style.display = 'flex';
-            } else {
-                pinCodeEl.textContent = '';
-                pinBoxEl.style.display = 'none';
-            }
-
-            if (lanInfo?.enableUserAccounts === true) {
-                const loginTarget = origin ? `${origin.replace(/\/+$/, '')}/login` : 'http://<lan-ip>:<port>/login';
-                multiUserNoteEl.textContent = `ℹ️ Tài khoản nhiều người dùng đang bật: nếu iPhone báo 403, hãy đăng nhập ST 1 lần tại ${loginTarget} rồi quét lại mã QR.`;
-                multiUserNoteEl.style.display = 'block';
-            } else {
-                multiUserNoteEl.style.display = 'none';
-            }
-
-            if (!lanInfo) {
-                bodyEl.style.display = 'none';
-                return;
-            }
-
-            if (currentEntries.length === 0) {
-                bodyEl.style.display = 'none';
-                const isAndroid = String(lanInfo.hostPlatform || '').toLowerCase() === 'android';
-                errorEl.textContent = isAndroid
-                    ? 'Không phát hiện địa chỉ IPv4 LAN trên máy chủ Android (Termux) — hãy kiểm tra Wi-Fi hoặc Điểm phát sóng.'
-                    : 'Không phát hiện địa chỉ IPv4 LAN — hãy kiểm tra máy tính đã kết nối Wi-Fi hoặc dây mạng LAN chưa.';
-                errorEl.style.display = 'block';
-                return;
-            }
-
-            if (actionError) {
-                errorEl.textContent = actionError;
-                errorEl.style.display = 'block';
-            } else {
-                errorEl.style.display = 'none';
-            }
-
-            bodyEl.style.display = 'flex';
-            if (st.running && st.pairToken) {
-                const liteUrl = buildLiteCompanionQrUrl(origin, st.pairToken);
-                renderQrIntoBox(liteUrl, 'Mã QR Lite Companion');
-            } else {
-                activeDisplayUrl = '';
-                urlCodeEl.textContent = '';
-                copyBtn.disabled = true;
-                httpTipEl.style.display = 'none';
-                if (st.state === 'starting') {
-                    svgBoxEl.textContent = '⏳ Đang khởi động PC Host...';
-                } else if (needsTakeover) {
-                    svgBoxEl.textContent = 'Tab PC khác đang giữ quyền Host — bấm "Chiếm quyền Host" để hiển thị mã QR tại tab này.';
-                } else if (st.state === 'error') {
-                    const errDetail = String(st.error || st.lastError || 'lỗi PC Host').trim();
-                    svgBoxEl.textContent = `Không thể tạo mã QR Lite (${errDetail}).`;
-                } else {
-                    svgBoxEl.textContent = 'PC Host đang tắt — bật công tắc PC Host ở trên để tạo mã QR Lite.';
-                }
-            }
-            return;
-        }
-
-        litePanelEl.style.display = 'none';
-        liteFallbackEl.style.display = 'none';
-        if (fullDescEl) fullDescEl.style.display = 'block';
 
         if (lanInfoError) {
             bodyEl.style.display = 'none';
@@ -1780,15 +1428,19 @@ export function createLanQrModal(opts = {}) {
             return;
         }
 
+        const selectedEntry = getSelectedEntry();
+        const origin = selectedEntry ? selectedEntry.url : '';
+        if (nicRowEl) {
+            nicRowEl.style.display = currentEntries.length > 0 ? 'flex' : 'none';
+        }
         errorEl.style.display = 'none';
         bodyEl.style.display = 'flex';
-        renderQrIntoBox(origin, 'Mã QR truy cập SillyTavern');
+        renderQrIntoBox(origin, 'Mã QR truy cập SillyTavern LAN');
     };
 
     const fetchLanInfo = async () => {
         const mySeq = ++reqSeq;
         lanInfoError = null;
-        actionError = '';
         if (refreshBtn) refreshBtn.disabled = true;
 
         if (!fetchFn) {
@@ -1871,20 +1523,6 @@ export function createLanQrModal(opts = {}) {
         }
     };
 
-    /**
-     * @param {'lite' | 'full'} nextMode
-     */
-    const switchMode = async (nextMode) => {
-        const normalized = nextMode === 'full' ? 'full' : 'lite';
-        currentMode = normalized;
-        actionError = '';
-        render();
-        emitState();
-        if (normalized === 'lite') {
-            await ensureLiteHostReady();
-        }
-    };
-
     const ensureDomMounted = () => {
         if (backdropEl || !doc || typeof doc.createElement !== 'function' || !doc.body) return;
 
@@ -1950,7 +1588,7 @@ export function createLanQrModal(opts = {}) {
         title.style.margin = '0';
         title.style.fontSize = '15px';
         title.style.fontWeight = '700';
-        title.textContent = '📱 Kết nối Điện thoại (Wi-Fi LAN)';
+        title.textContent = '📱 Mã QR Điện Thoại (SillyTavern LAN)';
 
         const headerActions = doc.createElement('div');
         headerActions.style.display = 'flex';
@@ -1984,247 +1622,17 @@ export function createLanQrModal(opts = {}) {
         header.appendChild(headerActions);
         dialog.appendChild(header);
 
-        const tabBar = doc.createElement('div');
-        tabBar.className = 'st-qr-modal-tabs';
-        tabBar.setAttribute('role', 'tablist');
-        tabBar.style.display = 'grid';
-        tabBar.style.gridTemplateColumns = '1fr 1fr';
-        tabBar.style.gap = '6px';
-
-        tabLiteBtn = doc.createElement('button');
-        tabLiteBtn.type = 'button';
-        tabLiteBtn.id = 'st_sb_qr_tab_lite';
-        tabLiteBtn.className = 'st-qr-modal-tab';
-        tabLiteBtn.setAttribute('role', 'tab');
-        tabLiteBtn.setAttribute('data-mode', 'lite');
-        tabLiteBtn.setAttribute('aria-selected', 'true');
-        tabLiteBtn.style.padding = '7px 8px';
-        tabLiteBtn.style.borderRadius = '8px';
-        tabLiteBtn.style.border = '1px solid rgba(56,189,248,0.65)';
-        tabLiteBtn.style.color = '#e2e8f0';
-        tabLiteBtn.style.fontSize = '12px';
-        tabLiteBtn.style.fontWeight = '600';
-        tabLiteBtn.style.cursor = 'pointer';
-        tabLiteBtn.textContent = '⚡ Lite Companion (Khuyên dùng)';
-
-        tabFullBtn = doc.createElement('button');
-        tabFullBtn.type = 'button';
-        tabFullBtn.id = 'st_sb_qr_tab_full';
-        tabFullBtn.className = 'st-qr-modal-tab';
-        tabFullBtn.setAttribute('role', 'tab');
-        tabFullBtn.setAttribute('data-mode', 'full');
-        tabFullBtn.setAttribute('aria-selected', 'false');
-        tabFullBtn.style.padding = '7px 8px';
-        tabFullBtn.style.borderRadius = '8px';
-        tabFullBtn.style.border = '1px solid rgba(148,163,184,0.28)';
-        tabFullBtn.style.color = '#e2e8f0';
-        tabFullBtn.style.fontSize = '12px';
-        tabFullBtn.style.fontWeight = '600';
-        tabFullBtn.style.cursor = 'pointer';
-        tabFullBtn.textContent = '🌐 ST Gốc (100% Giao Diện • Siêu Tối Ưu Mobile)';
-
-        tabBar.appendChild(tabLiteBtn);
-        tabBar.appendChild(tabFullBtn);
-        dialog.appendChild(tabBar);
-
-        fullDescEl = doc.createElement('div');
-        fullDescEl.id = 'st_sb_qr_full_desc';
-        fullDescEl.style.display = 'none';
-        fullDescEl.style.padding = '8px 10px';
-        fullDescEl.style.borderRadius = '8px';
-        fullDescEl.style.background = 'rgba(16,185,129,0.12)';
-        fullDescEl.style.border = '1px solid rgba(52,211,153,0.38)';
-        fullDescEl.style.color = '#d1fae5';
-        fullDescEl.style.fontSize = '12px';
-        fullDescEl.style.lineHeight = '1.45';
-        fullDescEl.textContent = 'Mở giao diện SillyTavern gốc giống hệt PC (đủ 9 tab & bảng thẻ) kèm tự động Siêu Tối Ưu iOS/Mobile LAN (chặn script toàn cục nặng, lọc extension PC ngoài lõi, rút gọn truyền tải LAN không mất save & gom nút nổi).';
-        dialog.appendChild(fullDescEl);
-
-        liteFallbackEl = doc.createElement('div');
-        liteFallbackEl.id = 'st_sb_qr_lite_fallback';
-        liteFallbackEl.className = 'st-qr-modal-fallback';
-        liteFallbackEl.style.display = 'none';
-        liteFallbackEl.style.flexDirection = 'column';
-        liteFallbackEl.style.gap = '8px';
-        liteFallbackEl.style.padding = '10px 12px';
-        liteFallbackEl.style.borderRadius = '8px';
-        liteFallbackEl.style.background = 'rgba(245,158,11,0.14)';
-        liteFallbackEl.style.border = '1px solid rgba(245,158,11,0.45)';
-        liteFallbackEl.style.color = '#fde68a';
-        liteFallbackEl.style.fontSize = '12.5px';
-        liteFallbackEl.style.lineHeight = '1.45';
-
-        liteFallbackMsgEl = doc.createElement('div');
-        liteFallbackMsgEl.id = 'st_sb_qr_lite_fallback_msg';
-
-        fallbackToFullBtn = doc.createElement('button');
-        fallbackToFullBtn.type = 'button';
-        fallbackToFullBtn.id = 'st_sb_qr_fallback_to_full';
-        fallbackToFullBtn.className = 'menu_button';
-        fallbackToFullBtn.style.width = 'auto';
-        fallbackToFullBtn.style.alignSelf = 'flex-start';
-        fallbackToFullBtn.style.margin = '0';
-        fallbackToFullBtn.style.padding = '5px 12px';
-        fallbackToFullBtn.style.fontSize = '12px';
-        fallbackToFullBtn.textContent = '🌐 Chuyển sang ST Đầy Đủ (LAN)';
-
-        liteFallbackEl.appendChild(liteFallbackMsgEl);
-        liteFallbackEl.appendChild(fallbackToFullBtn);
-        dialog.appendChild(liteFallbackEl);
-
-        litePanelEl = doc.createElement('div');
-        litePanelEl.id = 'st_sb_qr_lite_panel';
-        litePanelEl.className = 'st-qr-modal-lite-panel';
-        litePanelEl.style.display = 'flex';
-        litePanelEl.style.flexDirection = 'column';
-        litePanelEl.style.gap = '8px';
-        litePanelEl.style.padding = '9px 10px';
-        litePanelEl.style.borderRadius = '8px';
-        litePanelEl.style.background = 'rgba(30,41,59,0.65)';
-        litePanelEl.style.border = '1px solid rgba(56,189,248,0.28)';
-        litePanelEl.style.fontSize = '12px';
-
-        const hostRow = doc.createElement('div');
-        hostRow.style.display = 'flex';
-        hostRow.style.alignItems = 'center';
-        hostRow.style.justifyContent = 'space-between';
-        hostRow.style.gap = '8px';
-        hostRow.style.flexWrap = 'wrap';
-
-        hostStatusEl = doc.createElement('span');
-        hostStatusEl.id = 'st_sb_qr_host_status';
-        hostStatusEl.style.fontWeight = '600';
-        hostStatusEl.textContent = '● Đã tắt';
-
-        const hostToggleLabel = doc.createElement('label');
-        hostToggleLabel.style.display = 'inline-flex';
-        hostToggleLabel.style.alignItems = 'center';
-        hostToggleLabel.style.gap = '6px';
-        hostToggleLabel.style.margin = '0';
-        hostToggleLabel.style.cursor = 'pointer';
-
-        const hostToggleText = doc.createElement('span');
-        hostToggleText.textContent = 'PC Host';
-
-        const hostSwitchSpan = doc.createElement('span');
-        hostSwitchSpan.className = 'st-cc-switch';
-
-        hostToggleEl = doc.createElement('input');
-        hostToggleEl.type = 'checkbox';
-        hostToggleEl.id = 'st_sb_qr_host_toggle';
-        hostToggleEl.setAttribute('role', 'switch');
-        hostToggleEl.setAttribute('aria-label', 'Bật hoặc tắt PC Host');
-
-        const hostSlider = doc.createElement('span');
-        hostSlider.className = 'st-cc-switch-slider';
-
-        hostSwitchSpan.appendChild(hostToggleEl);
-        hostSwitchSpan.appendChild(hostSlider);
-        hostToggleLabel.appendChild(hostToggleText);
-        hostToggleLabel.appendChild(hostSwitchSpan);
-
-        hostRow.appendChild(hostStatusEl);
-        hostRow.appendChild(hostToggleLabel);
-        litePanelEl.appendChild(hostRow);
-
-        takeoverBtn = doc.createElement('button');
-        takeoverBtn.type = 'button';
-        takeoverBtn.id = 'st_sb_qr_takeover_btn';
-        takeoverBtn.className = 'menu_button';
-        takeoverBtn.style.display = 'none';
-        takeoverBtn.style.width = 'auto';
-        takeoverBtn.style.alignSelf = 'flex-start';
-        takeoverBtn.style.margin = '0';
-        takeoverBtn.style.padding = '5px 12px';
-        takeoverBtn.style.fontSize = '12px';
-        takeoverBtn.textContent = '⚡ Chiếm quyền Host';
-        litePanelEl.appendChild(takeoverBtn);
-
-        const secRow = doc.createElement('div');
-        secRow.style.display = 'flex';
-        secRow.style.alignItems = 'center';
-        secRow.style.justifyContent = 'space-between';
-        secRow.style.gap = '8px';
-        secRow.style.flexWrap = 'wrap';
-
-        const pinLabel = doc.createElement('label');
-        pinLabel.style.display = 'inline-flex';
-        pinLabel.style.alignItems = 'center';
-        pinLabel.style.gap = '6px';
-        pinLabel.style.margin = '0';
-        pinLabel.style.cursor = 'pointer';
-
-        const pinSwitchSpan = doc.createElement('span');
-        pinSwitchSpan.className = 'st-cc-switch';
-
-        pinToggleEl = doc.createElement('input');
-        pinToggleEl.type = 'checkbox';
-        pinToggleEl.id = 'st_sb_qr_pin_toggle';
-        pinToggleEl.setAttribute('role', 'switch');
-        pinToggleEl.setAttribute('aria-label', 'Bật mã PIN 6 số');
-
-        const pinSlider = doc.createElement('span');
-        pinSlider.className = 'st-cc-switch-slider';
-
-        const pinText = doc.createElement('span');
-        pinText.textContent = 'Bật mã PIN 6 số';
-
-        pinSwitchSpan.appendChild(pinToggleEl);
-        pinSwitchSpan.appendChild(pinSlider);
-        pinLabel.appendChild(pinSwitchSpan);
-        pinLabel.appendChild(pinText);
-
-        revokeBtn = doc.createElement('button');
-        revokeBtn.type = 'button';
-        revokeBtn.id = 'st_sb_qr_revoke_btn';
-        revokeBtn.className = 'menu_button';
-        revokeBtn.style.width = 'auto';
-        revokeBtn.style.margin = '0';
-        revokeBtn.style.padding = '4px 10px';
-        revokeBtn.style.fontSize = '11.5px';
-        revokeBtn.textContent = '↻ Đổi mã / Ngắt mọi thiết bị';
-
-        secRow.appendChild(pinLabel);
-        secRow.appendChild(revokeBtn);
-        litePanelEl.appendChild(secRow);
-
-        pinBoxEl = doc.createElement('div');
-        pinBoxEl.id = 'st_sb_qr_pin_box';
-        pinBoxEl.style.display = 'none';
-        pinBoxEl.style.alignItems = 'center';
-        pinBoxEl.style.justifyContent = 'center';
-        pinBoxEl.style.gap = '8px';
-        pinBoxEl.style.padding = '6px 10px';
-        pinBoxEl.style.borderRadius = '6px';
-        pinBoxEl.style.background = 'rgba(15,23,42,0.75)';
-        pinBoxEl.style.border = '1px solid rgba(56,189,248,0.45)';
-
-        const pinBoxLabel = doc.createElement('span');
-        pinBoxLabel.textContent = 'Mã PIN 6 số:';
-
-        pinCodeEl = doc.createElement('code');
-        pinCodeEl.id = 'st_sb_qr_pin_code';
-        pinCodeEl.style.fontSize = '16px';
-        pinCodeEl.style.fontWeight = '700';
-        pinCodeEl.style.letterSpacing = '1px';
-        pinCodeEl.style.color = '#7dd3fc';
-
-        pinBoxEl.appendChild(pinBoxLabel);
-        pinBoxEl.appendChild(pinCodeEl);
-        litePanelEl.appendChild(pinBoxEl);
-
-        multiUserNoteEl = doc.createElement('div');
-        multiUserNoteEl.id = 'st_sb_qr_multiuser_note';
-        multiUserNoteEl.style.display = 'none';
-        multiUserNoteEl.style.padding = '5px 8px';
-        multiUserNoteEl.style.borderRadius = '6px';
-        multiUserNoteEl.style.background = 'rgba(56,189,248,0.12)';
-        multiUserNoteEl.style.border = '1px solid rgba(56,189,248,0.35)';
-        multiUserNoteEl.style.color = '#bae6fd';
-        multiUserNoteEl.style.lineHeight = '1.4';
-        litePanelEl.appendChild(multiUserNoteEl);
-
-        dialog.appendChild(litePanelEl);
+        const descEl = doc.createElement('div');
+        descEl.id = 'st_sb_qr_full_desc';
+        descEl.style.padding = '8px 10px';
+        descEl.style.borderRadius = '8px';
+        descEl.style.background = 'rgba(16,185,129,0.12)';
+        descEl.style.border = '1px solid rgba(52,211,153,0.38)';
+        descEl.style.color = '#d1fae5';
+        descEl.style.fontSize = '12px';
+        descEl.style.lineHeight = '1.45';
+        descEl.textContent = 'Quét bằng Camera iPhone hoặc Android (cùng Wi-Fi) để mở thẳng giao diện SillyTavern gốc 100% kèm tự động Siêu Tối Ưu di động.';
+        dialog.appendChild(descEl);
 
         listenWarnEl = doc.createElement('div');
         listenWarnEl.id = 'st_sb_qr_listen_warn';
@@ -2294,11 +1702,11 @@ export function createLanQrModal(opts = {}) {
         bodyEl.style.flexDirection = 'column';
         bodyEl.style.gap = '8px';
 
-        const nicRow = doc.createElement('div');
-        nicRow.style.display = 'flex';
-        nicRow.style.alignItems = 'center';
-        nicRow.style.gap = '6px';
-        nicRow.style.flexWrap = 'wrap';
+        nicRowEl = doc.createElement('div');
+        nicRowEl.style.display = 'flex';
+        nicRowEl.style.alignItems = 'center';
+        nicRowEl.style.gap = '6px';
+        nicRowEl.style.flexWrap = 'wrap';
 
         const nicLabel = doc.createElement('label');
         nicLabel.setAttribute('for', 'st_sb_qr_nic_select');
@@ -2315,9 +1723,9 @@ export function createLanQrModal(opts = {}) {
         nicSelectEl.style.padding = '4px 8px';
         nicSelectEl.style.fontSize = '12px';
 
-        nicRow.appendChild(nicLabel);
-        nicRow.appendChild(nicSelectEl);
-        bodyEl.appendChild(nicRow);
+        nicRowEl.appendChild(nicLabel);
+        nicRowEl.appendChild(nicSelectEl);
+        bodyEl.appendChild(nicRowEl);
 
         svgBoxEl = doc.createElement('div');
         svgBoxEl.id = 'st_sb_qr_svg_box';
@@ -2387,136 +1795,10 @@ export function createLanQrModal(opts = {}) {
         closeBtn.addEventListener('click', () => close());
         refreshBtn.addEventListener('click', async () => {
             await fetchLanInfo();
-            if (currentMode === 'lite') {
-                await ensureLiteHostReady();
-            }
         });
-        tabLiteBtn.addEventListener('click', () => switchMode('lite'));
-        tabFullBtn.addEventListener('click', () => switchMode('full'));
-        fallbackToFullBtn.addEventListener('click', () => switchMode('full'));
         nicSelectEl.addEventListener('change', () => {
             selectedUrl = String(nicSelectEl.value || '');
             render();
-        });
-        hostToggleEl.addEventListener('change', async () => {
-            actionError = '';
-            const wantOn = Boolean(hostToggleEl.checked);
-            if (!wantOn) {
-                userManuallyStopped = true;
-                if (hostHandle) {
-                    hostHandle.stop();
-                    hostStatus = hostHandle.getStatus();
-                } else {
-                    hostStatus = { state: 'idle', running: false, pairToken: '', pin: '', pinRequired: false, clientCount: 0, error: '' };
-                }
-                render();
-                emitState();
-                return;
-            }
-            userManuallyStopped = false;
-            hostBusy = true;
-            render();
-            try {
-                const host = await acquireHost();
-                if (host && !destroyed) {
-                    const started = await host.start();
-                    if (!destroyed) hostStatus = started || host.getStatus();
-                }
-            } catch (err) {
-                if (!destroyed) {
-                    hostStatus = {
-                        state: 'error',
-                        running: false,
-                        error: String(err?.message || 'Không thể bật PC Host'),
-                    };
-                }
-            } finally {
-                hostBusy = false;
-                if (!destroyed) {
-                    render();
-                    emitState();
-                }
-            }
-        });
-        takeoverBtn.addEventListener('click', async () => {
-            actionError = '';
-            userManuallyStopped = false;
-            hostBusy = true;
-            render();
-            try {
-                const host = await acquireHost();
-                if (host && !destroyed) {
-                    const started = await host.start({ force: true });
-                    if (!destroyed) hostStatus = started || host.getStatus();
-                }
-            } catch (err) {
-                if (!destroyed) {
-                    hostStatus = {
-                        state: 'error',
-                        running: false,
-                        error: String(err?.message || 'Không thể chiếm quyền Host'),
-                    };
-                }
-            } finally {
-                hostBusy = false;
-                if (!destroyed) {
-                    render();
-                    emitState();
-                }
-            }
-        });
-        pinToggleEl.addEventListener('change', async () => {
-            if (!hostHandle) return;
-            const pinRequired = Boolean(pinToggleEl.checked);
-            actionError = '';
-            hostBusy = true;
-            render();
-            try {
-                const res = await hostHandle.rotatePairing({ pinRequired });
-                if (!destroyed) {
-                    hostStatus = hostHandle.getStatus();
-                    if (res && res.ok === false) {
-                        actionError = `⚠️ Không thể đổi cấu hình PIN (${String(res.error || 'yêu cầu thất bại')}).`;
-                    }
-                }
-            } catch (err) {
-                if (!destroyed) {
-                    hostStatus = hostHandle.getStatus();
-                    actionError = `⚠️ Không thể đổi cấu hình PIN (${String(err?.message || 'lỗi không xác định')}).`;
-                }
-            } finally {
-                hostBusy = false;
-                if (!destroyed) {
-                    render();
-                    emitState();
-                }
-            }
-        });
-        revokeBtn.addEventListener('click', async () => {
-            if (!hostHandle) return;
-            actionError = '';
-            hostBusy = true;
-            render();
-            try {
-                const res = await hostHandle.revokeAll();
-                if (!destroyed) {
-                    hostStatus = hostHandle.getStatus();
-                    if (res && res.ok === false) {
-                        actionError = `⚠️ Không thể thu hồi phiên (${String(res.error || 'yêu cầu thất bại')}).`;
-                    }
-                }
-            } catch (err) {
-                if (!destroyed) {
-                    hostStatus = hostHandle.getStatus();
-                    actionError = `⚠️ Không thể thu hồi phiên (${String(err?.message || 'lỗi không xác định')}).`;
-                }
-            } finally {
-                hostBusy = false;
-                if (!destroyed) {
-                    render();
-                    emitState();
-                }
-            }
         });
         copyBtn.addEventListener('click', async () => {
             if (!activeDisplayUrl) return;
@@ -2530,36 +1812,24 @@ export function createLanQrModal(opts = {}) {
         });
     };
 
-    /**
-     * @param {'lite' | 'full'} [initialMode]
-     */
-    const open = async (initialMode = 'lite') => {
+    const open = async () => {
         if (destroyed) return;
         ensureDomMounted();
         if (!backdropEl) return;
 
         const wasAlreadyOpen = modalOpen;
-        currentMode = initialMode === 'full' ? 'full' : 'lite';
-        actionError = '';
         if (!wasAlreadyOpen) {
-            userManuallyStopped = false;
             lanInfoLoadedThisOpen = false;
         }
         modalOpen = true;
         backdropEl.removeAttribute('hidden');
         backdropEl.style.display = 'flex';
         attachKeyListener();
-        if (hostHandle) {
-            hostStatus = hostHandle.getStatus();
-        }
         render();
         emitState();
 
         if (!lanInfoLoadedThisOpen) {
             await fetchLanInfo();
-        }
-        if (!destroyed && modalOpen && currentMode === 'lite') {
-            await ensureLiteHostReady();
         }
     };
 
@@ -2579,16 +1849,9 @@ export function createLanQrModal(opts = {}) {
         close();
         destroyed = true;
         reqSeq++;
-        hostAcquirePromise = null;
         if (copyResetTimer) {
             clearTimeout(copyResetTimer);
             copyResetTimer = null;
-        }
-        if (hostUnsub) {
-            try {
-                hostUnsub();
-            } catch {}
-            hostUnsub = null;
         }
         if (backdropEl) {
             backdropEl.remove();
@@ -2600,7 +1863,6 @@ export function createLanQrModal(opts = {}) {
         open,
         close,
         isOpen: () => modalOpen,
-        getMode: () => currentMode,
         destroy,
     };
 }
