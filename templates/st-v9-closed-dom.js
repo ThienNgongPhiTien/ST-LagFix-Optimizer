@@ -578,7 +578,6 @@ export class ClosedDomLifecycle {
      * @param {unknown} names
      */
     _markWorldListUpdated(names) {
-        this._seedWorldListSig();
         if (Array.isArray(names)) {
             const sig = names.join('\x00');
             if (this._worldListSigKnown && sig === this._lastWorldListSig) return;
@@ -713,6 +712,7 @@ export class ClosedDomLifecycle {
         if (root && root.querySelector('.st-chatu8-confirm-backdrop')) return false;
         this._modalRef = modal;
         this._modalFrag ||= document.createDocumentFragment();
+        this._seedWorldListSig();
         this.stats.chatu8StashedNodes = stashElementChildren(modal, this._modalFrag);
         this._isChatu8Stashed = true;
         this.stats.chatu8RestashCount++;
@@ -739,6 +739,7 @@ export class ClosedDomLifecycle {
             this._bodyObserver.disconnect();
             this._bodyObserver = null;
         }
+        this._seedWorldListSig();
         this._attachWorldSyncEvents();
         if (!modalEl || this._modalObs || typeof MutationObserver === 'undefined') return;
         this._modalRef = modalEl;

@@ -873,3 +873,155 @@ test('v15.5.3 [5]: ClosedDomLifecycle live worldbook sync, CHAT_CHANGED DNA-only
         globalThis.document = savedDoc;
     }
 });
+
+function setupBootOrderScenario(populateBeforeStash) {
+    /** @type {Map<string, Set<(...args: any[]) => void>>} */
+    const winListeners = new Map();
+    /** @type {string[]} */
+    const clickedButtons = [];
+    const makeBtn = (name) => makeFakeElement(name, {
+        onClick: () => clickedButtons.push(name),
+    });
+    const selectorMap = {
+        '#ch-send-data-refresh-worlds': makeBtn('send-worlds'),
+        '#ch-kb2-refresh-worlds': makeBtn('kb2-worlds'),
+        '#dna-tab [data-dna="genReload"]': makeBtn('dna-gen'),
+        '#dna-tab [data-dna="sendReload"]': makeBtn('dna-send'),
+    };
+    const modal = makeFakeElement('ch-settings-modal', {
+        style: { display: 'none' },
+        querySelector: (sel, self) => (self.childNodes.length > 0 ? selectorMap[sel] || null : null),
+    });
+    modal.appendChild(makeFakeElement('ch-inner'));
+    const wiSelect = makeFakeSelect([{ value: '', text: 'None' }]);
+    /** @type {ReturnType<typeof createClosedDomLifecycle> | null} */
+    let life = null;
+
+    try {
+        delete /** @type {any} */ (globalThis).world_names;
+        wiClient.resetWorldNamesNotifyState();
+        /** @type {any} */ (globalThis).Option = makeFakeOption;
+        globalThis.MutationObserver = /** @type {any} */ (class {
+            observe() {}
+            disconnect() {}
+        });
+        /** @type {any} */ (globalThis).document = {
+            head: { appendChild() {} },
+            body: makeFakeElement('body'),
+            documentElement: makeFakeElement('html'),
+            addEventListener() {},
+            removeEventListener() {},
+            createElement: () => makeFakeElement('el'),
+            createDocumentFragment: () => makeFakeFrag(),
+            getElementById(id) {
+                if (id === 'ch-settings-modal') return modal;
+                if (id === 'world_info') return wiSelect;
+                return null;
+            },
+            querySelectorAll: () => [],
+        };
+        /** @type {any} */ (globalThis).window = {
+            showChatuSettingsPanel: () => {},
+            addEventListener(type, fn) {
+                if (!winListeners.has(type)) winListeners.set(type, new Set());
+                winListeners.get(type)?.add(fn);
+            },
+            removeEventListener(type, fn) {
+                winListeners.get(type)?.delete(fn);
+            },
+            dispatchEvent(ev) {
+                for (const fn of Array.from(winListeners.get(ev.type) || [])) fn(ev);
+                return true;
+            },
+        };
+        globalThis.SillyTavern = undefined;
+
+        life = createClosedDomLifecycle({ exposeGlobals: false });
+        assert.equal(life.installLazyDom(), true);
+        assert.equal(life._worldListSigKnown, false, '#world_info is empty at boot so sig must remain unseeded');
+
+        if (populateBeforeStash) {
+            wiSelect.appendChild({ value: '0', text: 'Alpha', textContent: 'Alpha', parentNode: null, remove() {} });
+        }
+
+        assert.equal(life._stashChatu8IfClosed(), true);
+        return { life, modal, wiSelect, clickedButtons };
+    } catch (err) {
+        try { life?.destroy(); } catch {}
+        throw err;
+    }
+}
+
+test('v15.5.3 [6]: boot-order regression — _markWorldListUpdated does not self-seed from post-update #world_info, and _stashChatu8IfClosed seeds boot baseline', async () => {
+    const saved = {
+        document: globalThis.document,
+        window: globalThis.window,
+        Option: globalThis.Option,
+        MutationObserver: globalThis.MutationObserver,
+        SillyTavern: globalThis.SillyTavern,
+        world_names: /** @type {any} */ (globalThis).world_names,
+    };
+
+    try {
+        const a = setupBootOrderScenario(false);
+        try {
+            assert.equal(a.life._worldListSigKnown, false);
+            wiClient.batchPopulateWorldInfoSelects({
+                worldNames: ['Alpha', 'NewBook'],
+                worldInfoEl: a.wiSelect,
+            });
+            assert.equal(a.clickedButtons.length, 0);
+            a.modal.style.display = 'flex';
+            assert.equal(a.life._hydrateChatu8Sync(), true);
+            await new Promise((r) => setTimeout(r, 90));
+            assert.deepEqual(
+                a.clickedButtons,
+                ['send-worlds', 'kb2-worlds', 'dna-gen', 'dna-send'],
+                'post-update DOM must not fool _markWorldListUpdated into thinking list was unchanged',
+            );
+        } finally {
+            a.life.destroy();
+        }
+
+        const b = setupBootOrderScenario(true);
+        try {
+            assert.equal(b.life._worldListSigKnown, true, '_stashChatu8IfClosed must seed boot baseline when #world_info is populated');
+            assert.equal(b.life._lastWorldListSig, 'Alpha');
+
+            wiClient.batchPopulateWorldInfoSelects({
+                worldNames: ['Alpha'],
+                worldInfoEl: b.wiSelect,
+            });
+            b.modal.style.display = 'flex';
+            assert.equal(b.life._hydrateChatu8Sync(), true);
+            await new Promise((r) => setTimeout(r, 90));
+            assert.deepEqual(b.clickedButtons, [], 'unchanged list after seeded boot baseline must not click');
+
+            b.modal.style.display = 'none';
+            b.life._openingGraceUntil = 0;
+            assert.equal(b.life._stashChatu8IfClosed(), true);
+            wiClient.batchPopulateWorldInfoSelects({
+                worldNames: ['Alpha', 'NewBook'],
+                worldInfoEl: b.wiSelect,
+            });
+            b.modal.style.display = 'flex';
+            assert.equal(b.life._hydrateChatu8Sync(), true);
+            await new Promise((r) => setTimeout(r, 90));
+            assert.deepEqual(b.clickedButtons, ['send-worlds', 'kb2-worlds', 'dna-gen', 'dna-send']);
+        } finally {
+            b.life.destroy();
+        }
+    } finally {
+        globalThis.document = saved.document;
+        globalThis.window = saved.window;
+        globalThis.Option = saved.Option;
+        globalThis.MutationObserver = saved.MutationObserver;
+        globalThis.SillyTavern = saved.SillyTavern;
+        if (saved.world_names === undefined) {
+            delete /** @type {any} */ (globalThis).world_names;
+        } else {
+            /** @type {any} */ (globalThis).world_names = saved.world_names;
+        }
+        wiClient.resetWorldNamesNotifyState();
+    }
+});
