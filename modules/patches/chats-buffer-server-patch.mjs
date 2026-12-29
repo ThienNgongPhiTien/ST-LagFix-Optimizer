@@ -345,7 +345,7 @@ const SAFETY_AND_GET_BLOCK_V908 = [
     '    return Boolean(',
     '        valid &&',
     '        before?.ino === after?.ino &&',
-    '        before?.ctimeNs === after?.ctimeNs &&',
+    '        before?.mtimeNs === after?.mtimeNs &&',
     '        before?.size === after?.size,',
     '    );',
     '}',
@@ -1668,7 +1668,7 @@ function patchBackupsSearchAndRoutes(src) {
                 '    return Boolean(',
                 '        valid &&',
                 '        before?.ino === after?.ino &&',
-                '        before?.ctimeNs === after?.ctimeNs &&',
+                '        before?.mtimeNs === after?.mtimeNs &&',
                 '        before?.size === after?.size,',
                 '    );',
                 '}',
@@ -1679,6 +1679,14 @@ function patchBackupsSearchAndRoutes(src) {
     }
 
     if (out.includes('async function _stCheckChatIntegritySafe(')) {
+        out = out.replace(
+            /async function _stCheckChatIntegritySafe\(filePath, integritySlug\) \{[\s\S]*?\n\}/,
+            (fnSrc) => {
+                if (!fnSrc.includes('before?.ctimeNs === after?.ctimeNs')) return fnSrc;
+                didChange = true;
+                return fnSrc.replaceAll('before?.ctimeNs === after?.ctimeNs', 'before?.mtimeNs === after?.mtimeNs');
+            },
+        );
         if (out.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')) {
             out = out.replace(
                 'if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {',
@@ -1723,6 +1731,7 @@ function patchBackupsSearchAndRoutes(src) {
  *   hasStreamAbortSafeV104: boolean,
  *   hasImportLargeHardenedV123: boolean,
  *   hasBigStreamAbortV123: boolean,
+ *   hasMtimeIntegrityV1551: boolean,
  * }}
  */
 function inspectChatsServerFlags(src) {
@@ -1736,6 +1745,7 @@ function inspectChatsServerFlags(src) {
         hasStreamAbortSafeV104: src.includes('_stSafeCleanupTmpFileV1092') && !src.includes('const outLine = line;'),
         hasImportLargeHardenedV123: !/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes('_stImportLargeHardenedV123'),
         hasBigStreamAbortV123: !src.includes('if (st.size > 450 * 1024 * 1024) {') || src.includes('_stOnResClose'),
+        hasMtimeIntegrityV1551: !src.includes('before?.ctimeNs === after?.ctimeNs'),
     };
 }
 
@@ -1771,6 +1781,7 @@ export async function patchChatsBufferServer(ctx) {
             && flags.hasStreamAbortSafeV104
             && flags.hasImportLargeHardenedV123
             && flags.hasBigStreamAbortV123
+            && flags.hasMtimeIntegrityV1551
             && isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', src)
         ) {
             return { status: 'already_applied' };

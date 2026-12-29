@@ -1758,3 +1758,236 @@ test('v13.1.1: Safe ST Updater markers cover PNG encode, MacroParser, quick-repl
     assert.equal(isRecoverableGitCorePath('public/scripts/macros/engine/MacroParser.js'), true);
     assert.equal(isRecoverableGitCorePath('public/scripts/st-v12-wasm-bridge.js'), false);
 });
+
+function buildSt1202ChatsFixture(useCrlf = false) {
+    const vanillaPath = path.resolve('tests/fixtures/st-vanilla/src/endpoints/chats.js');
+    let src = fs.readFileSync(vanillaPath, 'utf8').replace(/\r\n/g, '\n');
+    assert.ok(src.includes('before?.ctimeNs !== after?.ctimeNs'), 'vanilla fixture must contain ST 1.20.1 ctimeNs check');
+    src = src.replace(
+        'before?.ctimeNs !== after?.ctimeNs',
+        'before?.mtimeNs !== after?.mtimeNs',
+    );
+    src = src.replace(
+        '    if (!fs.existsSync(filename)) {',
+        '    if (!fs.existsSync(filename) || !fs.statSync(filename).isFile()) {',
+    );
+    const exportCloseAnchor = "        rl.on('close', () => {\n            const successMessage = {";
+    assert.ok(src.includes(exportCloseAnchor), 'vanilla fixture must contain /export rl.on(close) anchor');
+    src = src.replace(
+        exportCloseAnchor,
+        [
+            "        rl.on('error', (err) => {",
+            "            console.error('chat export stream failed.', err);",
+            '            if (!response.headersSent) response.sendStatus(500);',
+            '        });',
+            exportCloseAnchor,
+        ].join('\n'),
+    );
+    const exportStart = src.indexOf("router.post('/export'");
+    const groupGetStart = src.indexOf("router.post('/group/get'", exportStart);
+    assert.ok(exportStart >= 0 && groupGetStart > exportStart);
+    const exportSlice = src.substring(exportStart, groupGetStart);
+    assert.equal(exportSlice.includes('!fs.statSync(filename).isFile()'), true);
+    assert.equal(exportSlice.includes("rl.on('error',"), true);
+    assert.equal(src.slice(0, exportStart).includes('chat export stream failed.'), false);
+    return useCrlf ? src.replace(/\n/g, '\r\n') : src;
+}
+
+test('ST 1.20.2 PR #6530 & #6608: fresh chats.js uses mtimeNs integrity, preserves /export guards, and is idempotent (LF & CRLF)', async () => {
+    for (const useCrlf of [false, true]) {
+        const dir = makeTmpDir(useCrlf ? 'st-1202-crlf-' : 'st-1202-lf-');
+        try {
+            const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+            fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+            fs.writeFileSync(chatsPath, buildSt1202ChatsFixture(useCrlf), 'utf8');
+
+            const res1 = await patchChatsBufferServer(makeCtx(dir));
+            assert.equal(res1.status, 'applied');
+            assert.equal(res1.changed, true);
+
+            const patched = fs.readFileSync(chatsPath, 'utf8');
+            assert.equal(patched.includes('before?.mtimeNs === after?.mtimeNs'), true);
+            assert.equal(patched.includes('ctimeNs'), false);
+            const exportStart = patched.indexOf("router.post('/export'");
+            const groupGetStart = patched.indexOf("router.post('/group/get'", exportStart);
+            assert.ok(exportStart >= 0 && groupGetStart > exportStart);
+            const exportSlice = patched.substring(exportStart, groupGetStart);
+            assert.equal(exportSlice.includes('!fs.statSync(filename).isFile()'), true);
+            assert.equal(exportSlice.includes("rl.on('error',"), true);
+            assert.equal(exportSlice.includes("console.error('chat export stream failed.', err);"), true);
+            const getChatInfoStart = patched.indexOf('export async function getChatInfo(');
+            assert.ok(getChatInfoStart >= 0 && getChatInfoStart < exportStart);
+            assert.equal(patched.slice(getChatInfoStart, exportStart).includes('chat export stream failed.'), false);
+            assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', patched), true);
+            if (useCrlf) {
+                assert.equal(patched.includes('\r\n'), true);
+            }
+
+            const res2 = await patchChatsBufferServer(makeCtx(dir));
+            assert.equal(res2.status, 'already_applied');
+            assert.equal(res2.changed, false);
+            assert.equal(fs.readFileSync(chatsPath, 'utf8'), patched);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('ST 1.20.2 PR #6530: in-place upgrade converts <= v15.5.0 ctimeNs integrity wrapper to mtimeNs (LF & CRLF)', async () => {
+    for (const useCrlf of [false, true]) {
+        const dir = makeTmpDir(useCrlf ? 'st-1202-upg-crlf-' : 'st-1202-upg-lf-');
+        try {
+            const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+            fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+            fs.writeFileSync(chatsPath, buildSt1202ChatsFixture(useCrlf), 'utf8');
+
+            await patchChatsBufferServer(makeCtx(dir));
+            const currentPatched = fs.readFileSync(chatsPath, 'utf8');
+            const legacyV1550 = currentPatched.replace(
+                'before?.mtimeNs === after?.mtimeNs',
+                'before?.ctimeNs === after?.ctimeNs',
+            );
+            assert.ok(legacyV1550.includes('before?.ctimeNs === after?.ctimeNs'));
+            fs.writeFileSync(chatsPath, legacyV1550, 'utf8');
+
+            assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', legacyV1550), false);
+
+            const upg = await patchChatsBufferServer(makeCtx(dir));
+            assert.equal(upg.status, 'applied');
+            assert.equal(upg.changed, true);
+
+            const afterUpg = fs.readFileSync(chatsPath, 'utf8');
+            assert.equal(afterUpg.includes('before?.mtimeNs === after?.mtimeNs'), true);
+            assert.equal(afterUpg.includes('before?.ctimeNs === after?.ctimeNs'), false);
+            assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', afterUpg), true);
+            if (useCrlf) {
+                assert.equal(afterUpg.includes('\r\n'), true);
+            }
+
+            const upg2 = await patchChatsBufferServer(makeCtx(dir));
+            assert.equal(upg2.status, 'already_applied');
+            assert.equal(upg2.changed, false);
+            assert.equal(fs.readFileSync(chatsPath, 'utf8'), afterUpg);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('ST 1.20.2 PR #6530: runtime _stCheckChatIntegritySafe & processChatDeltaSave allow ctimeNs-only metadata changes and reject mtimeNs/size/content races', async () => {
+    const dir = makeTmpDir('st-1202-runtime-');
+    try {
+        const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.writeFileSync(chatsPath, buildSt1202ChatsFixture(false), 'utf8');
+        await patchChatsBufferServer(makeCtx(dir));
+        const patched = fs.readFileSync(chatsPath, 'utf8');
+        const fnMatch = patched.match(/async function _stCheckChatIntegritySafe\(filePath, integritySlug\) \{[\s\S]*?\n\}/);
+        assert.ok(fnMatch, '_stCheckChatIntegritySafe must exist in patched chats.js');
+
+        const baseStat = { ino: 42n, mtimeNs: 1000n, ctimeNs: 1000n, size: 256n };
+        const runSafeCheck = async (afterStat) => {
+            let calls = 0;
+            const fakeFs = {
+                statSync: () => (++calls === 1 ? baseStat : afterStat),
+            };
+            const fn = new Function('fs', 'checkChatIntegrity', `${fnMatch[0]}\nreturn _stCheckChatIntegritySafe;`)(
+                fakeFs,
+                async () => true,
+            );
+            return await fn('chat.jsonl', 'slug-1202');
+        };
+
+        assert.equal(await runSafeCheck({ ...baseStat, ctimeNs: 9999n }), true);
+        assert.equal(await runSafeCheck({ ...baseStat, mtimeNs: 1001n }), false);
+        assert.equal(await runSafeCheck({ ...baseStat, size: 512n }), false);
+        assert.equal(await runSafeCheck({ ...baseStat, ino: 43n }), false);
+
+        const charDir = path.join(dir, 'chats', 'Aria');
+        fs.mkdirSync(charDir, { recursive: true });
+        const chatFile = path.join(charDir, 'chat1.jsonl');
+        const initial = '{"chat_metadata":{"integrity":"slug-1202"}}\n{"name":"Aria","mes":"hi"}';
+        fs.writeFileSync(chatFile, initial, 'utf8');
+        const st0 = fs.statSync(chatFile);
+
+        const origStatSync = fs.statSync;
+        let deltaStatCalls = 0;
+        fs.statSync = function patchedStatSync(target, options) {
+            const st = origStatSync.call(fs, target, options);
+            if (target === chatFile && options && typeof options === 'object' && options.bigint && st) {
+                deltaStatCalls++;
+                if (deltaStatCalls === 2) {
+                    return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+                        ctimeNs: st.ctimeNs + 5_000_000n,
+                    });
+                }
+            }
+            return st;
+        };
+        try {
+            const ctimeOnlyRes = await processChatDeltaSave({
+                op: 'append',
+                chatFilePath: chatFile,
+                cardName: 'Aria',
+                backupDirectory: path.join(dir, 'backups'),
+                integritySlug: 'slug-1202',
+                expectedSize: st0.size,
+                expectedLines: 2,
+                lines: [JSON.stringify({ name: 'User', mes: 'metadata ctime only' })],
+            }, {
+                checkChatIntegrity: async (_file, _slug, before) => Boolean(before && before.size > 0n),
+            });
+            assert.equal(deltaStatCalls, 2);
+            assert.equal(ctimeOnlyRes.status, 200);
+            assert.equal(ctimeOnlyRes.payload.ok, true);
+            assert.equal(fs.readFileSync(chatFile, 'utf8').includes('metadata ctime only'), true);
+        } finally {
+            fs.statSync = origStatSync;
+        }
+
+        const st1 = fs.statSync(chatFile);
+        const mtimeRaceRes = await processChatDeltaSave({
+            op: 'append',
+            chatFilePath: chatFile,
+            cardName: 'Aria',
+            backupDirectory: path.join(dir, 'backups'),
+            integritySlug: 'slug-1202',
+            expectedSize: st1.size,
+            expectedLines: 3,
+            lines: [JSON.stringify({ name: 'Aria', mes: 'blocked by mtime race' })],
+        }, {
+            checkChatIntegrity: async (file, _slug, before) => {
+                assert.equal(typeof before?.mtimeNs, 'bigint');
+                const shifted = new Date(Date.now() + 10_000);
+                fs.utimesSync(file, shifted, shifted);
+                return true;
+            },
+        });
+        assert.equal(mtimeRaceRes.status, 400);
+        assert.equal(mtimeRaceRes.payload.error, 'integrity');
+        assert.equal(fs.readFileSync(chatFile, 'utf8').includes('blocked by mtime race'), false);
+
+        const st2 = fs.statSync(chatFile);
+        const contentRaceRes = await processChatDeltaSave({
+            op: 'append',
+            chatFilePath: chatFile,
+            cardName: 'Aria',
+            backupDirectory: path.join(dir, 'backups'),
+            integritySlug: 'slug-1202',
+            expectedSize: st2.size,
+            expectedLines: 3,
+            lines: [JSON.stringify({ name: 'Aria', mes: 'blocked by content race' })],
+        }, {
+            checkChatIntegrity: async (file, _slug, before) => {
+                assert.equal(typeof before?.size, 'bigint');
+                fs.writeFileSync(file, initial + '\n{"name":"Other","mes":"concurrent write"}', 'utf8');
+                return true;
+            },
+        });
+        assert.equal(contentRaceRes.status, 400);
+        assert.equal(contentRaceRes.payload.error, 'integrity');
+        assert.equal(fs.readFileSync(chatFile, 'utf8').includes('blocked by content race'), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

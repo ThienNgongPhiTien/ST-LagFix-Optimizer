@@ -321,11 +321,14 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);') || !src.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);'))
             && !src.includes('        await _stRenameFileWindowsSafe(pathToOriginalFile, pathToRenamedFile);')
         );
-        const hasSafeIntegrityWrapperV1151 = !src.includes('function _stTryHealMissingIntegritySlug(')
-            || (
-                src.includes(PATCH_ANCHOR_MARKERS.CHECK_CHAT_INTEGRITY_SAFE_V1151)
-                && !src.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')
-                && !src.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')
+        const hasSafeIntegrityWrapperV1151 = !src.includes('before?.ctimeNs === after?.ctimeNs')
+            && (
+                !src.includes('function _stTryHealMissingIntegritySlug(')
+                || (
+                    src.includes(PATCH_ANCHOR_MARKERS.CHECK_CHAT_INTEGRITY_SAFE_V1151)
+                    && !src.includes('if (doIntegrityCheck && !await checkChatIntegrity(filePath, chatIntegritySlug)) {')
+                    && !src.includes('if (checkIntegrity && !force && !(await checkChatIntegrity(chatFilePath, savedHeaderSlug))) {')
+                )
             );
         const hasFastSearch = src.includes(PATCH_ANCHOR_MARKERS.FAST_SEARCH_V52) || src.includes('const createTextMatcher =');
         const hasRecentParallel = src.includes(PATCH_ANCHOR_MARKERS.RECENT_PARALLEL_V52) || src.includes('const allChatFiles = await listAllChatFiles(');
