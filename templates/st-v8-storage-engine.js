@@ -253,7 +253,7 @@ export async function processChatDeltaSave(params, deps) {
                 okIntegrity = Boolean(
                     valid &&
                     before?.ino === after?.ino &&
-                    before?.ctimeNs === after?.ctimeNs &&
+                    before?.mtimeNs === after?.mtimeNs &&
                     before?.size === after?.size,
                 );
             } else {
