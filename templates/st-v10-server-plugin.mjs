@@ -2016,7 +2016,9 @@ export async function init(router, deps = {}) {
     router.post('/worldinfo-names', (req, res) => {
         try {
             const dir = deps.worldsDir || req.user?.directories?.worlds;
-            if (!dir || !fs.existsSync(dir)) return res.json({ world_names: [] });
+            if (!dir || !fs.existsSync(dir)) {
+                return res.status(503).json({ ok: false, error: 'World info directory unavailable' });
+            }
             const worldFiles = fs
                 .readdirSync(dir)
                 .filter((file) => path.extname(file).toLowerCase() === '.json')

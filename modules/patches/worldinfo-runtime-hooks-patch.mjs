@@ -205,6 +205,14 @@ ${withMigrate ? '            migrateWorldInfoData(name, data);\n' : ''}         
         patchOverwriteAwait('createNewWorldInfo', 'Create', false);
 
         const fnImportEmbed = findFunctionBlock(out, 'importEmbeddedWorldInfo');
+        const embedSyncBlock = [
+            '    /* _stWiEmbedSyncV1553 */',
+            "    if (typeof characters !== 'undefined' && characters?.[chid]?.data) {",
+            '        characters[chid].data.extensions = characters[chid].data.extensions || {};',
+            '        characters[chid].data.extensions.world = _resolvedBookName;',
+            '    }',
+            "    try { if (typeof eventSource !== 'undefined' && typeof event_types !== 'undefined' && event_types?.WORLDINFO_UPDATED) await eventSource.emit(event_types.WORLDINFO_UPDATED, _resolvedBookName, convertedBook); } catch {}",
+        ].join('\n');
         if (fnImportEmbed && !fnImportEmbed.bodyText.includes('_resolvedBookName')) {
             const oldTail = "    await updateWorldInfoList();\n    $('#character_world').val(bookName).trigger('change');\n\n    toastr.success(t`The world '${bookName}' has been imported and linked to the character successfully.`, t`World/Lorebook imported`);\n\n    const newIndex = world_names.indexOf(bookName);";
             const newTail = [
@@ -219,6 +227,7 @@ ${withMigrate ? '            migrateWorldInfoData(name, data);\n' : ''}         
                 '        }',
                 '    }',
                 "    $('#character_world').val(_resolvedBookName).trigger('change');",
+                embedSyncBlock,
                 '',
                 "    toastr.success(t`The world '${_resolvedBookName}' has been imported and linked to the character successfully.`, t`World/Lorebook imported`);",
                 '',
@@ -226,6 +235,13 @@ ${withMigrate ? '            migrateWorldInfoData(name, data);\n' : ''}         
             ].join('\n');
             if (fnImportEmbed.fullText.includes(oldTail)) {
                 const updatedEmbed = fnImportEmbed.fullText.replace(oldTail, () => newTail);
+                out = out.slice(0, fnImportEmbed.start) + updatedEmbed + out.slice(fnImportEmbed.end);
+                didChange = true;
+            }
+        } else if (fnImportEmbed && fnImportEmbed.bodyText.includes('_resolvedBookName') && !fnImportEmbed.bodyText.includes('_stWiEmbedSyncV1553')) {
+            const embedAnchor = "    $('#character_world').val(_resolvedBookName).trigger('change');";
+            if (fnImportEmbed.fullText.includes(embedAnchor)) {
+                const updatedEmbed = fnImportEmbed.fullText.replace(embedAnchor, () => `${embedAnchor}\n${embedSyncBlock}`);
                 out = out.slice(0, fnImportEmbed.start) + updatedEmbed + out.slice(fnImportEmbed.end);
                 didChange = true;
             }

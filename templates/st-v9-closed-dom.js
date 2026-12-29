@@ -173,6 +173,12 @@ export function rehydrateSelectOptions(selectEl, stash) {
             delete selectEl.value;
         }
     } catch {}
+    const opts = selectEl.options || selectEl.children || [];
+    const wasRepopulated = opts.length > 1 || (Boolean(stash.keptOption) && opts.length === 1 && opts[0] !== stash.keptOption);
+    if (wasRepopulated) {
+        if (selectEl.dataset) delete selectEl.dataset.stV9SelectDehydrated;
+        return false;
+    }
     const { frag, keptOption, keptIdx } = stash;
     if (!keptOption || keptIdx <= 0 || !keptOption.parentNode) {
         selectEl.appendChild(frag);
@@ -231,6 +237,12 @@ export class ClosedDomLifecycle {
         this._bootPollTimer = null;
         /** @type {ReturnType<typeof setTimeout> | null} */
         this._bootDeferTimer = null;
+        this._worldListDirty = false;
+        this._chatChangeDirtyWhileStashed = false;
+        this._lastWorldListSig = '';
+        /** @type {ReturnType<typeof setTimeout> | null} */
+        this._worldSyncTimer = null;
+        this._worldSyncEventsAttached = false;
         this._neutralizedBodyHasTopDrawer = false;
         this._neutralizedBodyHasThPopup = false;
         this._thPopupBackdropCss = '';
@@ -527,6 +539,137 @@ export class ClosedDomLifecycle {
         this._holderObserver.observe(holder, { attributes: true, subtree: true, attributeFilter: ['class', 'style'] });
     }
 
+    _seedWorldListSig() {
+        if (this._lastWorldListSig) return;
+        /** @type {string[]} */
+        let names = [];
+        try {
+            const wiSel = typeof document !== 'undefined' ? /** @type {any} */ (document.getElementById('world_info')) : null;
+            const opts = wiSel?.options || wiSel?.children || null;
+            if (opts && typeof opts.length === 'number') {
+                for (let i = 0; i < opts.length; i++) {
+                    const opt = opts[i];
+                    if (!opt || opt.value === '') continue;
+                    const text = String(opt.text || opt.textContent || '');
+                    if (text) names.push(text);
+                }
+            }
+        } catch {}
+        if (names.length === 0) {
+            const gNames = (/** @type {any} */ (globalThis)).world_names;
+            if (Array.isArray(gNames) && gNames.length > 0) {
+                names = gNames.map((n) => String(n || '')).filter(Boolean);
+            }
+        }
+        if (names.length > 0) {
+            this._lastWorldListSig = names.join('\x00');
+        }
+    }
+
+    _isChatu8ModalOpen() {
+        if (this._isChatu8Stashed) return false;
+        const modal = this._modalRef || (typeof document !== 'undefined' ? document.getElementById('ch-settings-modal') : null);
+        return Boolean(modal && modal.style?.display !== 'none' && modal.hidden !== true);
+    }
+
+    /**
+     * @param {unknown} names
+     */
+    _markWorldListUpdated(names) {
+        this._seedWorldListSig();
+        if (Array.isArray(names)) {
+            const sig = names.join('\x00');
+            if (this._lastWorldListSig && sig === this._lastWorldListSig) return;
+            this._lastWorldListSig = sig;
+        }
+        this._worldListDirty = true;
+        if (this._isChatu8ModalOpen()) {
+            this._scheduleChatu8WorldSync();
+        }
+    }
+
+    _attachWorldSyncEvents() {
+        if (this._worldSyncEventsAttached) return;
+        try {
+            const ctx = globalThis.SillyTavern?.getContext?.();
+            if (!ctx?.eventSource || !ctx?.eventTypes || typeof ctx.eventSource.on !== 'function') return;
+            const { eventSource, eventTypes } = ctx;
+            /** @type {Array<[string, (...args: any[]) => void]>} */
+            const bindings = [];
+            const onChatOrCharChanged = () => {
+                if (this._isChatu8Stashed) {
+                    this._chatChangeDirtyWhileStashed = true;
+                }
+            };
+            const onWorldInfoUpdated = (bookName) => {
+                this._seedWorldListSig();
+                if (
+                    typeof bookName === 'string' &&
+                    bookName &&
+                    (!this._lastWorldListSig || !this._lastWorldListSig.split('\x00').includes(bookName))
+                ) {
+                    this._worldListDirty = true;
+                    if (this._isChatu8ModalOpen()) {
+                        this._scheduleChatu8WorldSync();
+                    }
+                }
+            };
+            if (eventTypes.CHAT_CHANGED) bindings.push([eventTypes.CHAT_CHANGED, onChatOrCharChanged]);
+            if (eventTypes.CHARACTER_CHANGED) bindings.push([eventTypes.CHARACTER_CHANGED, onChatOrCharChanged]);
+            if (eventTypes.WORLDINFO_UPDATED) bindings.push([eventTypes.WORLDINFO_UPDATED, onWorldInfoUpdated]);
+            if (bindings.length === 0) return;
+            this._worldSyncEventsAttached = true;
+            for (const [ev, handler] of bindings) eventSource.on(ev, handler);
+            this._cleanups.push(() => {
+                for (const [ev, handler] of bindings) {
+                    try {
+                        if (typeof eventSource.removeListener === 'function') {
+                            eventSource.removeListener(ev, handler);
+                        } else if (typeof eventSource.off === 'function') {
+                            eventSource.off(ev, handler);
+                        }
+                    } catch {}
+                }
+                this._worldSyncEventsAttached = false;
+            });
+        } catch {}
+    }
+
+    _flushChatu8WorldSyncNow() {
+        const modal = this._modalRef || (typeof document !== 'undefined' ? document.getElementById('ch-settings-modal') : null);
+        if (!modal || this._isChatu8Stashed) return false;
+        const needWorldList = this._worldListDirty;
+        const needDnaChatSync = this._chatChangeDirtyWhileStashed;
+        if (!needWorldList && !needDnaChatSync) return false;
+        this._worldListDirty = false;
+        this._chatChangeDirtyWhileStashed = false;
+        /** @param {string} sel */
+        const safeClick = (sel) => {
+            try {
+                const el = /** @type {any} */ (modal.querySelector?.(sel));
+                if (!el || el.disabled === true || typeof el.click !== 'function') return;
+                el.click();
+            } catch {}
+        };
+        if (needWorldList) {
+            safeClick('#ch-send-data-refresh-worlds');
+            safeClick('#ch-kb2-refresh-worlds');
+        }
+        if (needWorldList || needDnaChatSync) {
+            safeClick('#dna-tab [data-dna="genReload"]');
+            safeClick('#dna-tab [data-dna="sendReload"]');
+        }
+        return true;
+    }
+
+    _scheduleChatu8WorldSync(delayMs = 60) {
+        if (this._worldSyncTimer) clearTimeout(this._worldSyncTimer);
+        this._worldSyncTimer = setTimeout(() => {
+            this._worldSyncTimer = null;
+            this._flushChatu8WorldSyncNow();
+        }, delayMs);
+    }
+
     _hydrateChatu8Sync() {
         this._openingGraceUntil = Date.now() + 600;
         if (this._restashTimer) {
@@ -537,10 +680,18 @@ export class ClosedDomLifecycle {
         const modal = this._modalRef || document.getElementById('ch-settings-modal');
         if (root && root.classList.contains(QUARANTINE_CLASS)) root.classList.remove(QUARANTINE_CLASS);
         if (modal && modal.classList.contains(QUARANTINE_CLASS)) modal.classList.remove(QUARANTINE_CLASS);
-        if (!this._isChatu8Stashed || !this._modalRef || !this._modalFrag) return false;
+        if (!this._isChatu8Stashed || !this._modalRef || !this._modalFrag) {
+            if (!this._isChatu8Stashed && modal && (this._worldListDirty || this._chatChangeDirtyWhileStashed)) {
+                this._scheduleChatu8WorldSync(60);
+            }
+            return false;
+        }
         restoreElementChildren(this._modalRef, this._modalFrag);
         this._isChatu8Stashed = false;
         this.stats.chatu8HydrateCount++;
+        if (this._worldListDirty || this._chatChangeDirtyWhileStashed) {
+            this._scheduleChatu8WorldSync(60);
+        }
         return true;
     }
 
@@ -581,6 +732,7 @@ export class ClosedDomLifecycle {
             this._bodyObserver.disconnect();
             this._bodyObserver = null;
         }
+        this._attachWorldSyncEvents();
         if (!modalEl || this._modalObs || typeof MutationObserver === 'undefined') return;
         this._modalRef = modalEl;
         this._modalObs = new MutationObserver(() => {
@@ -598,9 +750,13 @@ export class ClosedDomLifecycle {
             }
             if (this._lazyInstalled) {
                 const hidden = modalEl.style.display === 'none' || modalEl.hidden === true;
-                if (!hidden && this._isChatu8Stashed) {
-                    this._hydrateChatu8Sync();
-                } else if (hidden && !this._isChatu8Stashed && modalEl.childNodes.length > 0 && Date.now() >= this._openingGraceUntil) {
+                if (!hidden) {
+                    if (this._isChatu8Stashed) {
+                        this._hydrateChatu8Sync();
+                    } else if (this._worldListDirty || this._chatChangeDirtyWhileStashed) {
+                        this._scheduleChatu8WorldSync(60);
+                    }
+                } else if (!this._isChatu8Stashed && modalEl.childNodes.length > 0 && Date.now() >= this._openingGraceUntil) {
                     this._scheduleChatu8Restash(600);
                 }
             }
@@ -788,6 +944,17 @@ export class ClosedDomLifecycle {
 
         this._ensureHolderObserver();
         this._ensureChatu8Observers();
+        this._seedWorldListSig();
+        this._attachWorldSyncEvents();
+        if (typeof window.addEventListener === 'function') {
+            const onWorldListUpdated = (ev) => {
+                this._markWorldListUpdated(ev?.detail?.worldNames);
+            };
+            window.addEventListener('st-worldinfo-list-updated', onWorldListUpdated);
+            this._cleanups.push(() => {
+                try { window.removeEventListener?.('st-worldinfo-list-updated', onWorldListUpdated); } catch {}
+            });
+        }
 
         let attempts = 0;
         const pollBootReady = () => {
@@ -847,6 +1014,13 @@ export class ClosedDomLifecycle {
             clearTimeout(this._restashTimer);
             this._restashTimer = null;
         }
+        if (this._worldSyncTimer) {
+            clearTimeout(this._worldSyncTimer);
+            this._worldSyncTimer = null;
+        }
+        this._worldListDirty = false;
+        this._chatChangeDirtyWhileStashed = false;
+        this._lastWorldListSig = '';
         for (const obsName of ['_holderObserver', '_bodyObserver', '_headSheetObserver', '_customStyleObserver', '_thBodyObserver', '_movingDivsObserver', '_chatu8Obs', '_modalObs']) {
             if (this[obsName]) {
                 try { this[obsName].disconnect(); } catch {}
@@ -855,6 +1029,7 @@ export class ClosedDomLifecycle {
         }
         this._customStyleEl = null;
         this._themeEventsAttached = false;
+        this._worldSyncEventsAttached = false;
         for (const fn of this._cleanups.splice(0)) {
             try { fn(); } catch {}
         }
