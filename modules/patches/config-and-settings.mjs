@@ -28,6 +28,12 @@ import {
     deploySpeedBoostFiles,
     writeFileAtomic,
 } from '../patch-primitives.mjs';
+import {
+    findLeakedSettingsMobileRefs,
+    recoverSettingsMobileRefsFromBackups,
+} from '../settings-mobile-ref-recovery.mjs';
+
+export { findLeakedSettingsMobileRefs, recoverSettingsMobileRefsFromBackups };
 
 const MB = 1024 * 1024;
 const KB = 1024;
@@ -360,6 +366,23 @@ export async function applyConfigAndSettingsPatches(ctx) {
             let deadCacheModified = false;
 
             if (settingsObj) {
+                const leakRes = recoverSettingsMobileRefsFromBackups(stPath, targetUser || 'default-user', settingsObj, {
+                    dataRootAbs,
+                    userDir,
+                });
+                if (leakRes.totalFound > 0) {
+                    if (leakRes.recovered > 0) {
+                        deadCacheModified = true;
+                        notes.push(
+                            leakRes.remaining > 0
+                                ? `Khôi phục nguyên bản khớp SHA-256 cho ${leakRes.recovered}/${leakRes.totalFound} mã giữ chỗ mobile trong settings.json (còn ${leakRes.remaining} mục chưa có backup khớp SHA-256 — giữ nguyên)`
+                                : `Khôi phục nguyên bản khớp SHA-256 cho toàn bộ ${leakRes.recovered} mã giữ chỗ mobile bị kẹt trong settings.json`,
+                        );
+                    } else {
+                        notes.push(`Phát hiện ${leakRes.totalFound} mã giữ chỗ mobile bị kẹt trong settings.json nhưng chưa tìm thấy backup sạch khớp SHA-256 (giữ nguyên không xóa)`);
+                    }
+                }
+
                 const trees = [
                     settingsObj?.extension_settings?.tavern_helper?.script?.scripts,
                     settingsObj?.oai_settings?.extensions?.tavern_helper?.scripts,
@@ -452,9 +475,10 @@ export async function applyConfigAndSettingsPatches(ctx) {
             }
             if (deadCacheModified) settingsModified = true;
 
+            const changedAny = deadCacheModified || deletedOrphans > 0;
             results.push({
                 id: 'settings_dead_cache',
-                status: notes.length > 0 ? 'applied' : 'skipped',
+                status: changedAny ? 'applied' : 'skipped',
                 message: notes.length > 0 ? notes.join('; ') : 'settings.json đã gọn sạch sẵn.',
             });
         } catch (err) {

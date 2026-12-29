@@ -1162,7 +1162,7 @@ function patchFastBufAndSafetyBlocks(src, flags) {
         didChange = true;
     }
 
-    if (flags.hasRamCaches && !out.includes('_stDehydrateChatJsonBufferForMobile')) {
+    if (flags.hasRamCaches && !out.includes('_stDehydrateChatJsonBufferForMobile(')) {
         const mobSendCallA = '    return _stSendChatJsonBufFast(request, response, _cachedChatBuf);';
         const mobSendCallB = '    return await _stSendChatJsonBufFast(request, response, _cachedChatBuf, chatFilePath);';
         const mobHydrateGuard = [
@@ -1394,7 +1394,7 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
 
     if (out.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);')) {
         const enqueueTrySaveAnchor = '    await _stEnqueueChatFileOp(filePath, async () => {\n';
-        if (out.includes(enqueueTrySaveAnchor) && !out.includes('_stRehydrateChatArrayFromDisk')) {
+        if (out.includes(enqueueTrySaveAnchor) && !out.includes('_stRehydrateChatArrayFromDisk(')) {
             out = out.replace(
                 enqueueTrySaveAnchor,
                 () => [
@@ -1640,7 +1640,7 @@ function patchBackupsSearchAndRoutes(src) {
             || !existingMatch[0].includes('_stRenameFileWindowsSafe(')
             || existingMatch[0].includes('let abortedIntegrity = false;')
             || !existingMatch[0].includes('_stIntegrityRaceFixV1131')
-            || !existingMatch[0].includes('_stRehydrateJsonlFileFromDisk')
+            || !existingMatch[0].includes('_stRehydrateJsonlFileFromDisk(')
         )) {
             let nextStreamCode = STREAM_SAVE_CODE;
             if (existingMatch[0].includes('sanitizeChatHeaderVariables(')) {

@@ -37,13 +37,19 @@ import {
     sha256Utf8,
 } from '../templates/st-v15-mobile-hydrate.js';
 import { processChatDeltaSave, streamNdjsonChatResponse } from '../templates/st-v8-storage-engine.js';
-import { registerV8SettingsPatchRoute } from '../templates/st-v8-settings-engine.js';
+import { createSettingsBufferStore, registerV8SettingsPatchRoute } from '../templates/st-v8-settings-engine.js';
 import { BackupSession } from '../modules/patch-primitives.mjs';
 import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
 import { patchChatsBufferServer } from '../modules/patches/chats-buffer-server-patch.mjs';
 import { patchChatsBufferClient } from '../modules/patches/chats-buffer-client-patch.mjs';
 import { applyRamCachesPatch } from '../modules/patches/ram-caches-and-tokens-patch.mjs';
 import { applyFrontendRenderPatch } from '../modules/patches/frontend-render-patch.mjs';
+import { scanSillyTavern } from '../modules/scanner.mjs';
+import { applyOptimizations } from '../modules/patcher.mjs';
+import {
+    findLeakedSettingsMobileRefs,
+    recoverSettingsMobileRefsFromBackups,
+} from '../modules/patches/config-and-settings.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -1049,5 +1055,625 @@ test('V15.2-W2-5: Fail-closed depth-70 & malformed refs, missing/corrupt setting
         assert.equal(corruptSetRes.statusCode, 409);
         assert.equal(corruptSetRes.jsonBody.code, 'MOBILE_REHYDRATE_CONFLICT');
         void fullJsonl;
+    });
+});
+
+function buildV151SettingsEndpointSrc({ brokenV152To1551 = false, unmatchableSave = false } = {}) {
+    const mobileImport = brokenV152To1551
+        ? "import { MobileRehydrateError as _stMobileRehydrateError, isMobileHydrateRequest as _stIsMobileHydrateRequest, dehydrateSettingsForMobile as _stDehydrateSettingsForMobile, hasAnyMobileRefFast as _stHasAnyMobileRefFast, rehydrateSettingsObjectFromDisk as _stRehydrateSettingsObjectFromDisk } from '../st-v15-mobile-hydrate.js';"
+        : '';
+    const saveRoute = unmatchableSave
+        ? [
+            "router.post('/save', async function customSaveHandler(req, res) {",
+            '    res.send({ result: "custom" });',
+            '});',
+        ].join('\n')
+        : [
+            "router.post('/save', async function (request, response) {",
+            '    try {',
+            '        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);',
+            '        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());',
+            '        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();',
+            "        const _saveTask = _prevQ.catch(() => {}).then(() => _stWriteSettingsCoalesced(pathToSettings, typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body));",
+            '        _stQueues.set(pathToSettings, _saveTask);',
+            '        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});',
+            '        await _saveTask;',
+            '        triggerAutoSave(request.user.profile.handle);',
+            "        response.send({ result: 'ok' });",
+            '    } catch (err) {',
+            '        console.error(err);',
+            "        response.status(400).send({ error: err?.message || 'Settings save failed' });",
+            '    }',
+            '});',
+        ].join('\n');
+
+    const getRoute = brokenV152To1551
+        ? [
+            "router.post('/get', (request, response) => {",
+            '    let settings;',
+            '    let _stSettingsEntry = null;',
+            "    let _stPathToSettings = '';",
+            '    try {',
+            '        _stPathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);',
+            '        _stSettingsEntry = _stReadSettingsCached(_stPathToSettings);',
+            '    } catch (e) {',
+            '        return response.sendStatus(500);',
+            '    }',
+            '    const _stWantsLazyOai = request.body?.st_lazy_openai === true;',
+            '    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;',
+            '    const _stWantsMobileHydrate = _stIsMobileHydrateRequest(request);',
+            '    const _stBuildMobileSettingsBuf = (_restBuf) => {',
+            '        try {',
+            "            const _parsed = JSON.parse(_stStripBomBuf(_stSettingsEntry.rawBuf).toString('utf8'));",
+            '            const _mobRes = _stDehydrateSettingsForMobile(_parsed);',
+            '            if (_mobRes.dehydratedCount > 0) {',
+            '                const _mobJson = JSON.stringify(_mobRes.obj);',
+            "                const _mobHead = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            "                const _mobMid = Buffer.from(_stWantsRawObj ? _mobJson : JSON.stringify(_mobJson), 'utf8');",
+            '                return Buffer.concat([_mobHead, _mobMid, _restBuf]);',
+            '            }',
+            '        } catch {}',
+            "        const _mobHead = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            '        const _mobMid = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);',
+            '        return Buffer.concat([_mobHead, _mobMid, _restBuf]);',
+            '    };',
+            "    const _stActiveOai = _stSettingsEntry?.activeOpenAIName || '';",
+            '    const _stDirsSig = _stBuildSettingsDirsSig(request.user.directories, _stWantsLazyOai, _stActiveOai);',
+            "    const _stRestKey = `${request.user?.profile?.handle || 'default'}|${_stWantsLazyOai ? 1 : 0}|${_stActiveOai}|${_stDirsSig}|${globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0}`;",
+            '    const _stRespKey = `${_stPathToSettings}|${_stSettingsEntry.mtimeMs}|${_stSettingsEntry.size}|${_stWantsRawObj ? 1 : 0}|${_stRestKey}`;',
+            '    const _stFullHit = !_stWantsMobileHydrate ? _stSettingsRespBufCache.get(_stRespKey) : null;',
+            '    if (_stFullHit) {',
+            '        return _stSendJsonBufFast(request, response, _stFullHit);',
+            '    }',
+            '    const _stRestHit = _stSettingsRestBufCache.get(_stRestKey);',
+            '    if (_stRestHit) {',
+            '        if (_stWantsMobileHydrate) {',
+            '            return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stRestHit));',
+            '        }',
+            "        const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            '        const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);',
+            '        const _stBuiltBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stRestHit]);',
+            '        _stSettingsRespBufCache.set(_stRespKey, _stBuiltBuf);',
+            '        return _stSendJsonBufFast(request, response, _stBuiltBuf);',
+            '    }',
+            '    const _stSettingsRest = { themes: [] };',
+            "    const _stTailBuf = Buffer.from(',' + JSON.stringify(_stSettingsRest).slice(1), 'utf8');",
+            '    _stSettingsRestBufCache.set(_stRestKey, _stTailBuf);',
+            '    if (_stWantsMobileHydrate) {',
+            '        return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stTailBuf));',
+            '    }',
+            "    const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            '    const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);',
+            '    const _stFullBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stTailBuf]);',
+            '    _stSettingsRespBufCache.set(_stRespKey, _stFullBuf);',
+            '    return _stSendJsonBufFast(request, response, _stFullBuf);',
+            '});',
+        ].join('\n')
+        : [
+            "router.post('/get', (request, response) => {",
+            '    let settings;',
+            '    let _stSettingsEntry = null;',
+            "    let _stPathToSettings = '';",
+            '    try {',
+            '        _stPathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);',
+            '        _stSettingsEntry = _stReadSettingsCached(_stPathToSettings);',
+            '    } catch (e) {',
+            '        return response.sendStatus(500);',
+            '    }',
+            '    const _stWantsLazyOai = request.body?.st_lazy_openai === true;',
+            '    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;',
+            "    const _stActiveOai = _stSettingsEntry?.activeOpenAIName || '';",
+            '    const _stDirsSig = _stBuildSettingsDirsSig(request.user.directories, _stWantsLazyOai, _stActiveOai);',
+            "    const _stRestKey = `${request.user?.profile?.handle || 'default'}|${_stWantsLazyOai ? 1 : 0}|${_stActiveOai}|${_stDirsSig}|${globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0}`;",
+            '    const _stRespKey = `${_stPathToSettings}|${_stSettingsEntry.mtimeMs}|${_stSettingsEntry.size}|${_stWantsRawObj ? 1 : 0}|${_stRestKey}`;',
+            '    const _stFullHit = _stSettingsRespBufCache.get(_stRespKey);',
+            '    if (_stFullHit) {',
+            '        return _stSendJsonBufFast(request, response, _stFullHit);',
+            '    }',
+            '    const _stRestHit = _stSettingsRestBufCache.get(_stRestKey);',
+            '    if (_stRestHit) {',
+            "        const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            '        const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);',
+            '        const _stBuiltBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stRestHit]);',
+            '        _stSettingsRespBufCache.set(_stRespKey, _stBuiltBuf);',
+            '        return _stSendJsonBufFast(request, response, _stBuiltBuf);',
+            '    }',
+            '    const _stSettingsRest = { themes: [] };',
+            "    const _stTailBuf = Buffer.from(',' + JSON.stringify(_stSettingsRest).slice(1), 'utf8');",
+            '    _stSettingsRestBufCache.set(_stRestKey, _stTailBuf);',
+            "    const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{\"settings_obj\":' : '{\"settings\":', 'utf8');",
+            '    const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);',
+            '    const _stFullBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stTailBuf]);',
+            '    _stSettingsRespBufCache.set(_stRespKey, _stFullBuf);',
+            '    return _stSendJsonBufFast(request, response, _stFullBuf);',
+            '});',
+        ].join('\n');
+
+    return [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import crypto from 'node:crypto';",
+        "import { sendJsonBufFast as _stSendJsonBufFast, stripBomBuf as _stStripBomBuf, createSettingsBufferStore } from '../st-v8-settings-engine.js';",
+        ...(mobileImport ? [mobileImport] : []),
+        'const presetFileCache = new Map();',
+        'const parsedDirFileCache = new Map();',
+        'function readAndParseFromDirectory(d) { return parsedDirFileCache.get(d) || []; }',
+        'function readPresetsFromDirectory() { return { fileContents: [], fileNames: [] }; }',
+        '// [ST-LagFix v6.0.0] _stSettingsHyperV6',
+        'const _stSettingsStore = createSettingsBufferStore({ writeFileAtomicSync, getUserDirectories, getSettingsBackupFilePrefix, generateTimestamp, removeOldBackups, settingsFile: SETTINGS_FILE });',
+        'const { ramCache: _stSettingsRamCache, restBufCache: _stSettingsRestBufCache, respBufCache: _stSettingsRespBufCache, getRawStr: _stGetSettingsRawStr, getEscapedBuf: _stGetSettingsEscapedBuf, buildDirsSig: _stBuildSettingsDirsSig, evictRespForPath: _stEvictRespForPath, readCached: _stReadSettingsCached, writeCoalesced: _stWriteSettingsCoalesced, backupUserSettingsAsync: _stBackupUserSettingsAsync } = _stSettingsStore;',
+        'export const router = express.Router();',
+        saveRoute,
+        getRoute,
+        "router.post('/get-snapshots', () => {});",
+    ].join('\n');
+}
+
+test('V15.5.2-1: In-place upgrade repairs exact v15.1.0 & broken v15.2-v15.5.1 settings.js (LF & CRLF), stays idempotent, and fails closed without save rehydrate', async () => {
+    const cases = [
+        { label: 'v15.1.0 LF', broken: false, crlf: false },
+        { label: 'v15.1.0 CRLF', broken: false, crlf: true },
+        { label: 'broken v15.2-v15.5.1 LF', broken: true, crlf: false },
+        { label: 'broken v15.2-v15.5.1 CRLF', broken: true, crlf: true },
+    ];
+
+    for (const c of cases) {
+        await withTmp('st-v1552-upgrade-', async (dir) => {
+            const wiEpPath = path.join(dir, 'src/endpoints/worldinfo.js');
+            const settingsEpPath = path.join(dir, 'src/endpoints/settings.js');
+            fs.mkdirSync(path.dirname(settingsEpPath), { recursive: true });
+            fs.writeFileSync(wiEpPath, [
+                'export function readWorldInfoFile() {}',
+                "router.post('/get', (request, response) => { return response.send(readWorldInfoFile(request.user.directories, request.body.name, true)); });",
+            ].join('\n'), 'utf8');
+
+            const raw = buildV151SettingsEndpointSrc({ brokenV152To1551: c.broken });
+            const initial = c.crlf ? raw.replace(/\n/g, '\r\n') : raw;
+            fs.writeFileSync(settingsEpPath, initial, 'utf8');
+
+            assert.equal(
+                isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', initial),
+                false,
+                `${c.label}: must NOT report already_applied before upgrade`,
+            );
+
+            const backup1 = new BackupSession(dir, 'default-user', ['patch_ram_caches']);
+            /** @type {any[]} */
+            const res1 = [];
+            await applyRamCachesPatch({
+                stPath: dir,
+                selected: new Set(['patch_ram_caches']),
+                backup: backup1,
+                results: res1,
+                incompatibleFiles: [],
+            });
+            checkJsSyntax(settingsEpPath);
+            const after1 = fs.readFileSync(settingsEpPath, 'utf8');
+            assert.equal(after1.includes('_stRehydrateSettingsObjectFromDisk('), true, `${c.label}: /save must call _stRehydrateSettingsObjectFromDisk(`);
+            assert.equal(after1.includes('_stDehydrateSettingsForMobile('), true, `${c.label}: /get must call _stDehydrateSettingsForMobile(`);
+            assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', after1), true, `${c.label}: must pass isCoreHookApplied after upgrade`);
+            if (c.crlf) {
+                assert.equal(after1.includes('\r\n'), true, `${c.label}: CRLF must be preserved`);
+            }
+
+            const backup2 = new BackupSession(dir, 'default-user', ['patch_ram_caches']);
+            /** @type {any[]} */
+            const res2 = [];
+            await applyRamCachesPatch({
+                stPath: dir,
+                selected: new Set(['patch_ram_caches']),
+                backup: backup2,
+                results: res2,
+                incompatibleFiles: [],
+            });
+            const after2 = fs.readFileSync(settingsEpPath, 'utf8');
+            assert.equal(after2, after1, `${c.label}: second patch run must be idempotent`);
+        });
+    }
+
+    // Legacy pre-v15.1 single-paren _stWriteSettingsCoalesced(...) upgrade via legacySaveRouteRe
+    await withTmp('st-v1552-legacy-save-', async (dir) => {
+        const settingsEpPath = path.join(dir, 'src/endpoints/settings.js');
+        fs.mkdirSync(path.dirname(settingsEpPath), { recursive: true });
+        const legacySrc = buildV151SettingsEndpointSrc()
+            .replace('// [ST-LagFix v6.0.0] _stSettingsHyperV6', 'const _stSettingsRamCache = new Map();')
+            .replace(
+                "        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(() => _stWriteSettingsCoalesced(pathToSettings, typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body));\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;",
+                '        await _stWriteSettingsCoalesced(pathToSettings, request.body);',
+            );
+        fs.writeFileSync(settingsEpPath, legacySrc, 'utf8');
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', legacySrc), false);
+
+        const backup = new BackupSession(dir, 'default-user', ['patch_ram_caches']);
+        await applyRamCachesPatch({
+            stPath: dir,
+            selected: new Set(['patch_ram_caches']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        checkJsSyntax(settingsEpPath);
+        const after = fs.readFileSync(settingsEpPath, 'utf8');
+        assert.equal(after.includes('_stRehydrateSettingsObjectFromDisk('), true);
+        assert.equal(after.includes('_stDehydrateSettingsForMobile('), true);
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', after), true);
+    });
+
+    // Fail-closed invariant: never inject _stDehydrateSettingsForMobile( into /get if /save lacks _stRehydrateSettingsObjectFromDisk(
+    await withTmp('st-v1552-failclosed-patch-', async (dir) => {
+        const settingsEpPath = path.join(dir, 'src/endpoints/settings.js');
+        fs.mkdirSync(path.dirname(settingsEpPath), { recursive: true });
+        fs.writeFileSync(settingsEpPath, buildV151SettingsEndpointSrc({ unmatchableSave: true }), 'utf8');
+
+        const backup = new BackupSession(dir, 'default-user', ['patch_ram_caches']);
+        await applyRamCachesPatch({
+            stPath: dir,
+            selected: new Set(['patch_ram_caches']),
+            backup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        const after = fs.readFileSync(settingsEpPath, 'utf8');
+        assert.equal(after.includes('_stRehydrateSettingsObjectFromDisk('), false);
+        assert.equal(after.includes('_stDehydrateSettingsForMobile('), false, 'Must NEVER inject mobile dehydration without save rehydration');
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', after), false);
+    });
+});
+
+test('V15.5.2-2: core-patch-specs rejects import-only mobile hydrate symbols in both settings.js and chats.js', async () => {
+    const vanillaChats = readRepo('tests/fixtures/st-vanilla/src/endpoints/chats.js');
+    await withTmp('st-v1552-import-trap-', async (dir) => {
+        const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.writeFileSync(chatsPath, vanillaChats, 'utf8');
+
+        const backup = new BackupSession(dir, 'default-user', ['patch_chats_buffer']);
+        const applied = await patchChatsBufferServer({ stPath: dir, backup });
+        assert.equal(applied.status, 'applied');
+        const fullChats = fs.readFileSync(chatsPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', fullChats), true);
+
+        // Strip each call-site while keeping the top import intact -> isCoreHookApplied MUST return false
+        for (const callSym of [
+            '_stRehydrateJsonlFileFromDisk(',
+            '_stDehydrateChatJsonBufferForMobile(',
+            '_stRehydrateChatArrayFromDisk(',
+        ]) {
+            const stripped = fullChats.replaceAll(callSym, '_stStrippedCall(');
+            assert.equal(stripped.includes(callSym.slice(0, -1)), true, `Import symbol ${callSym.slice(0, -1)} must remain`);
+            assert.equal(
+                isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', stripped),
+                false,
+                `chats.js import-only trap for ${callSym} must return false`,
+            );
+        }
+
+        // Verify patchChatsBufferServer repairs chats.js when mobile hydrate calls are missing despite top import
+        const brokenChats = fullChats
+            .replace(
+                "    if (_stIsMobileHydrateRequest(request)) {\n        const _stMobBuf = _stDehydrateChatJsonBufferForMobile(_cachedChatBuf).buf;\n        return await _stSendChatJsonBufFast(request, response, _stMobBuf);\n    }\n",
+                '',
+            )
+            .replace(
+                "        if (Array.isArray(chatData) && _stHasAnyMobileRefFast(chatData)) {\n            const _rehyd = _stRehydrateChatArrayFromDisk(chatData, filePath);\n            chatData = _rehyd.chatData;\n            _stFinalJsonl = chatData.map(m => JSON.stringify(m)).join('\\n');\n            if (doIntegrityCheck) {\n                chatIntegritySlug = chatData?.[0]?.chat_metadata?.integrity;\n            }\n        }\n",
+                '',
+            );
+        assert.equal(brokenChats.includes('_stDehydrateChatJsonBufferForMobile'), true);
+        assert.equal(brokenChats.includes('_stRehydrateChatArrayFromDisk'), true);
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', brokenChats), false);
+        fs.writeFileSync(chatsPath, brokenChats, 'utf8');
+        const repairBackup = new BackupSession(dir, 'default-user', ['patch_chats_buffer']);
+        const repaired = await patchChatsBufferServer({ stPath: dir, backup: repairBackup });
+        assert.equal(repaired.status, 'applied');
+        checkJsSyntax(chatsPath);
+        const repairedChats = fs.readFileSync(chatsPath, 'utf8');
+        assert.equal(repairedChats.includes('_stDehydrateChatJsonBufferForMobile('), true);
+        assert.equal(repairedChats.includes('_stRehydrateChatArrayFromDisk('), true);
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', repairedChats), true);
+
+        // Settings.js import-only trap for both dehydrate and rehydrate
+        const brokenSettings = buildV151SettingsEndpointSrc({ brokenV152To1551: true });
+        assert.equal(brokenSettings.includes('_stRehydrateSettingsObjectFromDisk'), true);
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', brokenSettings), false);
+
+        const strippedDehydrate = brokenSettings.replaceAll('_stDehydrateSettingsForMobile(', '_stDisabledDehyd(');
+        assert.equal(strippedDehydrate.includes('_stDehydrateSettingsForMobile'), true);
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', strippedDehydrate), false);
+    });
+});
+
+test('V15.5.2-3: createSettingsBufferStore().writeCoalesced fails closed with 409 MobileRehydrateError on unresolved mobile refs', async () => {
+    await withTmp('st-v1552-write-guard-', async (dir) => {
+        const settingsPath = path.join(dir, 'settings.json');
+        const originalObj = {
+            theme: 'OriginalSafeTheme',
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [{ id: 's1', name: 'ScriptOne', enabled: false, content: 'console.log("safe");' }],
+                    },
+                },
+            },
+        };
+        const originalDiskText = JSON.stringify(originalObj, null, 4);
+        fs.writeFileSync(settingsPath, originalDiskText, 'utf8');
+
+        const store = createSettingsBufferStore({
+            writeFileAtomicSync: (p, d) => fs.writeFileSync(p, d),
+            settingsFile: 'settings.json',
+        });
+        const beforeEntry = store.readCached(settingsPath);
+        assert.equal(beforeEntry.rawBuf.toString('utf8'), originalDiskText);
+
+        const strRefPayload = {
+            theme: 'ShouldNeverPersist',
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [{
+                            id: 's1',
+                            name: 'ScriptOne',
+                            enabled: false,
+                            content: `${MOBILE_STR_REF_PREFIX}${'a'.repeat(64)}:20000`,
+                        }],
+                    },
+                },
+            },
+        };
+        const objRefPayload = {
+            theme: 'ShouldNeverPersist2',
+            extension_settings: {
+                demo_ext: {
+                    [MOBILE_REF_KEY]: 'v1',
+                    kind: 'set_ext',
+                    key: 'demo_ext',
+                    sha256: 'b'.repeat(64),
+                    bytes: 300000,
+                },
+            },
+        };
+
+        for (const payload of [
+            strRefPayload,
+            JSON.stringify(strRefPayload),
+            Buffer.from(JSON.stringify(strRefPayload), 'utf8'),
+            objRefPayload,
+            JSON.stringify(objRefPayload),
+        ]) {
+            await assert.rejects(
+                () => store.writeCoalesced(settingsPath, payload),
+                (err) => err instanceof MobileRehydrateError && err.statusCode === 409 && err.code === 'MOBILE_REHYDRATE_CONFLICT',
+            );
+            assert.equal(fs.readFileSync(settingsPath, 'utf8'), originalDiskText, 'settings.json on disk must stay 100% untouched byte-for-byte');
+            assert.equal(store.ramCache.get(settingsPath)?.rawBuf.toString('utf8'), originalDiskText, 'ramCache must stay untouched');
+        }
+    });
+});
+
+test('V15.5.2-4: End-to-end scanSillyTavern + applyOptimizations(settings_dead_cache) recovers leaked mobile refs via exact SHA-256 from backups', async () => {
+    await withTmp('st-v1552-recover-e2e-', async (stDir) => {
+        fs.writeFileSync(path.join(stDir, 'server.js'), '// stub\n', 'utf8');
+        fs.writeFileSync(path.join(stDir, 'package.json'), JSON.stringify({ name: 'SillyTavern', version: '1.20.2' }), 'utf8');
+        fs.writeFileSync(path.join(stDir, 'config.yaml'), 'port: 8000\nlisten: false\n', 'utf8');
+
+        const userDir = path.join(stDir, 'data', 'default-user');
+        const userBackupsDir = path.join(userDir, 'backups');
+        fs.mkdirSync(userBackupsDir, { recursive: true });
+        fs.mkdirSync(path.join(stDir, 'public', 'scripts', 'extensions', 'third-party', 'demo-heavy-ext'), { recursive: true });
+
+        const scriptAOrig = '// Script A original UTF-8 content: Xin chào\n' + 'const a = 1;\n'.repeat(1600);
+        const scriptBNestedOrig = '// Nested Folder Script B original\n' + 'const b = 2;\n'.repeat(1600);
+        const extDemoOrig = {
+            version: 1,
+            profiles: Array.from({ length: 20 }, (_, i) => ({ idx: i, data: 'ExtData '.repeat(600) })),
+        };
+        const unrecoverableRef = `${MOBILE_STR_REF_PREFIX}${'9'.repeat(64)}:24000`;
+
+        // 1. Clean permanent backup has Script A + Nested Script B (with older theme)
+        const permBackupSettingsPath = path.join(stDir, '_st_permanent_backups', '20261220-100000-001', 'files', 'data', 'default-user', 'settings.json');
+        fs.mkdirSync(path.dirname(permBackupSettingsPath), { recursive: true });
+        fs.writeFileSync(permBackupSettingsPath, JSON.stringify({
+            theme: 'OldPermTheme',
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            { id: 'scr-a', name: 'ScriptA', enabled: false, content: scriptAOrig },
+                            {
+                                type: 'folder',
+                                name: 'FolderA',
+                                scripts: [
+                                    { id: 'scr-b', name: 'ScriptB', enabled: false, content: scriptBNestedOrig },
+                                ],
+                            },
+                        ],
+                    },
+                },
+            },
+        }, null, 4), 'utf8');
+
+        // 2. Clean native user backup has extDemoOrig (and does NOT have Script A)
+        const userBackupSettingsPath = path.join(userBackupsDir, 'settings_default-user_20261221-100000.json');
+        fs.writeFileSync(userBackupSettingsPath, JSON.stringify({
+            theme: 'OldNativeTheme',
+            extension_settings: {
+                disabledExtensions: ['third-party/demo-heavy-ext'],
+                'demo-heavy-ext': extDemoOrig,
+            },
+        }, null, 4), 'utf8');
+
+        // 3. Current settings.json on disk has leaked refs PLUS a newer unrelated key & newer theme
+        const settingsPath = path.join(userDir, 'settings.json');
+        const leakedSettings = {
+            theme: 'NewestUserTheme',
+            custom_user_flag: 'keep-me-100-percent',
+            power_user: {},
+            extension_settings: {
+                disabledExtensions: ['third-party/demo-heavy-ext'],
+                regex: [{ scriptName: 'KeepRegex', findRegex: '/abc/', replaceString: 'xyz' }],
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            {
+                                id: 'scr-a',
+                                name: 'ScriptA',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptAOrig)}:${Buffer.byteLength(scriptAOrig, 'utf8')}`,
+                            },
+                            {
+                                type: 'folder',
+                                name: 'FolderA',
+                                scripts: [
+                                    {
+                                        id: 'scr-b',
+                                        name: 'ScriptB',
+                                        enabled: false,
+                                        content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptBNestedOrig)}:${Buffer.byteLength(scriptBNestedOrig, 'utf8')}`,
+                                    },
+                                ],
+                            },
+                            {
+                                id: 'scr-unrec',
+                                name: 'UnrecoverableScript',
+                                enabled: false,
+                                content: unrecoverableRef,
+                            },
+                        ],
+                    },
+                },
+                'demo-heavy-ext': {
+                    [MOBILE_REF_KEY]: 'v1',
+                    kind: 'set_ext',
+                    key: 'demo-heavy-ext',
+                    sha256: sha256JsonValue(extDemoOrig),
+                    bytes: Buffer.byteLength(JSON.stringify(extDemoOrig), 'utf8'),
+                },
+            },
+        };
+        fs.writeFileSync(settingsPath, JSON.stringify(leakedSettings, null, 4), 'utf8');
+
+        // Cold scan must detect all 4 leaked mobile refs and flag settings_dead_cache as needs_patch
+        const sysInfo = { platform: 'win32', isAndroid: false, node: { hasNativeCrc32: true }, ram: { totalGB: 16, freeGB: 8 } };
+        const scan1 = await scanSillyTavern(stDir, sysInfo, 'default-user');
+        assert.equal(scan1.ok, true);
+        assert.equal(scan1.stats?.settings?.leakedMobileRefCount, 4);
+        assert.equal(findLeakedSettingsMobileRefs(leakedSettings).length, 4);
+        const check1 = scan1.checks.find((c) => c.id === 'settings_dead_cache');
+        assert.equal(check1?.status, 'needs_patch');
+        assert.equal(check1?.defaultSelected, true);
+        assert.ok(check1?.details?.some((d) => d.includes('4') && d.includes('SHA-256')));
+
+        // Apply settings_dead_cache (note: applyOptimizations creates a fresh permanent backup of the leaked file first!)
+        const applyRes = await applyOptimizations(stDir, 'default-user', ['settings_dead_cache']);
+        assert.equal(applyRes.ok, true);
+        const patchOutcome = applyRes.results?.find((r) => r.id === 'settings_dead_cache');
+        assert.equal(patchOutcome?.status, 'applied');
+
+        const afterObj = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        assert.equal(afterObj.theme, 'NewestUserTheme', 'Unrelated newer top-level key must be preserved');
+        assert.equal(afterObj.custom_user_flag, 'keep-me-100-percent', 'Unrelated custom key must be preserved');
+        assert.equal(afterObj.extension_settings.regex.length, 1, 'Regex entries must be preserved');
+        assert.equal(afterObj.extension_settings.tavern_helper.script.scripts[0].content, scriptAOrig);
+        assert.equal(afterObj.extension_settings.tavern_helper.script.scripts[1].scripts[0].content, scriptBNestedOrig);
+        assert.deepEqual(afterObj.extension_settings['demo-heavy-ext'], extDemoOrig);
+        assert.equal(
+            afterObj.extension_settings.tavern_helper.script.scripts[2].content,
+            unrecoverableRef,
+            'Unrecoverable entry must be left intact and never deleted',
+        );
+
+        // Rescan still sees the 1 unrecoverable ref
+        const scanPartial = await scanSillyTavern(stDir, sysInfo, 'default-user');
+        assert.equal(scanPartial.ok, true);
+        assert.equal(scanPartial.stats?.settings?.leakedMobileRefCount, 1);
+
+        // Now add a backup matching the 4th script in _st_optimizer_backups -> recover it too -> rescan must be already_applied!
+        const optBackupPath = path.join(stDir, '_st_optimizer_backups', '20261222-100000-001', 'files', 'data', 'default-user', 'settings.json');
+        fs.mkdirSync(path.dirname(optBackupPath), { recursive: true });
+        const scriptCOrig = '// Script C recovered from optimizer backup\n' + 'const c = 3;\n'.repeat(1600);
+        afterObj.extension_settings.tavern_helper.script.scripts[2].content =
+            `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptCOrig)}:${Buffer.byteLength(scriptCOrig, 'utf8')}`;
+        fs.writeFileSync(settingsPath, JSON.stringify(afterObj, null, 4), 'utf8');
+        fs.writeFileSync(optBackupPath, JSON.stringify({
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [{ id: 'scr-unrec', name: 'UnrecoverableScript', enabled: false, content: scriptCOrig }],
+                    },
+                },
+            },
+        }, null, 4), 'utf8');
+
+        const applyRes2 = await applyOptimizations(stDir, 'default-user', ['settings_dead_cache']);
+        assert.equal(applyRes2.ok, true);
+        const finalObj = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        assert.equal(finalObj.extension_settings.tavern_helper.script.scripts[2].content, scriptCOrig);
+        assert.equal(hasAnyMobileRefFast(finalObj), false);
+
+        const scanClean = await scanSillyTavern(stDir, sysInfo, 'default-user');
+        assert.equal(scanClean.ok, true);
+        assert.equal(scanClean.stats?.settings?.leakedMobileRefCount, 0);
+        const checkClean = scanClean.checks.find((c) => c.id === 'settings_dead_cache');
+        assert.equal(checkClean?.status, 'already_applied');
+    });
+
+    // Also verify custom dataRootAbs permanent backup path & strict SHA-256 mismatch rejection
+    await withTmp('st-v1552-custom-dataroot-', async (stDir) => {
+        const customDataRoot = path.join(stDir, 'custom-data');
+        const customUserDir = path.join(customDataRoot, 'demo-handle');
+        fs.mkdirSync(customUserDir, { recursive: true });
+        const cleanScript = '// Custom dataRoot script\n' + 'const z = 42;\n'.repeat(1600);
+        const wrongScript = '// Different script with wrong hash\n' + 'const z = 99;\n'.repeat(1600);
+
+        const customPermBackup = path.join(stDir, '_st_permanent_backups', '20261225-000001-001', 'files', 'custom-data', 'demo-handle', 'settings.json');
+        fs.mkdirSync(path.dirname(customPermBackup), { recursive: true });
+        fs.writeFileSync(customPermBackup, JSON.stringify({
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            { id: 'c1', name: 'CustomScript', enabled: false, content: cleanScript },
+                            { id: 'c2', name: 'WrongHashScript', enabled: false, content: wrongScript },
+                        ],
+                    },
+                },
+            },
+        }, null, 4), 'utf8');
+
+        const targetObj = {
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            {
+                                id: 'c1',
+                                name: 'CustomScript',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(cleanScript)}:${Buffer.byteLength(cleanScript, 'utf8')}`,
+                            },
+                            {
+                                id: 'c2',
+                                name: 'WrongHashScript',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${'f'.repeat(64)}:${Buffer.byteLength(wrongScript, 'utf8')}`,
+                            },
+                        ],
+                    },
+                },
+            },
+        };
+        const recRes = recoverSettingsMobileRefsFromBackups(stDir, 'demo-handle', targetObj, {
+            dataRootAbs: customDataRoot,
+            userDir: customUserDir,
+        });
+        assert.equal(recRes.totalFound, 2);
+        assert.equal(recRes.recovered, 1);
+        assert.equal(recRes.remaining, 1);
+        assert.equal(targetObj.extension_settings.tavern_helper.script.scripts[0].content, cleanScript);
+        assert.equal(
+            targetObj.extension_settings.tavern_helper.script.scripts[1].content,
+            `${MOBILE_STR_REF_PREFIX}${'f'.repeat(64)}:${Buffer.byteLength(wrongScript, 'utf8')}`,
+            'Must never guess or restore content with mismatched SHA-256',
+        );
     });
 });

@@ -799,6 +799,8 @@ function getWorldInfoRawCached(pathToWorldInfo) {
 
         const routerExprAnchor = 'export const router = express.Router();';
         const storeBinding = buildSettingsStoreBinding();
+        const oldSaveRoute = `router.post('/save', function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        writeFileAtomicSync(pathToSettings, JSON.stringify(request.body, null, 4), 'utf8');\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.send(err);\n    }\n});`;
+        const newSaveRoute = `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(async () => {\n            const _rawOrBody = typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body;\n            let _effectivePayload = _rawOrBody;\n            if (_stHasAnyMobileRefFast(_rawOrBody)) {\n                const _parsedIncoming = typeof _rawOrBody === 'string' ? JSON.parse(_rawOrBody) : _rawOrBody;\n                if (_stHasAnyMobileRefFast(_parsedIncoming)) {\n                    let _diskEntry;\n                    try {\n                        _diskEntry = _stReadSettingsCached(pathToSettings);\n                    } catch {\n                        throw new _stMobileRehydrateError('Missing disk settings file for mobile rehydration');\n                    }\n                    let _diskObj;\n                    try {\n                        _diskObj = JSON.parse(_stStripBomBuf(_diskEntry.rawBuf).toString('utf8'));\n                    } catch {\n                        throw new _stMobileRehydrateError('Invalid disk settings JSON for mobile rehydration');\n                    }\n                    _effectivePayload = _stRehydrateSettingsObjectFromDisk(_parsedIncoming, _diskObj).obj;\n                }\n            }\n            return await _stWriteSettingsCoalesced(pathToSettings, _effectivePayload);\n        });\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        if (err instanceof _stMobileRehydrateError || err?.statusCode === 409) {\n            return response.status(409).send({ error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' });\n        }\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`;
         if (!out.includes('_stSettingsRamCache')) {
             if (out.includes(routerExprAnchor)) {
                 out = out.replace(routerExprAnchor, storeBinding + routerExprAnchor);
@@ -809,10 +811,8 @@ function getWorldInfoRawCached(pathToWorldInfo) {
                 out = out.replace(oldThrottle, `const throttledAutoSave = _.throttle(() => { setImmediate(() => { _stBackupUserSettingsAsync(handle, true).catch(() => {}); }); }, AUTOSAVE_INTERVAL);`);
                 didChange = true;
             }
-            const oldSaveRoute = `router.post('/save', function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        writeFileAtomicSync(pathToSettings, JSON.stringify(request.body, null, 4), 'utf8');\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        console.error(err);\n        response.send(err);\n    }\n});`;
-            const newSaveRoute = `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(async () => {\n            const _rawOrBody = typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body;\n            let _effectivePayload = _rawOrBody;\n            if (_stHasAnyMobileRefFast(_rawOrBody)) {\n                const _parsedIncoming = typeof _rawOrBody === 'string' ? JSON.parse(_rawOrBody) : _rawOrBody;\n                if (_stHasAnyMobileRefFast(_parsedIncoming)) {\n                    let _diskEntry;\n                    try {\n                        _diskEntry = _stReadSettingsCached(pathToSettings);\n                    } catch {\n                        throw new _stMobileRehydrateError('Missing disk settings file for mobile rehydration');\n                    }\n                    let _diskObj;\n                    try {\n                        _diskObj = JSON.parse(_stStripBomBuf(_diskEntry.rawBuf).toString('utf8'));\n                    } catch {\n                        throw new _stMobileRehydrateError('Invalid disk settings JSON for mobile rehydration');\n                    }\n                    _effectivePayload = _stRehydrateSettingsObjectFromDisk(_parsedIncoming, _diskObj).obj;\n                }\n            }\n            return await _stWriteSettingsCoalesced(pathToSettings, _effectivePayload);\n        });\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        if (err instanceof _stMobileRehydrateError || err?.statusCode === 409) {\n            return response.status(409).send({ error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' });\n        }\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`;
             if (out.includes(oldSaveRoute)) {
-                out = out.replace(oldSaveRoute, newSaveRoute);
+                out = out.replace(oldSaveRoute, () => newSaveRoute);
                 didChange = true;
             }
             const fullReadBlock = `    let settings;\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        settings = fs.readFileSync(pathToSettings, 'utf8');\n    } catch (e) {\n        return response.sendStatus(500);\n    }`;
@@ -862,10 +862,10 @@ function getWorldInfoRawCached(pathToWorldInfo) {
                 out = out.replace('_stSettingsRamCache.delete(pathToSettings);', '_stSettingsRamCache.delete(pathToSettings);\n        _stEvictRespForPath(pathToSettings);');
                 didChange = true;
             }
-            if (!out.includes('__ST_SETTINGS_FILE_QUEUES__') || !out.includes('_stRehydrateSettingsObjectFromDisk')) {
-                const legacySaveRouteRe = /router\.post\('\/save',\s*(?:async\s+)?function\s*\(request,\s*response\)\s*\{\s*try\s*\{\s*const pathToSettings = path\.join\(request\.user\.directories\.root, SETTINGS_FILE\);[\s\S]*?_stWriteSettingsCoalesced\([^)]+\);[\s\S]*?triggerAutoSave\(request\.user\.profile\.handle\);\s*response\.send\(\{ result: 'ok' \}\);\s*\}\s*catch \(err\) \{[\s\S]*?\}\s*\}\);/;
+            if (!out.includes('__ST_SETTINGS_FILE_QUEUES__') || !out.includes('_stRehydrateSettingsObjectFromDisk(')) {
+                const legacySaveRouteRe = /router\.post\('\/save',\s*(?:async\s+)?function\s*\(request,\s*response\)\s*\{\s*try\s*\{\s*const pathToSettings = path\.join\(request\.user\.directories\.root, SETTINGS_FILE\);[\s\S]*?_stWriteSettingsCoalesced\([^)]+\)\)?;[\s\S]*?triggerAutoSave\(request\.user\.profile\.handle\);\s*response\.send\(\{ result: 'ok' \}\);\s*\}\s*catch \(err\) \{[\s\S]*?\}\s*\}\);/;
                 if (legacySaveRouteRe.test(out)) {
-                    out = out.replace(legacySaveRouteRe, `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(async () => {\n            const _rawOrBody = typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body;\n            let _effectivePayload = _rawOrBody;\n            if (_stHasAnyMobileRefFast(_rawOrBody)) {\n                const _parsedIncoming = typeof _rawOrBody === 'string' ? JSON.parse(_rawOrBody) : _rawOrBody;\n                if (_stHasAnyMobileRefFast(_parsedIncoming)) {\n                    let _diskEntry;\n                    try {\n                        _diskEntry = _stReadSettingsCached(pathToSettings);\n                    } catch {\n                        throw new _stMobileRehydrateError('Missing disk settings file for mobile rehydration');\n                    }\n                    let _diskObj;\n                    try {\n                        _diskObj = JSON.parse(_stStripBomBuf(_diskEntry.rawBuf).toString('utf8'));\n                    } catch {\n                        throw new _stMobileRehydrateError('Invalid disk settings JSON for mobile rehydration');\n                    }\n                    _effectivePayload = _stRehydrateSettingsObjectFromDisk(_parsedIncoming, _diskObj).obj;\n                }\n            }\n            return await _stWriteSettingsCoalesced(pathToSettings, _effectivePayload);\n        });\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        if (err instanceof _stMobileRehydrateError || err?.statusCode === 409) {\n            return response.status(409).send({ error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' });\n        }\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`);
+                    out = out.replace(legacySaveRouteRe, () => newSaveRoute);
                     didChange = true;
                 }
             }
@@ -878,24 +878,26 @@ function getWorldInfoRawCached(pathToWorldInfo) {
             }
         }
 
-        if (!out.includes('_stRehydrateSettingsObjectFromDisk')) {
-            const v151SaveRouteRe = /router\.post\('\/save',\s*async function \(request, response\) \{\s*try \{\s*const pathToSettings = path\.join\(request\.user\.directories\.root, SETTINGS_FILE\);[\s\S]*?_stWriteSettingsCoalesced\([^)]+\);\s*[\s\S]*?response\.send\(\{ result: 'ok' \}\);\s*\} catch \(err\) \{[\s\S]*?\}\s*\}\);/;
+        if (!out.includes('_stRehydrateSettingsObjectFromDisk(')) {
+            const v151SaveRouteRe = /router\.post\('\/save',\s*(?:async\s+)?function\s*\(request,\s*response\)\s*\{\s*try\s*\{\s*const pathToSettings = path\.join\(request\.user\.directories\.root, SETTINGS_FILE\);[\s\S]*?_stWriteSettingsCoalesced\([^)]+\)\)?;\s*[\s\S]*?response\.send\(\{ result: 'ok' \}\);\s*\}\s*catch \(err\) \{[\s\S]*?\}\s*\}\);/;
             if (v151SaveRouteRe.test(out)) {
-                out = out.replace(v151SaveRouteRe, `router.post('/save', async function (request, response) {\n    try {\n        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);\n        const _stQueues = (globalThis.__ST_SETTINGS_FILE_QUEUES__ ||= new Map());\n        const _prevQ = _stQueues.get(pathToSettings) || Promise.resolve();\n        const _saveTask = _prevQ.catch(() => {}).then(async () => {\n            const _rawOrBody = typeof request._stRawSettingsJson === 'string' ? request._stRawSettingsJson : request.body;\n            let _effectivePayload = _rawOrBody;\n            if (_stHasAnyMobileRefFast(_rawOrBody)) {\n                const _parsedIncoming = typeof _rawOrBody === 'string' ? JSON.parse(_rawOrBody) : _rawOrBody;\n                if (_stHasAnyMobileRefFast(_parsedIncoming)) {\n                    let _diskEntry;\n                    try {\n                        _diskEntry = _stReadSettingsCached(pathToSettings);\n                    } catch {\n                        throw new _stMobileRehydrateError('Missing disk settings file for mobile rehydration');\n                    }\n                    let _diskObj;\n                    try {\n                        _diskObj = JSON.parse(_stStripBomBuf(_diskEntry.rawBuf).toString('utf8'));\n                    } catch {\n                        throw new _stMobileRehydrateError('Invalid disk settings JSON for mobile rehydration');\n                    }\n                    _effectivePayload = _stRehydrateSettingsObjectFromDisk(_parsedIncoming, _diskObj).obj;\n                }\n            }\n            return await _stWriteSettingsCoalesced(pathToSettings, _effectivePayload);\n        });\n        _stQueues.set(pathToSettings, _saveTask);\n        _saveTask.finally(() => { if (_stQueues.get(pathToSettings) === _saveTask) _stQueues.delete(pathToSettings); }).catch(() => {});\n        await _saveTask;\n        triggerAutoSave(request.user.profile.handle);\n        response.send({ result: 'ok' });\n    } catch (err) {\n        if (err instanceof _stMobileRehydrateError || err?.statusCode === 409) {\n            return response.status(409).send({ error: err.message, code: err.code || 'MOBILE_REHYDRATE_CONFLICT' });\n        }\n        console.error(err);\n        response.status(400).send({ error: err?.message || 'Settings save failed' });\n    }\n});`);
+                out = out.replace(v151SaveRouteRe, () => newSaveRoute);
+                didChange = true;
+            } else if (out.includes(oldSaveRoute)) {
+                out = out.replace(oldSaveRoute, () => newSaveRoute);
                 didChange = true;
             }
         }
 
+        const hasSaveRehydrateCall = out.includes('_stRehydrateSettingsObjectFromDisk(');
         if (!out.includes('_stSettingsRespBufCache.get(')) {
             const getPos = out.indexOf("router.post('/get'");
             const snapPos = getPos >= 0 ? out.indexOf("router.post('/get-snapshots'", getPos) : -1;
             if (getPos >= 0 && snapPos > getPos) {
                 let seg = out.slice(getPos, snapPos);
                 const readEndMarker = `_stSettingsEntry = _stReadSettingsCached(_stPathToSettings);\n    } catch (e) {\n        return response.sendStatus(500);\n    }`;
-                const cacheCheckBlock = `${readEndMarker}
-    const _stWantsLazyOai = request.body?.st_lazy_openai === true;
-    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;
-    const _stWantsMobileHydrate = _stIsMobileHydrateRequest(request);
+                const mobileHydrateHeaderBlock = hasSaveRehydrateCall
+                    ? `\n    const _stWantsMobileHydrate = _stIsMobileHydrateRequest(request);
     const _stBuildMobileSettingsBuf = (_restBuf) => {
         try {
             const _parsed = JSON.parse(_stStripBomBuf(_stSettingsEntry.rawBuf).toString('utf8'));
@@ -910,20 +912,21 @@ function getWorldInfoRawCached(pathToWorldInfo) {
         const _mobHead = Buffer.from(_stWantsRawObj ? '{"settings_obj":' : '{"settings":', 'utf8');
         const _mobMid = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);
         return Buffer.concat([_mobHead, _mobMid, _restBuf]);
-    };
+    };`
+                    : '';
+                const cacheCheckBlock = `${readEndMarker}
+    const _stWantsLazyOai = request.body?.st_lazy_openai === true;
+    const _stWantsRawObj = request.body?.st_raw_settings_obj === true && _stSettingsEntry?.isValidJson === true && _stSettingsEntry?.rawBuf?.length > 0;${mobileHydrateHeaderBlock}
     const _stActiveOai = _stSettingsEntry?.activeOpenAIName || '';
     const _stDirsSig = _stBuildSettingsDirsSig(request.user.directories, _stWantsLazyOai, _stActiveOai);
     const _stRestKey = \`\${request.user?.profile?.handle || 'default'}|\${_stWantsLazyOai ? 1 : 0}|\${_stActiveOai}|\${_stDirsSig}|\${globalThis.__ST_SETTINGS_RESP_EPOCH__ || 0}\`;
     const _stRespKey = \`\${_stPathToSettings}|\${_stSettingsEntry.mtimeMs}|\${_stSettingsEntry.size}|\${_stWantsRawObj ? 1 : 0}|\${_stRestKey}\`;
-    const _stFullHit = !_stWantsMobileHydrate ? _stSettingsRespBufCache.get(_stRespKey) : null;
+    const _stFullHit = ${hasSaveRehydrateCall ? '!_stWantsMobileHydrate ? _stSettingsRespBufCache.get(_stRespKey) : null' : '_stSettingsRespBufCache.get(_stRespKey)'};
     if (_stFullHit) {
         return _stSendJsonBufFast(request, response, _stFullHit);
     }
     const _stRestHit = _stSettingsRestBufCache.get(_stRestKey);
-    if (_stRestHit) {
-        if (_stWantsMobileHydrate) {
-            return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stRestHit));
-        }
+    if (_stRestHit) {${hasSaveRehydrateCall ? `\n        if (_stWantsMobileHydrate) {\n            return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stRestHit));\n        }` : ''}
         const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{"settings_obj":' : '{"settings":', 'utf8');
         const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);
         const _stBuiltBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stRestHit]);
@@ -932,15 +935,12 @@ function getWorldInfoRawCached(pathToWorldInfo) {
         return _stSendJsonBufFast(request, response, _stBuiltBuf);
     }`;
                 if (seg.includes(readEndMarker)) {
-                    seg = seg.replace(readEndMarker, cacheCheckBlock);
+                    seg = seg.replace(readEndMarker, () => cacheCheckBlock);
                 }
                 const oldV53SendTail = `    if (_stSettingsEntry?.escapedJson) {\n        return response.type('application/json').send('{"settings":' + _stSettingsEntry.escapedJson + ',' + JSON.stringify(_stSettingsRest).slice(1));\n    }\n    return response.send({ settings, ..._stSettingsRest });`;
                 const newV6SendTail = `    const _stTailBuf = Buffer.from(',' + JSON.stringify(_stSettingsRest).slice(1), 'utf8');
     if (_stSettingsRestBufCache.size >= 8) _stSettingsRestBufCache.delete(_stSettingsRestBufCache.keys().next().value);
-    _stSettingsRestBufCache.set(_stRestKey, _stTailBuf);
-    if (_stWantsMobileHydrate) {
-        return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stTailBuf));
-    }
+    _stSettingsRestBufCache.set(_stRestKey, _stTailBuf);${hasSaveRehydrateCall ? `\n    if (_stWantsMobileHydrate) {\n        return _stSendJsonBufFast(request, response, _stBuildMobileSettingsBuf(_stTailBuf));\n    }` : ''}
     const _stHeadBuf = Buffer.from(_stWantsRawObj ? '{"settings_obj":' : '{"settings":', 'utf8');
     const _stMidBuf = _stWantsRawObj ? _stStripBomBuf(_stSettingsEntry.rawBuf) : _stGetSettingsEscapedBuf(_stSettingsEntry);
     const _stFullBuf = Buffer.concat([_stHeadBuf, _stMidBuf, _stTailBuf]);
@@ -948,7 +948,7 @@ function getWorldInfoRawCached(pathToWorldInfo) {
     _stSettingsRespBufCache.set(_stRespKey, _stFullBuf);
     return _stSendJsonBufFast(request, response, _stFullBuf);`;
                 if (seg.includes(oldV53SendTail)) {
-                    seg = seg.replace(oldV53SendTail, newV6SendTail);
+                    seg = seg.replace(oldV53SendTail, () => newV6SendTail);
                 } else {
                     const sendHead = '\n    response.send({\n        settings,';
                     const hIdx = seg.indexOf(sendHead);
@@ -965,7 +965,7 @@ function getWorldInfoRawCached(pathToWorldInfo) {
                 out = out.slice(0, getPos) + seg + out.slice(snapPos);
                 didChange = true;
             }
-        } else if (!out.includes('_stDehydrateSettingsForMobile')) {
+        } else if (hasSaveRehydrateCall && !out.includes('_stDehydrateSettingsForMobile(')) {
             const getPos = out.indexOf("router.post('/get'");
             const snapPos = getPos >= 0 ? out.indexOf("router.post('/get-snapshots'", getPos) : -1;
             if (getPos >= 0 && snapPos > getPos) {
@@ -994,13 +994,15 @@ function getWorldInfoRawCached(pathToWorldInfo) {
             'stripBomBuf as _stStripBomBuf',
             'createSettingsBufferStore',
         ]);
-        out = ensureMobileHydrateSettingsImport(out, [
-            'MobileRehydrateError as _stMobileRehydrateError',
-            'isMobileHydrateRequest as _stIsMobileHydrateRequest',
-            'dehydrateSettingsForMobile as _stDehydrateSettingsForMobile',
-            'hasAnyMobileRefFast as _stHasAnyMobileRefFast',
-            'rehydrateSettingsObjectFromDisk as _stRehydrateSettingsObjectFromDisk',
-        ]);
+        if (hasSaveRehydrateCall || out.includes('_stDehydrateSettingsForMobile(')) {
+            out = ensureMobileHydrateSettingsImport(out, [
+                'MobileRehydrateError as _stMobileRehydrateError',
+                'isMobileHydrateRequest as _stIsMobileHydrateRequest',
+                'dehydrateSettingsForMobile as _stDehydrateSettingsForMobile',
+                'hasAnyMobileRefFast as _stHasAnyMobileRefFast',
+                'rehydrateSettingsObjectFromDisk as _stRehydrateSettingsObjectFromDisk',
+            ]);
+        }
         if (out !== src) didChange = true;
         return didChange ? { status: 'applied', content: out } : { status: 'already_applied' };
     });

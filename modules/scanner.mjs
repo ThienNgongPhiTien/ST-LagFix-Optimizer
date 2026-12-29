@@ -10,12 +10,13 @@ import { sidecarUpToDate, inspectCorePatches } from './core-patch-inspector.mjs'
 import { inspectGitConflicts } from './vanilla-baseline.mjs';
 import { parseCapacityToMB, synthesizeScanChecklist, computeHealthScore } from './scan-checklist.mjs';
 import { buildBloatReport } from './bloat-inspector.mjs';
+import { findLeakedSettingsMobileRefs, rawSettingsMayContainMobileRef } from './settings-mobile-ref-recovery.mjs';
 
 export { parseConfigYaml, listUserHandles, sidecarUpToDate, parseCapacityToMB, synthesizeScanChecklist, computeHealthScore };
 
 const MB = 1024 * 1024;
 const KB = 1024;
-const SCAN_CACHE_VERSION = 'v15.4.0';
+const SCAN_CACHE_VERSION = 'v15.5.2';
 const SCAN_CACHE_MAX_FILES = 4000;
 const SCAN_STAT_CONCURRENCY = 10;
 const _memScanCaches = new Map();
@@ -404,6 +405,7 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
         orphanTempFiles: [],
         bloatedDisabledScripts: [],
         bloatedDisabledMB: 0,
+        leakedMobileRefCount: 0,
         disabledThScriptsBloat: null,
         heavyEnabledThScripts: null,
         heavyGlobalRegexes: null,
@@ -447,12 +449,22 @@ export async function collectWorkspaceFacts(rawStPath, sysInfo, requestedUser = 
             settingsStats.sizeBytes = st.size;
             settingsStats.sizeMB = +(st.size / MB).toFixed(2);
             const cachedSettings = getScanCacheEntry(scanCache, settingsPath, st.mtimeMs, st.size);
-            if (cachedSettings && cachedSettings.stats && Array.isArray(cachedSettings.scriptNames) && Array.isArray(cachedSettings.scriptIds)) {
+            if (
+                cachedSettings
+                && cachedSettings.stats
+                && typeof cachedSettings.stats.leakedMobileRefCount === 'number'
+                && Array.isArray(cachedSettings.scriptNames)
+                && Array.isArray(cachedSettings.scriptIds)
+            ) {
                 Object.assign(settingsStats, cachedSettings.stats, { orphanTempFiles: settingsStats.orphanTempFiles });
                 for (const n of cachedSettings.scriptNames) enabledGlobalScriptNames.add(n);
                 for (const id of cachedSettings.scriptIds) enabledGlobalScriptIds.add(id);
             } else {
-                const settingsObj = JSON.parse(await fs.promises.readFile(settingsPath, 'utf8'));
+                const rawSettings = await fs.promises.readFile(settingsPath, 'utf8');
+                const settingsObj = JSON.parse(rawSettings);
+                if (rawSettingsMayContainMobileRef(rawSettings)) {
+                    settingsStats.leakedMobileRefCount = findLeakedSettingsMobileRefs(settingsObj).length;
+                }
 
                 const ejs = settingsObj?.extension_settings?.EjsTemplate;
                 if (ejs && typeof ejs === 'object') {
