@@ -1771,16 +1771,25 @@ function buildSt1202ChatsFixture(useCrlf = false) {
         '    if (!fs.existsSync(filename)) {',
         '    if (!fs.existsSync(filename) || !fs.statSync(filename).isFile()) {',
     );
+    const exportCloseAnchor = "        rl.on('close', () => {\n            const successMessage = {";
+    assert.ok(src.includes(exportCloseAnchor), 'vanilla fixture must contain /export rl.on(close) anchor');
     src = src.replace(
-        "        rl.on('close', () => {",
+        exportCloseAnchor,
         [
             "        rl.on('error', (err) => {",
             "            console.error('chat export stream failed.', err);",
             '            if (!response.headersSent) response.sendStatus(500);',
             '        });',
-            "        rl.on('close', () => {",
+            exportCloseAnchor,
         ].join('\n'),
     );
+    const exportStart = src.indexOf("router.post('/export'");
+    const groupGetStart = src.indexOf("router.post('/group/get'", exportStart);
+    assert.ok(exportStart >= 0 && groupGetStart > exportStart);
+    const exportSlice = src.substring(exportStart, groupGetStart);
+    assert.equal(exportSlice.includes('!fs.statSync(filename).isFile()'), true);
+    assert.equal(exportSlice.includes("rl.on('error',"), true);
+    assert.equal(src.slice(0, exportStart).includes('chat export stream failed.'), false);
     return useCrlf ? src.replace(/\n/g, '\r\n') : src;
 }
 
@@ -1799,8 +1808,16 @@ test('ST 1.20.2 PR #6530 & #6608: fresh chats.js uses mtimeNs integrity, preserv
             const patched = fs.readFileSync(chatsPath, 'utf8');
             assert.equal(patched.includes('before?.mtimeNs === after?.mtimeNs'), true);
             assert.equal(patched.includes('ctimeNs'), false);
-            assert.equal(patched.includes('!fs.statSync(filename).isFile()'), true);
-            assert.equal(patched.includes("rl.on('error',"), true);
+            const exportStart = patched.indexOf("router.post('/export'");
+            const groupGetStart = patched.indexOf("router.post('/group/get'", exportStart);
+            assert.ok(exportStart >= 0 && groupGetStart > exportStart);
+            const exportSlice = patched.substring(exportStart, groupGetStart);
+            assert.equal(exportSlice.includes('!fs.statSync(filename).isFile()'), true);
+            assert.equal(exportSlice.includes("rl.on('error',"), true);
+            assert.equal(exportSlice.includes("console.error('chat export stream failed.', err);"), true);
+            const getChatInfoStart = patched.indexOf('export async function getChatInfo(');
+            assert.ok(getChatInfoStart >= 0 && getChatInfoStart < exportStart);
+            assert.equal(patched.slice(getChatInfoStart, exportStart).includes('chat export stream failed.'), false);
             assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', patched), true);
             if (useCrlf) {
                 assert.equal(patched.includes('\r\n'), true);
