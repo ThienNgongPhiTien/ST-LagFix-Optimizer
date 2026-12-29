@@ -174,7 +174,7 @@ export function rehydrateSelectOptions(selectEl, stash) {
         }
     } catch {}
     const opts = selectEl.options || selectEl.children || [];
-    const wasRepopulated = opts.length > 1 || (Boolean(stash.keptOption) && opts.length === 1 && opts[0] !== stash.keptOption);
+    const wasRepopulated = opts.length > 1 || (Boolean(stash.keptOption) && (opts.length === 0 || (opts.length === 1 && opts[0] !== stash.keptOption)));
     if (wasRepopulated) {
         if (selectEl.dataset) delete selectEl.dataset.stV9SelectDehydrated;
         return false;
@@ -240,6 +240,7 @@ export class ClosedDomLifecycle {
         this._worldListDirty = false;
         this._chatChangeDirtyWhileStashed = false;
         this._lastWorldListSig = '';
+        this._worldListSigKnown = false;
         /** @type {ReturnType<typeof setTimeout> | null} */
         this._worldSyncTimer = null;
         this._worldSyncEventsAttached = false;
@@ -540,7 +541,7 @@ export class ClosedDomLifecycle {
     }
 
     _seedWorldListSig() {
-        if (this._lastWorldListSig) return;
+        if (this._worldListSigKnown) return;
         /** @type {string[]} */
         let names = [];
         try {
@@ -563,6 +564,7 @@ export class ClosedDomLifecycle {
         }
         if (names.length > 0) {
             this._lastWorldListSig = names.join('\x00');
+            this._worldListSigKnown = true;
         }
     }
 
@@ -579,8 +581,9 @@ export class ClosedDomLifecycle {
         this._seedWorldListSig();
         if (Array.isArray(names)) {
             const sig = names.join('\x00');
-            if (this._lastWorldListSig && sig === this._lastWorldListSig) return;
+            if (this._worldListSigKnown && sig === this._lastWorldListSig) return;
             this._lastWorldListSig = sig;
+            this._worldListSigKnown = true;
         }
         this._worldListDirty = true;
         if (this._isChatu8ModalOpen()) {
@@ -608,6 +611,10 @@ export class ClosedDomLifecycle {
                     bookName &&
                     (!this._lastWorldListSig || !this._lastWorldListSig.split('\x00').includes(bookName))
                 ) {
+                    this._lastWorldListSig = this._lastWorldListSig
+                        ? `${this._lastWorldListSig}\x00${bookName}`
+                        : bookName;
+                    this._worldListSigKnown = true;
                     this._worldListDirty = true;
                     if (this._isChatu8ModalOpen()) {
                         this._scheduleChatu8WorldSync();
@@ -1021,6 +1028,7 @@ export class ClosedDomLifecycle {
         this._worldListDirty = false;
         this._chatChangeDirtyWhileStashed = false;
         this._lastWorldListSig = '';
+        this._worldListSigKnown = false;
         for (const obsName of ['_holderObserver', '_bodyObserver', '_headSheetObserver', '_customStyleObserver', '_thBodyObserver', '_movingDivsObserver', '_chatu8Obs', '_modalObs']) {
             if (this[obsName]) {
                 try { this[obsName].disconnect(); } catch {}

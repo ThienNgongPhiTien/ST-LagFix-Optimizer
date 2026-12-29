@@ -7,6 +7,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { withTempDir } from './helpers/mock-st-sandbox.mjs';
 import { syntaxCheckJs } from '../modules/patch-primitives.mjs';
+import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
 import { patchWorldInfoServer } from '../modules/patches/worldinfo-server-patch.mjs';
 import { applyWorldInfoRuntimeHooks } from '../modules/patches/worldinfo-runtime-hooks-patch.mjs';
 import { init as initV10Plugin } from '../templates/st-v10-server-plugin.mjs';
@@ -259,10 +260,20 @@ test('v15.5.3 [1]: worldinfo-server-patch injects settings cache invalidation in
                 );
             const legacyRaw = eol === '\r\n' ? legacyNorm.replace(/\n/g, '\r\n') : legacyNorm;
             fs.writeFileSync(wiSrvPath, legacyRaw, 'utf8');
+            assert.equal(
+                isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', legacyRaw),
+                false,
+                'v15.5.2-patched worldinfo.js must fail isCoreHookApplied so 1-Click Apply triggers upgrade',
+            );
 
             const u1 = await patchWorldInfoServer({ stPath: stRoot, backup: noopBackup });
             assert.equal(u1.status, 'applied', 'in-place upgrade must apply to legacy _stWiIoQueueV1401 file');
             const upgRaw = fs.readFileSync(wiSrvPath, 'utf8');
+            assert.equal(
+                isCoreHookApplied('patch_worldinfo_perf', 'src/endpoints/worldinfo.js', upgRaw),
+                true,
+                'upgraded worldinfo.js must pass isCoreHookApplied',
+            );
             if (eol === '\r\n') {
                 assert.ok(upgRaw.includes('\r\n'), 'CRLF must be preserved on in-place upgrade');
             } else {
@@ -459,6 +470,39 @@ test('v15.5.3 [4]: worldinfo-runtime-hooks-patch syncs characters[chid].data.ext
     assert.equal(upg1.content.includes('createOrEditCharacter'), false, 'MUST NOT call createOrEditCharacter');
     assert.equal(applyWorldInfoRuntimeHooks(upg1.content).didChange, false, 'upgraded patch must be idempotent');
 
+    const legacyCrlf = legacyAlreadyPatched.replace(/\n/g, '\r\n');
+    const upgCrlf = applyWorldInfoRuntimeHooks(legacyCrlf);
+    assert.equal(upgCrlf.didChange, true);
+    assert.equal(/(?<!\r)\n/.test(upgCrlf.content), false, 'direct CRLF upgrade must preserve CRLF with zero bare LF');
+
+    const v1552WiClientStub = [
+        'worldEntryKeyOptionsMap worldEntryKeyCollator /api/worldinfo/names window.__ST_WI_REGEX_CACHE__',
+        'async scanActiveKeywords() _stCreateWiVirtualCtrlV12 _stMarkWiDirty(data, 0, true);',
+        'window.__ST_WI_LRU_STATS__ (now - ts) < 300000) _stParseDecoratorsRaw',
+        '_stWiHyperEngineV6 _stWiInFlightV61 _stWiFastSortedV62 _stWiQuietLogV63',
+        legacyAlreadyPatched,
+    ].join('\n');
+    assert.equal(
+        isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', v1552WiClientStub),
+        false,
+        'v15.5.2-patched world-info.js without _stWiEmbedSyncV1553 must fail isCoreHookApplied',
+    );
+    const v1552VanillaEmbedStub = v1552WiClientStub.replace(
+        "$('#character_world').val(_resolvedBookName).trigger('change');",
+        "$('#character_world').val(bookName).trigger('change');",
+    );
+    assert.equal(
+        isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', v1552VanillaEmbedStub),
+        false,
+        'world-info.js with un-upgraded bookName embed without _stWiEmbedSyncV1553 must fail isCoreHookApplied',
+    );
+    const upgWiClientStub = applyWorldInfoRuntimeHooks(v1552WiClientStub);
+    assert.equal(
+        isCoreHookApplied('patch_worldinfo_perf', 'public/scripts/world-info.js', upgWiClientStub.content),
+        true,
+        'upgraded world-info.js with _stWiEmbedSyncV1553 must pass isCoreHookApplied',
+    );
+
     /** @type {string[]} */
     const callOrder = [];
     /** @type {Array<any[]>} */
@@ -512,6 +556,25 @@ test('v15.5.3 [4]: worldinfo-runtime-hooks-patch syncs characters[chid].data.ext
     assert.equal(emitted[0][1], 'New Embedded');
     assert.equal(emitted[0][2], convertedBook);
     assert.ok(callOrder.indexOf('updateWorldInfoList') < callOrder.indexOf('emit:worldinfo_updated:New Embedded'));
+
+    const emittedNoChid = [];
+    const simNoChid = {
+        characters: [{ data: {} }],
+        bookName: 'SoloBook',
+        convertedBook,
+        world_names: [],
+        worldInfoCache: new Map(),
+        saveWorldInfo: async () => {},
+        updateWorldInfoList: async () => { simNoChid.world_names.push('SoloBook'); },
+        $: () => ({ val: () => ({ trigger: () => {} }) }),
+        toastr: { success: () => {} },
+        t: (strings, ...vals) => strings.reduce((a, s, i) => a + s + (vals[i] ?? ''), ''),
+        event_types: { WORLDINFO_UPDATED: 'worldinfo_updated' },
+        eventSource: { emit: async (ev, ...args) => emittedNoChid.push([ev, ...args]) },
+    };
+    vm.runInNewContext(`${runnable}\nglobalThis.__run = importEmbeddedWorldInfo;`, simNoChid);
+    await /** @type {any} */ (simNoChid).__run();
+    assert.equal(emittedNoChid.length, 1, 'missing chid must not throw ReferenceError or block WORLDINFO_UPDATED');
 });
 
 test('v15.5.3 [5]: ClosedDomLifecycle live worldbook sync, CHAT_CHANGED DNA-only refresh, WORLDINFO_UPDATED existing-book filter, stale select guard, and destroy cleanup', async () => {
@@ -678,6 +741,27 @@ test('v15.5.3 [5]: ClosedDomLifecycle live worldbook sync, CHAT_CHANGED DNA-only
         assert.deepEqual(clickedButtons, ['send-worlds', 'kb2-worlds', 'dna-gen', 'dna-send']);
 
         clickedButtons.length = 0;
+        emitSt('worldinfo_updated', 'GammaNew', { entries: {} });
+        await new Promise((r) => setTimeout(r, 90));
+        assert.deepEqual(clickedButtons, [], 'consecutive WORLDINFO_UPDATED for newly recorded book must not re-click');
+
+        clickedButtons.length = 0;
+        globalThis.window.dispatchEvent({
+            type: 'st-worldinfo-list-updated',
+            detail: { worldNames: [], changed: true },
+        });
+        await new Promise((r) => setTimeout(r, 90));
+        assert.deepEqual(clickedButtons, ['send-worlds', 'kb2-worlds', 'dna-gen', 'dna-send']);
+
+        clickedButtons.length = 0;
+        globalThis.window.dispatchEvent({
+            type: 'st-worldinfo-list-updated',
+            detail: { worldNames: [], changed: false },
+        });
+        await new Promise((r) => setTimeout(r, 90));
+        assert.deepEqual(clickedButtons, [], 'repeated empty worldNames: [] dispatch must not re-trigger refresh loop');
+
+        clickedButtons.length = 0;
         modal.style.display = 'none';
         globalThis.window.dispatchEvent({
             type: 'st-worldinfo-list-updated',
@@ -709,6 +793,7 @@ test('v15.5.3 [5]: ClosedDomLifecycle live worldbook sync, CHAT_CHANGED DNA-only
         assert.equal(life._worldListDirty, false);
         assert.equal(life._chatChangeDirtyWhileStashed, false);
         assert.equal(life._lastWorldListSig, '');
+        assert.equal(life._worldListSigKnown, false);
         await new Promise((r) => setTimeout(r, 90));
         assert.deepEqual(clickedButtons, [], 'no refresh clicks may fire after destroy()');
     } finally {
@@ -760,6 +845,19 @@ test('v15.5.3 [5]: ClosedDomLifecycle live worldbook sync, CHAT_CHANGED DNA-only
         assert.deepEqual(selReplaced.options.map((o) => o.value), ['fresh_only']);
         assert.equal(Object.prototype.hasOwnProperty.call(selReplaced, 'value'), false);
         assert.equal(selReplaced.dataset.stV9SelectDehydrated, undefined);
+
+        const selCleared = makeFakeSelect(specs);
+        selCleared.selectedIndex = 4;
+        const stashCleared = dehydrateSelectOptions(selCleared);
+        assert.ok(stashCleared);
+        Object.defineProperty(selCleared, 'value', { configurable: true, get: () => 'override', set() {} });
+        selCleared.childNodes.length = 0;
+
+        const okCleared = rehydrateSelectOptions(selCleared, stashCleared);
+        assert.equal(okCleared, false, 'select intentionally cleared to 0 options must discard stale stash');
+        assert.equal(selCleared.options.length, 0);
+        assert.equal(Object.prototype.hasOwnProperty.call(selCleared, 'value'), false);
+        assert.equal(selCleared.dataset.stV9SelectDehydrated, undefined);
 
         const selUntouched = makeFakeSelect(specs);
         selUntouched.selectedIndex = 5;
