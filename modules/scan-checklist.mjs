@@ -154,14 +154,19 @@ export function synthesizeScanChecklist(facts) {
 
     const totalOrphanMB = +settingsStats.orphanTempFiles.reduce((a, b) => a + b.sizeMB, 0).toFixed(2);
     const ejsNeedsFix = settingsStats.ejsPresent && (settingsStats.ejsCacheEnabled !== 2 || settingsStats.ejsCompileWorkers === true);
+    const leakedMobileRefCount = Number(settingsStats.leakedMobileRefCount) || 0;
     const settingsCleanupNeeded =
         settingsStats.bloatedDisabledScripts.length > 0 ||
         settingsStats.orphanTempFiles.length > 0 ||
         (settingsStats.disabledExtDupCount || 0) > 0 ||
         (settingsStats.disabledExtGhostCount || 0) > 0 ||
+        leakedMobileRefCount > 0 ||
         ejsNeedsFix;
 
     const settingsCleanupDetails = [];
+    if (leakedMobileRefCount > 0) {
+        settingsCleanupDetails.push(`Phát hiện ${leakedMobileRefCount} mã giữ chỗ mobile bị kẹt trong settings.json — sẽ tự khôi phục nguyên bản khớp SHA-256 từ backup`);
+    }
     for (const bs of settingsStats.bloatedDisabledScripts) {
         settingsCleanupDetails.push(`Script đang tắt "${bs.name}" ôm ${bs.sizeMB} MB cache chết`);
     }
@@ -258,7 +263,11 @@ export function synthesizeScanChecklist(facts) {
             status: settingsCleanupNeeded ? 'needs_patch' : 'already_applied',
             defaultSelected: settingsCleanupNeeded,
             impact: settingsCleanupNeeded
-                ? (ejsNeedsFix ? `Giảm ~${(settingsStats.bloatedDisabledMB + totalOrphanMB).toFixed(1)} MB + Hết treo EJS` : `Giảm ~${(settingsStats.bloatedDisabledMB + totalOrphanMB).toFixed(1)} MB`)
+                ? (leakedMobileRefCount > 0
+                    ? ((settingsStats.bloatedDisabledMB + totalOrphanMB) > 0
+                        ? `Khôi phục ${leakedMobileRefCount} mục + Giảm ~${(settingsStats.bloatedDisabledMB + totalOrphanMB).toFixed(1)} MB`
+                        : `Khôi phục ${leakedMobileRefCount} mục khớp SHA-256`)
+                    : (ejsNeedsFix ? `Giảm ~${(settingsStats.bloatedDisabledMB + totalOrphanMB).toFixed(1)} MB + Hết treo EJS` : `Giảm ~${(settingsStats.bloatedDisabledMB + totalOrphanMB).toFixed(1)} MB`))
                 : 'Đã sạch',
             description: 'Xóa sạch dữ liệu mqzn_chat_data trong các script ĐANG TẮT (không ảnh hưởng script đang dùng), xóa file rác settings.json.*, giữ EjsTemplate cache_enabled = 2 và TẮT compile_workers = false để chống treo 0% CPU không gọi API trên card EJS nặng (như Luân Hồi Lạc Viên).',
             details: settingsCleanupDetails,

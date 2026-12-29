@@ -859,6 +859,9 @@ export function createSettingsBufferStore({
                                 if (!checkObj || typeof checkObj !== 'object' || Array.isArray(checkObj)) {
                                     throw new Error('Settings payload must be a JSON object');
                                 }
+                                if (hasAnyMobileRefFast(checkObj)) {
+                                    throw new MobileRehydrateError('Refusing to persist unresolved mobile reference to settings.json');
+                                }
                             } catch (parseErr) {
                                 for (let i = 0; i < curWaiters.length; i++) curWaiters[i].reject(parseErr);
                                 continue;

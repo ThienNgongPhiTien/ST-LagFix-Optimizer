@@ -1223,3 +1223,20 @@ test('V15.5-2.11: Third-party Cache Storage uses neutral badge + 2-click confirm
     handle.destroy();
     assert.equal(doc._getActiveListenerCount(), 0);
 });
+
+test('V15.5.2-UI: mobile column layout resets flex-basis on .st-bc-title-wrap/.st-bc-search and pads .st-cc-tablist focus ring', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+    const mobileIdx = css.indexOf('@media (max-width: 768px)');
+    assert.ok(mobileIdx > 0, 'mobile media query must exist');
+    const mobileBlock = css.slice(mobileIdx);
+    assert.match(
+        mobileBlock,
+        /\.st-bc-title-wrap,\s*\.st-bc-search\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*100%;/,
+        'mobile column stack must reset flex-basis to auto so .st-bc-title-wrap/.st-bc-search do not inflate to 200-220px tall',
+    );
+    assert.match(
+        mobileBlock,
+        /\.st-cc-tablist\s*\{[^}]*padding:\s*3px 2px;/,
+        'mobile horizontal tablist must reserve vertical padding so 2px focus outline is not clipped',
+    );
+});

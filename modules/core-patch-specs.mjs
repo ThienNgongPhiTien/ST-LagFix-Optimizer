@@ -368,9 +368,9 @@ export const CORE_HOOK_PREDICATES = {
             && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
             && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr')
             && (!src.includes('_stNdjsonThresholdBytes') || src.includes(PATCH_ANCHOR_MARKERS.IOS_THIN_NDJSON_V141))
-            && (!src.includes("router.post('/st-save-stream', async") || src.includes('_stRehydrateJsonlFileFromDisk'))
-            && (!src.includes('const _cachedChatBuf = getChatJsonBufCached(chatFilePath);') || src.includes('_stDehydrateChatJsonBufferForMobile'))
-            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stRehydrateChatArrayFromDisk'))
+            && (!src.includes("router.post('/st-save-stream', async") || src.includes('_stRehydrateJsonlFileFromDisk('))
+            && (!src.includes('const _cachedChatBuf = getChatJsonBufCached(chatFilePath);') || src.includes('_stDehydrateChatJsonBufferForMobile('))
+            && (!src.includes('await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);') || src.includes('_stRehydrateChatArrayFromDisk('))
             && (!src.includes('        if (error instanceof IntegrityMismatchError) {') || src.includes('if (error instanceof _stMobileRehydrateError || error?.statusCode === 409) {'));
     },
     'patch_chats_buffer::public/script.js': (src) => {
@@ -447,8 +447,8 @@ export const CORE_HOOK_PREDICATES = {
         && !src.includes('sanitize(activeOpenAIName)')
         && !src.includes('buf.indexOf(\'"preset_settings_openai"\')')
         && src.includes('let _stSettingsEntry = null;')
-        && src.includes('_stDehydrateSettingsForMobile')
-        && src.includes('_stRehydrateSettingsObjectFromDisk'),
+        && src.includes('_stDehydrateSettingsForMobile(')
+        && src.includes('_stRehydrateSettingsObjectFromDisk('),
     'patch_ram_caches::public/script.js': (src) =>
         src.includes(PATCH_ANCHOR_MARKERS.SETTINGS_NOOP_GUARD_V53)
         && src.includes(PATCH_ANCHOR_MARKERS.SLICED_SETTINGS_SAVE_V7)
