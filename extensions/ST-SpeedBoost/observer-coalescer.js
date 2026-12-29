@@ -5,6 +5,15 @@ const COALESCE_WINDOW_MS = 100;
 const COALESCE_WINDOW_BUSY_MS = 180;
 const INPUT_BYPASS_MS = 300;
 const DNA_DEBOUNCE_MS = 120;
+const DISCLAIMER_COOLDOWN_MS = 1500;
+const RUNAWAY_GAP_MS = 8;
+const RUNAWAY_STREAK_LIMIT = 16;
+const RUNAWAY_COOLDOWN_MS = 1500;
+
+/** @returns {MutationRecord[]} */
+function emptyTakeRecords() {
+    return [];
+}
 const INTERACTIVE_POINTER_SELECTOR = 'button, a, input, textarea, select, label, [role="button"], .menu_button, .mes_button, .drawer-toggle';
 const INTERACTIVE_TAGS = new Set(['BUTTON', 'A', 'INPUT', 'TEXTAREA', 'SELECT', 'LABEL']);
 const INTERACTIVE_CLASSES = ['menu_button', 'mes_button', 'drawer-toggle'];
@@ -73,13 +82,13 @@ export function getCoalesceWindowMs(win = null) {
 }
 
 /**
- * @returns {{ destroy: () => void, flushNow: () => void, getStats: () => { coalesced: number, flushed: number, droppedDetachedAdded: number, preservedRemoved: number } }}
+ * @returns {{ destroy: () => void, flushNow: () => void, getStats: () => { coalesced: number, flushed: number, droppedDetachedAdded: number, preservedRemoved: number, loopBreaks: number } }}
  */
 function createNoopHandle() {
     return {
         destroy() {},
         flushNow() {},
-        getStats: () => ({ coalesced: 0, flushed: 0, droppedDetachedAdded: 0, preservedRemoved: 0 }),
+        getStats: () => ({ coalesced: 0, flushed: 0, droppedDetachedAdded: 0, preservedRemoved: 0, loopBreaks: 0 }),
     };
 }
 
@@ -295,6 +304,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         flushed: 0,
         droppedDetachedAdded: 0,
         preservedRemoved: 0,
+        loopBreaks: 0,
     };
 
     let destroyed = false;
@@ -421,6 +431,50 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             return dnaInst;
         }
 
+        if (src.includes('st-chatu8-disclaimer') && src.includes('injectProtectedDisclaimer')) {
+            let inCb = false;
+            let cooldownUntil = 0;
+            /** @type {() => MutationRecord[]} */
+            let origTakeRecords = emptyTakeRecords;
+            /**
+             * @this {any}
+             * @param {MutationRecord[]} mutations
+             * @param {globalThis.MutationObserver} observer
+             */
+            const guardedCb = function (mutations, observer) {
+                if (destroyed || isCompatDisabled()) {
+                    cb.call(this, mutations, observer);
+                    return;
+                }
+                const t = now();
+                if (inCb || (cooldownUntil > 0 && t < cooldownUntil)) {
+                    try { origTakeRecords(); } catch {}
+                    stats.loopBreaks++;
+                    return;
+                }
+                inCb = true;
+                cooldownUntil = t + DISCLAIMER_COOLDOWN_MS;
+                try {
+                    cb.call(this, mutations, observer);
+                } finally {
+                    inCb = false;
+                    try {
+                        const selfRecs = origTakeRecords();
+                        if (Array.isArray(selfRecs) && selfRecs.length > 0) stats.loopBreaks++;
+                    } catch {}
+                }
+            };
+            const guardedInst = new OrigMO(guardedCb);
+            origTakeRecords = guardedInst.takeRecords.bind(guardedInst);
+            const origDisconnect = guardedInst.disconnect.bind(guardedInst);
+            guardedInst.disconnect = function () {
+                inCb = false;
+                cooldownUntil = 0;
+                return origDisconnect();
+            };
+            return guardedInst;
+        }
+
         if (/** @type {any} */ (cb).__stBypassCoalescer === true || isSelfManagedObserverSource(src)) {
             return new OrigMO(cb);
         }
@@ -440,12 +494,51 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
         let batchTimer = null;
         /** @type {globalThis.MutationObserver | null} */
         let instRef = null;
+        let inCb = false;
+        let rapidStreak = 0;
+        let lastCbAt = -Infinity;
+        let cooldownUntil = 0;
+        let warnedLoop = false;
+        /** @type {() => MutationRecord[]} */
+        let origTakeRecords = emptyTakeRecords;
 
         const clearTimer = () => {
             if (batchTimer !== null) {
                 cancelTimeout(batchTimer);
                 batchTimer = null;
             }
+        };
+
+        const breakLoop = () => {
+            pendingRecords = [];
+            clearTimer();
+            try { origTakeRecords(); } catch {}
+            stats.loopBreaks++;
+        };
+
+        const shouldBlockRunaway = () => {
+            const t = now();
+            if (inCb || (cooldownUntil > 0 && t < cooldownUntil)) {
+                breakLoop();
+                return true;
+            }
+            if ((t - lastCbAt) < RUNAWAY_GAP_MS) {
+                rapidStreak++;
+            } else {
+                rapidStreak = 1;
+            }
+            lastCbAt = t;
+            if (rapidStreak >= RUNAWAY_STREAK_LIMIT) {
+                cooldownUntil = t + RUNAWAY_COOLDOWN_MS;
+                rapidStreak = 0;
+                breakLoop();
+                if (!warnedLoop) {
+                    warnedLoop = true;
+                    try { console.warn('[ST-SpeedBoost] Broke runaway MutationObserver microtask loop (cooldown 1500ms).'); } catch {}
+                }
+                return true;
+            }
+            return false;
         };
 
         const flush = () => {
@@ -456,7 +549,12 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             const sanitized = sanitizeBatchRecords(rawBatch, stats);
             if (sanitized.length === 0) return;
             stats.flushed++;
-            cb.call(instRef, sanitized, /** @type {globalThis.MutationObserver} */ (instRef));
+            inCb = true;
+            try {
+                cb.call(instRef, sanitized, /** @type {globalThis.MutationObserver} */ (instRef));
+            } finally {
+                inCb = false;
+            }
         };
 
         const entry = { flush };
@@ -475,7 +573,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
                 cb.call(this, mutations, observer);
                 return;
             }
-            if (destroyed || !canCoalesceAllTargets() || !isBusy() || isInputBypassActive()) {
+            if (destroyed) {
                 if (pendingRecords.length > 0) {
                     pendingRecords.push(...mutations);
                     flush();
@@ -484,8 +582,29 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
                 cb.call(this, mutations, observer);
                 return;
             }
+            const t = now();
+            if (inCb || (cooldownUntil > 0 && t < cooldownUntil)) {
+                breakLoop();
+                return;
+            }
+            if (!canCoalesceAllTargets() || !isBusy() || isInputBypassActive()) {
+                if (shouldBlockRunaway()) return;
+                if (pendingRecords.length > 0) {
+                    pendingRecords.push(...mutations);
+                    flush();
+                    return;
+                }
+                inCb = true;
+                try {
+                    cb.call(this, mutations, observer);
+                } finally {
+                    inCb = false;
+                }
+                return;
+            }
 
             if (hasUrgentMutation(mutations)) {
+                if (shouldBlockRunaway()) return;
                 pendingRecords.push(...mutations);
                 flush();
                 return;
@@ -503,7 +622,7 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
 
         const origObserve = inst.observe.bind(inst);
         const origDisconnect = inst.disconnect.bind(inst);
-        const origTakeRecords = inst.takeRecords.bind(inst);
+        origTakeRecords = inst.takeRecords.bind(inst);
 
         inst.observe = function (target, options) {
             targetModes.set(target, shouldCoalesceObserve(target, options, doc));
@@ -532,6 +651,10 @@ export function installObserverCoalescer(win = (typeof window !== 'undefined' ? 
             pendingRecords = [];
             targetModes.clear();
             activeObservers.delete(entry);
+            inCb = false;
+            rapidStreak = 0;
+            lastCbAt = -Infinity;
+            cooldownUntil = 0;
             return origDisconnect();
         };
 

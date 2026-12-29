@@ -279,7 +279,9 @@ export const CORE_HOOK_PREDICATES = {
         && src.includes(ST_GLOBAL_KEYS.INVALIDATE_SETTINGS_RESP_CACHE)
         && (!src.includes('applyServerRamUpdate(') || src.includes(PATCH_ANCHOR_MARKERS.REQUIRE_MULTI_USER_ADMIN))
         && (!src.includes('function _stWriteWorldInfoAtomic(') || src.includes(PATCH_ANCHOR_MARKERS.ENQUEUE_WI_OP))
-        && (!src.includes("router.post('/delete',") || src.includes(PATCH_ANCHOR_MARKERS.WI_IO_QUEUE_V1401)),
+        && (!src.includes("router.post('/delete',") || src.includes(PATCH_ANCHOR_MARKERS.WI_IO_QUEUE_V1401))
+        && (!src.includes('__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToWorldInfo)') || /__ST_INVALIDATE_SETTINGS_RESP_CACHE__[^\n]*\r?\n[^\n]*__ST_INVALIDATE_WI_PLUGIN_CACHE__\?\.\(pathToWorldInfo\)/.test(src))
+        && (!src.includes('__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToNewFile)') || /__ST_INVALIDATE_SETTINGS_RESP_CACHE__[^\n]*\r?\n[^\n]*__ST_INVALIDATE_WI_PLUGIN_CACHE__\?\.\(pathToNewFile\)/.test(src)),
     'patch_worldinfo_perf::public/scripts/world-info.js': (src) =>
         src.includes('worldEntryKeyOptionsMap')
         && src.includes('worldEntryKeyCollator')
@@ -305,7 +307,9 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes('let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;') || src.includes(PATCH_ANCHOR_MARKERS.WI_BATCH_TOK_V1191))
         && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js'))
         && (!src.includes('export async function loadWorldInfo(name)') || src.includes(PATCH_ANCHOR_MARKERS.WI_SAFE_CACHE_V1401))
-        && (!src.includes('export async function importWorldInfo(file)') || src.includes(PATCH_ANCHOR_MARKERS.WI_IMPORT_RACE_FIX_V1401)),
+        && (!src.includes('export async function importWorldInfo(file)') || src.includes(PATCH_ANCHOR_MARKERS.WI_IMPORT_RACE_FIX_V1401))
+        && (!src.includes("$('#character_world').val(_resolvedBookName).trigger('change');") || src.includes(PATCH_ANCHOR_MARKERS.WI_EMBED_SYNC_V1553))
+        && (!src.includes("$('#character_world').val(bookName).trigger('change');") || src.includes(PATCH_ANCHOR_MARKERS.WI_EMBED_SYNC_V1553)),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {
         const hasStreamCompleteFixV112 = (!src.includes("router.post('/st-save-stream',") || src.includes(PATCH_ANCHOR_MARKERS.STREAM_COMPLETE_FIX_V112))
             && !src.includes('clientAborted || request.aborted || request.destroyed || !request.complete')

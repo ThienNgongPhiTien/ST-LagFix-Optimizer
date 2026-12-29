@@ -40,6 +40,15 @@ let cachedTemplateCols = null;
 /** @type {any[] | null} */
 let pendingEntriesRef = null;
 let keyCacheDirty = false;
+/** @type {string | null} */
+let lastWorldNamesSig = null;
+
+/**
+ * @returns {void}
+ */
+export function resetWorldNamesNotifyState() {
+    lastWorldNamesSig = null;
+}
 
 /**
  * @param {string[] | string | undefined} snap
@@ -206,6 +215,32 @@ export function batchPopulateWorldInfoSelects({
 
     if (worldInfoEl && fragGlobal) worldInfoEl.appendChild(fragGlobal);
     if (worldEditorEl && fragEditor) worldEditorEl.appendChild(fragEditor);
+
+    try {
+        if (typeof globalThis !== 'undefined') {
+            const g = /** @type {any} */ (globalThis);
+            if (g.world_names === undefined || Array.isArray(g.world_names)) {
+                g.world_names = names.slice();
+            }
+        }
+    } catch {}
+
+    const sig = names.join('\x00');
+    const changed = lastWorldNamesSig === null ? true : lastWorldNamesSig !== sig;
+    lastWorldNamesSig = sig;
+
+    try {
+        const target = (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function')
+            ? window
+            : ((typeof globalThis !== 'undefined' && typeof globalThis.dispatchEvent === 'function') ? globalThis : null);
+        if (target) {
+            const detail = { worldNames: names.slice(), changed };
+            const ev = typeof CustomEvent === 'function'
+                ? new CustomEvent('st-worldinfo-list-updated', { detail })
+                : /** @type {any} */ ({ type: 'st-worldinfo-list-updated', detail });
+            target.dispatchEvent(ev);
+        }
+    } catch {}
 }
 
 function cloneDefaultVal(v) {

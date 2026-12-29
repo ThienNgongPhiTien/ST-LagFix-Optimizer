@@ -492,6 +492,7 @@ router.post('/edit', async (request, response) => {
                             '            }',
                             '            fs.unlinkSync(pathToWorldInfo);',
                             invLines,
+                            '            try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
                             '            try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToWorldInfo); } catch {}',
                             '        });',
                             '    } catch (err) {',
@@ -517,6 +518,7 @@ router.post('/edit', async (request, response) => {
                             '        await _stEnqueueWiOp(pathToNewFile, () => {',
                             '            writeFileAtomicSync(pathToNewFile, fileContents);',
                             invLines,
+                            '            try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}',
                             '            try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToNewFile); } catch {}',
                             '        });',
                             '    } catch (err) {',
@@ -535,6 +537,22 @@ router.post('/edit', async (request, response) => {
                 const atomicCacheAnchor = '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n}';
                 if (out.includes(atomicCacheAnchor)) {
                     out = out.replace(atomicCacheAnchor, '    try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}\n    try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(pathToFile); } catch {}\n}');
+                    didChange = true;
+                }
+            }
+
+            const settingsRespInvStmt = 'try { globalThis.__ST_INVALIDATE_SETTINGS_RESP_CACHE__?.(); } catch {}';
+            for (const targetVar of ['pathToWorldInfo', 'pathToNewFile']) {
+                const pluginInvStmt = `try { globalThis.__ST_INVALIDATE_WI_PLUGIN_CACHE__?.(${targetVar}); } catch {}`;
+                const idx = out.indexOf(pluginInvStmt);
+                if (idx < 0) continue;
+                const lineStart = out.lastIndexOf('\n', idx) + 1;
+                const prevLineEnd = lineStart > 0 ? lineStart - 1 : 0;
+                const prevLineStart = prevLineEnd > 0 ? out.lastIndexOf('\n', prevLineEnd - 1) + 1 : 0;
+                const prevLine = out.slice(prevLineStart, prevLineEnd);
+                if (!prevLine.includes('__ST_INVALIDATE_SETTINGS_RESP_CACHE__')) {
+                    const indent = out.slice(lineStart, idx);
+                    out = out.slice(0, lineStart) + `${indent}${settingsRespInvStmt}\n` + out.slice(lineStart);
                     didChange = true;
                 }
             }
