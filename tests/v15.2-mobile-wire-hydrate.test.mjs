@@ -1371,13 +1371,28 @@ test('V15.5.2-2: core-patch-specs rejects import-only mobile hydrate symbols in 
         assert.equal(repairedChats.includes('_stRehydrateChatArrayFromDisk('), true);
         assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', repairedChats), true);
 
-        // Settings.js import-only trap for both dehydrate and rehydrate
-        const brokenSettings = buildV151SettingsEndpointSrc({ brokenV152To1551: true });
-        assert.equal(brokenSettings.includes('_stRehydrateSettingsObjectFromDisk'), true);
-        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', brokenSettings), false);
+        // Settings.js import-only trap: test BOTH _stDehydrateSettingsForMobile( and _stRehydrateSettingsObjectFromDisk( in isolation
+        const settingsPath = path.join(dir, 'src/endpoints/settings.js');
+        fs.writeFileSync(settingsPath, buildV151SettingsEndpointSrc(), 'utf8');
+        const setBackup = new BackupSession(dir, 'default-user', ['patch_ram_caches']);
+        await applyRamCachesPatch({
+            stPath: dir,
+            selected: new Set(['patch_ram_caches']),
+            backup: setBackup,
+            results: [],
+            incompatibleFiles: [],
+        });
+        const fullSettings = fs.readFileSync(settingsPath, 'utf8');
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', fullSettings), true);
 
-        const strippedDehydrate = brokenSettings.replaceAll('_stDehydrateSettingsForMobile(', '_stDisabledDehyd(');
+        const strippedRehydrate = fullSettings.replaceAll('_stRehydrateSettingsObjectFromDisk(', '_stDisabledRehyd(');
+        assert.equal(strippedRehydrate.includes('_stRehydrateSettingsObjectFromDisk'), true);
+        assert.equal(strippedRehydrate.includes('_stDehydrateSettingsForMobile('), true);
+        assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', strippedRehydrate), false);
+
+        const strippedDehydrate = fullSettings.replaceAll('_stDehydrateSettingsForMobile(', '_stDisabledDehyd(');
         assert.equal(strippedDehydrate.includes('_stDehydrateSettingsForMobile'), true);
+        assert.equal(strippedDehydrate.includes('_stRehydrateSettingsObjectFromDisk('), true);
         assert.equal(isCoreHookApplied('patch_ram_caches', 'src/endpoints/settings.js', strippedDehydrate), false);
     });
 });
@@ -1447,6 +1462,17 @@ test('V15.5.2-3: createSettingsBufferStore().writeCoalesced fails closed with 40
             assert.equal(fs.readFileSync(settingsPath, 'utf8'), originalDiskText, 'settings.json on disk must stay 100% untouched byte-for-byte');
             assert.equal(store.ramCache.get(settingsPath)?.rawBuf.toString('utf8'), originalDiskText, 'ramCache must stay untouched');
         }
+
+        // Coalescer queue must recover cleanly after 409 rejections and persist a subsequent valid payload
+        const validNextObj = {
+            ...originalObj,
+            theme: 'RecoveredAfter409',
+        };
+        await store.writeCoalesced(settingsPath, validNextObj);
+        const savedAfterValid = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        assert.equal(savedAfterValid.theme, 'RecoveredAfter409');
+        assert.equal(savedAfterValid.extension_settings.tavern_helper.script.scripts[0].content, 'console.log("safe");');
+        assert.equal(JSON.parse(store.ramCache.get(settingsPath)?.rawBuf.toString('utf8') || '{}').theme, 'RecoveredAfter409');
     });
 });
 
@@ -1675,5 +1701,182 @@ test('V15.5.2-4: End-to-end scanSillyTavern + applyOptimizations(settings_dead_c
             `${MOBILE_STR_REF_PREFIX}${'f'.repeat(64)}:${Buffer.byteLength(wrongScript, 'utf8')}`,
             'Must never guess or restore content with mismatched SHA-256',
         );
+    });
+});
+
+test('V15.5.2-5: Recovery bounds (size/candidate caps, lazy dirty fallback), cross-user manifest isolation, dot handle rejection, and symlink defense', async () => {
+    // 1. Lazy dirty-backup fallback + oversized file skip + candidate cap (newest-first) + dot handle rejection
+    await withTmp('st-v1552-bounds-', async (stDir) => {
+        const userDir = path.join(stDir, 'data', 'user-a');
+        const backupsDir = path.join(userDir, 'backups');
+        fs.mkdirSync(backupsDir, { recursive: true });
+
+        const scriptDirtyClean = '// Clean entry inside a partial dirty backup\n' + 'const d = 7;\n'.repeat(200);
+        const scriptOldest = '// Oldest backup beyond candidate cap\n' + 'const o = 9;\n'.repeat(200);
+        const scriptOversized = '// Oversized backup skipped by byte cap\n' + 'const big = 1;\n'.repeat(200);
+        const otherLeakedRef = `${MOBILE_STR_REF_PREFIX}${'8'.repeat(64)}:18000`;
+
+        // Write 4 backups with controlled mtimes: oldest (1000), oversized (2000), dirty-partial (3000), newer-unrelated (4000)
+        const fOldest = path.join(backupsDir, 'settings_01_oldest.json');
+        const fOversized = path.join(backupsDir, 'settings_02_oversized.json');
+        const fDirty = path.join(backupsDir, 'settings_03_dirty.json');
+        const fNewer = path.join(backupsDir, 'settings_04_newer.json');
+
+        fs.writeFileSync(fOldest, JSON.stringify({
+            extension_settings: { tavern_helper: { script: { scripts: [{ id: 'old', name: 'Old', enabled: false, content: scriptOldest }] } } },
+        }), 'utf8');
+        fs.writeFileSync(fOversized, JSON.stringify({
+            padding: 'P'.repeat(20000),
+            extension_settings: { tavern_helper: { script: { scripts: [{ id: 'ov', name: 'Over', enabled: false, content: scriptOversized }] } } },
+        }), 'utf8');
+        fs.writeFileSync(fDirty, JSON.stringify({
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            { id: 'd1', name: 'DirtyClean', enabled: false, content: scriptDirtyClean },
+                            { id: 'd2', name: 'StillLeaked', enabled: false, content: otherLeakedRef },
+                        ],
+                    },
+                },
+            },
+        }), 'utf8');
+        fs.writeFileSync(fNewer, JSON.stringify({ theme: 'NewerCleanWithoutScript', extension_settings: {} }), 'utf8');
+
+        const baseSec = 1700000000;
+        fs.utimesSync(fOldest, baseSec + 10, baseSec + 10);
+        fs.utimesSync(fOversized, baseSec + 20, baseSec + 20);
+        fs.utimesSync(fDirty, baseSec + 30, baseSec + 30);
+        fs.utimesSync(fNewer, baseSec + 40, baseSec + 40);
+
+        const makeTarget = () => ({
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            {
+                                id: 'd1',
+                                name: 'DirtyClean',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptDirtyClean)}:${Buffer.byteLength(scriptDirtyClean, 'utf8')}`,
+                            },
+                            {
+                                id: 'ov',
+                                name: 'Over',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptOversized)}:${Buffer.byteLength(scriptOversized, 'utf8')}`,
+                            },
+                            {
+                                id: 'old',
+                                name: 'Old',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(scriptOldest)}:${Buffer.byteLength(scriptOldest, 'utf8')}`,
+                            },
+                        ],
+                    },
+                },
+            },
+        });
+
+        // Dot handle '.' must be rejected safely with 0 scanned backups
+        const dotObj = makeTarget();
+        const dotRes = recoverSettingsMobileRefsFromBackups(stDir, '.', dotObj, {
+            dataRootAbs: path.join(stDir, 'data'),
+            userDir,
+        });
+        assert.equal(dotRes.recovered, 0);
+        assert.equal(dotRes.remaining, 3);
+        assert.equal(dotRes.scannedBackups, 0);
+
+        // With maxBackupBytes=12000 & maxBackupCandidates=2: fOversized is skipped by size, fOldest is excluded by cap=2;
+        // fNewer (clean) + fDirty (lazy fallback) are scanned -> recovers scriptDirtyClean ONLY!
+        const boundedObj = makeTarget();
+        const boundedRes = recoverSettingsMobileRefsFromBackups(stDir, 'user-a', boundedObj, {
+            dataRootAbs: path.join(stDir, 'data'),
+            userDir,
+            maxBackupBytes: 12000,
+            maxBackupCandidates: 2,
+        });
+        assert.equal(boundedRes.scannedBackups, 2);
+        assert.equal(boundedRes.skippedDirtyBackups, 1);
+        assert.equal(boundedRes.recovered, 1);
+        assert.equal(boundedRes.remaining, 2);
+        assert.equal(boundedObj.extension_settings.tavern_helper.script.scripts[0].content, scriptDirtyClean);
+        assert.ok(boundedObj.extension_settings.tavern_helper.script.scripts[1].content.startsWith(MOBILE_STR_REF_PREFIX));
+        assert.ok(boundedObj.extension_settings.tavern_helper.script.scripts[2].content.startsWith(MOBILE_STR_REF_PREFIX));
+    });
+
+    // 2. Cross-user manifest entry isolation & symlink / junction escape defense
+    await withTmp('st-v1552-isolation-', async (stDir) => {
+        const userADir = path.join(stDir, 'data', 'user-a');
+        const userABackups = path.join(userADir, 'backups');
+        const outsideDir = path.join(stDir, '_outside_secret');
+        fs.mkdirSync(userABackups, { recursive: true });
+        fs.mkdirSync(outsideDir, { recursive: true });
+
+        const otherUserScript = '// Other user script must NEVER cross user boundaries\n' + 'const u = 2;\n'.repeat(200);
+        const escapedScript = '// Escaped symlink target must NEVER be read\n' + 'const e = 3;\n'.repeat(200);
+
+        // Permanent backup manifest claims userHandle='user-a', but its entry points to data/user-b/settings.json
+        const snapDir = path.join(stDir, '_st_permanent_backups', '20261226-000001-001');
+        const otherUserSnapFile = path.join(snapDir, 'files', 'data', 'user-b', 'settings.json');
+        fs.mkdirSync(path.dirname(otherUserSnapFile), { recursive: true });
+        fs.writeFileSync(otherUserSnapFile, JSON.stringify({
+            extension_settings: {
+                tavern_helper: { script: { scripts: [{ id: 'u2', name: 'OtherUser', enabled: false, content: otherUserScript }] } },
+            },
+        }), 'utf8');
+        fs.writeFileSync(path.join(snapDir, 'manifest.json'), JSON.stringify({
+            id: '20261226-000001-001',
+            userHandle: 'user-a',
+            entries: [{ relPath: 'data/user-b/settings.json' }],
+        }), 'utf8');
+
+        // Outside file containing escapedScript; attempt both directory junction inside optimizer backup and file symlink inside user backups
+        const outsideSettingsFile = path.join(outsideDir, 'settings.json');
+        fs.writeFileSync(outsideSettingsFile, JSON.stringify({
+            extension_settings: {
+                tavern_helper: { script: { scripts: [{ id: 'esc', name: 'Escaped', enabled: false, content: escapedScript }] } },
+            },
+        }), 'utf8');
+
+        const optFilesDataDir = path.join(stDir, '_st_optimizer_backups', '20261226-000002-001', 'files', 'data');
+        fs.mkdirSync(optFilesDataDir, { recursive: true });
+        try {
+            fs.symlinkSync(outsideDir, path.join(optFilesDataDir, 'user-a'), process.platform === 'win32' ? 'junction' : 'dir');
+        } catch {}
+        try {
+            fs.symlinkSync(outsideSettingsFile, path.join(userABackups, 'settings_symlink_escape.json'), 'file');
+        } catch {}
+
+        const targetObj = {
+            extension_settings: {
+                tavern_helper: {
+                    script: {
+                        scripts: [
+                            {
+                                id: 'u2',
+                                name: 'OtherUser',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(otherUserScript)}:${Buffer.byteLength(otherUserScript, 'utf8')}`,
+                            },
+                            {
+                                id: 'esc',
+                                name: 'Escaped',
+                                enabled: false,
+                                content: `${MOBILE_STR_REF_PREFIX}${sha256Utf8(escapedScript)}:${Buffer.byteLength(escapedScript, 'utf8')}`,
+                            },
+                        ],
+                    },
+                },
+            },
+        };
+        const isoRes = recoverSettingsMobileRefsFromBackups(stDir, 'user-a', targetObj, {
+            dataRootAbs: path.join(stDir, 'data'),
+            userDir: userADir,
+        });
+        assert.equal(isoRes.recovered, 0, 'Must reject cross-user manifest entry and symlink/junction escapes');
+        assert.equal(isoRes.remaining, 2);
+        assert.equal(isoRes.scannedBackups, 0);
     });
 });

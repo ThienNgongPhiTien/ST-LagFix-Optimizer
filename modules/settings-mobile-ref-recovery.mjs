@@ -17,6 +17,8 @@ import { resolveStWorkspace } from './st-workspace.mjs';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NATIVE_SETTINGS_BACKUP_RE = /^settings_.*\.json$/i;
+const MAX_BACKUP_FILE_BYTES = 128 * 1024 * 1024;
+const MAX_BACKUP_CANDIDATES = 200;
 
 /**
  * @typedef {{
@@ -152,22 +154,61 @@ export function rawSettingsMayContainMobileRef(raw) {
  * @param {string} safeUser
  * @param {string} userDir
  * @param {string} dataRootAbs
+ * @param {{ maxBackupBytes?: number, maxBackupCandidates?: number }} [limits]
  * @returns {BackupCandidate[]}
  */
-function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs) {
+function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs, limits = {}) {
+    const maxBackupBytes = Number.isFinite(Number(limits.maxBackupBytes)) && Number(limits.maxBackupBytes) > 0
+        ? Math.min(MAX_BACKUP_FILE_BYTES, Math.floor(Number(limits.maxBackupBytes)))
+        : MAX_BACKUP_FILE_BYTES;
+    const maxBackupCandidates = Number.isFinite(Number(limits.maxBackupCandidates)) && Number(limits.maxBackupCandidates) > 0
+        ? Math.min(MAX_BACKUP_CANDIDATES, Math.floor(Number(limits.maxBackupCandidates)))
+        : MAX_BACKUP_CANDIDATES;
+
     /** @type {BackupCandidate[]} */
     const candidates = [];
     const seenAbs = new Set();
+    /** @type {Map<string, string | null>} */
+    const realRootCache = new Map();
 
-    const addCandidate = (absPath, priority, label) => {
+    /**
+     * @param {string} rootDir
+     * @returns {string | null}
+     */
+    const getRealRoot = (rootDir) => {
+        const key = path.resolve(rootDir);
+        if (realRootCache.has(key)) return realRootCache.get(key) ?? null;
+        try {
+            const real = fs.realpathSync(key);
+            realRootCache.set(key, real);
+            return real;
+        } catch {
+            realRootCache.set(key, null);
+            return null;
+        }
+    };
+
+    /**
+     * @param {string} absPath
+     * @param {string} allowedRoot
+     * @param {number} priority
+     * @param {string} label
+     */
+    const addCandidate = (absPath, allowedRoot, priority, label) => {
         const resolved = path.resolve(absPath);
         if (seenAbs.has(resolved)) return;
         try {
-            const st = fs.statSync(resolved);
-            if (!st.isFile() || st.size < 2) return;
+            const st = fs.lstatSync(resolved);
+            if (st.isSymbolicLink() || !st.isFile() || st.size < 2 || st.size > maxBackupBytes) return;
+            const realRoot = getRealRoot(allowedRoot);
+            if (!realRoot) return;
+            const realTarget = fs.realpathSync(resolved);
+            assertInsideRoot(realRoot, realTarget);
+            if (seenAbs.has(realTarget)) return;
             seenAbs.add(resolved);
+            seenAbs.add(realTarget);
             candidates.push({
-                absPath: resolved,
+                absPath: realTarget,
                 mtimeMs: st.mtimeMs,
                 priority,
                 label,
@@ -190,6 +231,8 @@ function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs)
     const scanSnapshotVault = (vaultName, priority) => {
         const vaultRoot = path.join(stPath, vaultName);
         if (!fs.existsSync(vaultRoot)) return;
+        const realVaultRoot = getRealRoot(vaultRoot);
+        if (!realVaultRoot) return;
         let entries = [];
         try {
             entries = fs.readdirSync(vaultRoot, { withFileTypes: true });
@@ -197,42 +240,59 @@ function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs)
             return;
         }
         for (const ent of entries) {
-            if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+            if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name.startsWith('.')) continue;
             const snapDir = path.join(vaultRoot, ent.name);
+            try {
+                assertInsideRoot(realVaultRoot, fs.realpathSync(snapDir));
+            } catch {
+                continue;
+            }
             const filesDir = path.join(snapDir, 'files');
             const label = `${vaultName}/${ent.name}`;
             if (fs.existsSync(filesDir)) {
-                for (const rel of relSettingsPaths) {
-                    const target = path.resolve(filesDir, rel);
-                    try {
-                        assertInsideRoot(filesDir, target);
-                        addCandidate(target, priority, label);
-                    } catch {}
-                }
+                try {
+                    const filesLst = fs.lstatSync(filesDir);
+                    if (!filesLst.isSymbolicLink() && filesLst.isDirectory()) {
+                        for (const rel of relSettingsPaths) {
+                            const target = path.resolve(filesDir, rel);
+                            try {
+                                assertInsideRoot(filesDir, target);
+                                addCandidate(target, filesDir, priority, label);
+                            } catch {}
+                        }
+                    }
+                } catch {}
             }
             const manifestPath = path.join(snapDir, 'manifest.json');
             if (!fs.existsSync(manifestPath)) continue;
             try {
-                const manifest = JSON.parse(stripBom(fs.readFileSync(manifestPath, 'utf8')));
+                const mStat = fs.lstatSync(manifestPath);
+                if (mStat.isSymbolicLink() || !mStat.isFile() || mStat.size > maxBackupBytes) continue;
+                const realSnapDir = getRealRoot(snapDir);
+                if (!realSnapDir) continue;
+                const realManifest = fs.realpathSync(manifestPath);
+                assertInsideRoot(realSnapDir, realManifest);
+                const manifest = JSON.parse(stripBom(fs.readFileSync(realManifest, 'utf8')));
                 const manifestUser = typeof manifest?.userHandle === 'string' ? manifest.userHandle : '';
                 const manifestEntries = Array.isArray(manifest?.entries) ? manifest.entries : [];
                 for (const mEnt of manifestEntries) {
                     const relNorm = String(mEnt?.relPath || '').replace(/\\/g, '/');
                     if (!relNorm.endsWith('/settings.json') && relNorm !== 'settings.json') continue;
-                    const userMatches = relNorm.endsWith(`/${safeUser}/settings.json`)
-                        || (manifestUser === safeUser);
+                    const userMatches = relNorm === 'settings.json'
+                        ? manifestUser === safeUser
+                        : (relNorm === `${safeUser}/settings.json` || relNorm.endsWith(`/${safeUser}/settings.json`));
                     if (!userMatches) continue;
                     if (typeof mEnt?.backupRelPath === 'string' && mEnt.backupRelPath) {
                         const target = path.resolve(snapDir, mEnt.backupRelPath);
                         try {
                             assertInsideRoot(snapDir, target);
-                            addCandidate(target, priority, label);
+                            addCandidate(target, snapDir, priority, label);
                         } catch {}
                     } else if (fs.existsSync(filesDir)) {
                         const target = path.resolve(filesDir, relNorm);
                         try {
                             assertInsideRoot(filesDir, target);
-                            addCandidate(target, priority, label);
+                            addCandidate(target, filesDir, priority, label);
                         } catch {}
                     }
                 }
@@ -245,10 +305,13 @@ function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs)
     const nativeBackupsDir = userDir ? path.join(path.resolve(userDir), 'backups') : '';
     if (nativeBackupsDir && fs.existsSync(nativeBackupsDir)) {
         try {
-            const entries = fs.readdirSync(nativeBackupsDir, { withFileTypes: true });
-            for (const ent of entries) {
-                if (!ent.isFile() || !NATIVE_SETTINGS_BACKUP_RE.test(ent.name)) continue;
-                addCandidate(path.join(nativeBackupsDir, ent.name), 1, `backups/${ent.name}`);
+            const bStat = fs.lstatSync(nativeBackupsDir);
+            if (!bStat.isSymbolicLink() && bStat.isDirectory()) {
+                const entries = fs.readdirSync(nativeBackupsDir, { withFileTypes: true });
+                for (const ent of entries) {
+                    if (!ent.isFile() || ent.isSymbolicLink() || !NATIVE_SETTINGS_BACKUP_RE.test(ent.name)) continue;
+                    addCandidate(path.join(nativeBackupsDir, ent.name), nativeBackupsDir, 1, `backups/${ent.name}`);
+                }
             }
         } catch {}
     }
@@ -256,7 +319,7 @@ function collectSettingsBackupCandidates(stPath, safeUser, userDir, dataRootAbs)
     scanSnapshotVault(BACKUP_ROOT_NAME, 2);
 
     candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.priority - b.priority) || a.label.localeCompare(b.label));
-    return candidates;
+    return candidates.length > maxBackupCandidates ? candidates.slice(0, maxBackupCandidates) : candidates;
 }
 
 /**
@@ -344,7 +407,7 @@ function applyRecoveryFromCandidate(settingsObj, targets, candObj, sourceLabel, 
  * @param {string} rawStPath
  * @param {string} userHandle
  * @param {Record<string, any> | null | undefined} settingsObj
- * @param {{ dataRootAbs?: string, userDir?: string }} [opts]
+ * @param {{ dataRootAbs?: string, userDir?: string, maxBackupBytes?: number, maxBackupCandidates?: number }} [opts]
  * @returns {MobileRefRecoveryResult}
  */
 export function recoverSettingsMobileRefsFromBackups(rawStPath, userHandle, settingsObj, opts = {}) {
@@ -378,7 +441,7 @@ export function recoverSettingsMobileRefsFromBackups(rawStPath, userHandle, sett
         }
     }
 
-    if (!safeUser || /[\\/]/.test(safeUser) || safeUser.includes('..')) {
+    if (!safeUser || safeUser === '.' || /[\\/]/.test(safeUser) || safeUser.includes('..')) {
         return {
             totalFound: targets.length,
             recovered: 0,
@@ -390,10 +453,16 @@ export function recoverSettingsMobileRefsFromBackups(rawStPath, userHandle, sett
         };
     }
 
-    const candidates = collectSettingsBackupCandidates(resolvedStPath, safeUser, userDir, dataRootAbs);
+    const maxBackupBytes = Number.isFinite(Number(opts.maxBackupBytes)) && Number(opts.maxBackupBytes) > 0
+        ? Math.min(MAX_BACKUP_FILE_BYTES, Math.floor(Number(opts.maxBackupBytes)))
+        : MAX_BACKUP_FILE_BYTES;
+    const candidates = collectSettingsBackupCandidates(resolvedStPath, safeUser, userDir, dataRootAbs, {
+        maxBackupBytes,
+        maxBackupCandidates: opts.maxBackupCandidates,
+    });
     /** @type {MobileRefRecoveryResult['recoveredItems']} */
     const recoveredItems = [];
-    /** @type {Array<{ cand: BackupCandidate, raw: string }>} */
+    /** @type {BackupCandidate[]} */
     const deferredDirty = [];
     let scannedBackups = 0;
     let skippedDirtyBackups = 0;
@@ -403,13 +472,15 @@ export function recoverSettingsMobileRefsFromBackups(rawStPath, userHandle, sett
         const cand = candidates[i];
         let raw;
         try {
+            const st = fs.lstatSync(cand.absPath);
+            if (st.isSymbolicLink() || !st.isFile() || st.size > maxBackupBytes) continue;
             raw = fs.readFileSync(cand.absPath, 'utf8');
         } catch {
             continue;
         }
         scannedBackups++;
         if (rawSettingsMayContainMobileRef(raw)) {
-            deferredDirty.push({ cand, raw });
+            deferredDirty.push(cand);
             skippedDirtyBackups++;
             continue;
         }
@@ -424,9 +495,12 @@ export function recoverSettingsMobileRefsFromBackups(rawStPath, userHandle, sett
     }
 
     for (let i = 0; i < deferredDirty.length && remainingCount > 0; i++) {
-        const { cand, raw } = deferredDirty[i];
+        const cand = deferredDirty[i];
         let parsed;
         try {
+            const st = fs.lstatSync(cand.absPath);
+            if (st.isSymbolicLink() || !st.isFile() || st.size > maxBackupBytes) continue;
+            const raw = fs.readFileSync(cand.absPath, 'utf8');
             parsed = JSON.parse(stripBom(raw));
         } catch {
             continue;
