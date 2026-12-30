@@ -140,17 +140,16 @@ function extractRenderedNodes(rendered) {
             for (let k = 0; k < rendered.childNodes.length; k++) {
                 if (isDomNode(rendered.childNodes[k])) nodes.push(rendered.childNodes[k]);
             }
-            return { primaryEl: nodes[0] || null, nodes };
+        } else {
+            nodes.push(rendered);
         }
-        nodes.push(rendered);
-        return { primaryEl: rendered, nodes };
-    }
-    if (typeof rendered.length === 'number') {
+    } else if (typeof rendered.length === 'number') {
         for (let k = 0; k < rendered.length; k++) {
             if (isDomNode(rendered[k])) nodes.push(rendered[k]);
         }
     }
-    return { primaryEl: nodes[0] || null, nodes };
+    const primaryEl = nodes.find((n) => n.nodeType === 1) || nodes[0] || null;
+    return { primaryEl, nodes };
 }
 
 /**
@@ -468,9 +467,12 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     const measureDomColumns = () => {
         if (mountedElems.length < 2) return 0;
         /** @type {{ top: number, height: number } | null} */
-        let r0 = null;
-        let prevLeft = -Infinity;
-        let count = 0;
+        let rowAnchor = null;
+        let prevLeft = 0;
+        let rowDir = 0;
+        let rowCount = 0;
+        let rowsSeen = 0;
+        let maxRowCount = 0;
         for (let i = 0; i < mountedElems.length; i++) {
             const el = mountedElems[i].el;
             if (!el || typeof el.getBoundingClientRect !== 'function') continue;
@@ -479,21 +481,38 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             const top = Number(r.top);
             const left = Number(r.left);
             if (!Number.isFinite(top) || !Number.isFinite(left)) continue;
-            if (!r0) {
-                r0 = { top, height: r.height };
+            if (!rowAnchor) {
+                rowAnchor = { top, height: r.height };
                 prevLeft = left;
-                count = 1;
-            } else {
-                const sameRow = Math.abs(top - r0.top) <= Math.max(8, r0.height * 0.45);
-                if (sameRow && left > prevLeft + 4) {
-                    count++;
-                    prevLeft = left;
-                } else {
-                    break;
+                rowDir = 0;
+                rowCount = 1;
+                rowsSeen = 1;
+                continue;
+            }
+            const sameRow = Math.abs(top - rowAnchor.top) <= Math.max(8, rowAnchor.height * 0.45);
+            if (sameRow) {
+                const dx = left - prevLeft;
+                if (Math.abs(dx) > 4) {
+                    const sign = dx > 0 ? 1 : -1;
+                    if (rowDir === 0 || rowDir === sign) {
+                        rowDir = sign;
+                        rowCount++;
+                        prevLeft = left;
+                        if (rowCount > maxRowCount) maxRowCount = rowCount;
+                    }
                 }
+            } else {
+                if (rowCount > maxRowCount) maxRowCount = rowCount;
+                if (rowsSeen >= 6) break;
+                rowAnchor = { top, height: r.height };
+                prevLeft = left;
+                rowDir = 0;
+                rowCount = 1;
+                rowsSeen++;
             }
         }
-        return count >= 2 ? count : 0;
+        if (rowCount > maxRowCount) maxRowCount = rowCount;
+        return maxRowCount >= 2 ? maxRowCount : 0;
     };
 
     const detectGeometry = () => {
@@ -623,7 +642,18 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     const isSpacerLayoutBroken = (topPadPx) => {
         if (!active || !(topPadPx >= 24) || !topSpacer || !listElRef || mountedElems.length === 0) return false;
         const containerW = listElRef.clientWidth || 0;
-        if (containerW <= 120 || typeof topSpacer.getBoundingClientRect !== 'function') return false;
+        let padH = 0;
+        if (typeof getComputedStyle === 'function') {
+            try {
+                const cs = getComputedStyle(listElRef);
+                const pl = Number.parseFloat(cs.paddingLeft || '0');
+                const pr = Number.parseFloat(cs.paddingRight || '0');
+                if (Number.isFinite(pl) && pl > 0) padH += pl;
+                if (Number.isFinite(pr) && pr > 0) padH += pr;
+            } catch {}
+        }
+        const innerW = Math.max(0, containerW - padH);
+        if (innerW <= 120 || typeof topSpacer.getBoundingClientRect !== 'function') return false;
         const firstEl = mountedElems[0]?.el;
         if (!firstEl || typeof firstEl.getBoundingClientRect !== 'function') return false;
         const spRect = topSpacer.getBoundingClientRect();
@@ -633,7 +663,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const firstH = Number(firstRect.height);
         if (!Number.isFinite(spH) || spH < 20 || !Number.isFinite(firstH) || firstH <= 20) return false;
         const spW = Number(spRect.width);
-        if (Number.isFinite(spW) && spW > 0 && spW < containerW * 0.85) return true;
+        if (Number.isFinite(spW) && spW > 0 && spW < innerW * 0.85) return true;
         const spBot = Number(spRect.bottom);
         const firstTop = Number(firstRect.top);
         if (Number.isFinite(spBot) && Number.isFinite(firstTop) && firstTop < spBot - 12) return true;
@@ -649,7 +679,14 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         return true;
     };
 
-    const compensateAnchorShift = (host, anchor, curScrollTop = 0, movedDown = false) => {
+    /**
+     * @param {any} host
+     * @param {{ idx: number, top: number } | null} anchor
+     * @param {number} [curScrollTop]
+     * @param {boolean} [movedDown]
+     * @param {{ incremented: boolean } | null} [frameTracker]
+     */
+    const compensateAnchorShift = (host, anchor, curScrollTop = 0, movedDown = false, frameTracker = null) => {
         if (!host || !anchor) return { tripped: false, hadNegComp: false };
         let nextEl = null;
         for (let i = 0; i < mountedElems.length; i++) {
@@ -668,12 +705,15 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const delta = (Number(afterRect.top) || 0) - anchor.top;
         if (Math.abs(delta) > 1 && Math.abs(delta) < 5000) {
             if (delta < -16 && (movedDown || negCompStreak > 0)) {
-                const now = Date.now();
-                if (negCompStreak === 0 || now - negCompWindowStart > 1500) {
-                    negCompStreak = 1;
-                    negCompWindowStart = now;
-                } else {
-                    negCompStreak++;
+                if (!frameTracker || !frameTracker.incremented) {
+                    const now = Date.now();
+                    if (negCompStreak === 0 || now - negCompWindowStart > 1500) {
+                        negCompStreak = 1;
+                        negCompWindowStart = now;
+                    } else {
+                        negCompStreak++;
+                    }
+                    if (frameTracker) frameTracker.incremented = true;
                 }
                 if (negCompStreak >= 4) {
                     const savedScrollTop = Number.isFinite(curScrollTop) ? curScrollTop : (host.scrollTop || 0);
@@ -858,6 +898,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const host = resolveScrollHost(false);
         const curScrollTop = host ? (host.scrollTop || 0) : 0;
         const movedDown = curScrollTop > lastObservedScrollTop + 4;
+        const negCompFrame = { incremented: false };
         const { scrollTop, viewportHeight } = getViewportMetrics();
         const win = computeCharVirtualWindow({
             totalItems: itemsRef.length,
@@ -878,7 +919,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 lastTopPadPx = win.topPadPx;
                 lastBotPadPx = win.botPadPx;
                 if (healIfSpacerBroken(host, lastTopPadPx)) return;
-                const comp = compensateAnchorShift(host, anchor, curScrollTop, movedDown);
+                const comp = compensateAnchorShift(host, anchor, curScrollTop, movedDown, negCompFrame);
                 if (comp.tripped) return;
                 if (!comp.hadNegComp) negCompStreak = 0;
                 lastObservedScrollTop = host ? (host.scrollTop || 0) : curScrollTop;
@@ -890,7 +931,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const anchor = !force ? findVisibleAnchor(host, win.startIdx, win.endIdx) : null;
         commitSlice(win.startIdx, win.endIdx, win.topPadPx, win.botPadPx, -1, { forceFresh });
         if (healIfSpacerBroken(host, lastTopPadPx)) return;
-        const comp1 = compensateAnchorShift(host, anchor, curScrollTop, movedDown);
+        const comp1 = compensateAnchorShift(host, anchor, curScrollTop, movedDown, negCompFrame);
         if (comp1.tripped) return;
         let hadNegComp = comp1.hadNegComp;
         if (measureMountedRows()) {
@@ -905,7 +946,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 applySpacerStyle(topSpacer, nextTop, isRow, containerRowGap);
                 lastTopPadPx = nextTop;
                 if (healIfSpacerBroken(host, lastTopPadPx)) return;
-                const comp2 = compensateAnchorShift(host, postAnchor, curScrollTop, movedDown);
+                const comp2 = compensateAnchorShift(host, postAnchor, curScrollTop, movedDown, negCompFrame);
                 if (comp2.tripped) return;
                 if (comp2.hadNegComp) hadNegComp = true;
             }

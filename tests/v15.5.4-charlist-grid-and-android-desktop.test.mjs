@@ -132,6 +132,8 @@ function syncSiblings(parent) {
  *   cardHeight?: number,
  *   rowGap?: number,
  *   columnGap?: number,
+ *   paddingLeft?: number,
+ *   paddingRight?: number,
  *   panelClosedInitially?: boolean,
  *   brokenSpacerMode?: null | 'narrow' | 'beside',
  *   anchorTopShiftHook?: ((el: any, computedTop: number) => number) | null,
@@ -146,6 +148,8 @@ function createVirtualDomFixture({
     cardHeight = 80,
     rowGap = 0,
     columnGap = 0,
+    paddingLeft = 0,
+    paddingRight = 0,
     panelClosedInitially = false,
     brokenSpacerMode = null,
     anchorTopShiftHook = null,
@@ -323,12 +327,14 @@ function createVirtualDomFixture({
     const computeChildRect = (target) => {
         const isGrid = display === 'grid' || display === 'inline-grid';
         const effectiveCols = Math.max(1, cols);
+        const contentW = Math.max(0, clientWidth - paddingLeft - paddingRight);
         let y = 0;
         let hasPrevRow = false;
         let colIdx = 0;
         let curRowMaxH = 0;
 
         for (const c of listEl.childNodes) {
+            if (c.nodeType !== 1) continue;
             const isSpacer = c.className === 'st-v9-char-spacer-top' || c.className === 'st-v9-char-spacer-bot';
             if (c.style.display === 'none') {
                 if (c === target) {
@@ -345,7 +351,7 @@ function createVirtualDomFixture({
                 if (brokenSpacerMode === 'narrow' && c.className === 'st-v9-char-spacer-top') {
                     if (c === target) {
                         const top = y - listEl.scrollTop;
-                        return { top, bottom: top + spH, left: 0, right: 120, height: spH, width: 120 };
+                        return { top, bottom: top + spH, left: paddingLeft, right: paddingLeft + 120, height: spH, width: 120 };
                     }
                     y += spH + rowGap;
                     hasPrevRow = true;
@@ -355,7 +361,7 @@ function createVirtualDomFixture({
                     // Simulate aggressive theme putting first cards beside topSpacer starting at y=0
                     if (c === target) {
                         const top = y - listEl.scrollTop;
-                        return { top, bottom: top + spH, left: 0, right: clientWidth, height: spH, width: clientWidth };
+                        return { top, bottom: top + spH, left: paddingLeft, right: paddingLeft + contentW, height: spH, width: contentW };
                     }
                     // Do NOT advance y for subsequent cards (they sit beside spacer at top=0)
                     continue;
@@ -370,14 +376,14 @@ function createVirtualDomFixture({
                     if (hasPrevRow) y += rowGap;
                     const top = y - listEl.scrollTop;
                     if (c === target) {
-                        return { top, bottom: top + spH, left: 0, right: clientWidth, height: spH, width: clientWidth };
+                        return { top, bottom: top + spH, left: paddingLeft, right: paddingLeft + contentW, height: spH, width: contentW };
                     }
                     y += spH;
                     hasPrevRow = true;
                 } else {
                     // Unfixed CSS Grid spacer without grid-column: 1 / -1 collapses into column 0!
                     if (hasPrevRow && colIdx === 0) y += rowGap;
-                    const left = colIdx * (cardWidth + columnGap);
+                    const left = paddingLeft + colIdx * (cardWidth + columnGap);
                     const top = y - listEl.scrollTop;
                     if (c === target) {
                         return { top, bottom: top + spH, left, right: left + cardWidth, height: spH, width: cardWidth };
@@ -394,12 +400,34 @@ function createVirtualDomFixture({
                 continue;
             }
 
+            if (c._fullRow) {
+                if (colIdx > 0) {
+                    y += curRowMaxH;
+                    hasPrevRow = true;
+                    colIdx = 0;
+                    curRowMaxH = 0;
+                }
+                if (hasPrevRow) y += rowGap;
+                const h = c._boxH > 0 ? c._boxH : cardHeight;
+                const w = c._boxW > 0 ? c._boxW : contentW;
+                let top = y - listEl.scrollTop;
+                if (anchorTopShiftHook) {
+                    top = anchorTopShiftHook(c, top);
+                }
+                if (c === target) {
+                    return { top, bottom: top + h, left: paddingLeft, right: paddingLeft + w, height: h, width: w };
+                }
+                y += h;
+                hasPrevRow = true;
+                continue;
+            }
+
             if (colIdx === 0 && hasPrevRow) {
                 y += rowGap;
             }
             const h = c._boxH > 0 ? c._boxH : cardHeight;
             const w = c._boxW > 0 ? c._boxW : cardWidth;
-            const left = colIdx * (w + columnGap);
+            const left = paddingLeft + colIdx * (w + columnGap);
             let top = y - listEl.scrollTop;
             if (anchorTopShiftHook) {
                 top = anchorTopShiftHook(c, top);
@@ -464,11 +492,21 @@ function createVirtualDomFixture({
                 display,
                 flexDirection: display === 'flex' && cols > 1 ? 'row' : 'column',
                 rowGap: rowGap > 0 ? `${rowGap}px` : '0px',
-                columnGap: columnGap > 0 ? `${columnGap}px` : 'normal',
+                columnGap: columnGap > 0 ? `${columnGap}px` : '0px',
+                paddingLeft: paddingLeft > 0 ? `${paddingLeft}px` : '0px',
+                paddingRight: paddingRight > 0 ? `${paddingRight}px` : '0px',
                 overflowY: 'auto',
             };
         }
-        return { display: 'block', flexDirection: 'column', rowGap: '0px', columnGap: 'normal', overflowY: 'visible' };
+        return {
+            display: 'block',
+            flexDirection: 'column',
+            rowGap: '0px',
+            columnGap: 'normal',
+            paddingLeft: '0px',
+            paddingRight: '0px',
+            overflowY: 'visible',
+        };
     });
     globalThis.MutationObserver = /** @type {any} */ (MockMutationObserver);
     globalThis.ResizeObserver = /** @type {any} */ (MockResizeObserver);
@@ -871,6 +909,87 @@ test('W1-7 [v15.5.4 panelObserver]: ignores st-is-scrolling/style changes while 
         ctrl.teardown();
     } finally {
         fx.restore();
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Wave 1 Test 8: Padding-aware spacer width check & multi-row column measurement
+// ---------------------------------------------------------------------------
+test('W1-8 [v15.5.4 Polish]: padded container avoids false broken_spacer & leading full-width row with 0px gap still detects 3 cols', async () => {
+    // 1. Padded narrow container (clientWidth=280, paddingLeft/Right=24 -> innerW=232, spRect.width=232):
+    //    232 < 280 * 0.85 (238) would falsely trip without padding subtraction; with innerW=232 it stays active.
+    const fxPad = createVirtualDomFixture({
+        display: 'flex',
+        cols: 1,
+        clientWidth: 280,
+        clientHeight: 400,
+        cardWidth: 232,
+        cardHeight: 80,
+        rowGap: 0,
+        paddingLeft: 24,
+        paddingRight: 24,
+    });
+    try {
+        const items = Array.from({ length: 60 }, (_, i) => ({ id: i, type: 'character', item: { name: `Pad${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fxPad.listEl,
+            items,
+            (it) => fxPad.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80, 232),
+            { displayCount: items.length },
+        );
+        assert.equal(ctrl.isActive(), true);
+
+        fxPad.listEl.scrollTop = 900;
+        fxPad.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+
+        assert.equal(ctrl.isActive(), true, 'Padded container with full inner-width spacer must NOT falsely trip broken_spacer');
+        assert.equal(ctrl.getStats().autoDisabledReason, null);
+        ctrl.teardown();
+    } finally {
+        fxPad.restore();
+    }
+
+    // 2. Leading full-width folder header followed by 3-column cards with columnGap: 0px
+    const fxLead = createVirtualDomFixture({
+        display: 'grid',
+        cols: 3,
+        clientWidth: 360,
+        clientHeight: 500,
+        cardWidth: 120,
+        cardHeight: 100,
+        rowGap: 0,
+        columnGap: 0,
+    });
+    try {
+        const items = Array.from({ length: 60 }, (_, i) => ({
+            id: i,
+            type: i === 0 ? 'folder' : 'character',
+            item: { name: `Lead${i}` },
+        }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        const stats = ctrl.mount(
+            fxLead.listEl,
+            items,
+            (it) => {
+                if (it.type === 'folder') {
+                    const hdr = fxLead.makeEl(['bogus_folder_select'], { 'data-chid': String(it.id) }, 60, 360);
+                    hdr._fullRow = true;
+                    return hdr;
+                }
+                // Return [TextNode, Element] array-like to also verify extractRenderedNodes prefers nodeType === 1
+                const textNode = { nodeType: 3, parentNode: null, nextSibling: null };
+                const cardEl = fxLead.makeEl(['character_select'], { 'data-chid': String(it.id) }, 100, 120);
+                return [textNode, cardEl];
+            },
+            { displayCount: items.length },
+        );
+        assert.equal(stats.active, true);
+        assert.equal(stats.cols, 3, 'Must detect cols === 3 across rows even after a full-width leading row with columnGap: 0px');
+        ctrl.teardown();
+    } finally {
+        fxLead.restore();
     }
 });
 
