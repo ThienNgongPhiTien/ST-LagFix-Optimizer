@@ -21,7 +21,8 @@ const FOCUSOUT_VV_SYNC_MS = 180;
  */
 export function computeEffectiveViewportHeight(win = globalThis) {
     const vv = win?.visualViewport;
-    const ih = Number(win?.innerHeight) || 0;
+    const rawIh = Number(win?.innerHeight);
+    const ih = Number.isFinite(rawIh) ? rawIh : 0;
     if (!vv || !Number.isFinite(vv.height) || vv.height <= 0) {
         return ih > 0 ? Math.round(ih) : 0;
     }
@@ -539,7 +540,10 @@ export function initIosThinClient(opts = {}) {
 
     const clearFocusOutTimer = () => {
         if (focusOutTimer !== null) {
-            try { (win?.clearTimeout || clearTimeout)(focusOutTimer); } catch {}
+            try {
+                if (typeof win?.clearTimeout === 'function') win.clearTimeout(focusOutTimer);
+                else clearTimeout(focusOutTimer);
+            } catch {}
             focusOutTimer = null;
         }
     };

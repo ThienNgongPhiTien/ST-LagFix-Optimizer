@@ -1332,6 +1332,12 @@ html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text {
         max-width: 100dvw !important;
         left: 0 !important;
     }
+
+    html.st-android-desktop-phone:not(.st-v9-compat) #left-nav-panel,
+    html.st-android-desktop-phone:not(.st-v9-compat) #right-nav-panel {
+        top: var(--topBarBlockSize) !important;
+        max-height: calc(100dvh - var(--topBarBlockSize)) !important;
+    }
 }
 
 /* iOS Ultra-Lite Overdraw & VRAM Shield (static root class only; keeps animationend/transitionend intact) */

@@ -268,6 +268,36 @@ test('V15.5.5-1 [Pinch-Zoom Viewport Guard]: computeEffectiveViewportHeight & in
             510,
             'Normal unzoomed keyboard open must preserve 510px effective height',
         );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: 844.4, visualViewport: null }),
+            844,
+            'Missing visualViewport must return Math.round(innerHeight)',
+        );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: 1624, visualViewport: { height: 1200, scale: 0.5 } }),
+            1200,
+            'vv.scale < 1 must clamp scale to 1 rather than shrinking viewport height',
+        );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: 0, visualViewport: { height: 700, scale: 1.5 } }),
+            1050,
+            'innerHeight === 0 must fall back safely to unzoomed visualViewport height',
+        );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: 0, visualViewport: null }),
+            0,
+            'innerHeight === 0 with missing visualViewport must return 0',
+        );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: Number.POSITIVE_INFINITY, visualViewport: { height: 700, scale: 1 } }),
+            700,
+            'Non-finite innerHeight (Infinity) must fall back safely to visualViewport height',
+        );
+        assert.equal(
+            iosThin.computeEffectiveViewportHeight({ innerHeight: Number.POSITIVE_INFINITY, visualViewport: null }),
+            0,
+            'Non-finite innerHeight (Infinity) with missing visualViewport must return 0',
+        );
 
         const env = createViewportEnv({
             innerHeight: 1624,
@@ -358,11 +388,21 @@ test('V15.5.5-2 [Keyboard Dismiss Recovery]: window.resize, orientationchange, a
         env.doc.dispatchEvent({ type: 'focusout', target: { tagName: 'DIV', isContentEditable: false } });
         assert.equal(env.timers.pendingCount(), 0, 'focusout on non-editable DIV must not schedule viewport sync timer');
 
-        // Schedule a pending focusout timer right before destroy() to confirm cleanup cancels it
+        // Schedule a pending focusout timer right before destroy() to confirm cleanup cancels it with receiver === win
+        let clearTimeoutBadThis = false;
+        const origClearTimeout = env.win.clearTimeout;
+        env.win.clearTimeout = function strictClearTimeout(id) {
+            if (this !== env.win) {
+                clearTimeoutBadThis = true;
+                throw new TypeError('Illegal invocation');
+            }
+            return origClearTimeout(id);
+        };
         env.doc.dispatchEvent({ type: 'focusout', target: { tagName: 'INPUT' } });
         assert.equal(env.timers.pendingCount(), 1);
 
         ctrl.destroy();
+        assert.equal(clearTimeoutBadThis, false, 'clearFocusOutTimer must preserve win as receiver when calling win.clearTimeout');
         assert.equal(env.timers.pendingCount(), 0, 'destroy() must cancel pending focusOutTimer');
         assert.equal(env.vvBus.activeCount(), 0, 'destroy() must remove all visualViewport listeners');
         assert.equal(env.winBus.activeCount(), 0, 'destroy() must remove all window listeners');
@@ -625,6 +665,14 @@ test('V15.5.5-5 [style.css Contract & Invariants]: Android Desktop anti-shrink r
         css,
         /@media\s*\(\s*orientation:\s*portrait\s*\)\s+and\s+\(\s*min-width:\s*1001px\s*\)\s*\{[\s\S]*html\.st-android-desktop-phone:not\(\.st-v9-compat\)\s+#sheld,[\s\S]*width:\s*100dvw\s*!important;/,
         'style.css must keep portrait Android Desktop phones full-width (100dvw) above 1000px',
+    );
+    const portraitBlockMatch = css.match(/@media\s*\(\s*orientation:\s*portrait\s*\)\s+and\s+\(\s*min-width:\s*1001px\s*\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(portraitBlockMatch, 'style.css must define @media (orientation: portrait) and (min-width: 1001px) block');
+    const portraitBlock = portraitBlockMatch[1];
+    assert.match(
+        portraitBlock,
+        /html\.st-android-desktop-phone:not\(\.st-v9-compat\)\s+#left-nav-panel,\s*[\r\n]+\s*html\.st-android-desktop-phone:not\(\.st-v9-compat\)\s+#right-nav-panel\s*\{[^}]*top:\s*var\(--topBarBlockSize\)\s*!important;[^}]*max-height:\s*calc\(100dvh\s*-\s*var\(--topBarBlockSize\)\)\s*!important;/s,
+        'Portrait >1000px block must keep #left-nav-panel and #right-nav-panel below top-bar via top & max-height without displacing .drawer-content',
     );
 
     assert.equal(/html\[style\*=/i.test(css), false, 'style.css must contain ZERO html[style*=...] selectors');
