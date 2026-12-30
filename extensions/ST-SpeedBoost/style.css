@@ -1285,6 +1285,55 @@ html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::after {
     animation-play-state: paused !important;
 }
 
+/* Android Chrome "Desktop Site" anti-shrink & horizontal overflow guard */
+html.st-android-desktop-guard:not(.st-v9-compat) {
+    overflow-x: clip !important;
+    max-width: 100% !important;
+}
+
+html.st-android-desktop-guard:not(.st-v9-compat) > body:not(.scrollY) {
+    overflow-x: clip !important;
+    max-width: 100% !important;
+}
+
+@media (min-width: 1001px) {
+    html.st-android-desktop-guard:not(.st-v9-compat) > body:not(.scrollY) {
+        position: relative;
+    }
+}
+
+html.st-android-desktop-guard:not(.st-v9-compat) #sheld,
+html.st-android-desktop-guard:not(.st-v9-compat) #chat,
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes,
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_block,
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text {
+    max-width: 100%;
+    min-width: 0;
+}
+
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text {
+    overflow-x: auto;
+}
+
+@media (orientation: portrait) and (min-width: 1001px) {
+    html.st-android-desktop-phone:not(.st-v9-compat) #sheld,
+    html.st-android-desktop-phone:not(.st-v9-compat) #top-bar,
+    html.st-android-desktop-phone:not(.st-v9-compat) #top-settings-holder {
+        width: 100dvw !important;
+        max-width: 100dvw !important;
+        left: 0 !important;
+        right: 0 !important;
+    }
+
+    html.st-android-desktop-phone:not(.st-v9-compat) #left-nav-panel,
+    html.st-android-desktop-phone:not(.st-v9-compat) #right-nav-panel,
+    html.st-android-desktop-phone:not(.st-v9-compat) .drawer-content {
+        width: 100dvw !important;
+        max-width: 100dvw !important;
+        left: 0 !important;
+    }
+}
+
 /* iOS Ultra-Lite Overdraw & VRAM Shield (static root class only; keeps animationend/transitionend intact) */
 html.st-ios-ultra-lite *,
 html.st-ios-ultra-lite *::before,
