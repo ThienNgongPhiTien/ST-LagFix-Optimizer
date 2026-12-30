@@ -1774,7 +1774,7 @@ export async function init(router, deps = {}) {
         return res.json({
             ok: true,
             plugin: info.id,
-            version: '15.5.4',
+            version: '15.5.5',
             node: process.version,
             uptimeSec: Math.round(process.uptime()),
             ramBudgetMB,

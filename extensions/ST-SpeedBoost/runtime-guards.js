@@ -3,7 +3,7 @@
 export * from './diagnostics-telemetry.js';
 import { installObserverCoalescer } from './observer-coalescer.js';
 import { installMultiTabSync } from './multitab-sync.js';
-import { detectClientProfile, initIosThinClient } from './ios-thin-client.js';
+import { computeEffectiveViewportHeight, detectClientProfile, initIosThinClient } from './ios-thin-client.js';
 export { installMultiTabSync, detectClientProfile, initIosThinClient };
 
 /**
@@ -485,6 +485,10 @@ export function installRootScrollLockGuard(prefs = null, {
     }
     const clientProfile = detectClientProfile(targetWindow, targetWindow?.navigator, targetWindow?.location);
     const isMobileClient = Boolean(clientProfile.isIOS || clientProfile.isAndroid || clientProfile.isMobileOrTablet);
+    const isPinchZoomed = () => {
+        const s = Number(targetWindow?.visualViewport?.scale);
+        return Number.isFinite(s) && s > 1.02;
+    };
     const isMobileKeyboardOpen = () => {
         const ctrl = targetWindow?.__ST_IOS_THIN_CONTROLLER__ || globalThis.__ST_IOS_THIN_CONTROLLER__;
         if (typeof ctrl?.isKeyboardOpen === 'function' && ctrl.isKeyboardOpen()) {
@@ -492,8 +496,9 @@ export function installRootScrollLockGuard(prefs = null, {
         }
         const vv = targetWindow?.visualViewport;
         const ih = Number(targetWindow?.innerHeight) || 0;
-        if (vv && Number.isFinite(vv.height) && ih > 0 && (ih - vv.height) >= 100) {
-            return true;
+        if (vv && Number.isFinite(vv.height) && vv.height > 0 && ih > 0) {
+            const effH = computeEffectiveViewportHeight(targetWindow);
+            if (effH > 0 && (ih - effH) >= 100) return true;
         }
         const activeEl = /** @type {any} */ (targetDocument?.activeElement);
         if (!activeEl) return false;
@@ -553,13 +558,18 @@ export function installRootScrollLockGuard(prefs = null, {
     const onScroll = () => {
         syncRootClasses();
         if (prefs?.v9CompatMode === true) return;
-        if (isMobileClient && isMobileKeyboardOpen()) return;
+        const zoomed = isPinchZoomed();
+        if (isMobileClient && (isMobileKeyboardOpen() || zoomed)) return;
         const docEl = targetDocument.documentElement;
         const body = targetDocument.body;
         if (docEl?.classList?.contains?.('st-v9-compat')) return;
         if (body?.classList?.contains?.('scrollY')) return;
         if (docEl && docEl.scrollTop !== 0) docEl.scrollTop = 0;
         if (body && body.scrollTop !== 0) body.scrollTop = 0;
+        if (!zoomed && clientProfile.isAndroidDesktopMode) {
+            if (docEl && typeof docEl.scrollLeft === 'number' && docEl.scrollLeft !== 0) docEl.scrollLeft = 0;
+            if (body && typeof body.scrollLeft === 'number' && body.scrollLeft !== 0) body.scrollLeft = 0;
+        }
     };
     targetWindow.addEventListener('scroll', onScroll, { passive: true });
     return {

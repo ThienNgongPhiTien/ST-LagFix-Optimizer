@@ -12,6 +12,45 @@ const DEFAULT_IOS_WI_CACHE_MAX = 1500;
 const ULTRA_IOS_WI_CACHE_MAX = 800;
 const DRAFT_DEBOUNCE_MS = 300;
 const KEYBOARD_OPEN_DELTA_PX = 100;
+const FOCUSOUT_VV_SYNC_MS = 180;
+
+/**
+ * Computes the unzoomed effective viewport height in CSS pixels so pinch-zoom never collapses `--st-vv-height`.
+ * @param {any} [win]
+ * @returns {number}
+ */
+export function computeEffectiveViewportHeight(win = globalThis) {
+    const vv = win?.visualViewport;
+    const rawIh = Number(win?.innerHeight);
+    const ih = Number.isFinite(rawIh) ? rawIh : 0;
+    if (!vv || !Number.isFinite(vv.height) || vv.height <= 0) {
+        return ih > 0 ? Math.round(ih) : 0;
+    }
+    const scale = (Number.isFinite(vv.scale) && vv.scale > 1) ? vv.scale : 1;
+    const unzoomed = Math.round(vv.height * scale);
+    if (unzoomed < 160 && ih >= 240) {
+        return Math.round(ih);
+    }
+    return ih > 0 ? Math.min(Math.round(ih), unzoomed) : unzoomed;
+}
+
+/**
+ * @param {Partial<ClientProfile> | null | undefined} profile
+ * @param {Document | null | undefined} doc
+ * @param {boolean} [enabled]
+ * @returns {void}
+ */
+function applyAndroidDesktopGuardClasses(profile, doc, enabled = true) {
+    const cl = doc?.documentElement?.classList;
+    if (!cl) return;
+    if (enabled && profile?.isAndroidDesktopMode === true) {
+        cl.add('st-android-desktop-guard');
+        if (profile.isAndroidPhone === true) cl.add('st-android-desktop-phone');
+        else cl.remove('st-android-desktop-phone');
+        return;
+    }
+    cl.remove('st-android-desktop-guard', 'st-android-desktop-phone');
+}
 
 /**
  * @typedef {'auto' | 'standard' | 'ultra' | 'off'} IosThinClientMode
@@ -433,13 +472,19 @@ export function initIosThinClient(opts = {}) {
     let tier = resolveIosThinClientTier(mode, profile);
     let active = tier !== 'off';
     applyIosThinClientGlobals(tier, doc);
+    if (profile.isAndroidDesktopMode === true) {
+        applyAndroidDesktopGuardClasses(profile, doc, true);
+    }
 
     let destroyed = false;
     let vvBound = false;
+    let winResizeBound = false;
     let runtimeListenersBound = false;
     let vvRafId = 0;
     /** @type {any} */
     let draftTimer = null;
+    /** @type {any} */
+    let focusOutTimer = null;
     /** @type {any} */
     let boundEventSource = null;
     /** @type {{ pu: Record<string, any>, origVal: any, localChunk: number, fallbackTimer: any } | null} */
@@ -468,10 +513,10 @@ export function initIosThinClient(opts = {}) {
     };
 
     const updateViewportVar = () => {
-        const vv = win?.visualViewport;
-        if (!vv || !Number.isFinite(vv.height) || vv.height <= 0) return;
+        const effH = computeEffectiveViewportHeight(win);
+        if (effH <= 0) return;
         try {
-            doc?.documentElement?.style?.setProperty?.('--st-vv-height', `${Math.round(vv.height)}px`);
+            doc?.documentElement?.style?.setProperty?.('--st-vv-height', `${effH}px`);
         } catch {}
     };
 
@@ -481,30 +526,72 @@ export function initIosThinClient(opts = {}) {
             ? win.requestAnimationFrame.bind(win)
             : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
         if (raf) {
-            vvRafId = raf(() => {
+            let ran = false;
+            const id = raf(() => {
+                ran = true;
                 vvRafId = 0;
                 if (!destroyed) updateViewportVar();
             });
+            vvRafId = ran ? 0 : id;
         } else {
             updateViewportVar();
         }
     };
 
+    const clearFocusOutTimer = () => {
+        if (focusOutTimer !== null) {
+            try {
+                if (typeof win?.clearTimeout === 'function') win.clearTimeout(focusOutTimer);
+                else clearTimeout(focusOutTimer);
+            } catch {}
+            focusOutTimer = null;
+        }
+    };
+
+    /** @param {Event} ev */
+    const onFocusOut = (ev) => {
+        if (destroyed || !shouldAttachRuntime()) return;
+        const target = /** @type {any} */ (ev?.target || null);
+        if (!target) return;
+        const tag = String(target.tagName || '').toUpperCase();
+        const ce = typeof target.getAttribute === 'function' ? target.getAttribute('contenteditable') : null;
+        const isEditable = tag === 'INPUT'
+            || tag === 'TEXTAREA'
+            || tag === 'SELECT'
+            || target.isContentEditable === true
+            || (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false');
+        if (!isEditable) return;
+        clearFocusOutTimer();
+        const sched = typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+        focusOutTimer = sched(() => {
+            focusOutTimer = null;
+            if (!destroyed && shouldAttachRuntime()) scheduleVvUpdate();
+        }, FOCUSOUT_VV_SYNC_MS);
+    };
+
     const ensureViewportListeners = () => {
-        if (vvBound || !shouldAttachRuntime()) return;
+        if (!shouldAttachRuntime()) return;
         const vv = win?.visualViewport;
-        if (!vv || typeof vv.addEventListener !== 'function') return;
-        vvBound = true;
+        if (!vvBound && vv && typeof vv.addEventListener === 'function') {
+            vvBound = true;
+            vv.addEventListener('resize', scheduleVvUpdate, { passive: true });
+            vv.addEventListener('scroll', scheduleVvUpdate, { passive: true });
+        }
+        if (!winResizeBound) {
+            winResizeBound = true;
+            win?.addEventListener?.('resize', scheduleVvUpdate, { passive: true });
+            win?.addEventListener?.('orientationchange', scheduleVvUpdate, { passive: true });
+            doc?.addEventListener?.('focusout', onFocusOut, { passive: true });
+        }
         updateViewportVar();
-        vv.addEventListener('resize', scheduleVvUpdate, { passive: true });
-        vv.addEventListener('scroll', scheduleVvUpdate, { passive: true });
     };
 
     const isKeyboardOpen = () => {
         const vv = win?.visualViewport;
         const ih = Number(win?.innerHeight) || 0;
-        if (!vv || !Number.isFinite(vv.height) || ih <= 0) return false;
-        return (ih - vv.height) >= KEYBOARD_OPEN_DELTA_PX;
+        if (!vv || !Number.isFinite(vv.height) || vv.height <= 0 || ih <= 0) return false;
+        const effH = computeEffectiveViewportHeight(win);
+        return effH > 0 && (ih - effH) >= KEYBOARD_OPEN_DELTA_PX;
     };
 
     const clearDraftTimer = () => {
@@ -744,6 +831,7 @@ export function initIosThinClient(opts = {}) {
 
     const detachRuntimeListeners = () => {
         clearDraftTimer();
+        clearFocusOutTimer();
         restorePendingShowMoreTruncation();
         if (vvRafId) {
             try { (win?.cancelAnimationFrame || cancelAnimationFrame)(vvRafId); } catch {}
@@ -754,6 +842,14 @@ export function initIosThinClient(opts = {}) {
             try {
                 win?.visualViewport?.removeEventListener?.('resize', scheduleVvUpdate);
                 win?.visualViewport?.removeEventListener?.('scroll', scheduleVvUpdate);
+            } catch {}
+        }
+        if (winResizeBound) {
+            winResizeBound = false;
+            try {
+                win?.removeEventListener?.('resize', scheduleVvUpdate);
+                win?.removeEventListener?.('orientationchange', scheduleVvUpdate);
+                doc?.removeEventListener?.('focusout', onFocusOut);
             } catch {}
         }
         if (runtimeListenersBound) {
@@ -815,6 +911,7 @@ export function initIosThinClient(opts = {}) {
             destroyed = true;
             detachRuntimeListeners();
             applyIosThinClientGlobals('off', doc);
+            applyAndroidDesktopGuardClasses(profile, doc, false);
             if (globalThis.__ST_IOS_THIN_CONTROLLER__ === controller) {
                 delete globalThis.__ST_IOS_THIN_CONTROLLER__;
             }
