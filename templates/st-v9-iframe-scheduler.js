@@ -360,6 +360,37 @@ function isLoopbackHostname(hostname) {
 }
 
 /**
+ * @param {any} env
+ * @param {any} nav
+ * @returns {boolean}
+ */
+function isAndroidDesktopModeClient(env, nav) {
+    const ua = String(nav?.userAgent || '');
+    const platform = String(nav?.platform || '');
+    const maxTouch = Number(nav?.maxTouchPoints) || 0;
+    if (/Windows|Macintosh|Mac OS X|CrOS|iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return false;
+    if (platform === 'MacIntel' || /^Win/i.test(platform)) return false;
+    if (!/\bLinux\b/i.test(ua) && !/^Linux/i.test(platform)) return false;
+    if (maxTouch <= 0) return false;
+    if (nav?.userAgentData?.mobile === true) return true;
+    const rawW = Number(env?.screen?.width) || 0;
+    const rawH = Number(env?.screen?.height) || 0;
+    const minScreenDim = Math.min(rawW > 0 ? rawW : 0, rawH > 0 ? rawH : 0);
+    if (minScreenDim > 0 && minScreenDim <= 600) return true;
+    const rawDpr = Number(env?.devicePixelRatio);
+    const dpr = (Number.isFinite(rawDpr) && rawDpr > 0) ? rawDpr : 1;
+    let isCoarseNoHover = false;
+    try {
+        isCoarseNoHover = typeof env?.matchMedia === 'function'
+            && Boolean(env.matchMedia('(pointer: coarse)')?.matches)
+            && Boolean(env.matchMedia('(hover: none)')?.matches);
+    } catch {
+        isCoarseNoHover = false;
+    }
+    return minScreenDim > 0 && minScreenDim <= 900 && dpr >= 2.25 && isCoarseNoHover;
+}
+
+/**
  * @param {any} [env]
  * @returns {boolean}
  */
@@ -372,7 +403,7 @@ export function detectMobileLanClient(env = globalThis) {
     const maxTouchPoints = Number(nav.maxTouchPoints || 0);
     if (/iPhone|iPad|iPod/i.test(ua)) return true;
     if ((platform === 'MacIntel' || /Macintosh/i.test(ua)) && maxTouchPoints > 1) return true;
-    if (!/Android|webOS|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) return false;
+    if (!/Android|webOS|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua) && !isAndroidDesktopModeClient(env, nav)) return false;
     const host = String(env.location?.hostname || '').trim();
     return host.length > 0 && !isLoopbackHostname(host);
 }

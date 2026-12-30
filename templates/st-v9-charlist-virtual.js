@@ -89,16 +89,18 @@ export function computeCharVirtualWindow({
 /**
  * @param {number} padPx
  * @param {boolean} isRowFlex
- * @returns {{ display: string, width: string, height: string, minHeight: string, flex: string, pointerEvents: string }}
+ * @returns {{ display: string, width: string, maxWidth: string, height: string, minHeight: string, flex: string, gridColumn: string, pointerEvents: string }}
  */
 export function computeSpacerCss(padPx, isRowFlex) {
     const px = Math.max(0, Math.round(Number(padPx) || 0));
     return {
         display: px > 0 ? 'block' : 'none',
         width: '100%',
+        maxWidth: 'none',
         height: `${px}px`,
         minHeight: isRowFlex ? '' : `${px}px`,
         flex: isRowFlex ? '0 0 100%' : '0 0 auto',
+        gridColumn: '1 / -1',
         pointerEvents: 'none',
     };
 }
@@ -126,18 +128,28 @@ function isDomNode(val) {
 }
 
 /**
- * @param {any} node
- * @returns {any}
+ * @param {any} rendered
+ * @returns {{ primaryEl: any, nodes: any[] }}
  */
-function resolvePrimaryElement(node) {
-    if (!node) return null;
-    if (isDomNode(node)) return node;
-    if (typeof node.length === 'number') {
-        for (let k = 0; k < node.length; k++) {
-            if (isDomNode(node[k])) return node[k];
+function extractRenderedNodes(rendered) {
+    /** @type {any[]} */
+    const nodes = [];
+    if (!rendered) return { primaryEl: null, nodes };
+    if (isDomNode(rendered)) {
+        if (rendered.nodeType === 11 && rendered.childNodes) {
+            for (let k = 0; k < rendered.childNodes.length; k++) {
+                if (isDomNode(rendered.childNodes[k])) nodes.push(rendered.childNodes[k]);
+            }
+        } else {
+            nodes.push(rendered);
+        }
+    } else if (typeof rendered.length === 'number') {
+        for (let k = 0; k < rendered.length; k++) {
+            if (isDomNode(rendered[k])) nodes.push(rendered[k]);
         }
     }
-    return null;
+    const primaryEl = nodes.find((n) => n.nodeType === 1) || nodes[0] || null;
+    return { primaryEl, nodes };
 }
 
 /**
@@ -160,10 +172,25 @@ function appendRenderedNode(parent, node) {
  * @param {Element | null | undefined} el
  * @returns {boolean}
  */
+function isGridLayout(el) {
+    if (!el || typeof getComputedStyle !== 'function') return false;
+    try {
+        const display = String(getComputedStyle(el).display || '').trim().toLowerCase();
+        return display === 'grid' || display === 'inline-grid';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * @param {Element | null | undefined} el
+ * @returns {boolean}
+ */
 function isRowFlexLayout(el) {
     if (typeof document !== 'undefined' && document.body?.classList?.contains('charListGrid')) {
         return true;
     }
+    if (isGridLayout(el)) return true;
     if (!el || typeof getComputedStyle !== 'function') return false;
     try {
         return String(getComputedStyle(el).flexDirection || '').startsWith('row');
@@ -187,24 +214,61 @@ function readContainerRowGap(el) {
 }
 
 /**
+ * @param {Element | null | undefined} el
+ * @returns {number}
+ */
+function readContainerColGap(el) {
+    if (!el || typeof getComputedStyle !== 'function') return 5;
+    try {
+        const raw = Number.parseFloat(getComputedStyle(el).columnGap || '');
+        return Number.isFinite(raw) && raw > 0 && raw <= 64 ? raw : 5;
+    } catch {
+        return 5;
+    }
+}
+
+/**
+ * @param {any} style
+ * @param {string} cssProp
+ * @param {string} jsProp
+ * @param {string} value
+ * @returns {void}
+ */
+function setSpacerProp(style, cssProp, jsProp, value) {
+    if (typeof style.setProperty === 'function') {
+        style.setProperty(cssProp, value, 'important');
+    } else {
+        style[jsProp] = value;
+    }
+}
+
+/**
  * @param {HTMLElement | null | undefined} spacerEl
  * @param {number} padPx
  * @param {boolean} isRowFlex
  * @param {number} [rowGapPx]
  * @returns {void}
  */
-function applySpacerStyle(spacerEl, padPx, isRowFlex, rowGapPx = 0) {
+export function applySpacerStyle(spacerEl, padPx, isRowFlex, rowGapPx = 0) {
     if (!spacerEl || !spacerEl.style) return;
     const rawPx = Math.max(0, Math.round(Number(padPx) || 0));
     const adjustedPx = rawPx > 0 && rowGapPx > 0 ? Math.max(0, rawPx - Math.round(rowGapPx)) : rawPx;
     const css = computeSpacerCss(adjustedPx, isRowFlex);
-    spacerEl.style.display = css.display;
-    spacerEl.style.width = css.width;
-    spacerEl.style.height = css.height;
-    spacerEl.style.minHeight = css.minHeight;
-    spacerEl.style.flex = css.flex;
-    spacerEl.style.pointerEvents = css.pointerEvents;
-    spacerEl.style.overflowAnchor = 'none';
+    const style = spacerEl.style;
+    setSpacerProp(style, 'display', 'display', css.display);
+    setSpacerProp(style, 'width', 'width', css.width);
+    setSpacerProp(style, 'min-width', 'minWidth', '100%');
+    setSpacerProp(style, 'max-width', 'maxWidth', css.maxWidth);
+    setSpacerProp(style, 'height', 'height', css.height);
+    setSpacerProp(style, 'min-height', 'minHeight', isRowFlex ? '0px' : css.minHeight);
+    setSpacerProp(style, 'flex', 'flex', css.flex);
+    setSpacerProp(style, 'grid-column', 'gridColumn', css.gridColumn);
+    setSpacerProp(style, 'box-sizing', 'boxSizing', 'border-box');
+    setSpacerProp(style, 'margin', 'margin', '0');
+    setSpacerProp(style, 'padding', 'padding', '0');
+    setSpacerProp(style, 'border', 'border', '0');
+    setSpacerProp(style, 'pointer-events', 'pointerEvents', css.pointerEvents);
+    setSpacerProp(style, 'overflow-anchor', 'overflowAnchor', 'none');
 }
 
 /**
@@ -235,6 +299,8 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     let rowHeights = [];
     /** @type {Array<{ idx: number, el: any }>} */
     let mountedElems = [];
+    /** @type {Map<number, { primaryEl: any, nodes: any[] }>} */
+    let mountedNodeMap = new Map();
     let lastTopPadPx = 0;
     let lastBotPadPx = 0;
     let lastMeasuredWidth = 0;
@@ -262,6 +328,14 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     /** @type {any} */
     let pinnedNode = null;
     let pinnedUntil = 0;
+    /** @type {string | null} */
+    let prevListOverflowAnchor = null;
+    let hasListOverflowAnchorOverride = false;
+    let lastObservedScrollTop = 0;
+    let negCompStreak = 0;
+    let negCompWindowStart = 0;
+    /** @type {string | null} */
+    let autoDisabledReason = null;
 
     const cleanupListeners = () => {
         for (let i = 0; i < scrollTargets.length; i++) {
@@ -390,6 +464,57 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         return changed;
     };
 
+    const measureDomColumns = () => {
+        if (mountedElems.length < 2) return 0;
+        /** @type {{ top: number, height: number } | null} */
+        let rowAnchor = null;
+        let prevLeft = 0;
+        let rowDir = 0;
+        let rowCount = 0;
+        let rowsSeen = 0;
+        let maxRowCount = 0;
+        for (let i = 0; i < mountedElems.length; i++) {
+            const el = mountedElems[i].el;
+            if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+            const r = el.getBoundingClientRect();
+            if (!r || !(r.height > 20) || !(r.width > 20)) continue;
+            const top = Number(r.top);
+            const left = Number(r.left);
+            if (!Number.isFinite(top) || !Number.isFinite(left)) continue;
+            if (!rowAnchor) {
+                rowAnchor = { top, height: r.height };
+                prevLeft = left;
+                rowDir = 0;
+                rowCount = 1;
+                rowsSeen = 1;
+                continue;
+            }
+            const sameRow = Math.abs(top - rowAnchor.top) <= Math.max(8, rowAnchor.height * 0.45);
+            if (sameRow) {
+                const dx = left - prevLeft;
+                if (Math.abs(dx) > 4) {
+                    const sign = dx > 0 ? 1 : -1;
+                    if (rowDir === 0 || rowDir === sign) {
+                        rowDir = sign;
+                        rowCount++;
+                        prevLeft = left;
+                        if (rowCount > maxRowCount) maxRowCount = rowCount;
+                    }
+                }
+            } else {
+                if (rowCount > maxRowCount) maxRowCount = rowCount;
+                if (rowsSeen >= 6) break;
+                rowAnchor = { top, height: r.height };
+                prevLeft = left;
+                rowDir = 0;
+                rowCount = 1;
+                rowsSeen++;
+            }
+        }
+        if (rowCount > maxRowCount) maxRowCount = rowCount;
+        return maxRowCount >= 2 ? maxRowCount : 0;
+    };
+
     const detectGeometry = () => {
         if (!listElRef) return;
         const prevIsRow = cachedIsRow;
@@ -402,13 +527,19 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         } else {
             measuredRowGap = containerRowGap > 0 ? Math.round(containerRowGap) : 5;
         }
-        const firstCard = listElRef.querySelector('.character_select, .group_select, .tag_select');
+        const firstCard = listElRef.querySelector('.character_select, .group_select, .tag_select, .bogus_folder_select');
         if (!firstCard) return;
         const cw = listElRef.clientWidth || 0;
         const rect = firstCard.getBoundingClientRect();
         if (rect.height > 20 && cw > 60) {
             if (cachedIsRow && rect.width > 20) {
-                colCount = Math.max(1, Math.floor((cw + 5) / Math.max(40, rect.width + 5)));
+                const domCols = measureDomColumns();
+                if (domCols >= 2) {
+                    colCount = domCols;
+                } else {
+                    const colGap = readContainerColGap(listElRef);
+                    colCount = Math.max(1, Math.floor((cw + colGap) / Math.max(40, rect.width + colGap)));
+                }
             }
             if (prevIsRow !== cachedIsRow || prevCols !== colCount || (lastMeasuredWidth > 0 && Math.abs(cw - lastMeasuredWidth) > 2)) {
                 rowHeights = [];
@@ -416,7 +547,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             lastMeasuredWidth = cw;
             ensureRowHeightsSized();
             if (rowHeights.every((h) => h < 20)) {
-                itemHeight = Math.round(rect.height) + (cachedIsRow ? 5 : 4);
+                itemHeight = Math.round(rect.height) + (containerRowGap > 0 ? Math.round(containerRowGap) : (cachedIsRow ? 5 : 4));
             }
             geomDirty = false;
         }
@@ -508,8 +639,55 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         return fallback;
     };
 
-    const compensateAnchorShift = (host, anchor) => {
-        if (!host || !anchor) return;
+    const isSpacerLayoutBroken = (topPadPx) => {
+        if (!active || !(topPadPx >= 24) || !topSpacer || !listElRef || mountedElems.length === 0) return false;
+        const containerW = listElRef.clientWidth || 0;
+        let padH = 0;
+        if (typeof getComputedStyle === 'function') {
+            try {
+                const cs = getComputedStyle(listElRef);
+                const pl = Number.parseFloat(cs.paddingLeft || '0');
+                const pr = Number.parseFloat(cs.paddingRight || '0');
+                if (Number.isFinite(pl) && pl > 0) padH += pl;
+                if (Number.isFinite(pr) && pr > 0) padH += pr;
+            } catch {}
+        }
+        const innerW = Math.max(0, containerW - padH);
+        if (innerW <= 120 || typeof topSpacer.getBoundingClientRect !== 'function') return false;
+        const firstEl = mountedElems[0]?.el;
+        if (!firstEl || typeof firstEl.getBoundingClientRect !== 'function') return false;
+        const spRect = topSpacer.getBoundingClientRect();
+        const firstRect = firstEl.getBoundingClientRect();
+        if (!spRect || !firstRect) return false;
+        const spH = Number(spRect.height);
+        const firstH = Number(firstRect.height);
+        if (!Number.isFinite(spH) || spH < 20 || !Number.isFinite(firstH) || firstH <= 20) return false;
+        const spW = Number(spRect.width);
+        if (Number.isFinite(spW) && spW > 0 && spW < innerW * 0.85) return true;
+        const spBot = Number(spRect.bottom);
+        const firstTop = Number(firstRect.top);
+        if (Number.isFinite(spBot) && Number.isFinite(firstTop) && firstTop < spBot - 12) return true;
+        return false;
+    };
+
+    const healIfSpacerBroken = (host, topPadPx) => {
+        if (!isSpacerLayoutBroken(topPadPx)) return false;
+        const savedScrollTop = host ? (host.scrollTop || 0) : 0;
+        materializeAll();
+        autoDisabledReason = 'broken_spacer';
+        if (host) host.scrollTop = savedScrollTop;
+        return true;
+    };
+
+    /**
+     * @param {any} host
+     * @param {{ idx: number, top: number } | null} anchor
+     * @param {number} [curScrollTop]
+     * @param {boolean} [movedDown]
+     * @param {{ incremented: boolean } | null} [frameTracker]
+     */
+    const compensateAnchorShift = (host, anchor, curScrollTop = 0, movedDown = false, frameTracker = null) => {
+        if (!host || !anchor) return { tripped: false, hadNegComp: false };
         let nextEl = null;
         for (let i = 0; i < mountedElems.length; i++) {
             if (mountedElems[i].idx === anchor.idx) {
@@ -517,16 +695,42 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 break;
             }
         }
-        if (!nextEl || typeof nextEl.getBoundingClientRect !== 'function') return;
+        if (!nextEl || typeof nextEl.getBoundingClientRect !== 'function') {
+            return { tripped: false, hadNegComp: false };
+        }
         const afterRect = nextEl.getBoundingClientRect();
-        if (!afterRect || !(afterRect.height > 20)) return;
+        if (!afterRect || !(afterRect.height > 20)) {
+            return { tripped: false, hadNegComp: false };
+        }
         const delta = (Number(afterRect.top) || 0) - anchor.top;
         if (Math.abs(delta) > 1 && Math.abs(delta) < 5000) {
+            if (delta < -16 && (movedDown || negCompStreak > 0)) {
+                if (!frameTracker || !frameTracker.incremented) {
+                    const now = Date.now();
+                    if (negCompStreak === 0 || now - negCompWindowStart > 1500) {
+                        negCompStreak = 1;
+                        negCompWindowStart = now;
+                    } else {
+                        negCompStreak++;
+                    }
+                    if (frameTracker) frameTracker.incremented = true;
+                }
+                if (negCompStreak >= 4) {
+                    const savedScrollTop = Number.isFinite(curScrollTop) ? curScrollTop : (host.scrollTop || 0);
+                    materializeAll();
+                    autoDisabledReason = 'bounce_breaker';
+                    host.scrollTop = savedScrollTop;
+                    return { tripped: true, hadNegComp: true };
+                }
+                host.scrollTop = Math.max(0, (host.scrollTop || 0) + delta);
+                return { tripped: false, hadNegComp: true };
+            }
             host.scrollTop = Math.max(0, (host.scrollTop || 0) + delta);
         }
+        return { tripped: false, hadNegComp: false };
     };
 
-    const commitSlice = (startIdx, endIdx, topPadPx, botPadPx, captureIdx = -1) => {
+    const commitSlice = (startIdx, endIdx, topPadPx, botPadPx, captureIdx = -1, { forceFresh = false } = {}) => {
         const isRow = geomDirty ? isRowFlexLayout(listElRef) : cachedIsRow;
         const keepPin = pinnedNode && pinnedIdx >= 0 && Date.now() < pinnedUntil;
         if (!keepPin && pinnedNode) {
@@ -534,14 +738,112 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             pinnedNode = null;
             pinnedUntil = 0;
         }
-        lastWin = { startIdx, endIdx };
-        lastTopPadPx = Math.round(topPadPx);
-        lastBotPadPx = Math.round(botPadPx);
+        const activeRenderFn = renderFn;
+        if (!activeRenderFn) return null;
+
+        const prevStart = lastWin.startIdx;
+        const prevEnd = lastWin.endIdx;
+        const canIncremental =
+            !forceFresh &&
+            Boolean(topSpacer && botSpacer) &&
+            topSpacer?.parentNode === listElRef &&
+            botSpacer?.parentNode === listElRef &&
+            typeof listElRef.insertBefore === 'function' &&
+            typeof listElRef.removeChild === 'function' &&
+            startIdx <= endIdx &&
+            prevEnd >= prevStart &&
+            startIdx <= prevEnd &&
+            endIdx >= prevStart;
+
         const doc = listElRef?.ownerDocument || (typeof document !== 'undefined' ? document : null);
-        const frag = doc.createDocumentFragment();
         let captured = null;
         /** @type {Array<{ idx: number, el: any }>} */
         const nextMounted = [];
+
+        if (canIncremental && topSpacer && botSpacer) {
+            applySpacerStyle(topSpacer, topPadPx, isRow, containerRowGap);
+            applySpacerStyle(botSpacer, botPadPx, isRow, containerRowGap);
+
+            for (let i = prevStart; i <= prevEnd; i++) {
+                if (i >= startIdx && i <= endIdx) continue;
+                const entry = mountedNodeMap.get(i);
+                if (entry) {
+                    for (let k = 0; k < entry.nodes.length; k++) {
+                        const n = entry.nodes[k];
+                        if (n && n.parentNode === listElRef) {
+                            listElRef.removeChild(n);
+                        }
+                    }
+                    mountedNodeMap.delete(i);
+                }
+            }
+
+            const renderOrPin = (i) => {
+                if (keepPin && i === pinnedIdx) {
+                    return { primaryEl: pinnedNode, nodes: [pinnedNode] };
+                }
+                return extractRenderedNodes(activeRenderFn(itemsRef[i], i));
+            };
+
+            const preEnd = Math.min(endIdx, prevStart - 1);
+            if (startIdx <= preEnd) {
+                const preFrag = doc.createDocumentFragment();
+                let preHasNodes = false;
+                for (let i = startIdx; i <= preEnd; i++) {
+                    const entry = renderOrPin(i);
+                    mountedNodeMap.set(i, entry);
+                    for (let k = 0; k < entry.nodes.length; k++) {
+                        preFrag.appendChild(entry.nodes[k]);
+                        preHasNodes = true;
+                    }
+                }
+                if (preHasNodes) {
+                    let refAfterTop = topSpacer.nextSibling;
+                    if (refAfterTop === undefined && Array.isArray(listElRef.childNodes)) {
+                        const idxTop = listElRef.childNodes.indexOf(topSpacer);
+                        refAfterTop = idxTop >= 0 ? (listElRef.childNodes[idxTop + 1] || null) : null;
+                    }
+                    listElRef.insertBefore(preFrag, refAfterTop);
+                }
+            }
+
+            const postStart = Math.max(startIdx, prevEnd + 1);
+            if (postStart <= endIdx) {
+                const postFrag = doc.createDocumentFragment();
+                let postHasNodes = false;
+                for (let i = postStart; i <= endIdx; i++) {
+                    const entry = renderOrPin(i);
+                    mountedNodeMap.set(i, entry);
+                    for (let k = 0; k < entry.nodes.length; k++) {
+                        postFrag.appendChild(entry.nodes[k]);
+                        postHasNodes = true;
+                    }
+                }
+                if (postHasNodes) {
+                    listElRef.insertBefore(postFrag, botSpacer);
+                }
+            }
+
+            for (let i = startIdx; i <= endIdx; i++) {
+                const entry = mountedNodeMap.get(i);
+                if (entry?.primaryEl) nextMounted.push({ idx: i, el: entry.primaryEl });
+                if (i === captureIdx) captured = entry?.primaryEl || null;
+            }
+
+            lastWin = { startIdx, endIdx };
+            lastTopPadPx = Math.round(topPadPx);
+            lastBotPadPx = Math.round(botPadPx);
+            mountedElems = nextMounted;
+            mountedCols = colCount;
+            return captured;
+        }
+
+        lastWin = { startIdx, endIdx };
+        lastTopPadPx = Math.round(topPadPx);
+        lastBotPadPx = Math.round(botPadPx);
+        const frag = doc.createDocumentFragment();
+        /** @type {Map<number, { primaryEl: any, nodes: any[] }>} */
+        const nextNodeMap = new Map();
         for (let i = 0; i < leadNodes.length; i++) {
             if (leadNodes[i]) frag.appendChild(leadNodes[i]);
         }
@@ -549,20 +851,22 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             applySpacerStyle(topSpacer, topPadPx, isRow, containerRowGap);
             frag.appendChild(topSpacer);
         }
-        const activeRenderFn = renderFn;
-        if (!activeRenderFn) return null;
         for (let i = startIdx; i <= endIdx; i++) {
+            /** @type {{ primaryEl: any, nodes: any[] }} */
+            let entry;
             if (keepPin && i === pinnedIdx) {
-                frag.appendChild(pinnedNode);
-                nextMounted.push({ idx: i, el: pinnedNode });
-                if (i === captureIdx) captured = pinnedNode;
+                entry = { primaryEl: pinnedNode, nodes: [pinnedNode] };
+            } else if (!forceFresh && mountedNodeMap.has(i)) {
+                entry = /** @type {{ primaryEl: any, nodes: any[] }} */ (mountedNodeMap.get(i));
             } else {
-                const rendered = activeRenderFn(itemsRef[i], i);
-                const primaryEl = resolvePrimaryElement(rendered);
-                appendRenderedNode(frag, rendered);
-                if (primaryEl) nextMounted.push({ idx: i, el: primaryEl });
-                if (i === captureIdx) captured = primaryEl;
+                entry = extractRenderedNodes(activeRenderFn(itemsRef[i], i));
             }
+            nextNodeMap.set(i, entry);
+            for (let k = 0; k < entry.nodes.length; k++) {
+                frag.appendChild(entry.nodes[k]);
+            }
+            if (entry.primaryEl) nextMounted.push({ idx: i, el: entry.primaryEl });
+            if (i === captureIdx) captured = entry.primaryEl;
         }
         if (botSpacer) {
             applySpacerStyle(botSpacer, botPadPx, isRow, containerRowGap);
@@ -572,12 +876,13 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             if (tailNodes[i]) frag.appendChild(tailNodes[i]);
         }
         listElRef.replaceChildren(frag);
+        mountedNodeMap = nextNodeMap;
         mountedElems = nextMounted;
         mountedCols = colCount;
         return captured;
     };
 
-    const renderWindow = (force = false) => {
+    const renderWindow = (force = false, { forceFresh = force } = {}) => {
         if (!active || !listElRef || !renderFn) return;
         if (!listElRef.isConnected) {
             teardown();
@@ -591,6 +896,9 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             measureMountedRows();
         }
         const host = resolveScrollHost(false);
+        const curScrollTop = host ? (host.scrollTop || 0) : 0;
+        const movedDown = curScrollTop > lastObservedScrollTop + 4;
+        const negCompFrame = { incremented: false };
         const { scrollTop, viewportHeight } = getViewportMetrics();
         const win = computeCharVirtualWindow({
             totalItems: itemsRef.length,
@@ -610,13 +918,22 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 if (botSpacer) applySpacerStyle(botSpacer, win.botPadPx, isRow, containerRowGap);
                 lastTopPadPx = win.topPadPx;
                 lastBotPadPx = win.botPadPx;
-                compensateAnchorShift(host, anchor);
+                if (healIfSpacerBroken(host, lastTopPadPx)) return;
+                const comp = compensateAnchorShift(host, anchor, curScrollTop, movedDown, negCompFrame);
+                if (comp.tripped) return;
+                if (!comp.hadNegComp) negCompStreak = 0;
+                lastObservedScrollTop = host ? (host.scrollTop || 0) : curScrollTop;
+            } else if (curScrollTop < lastObservedScrollTop) {
+                lastObservedScrollTop = curScrollTop;
             }
             return;
         }
         const anchor = !force ? findVisibleAnchor(host, win.startIdx, win.endIdx) : null;
-        commitSlice(win.startIdx, win.endIdx, win.topPadPx, win.botPadPx);
-        compensateAnchorShift(host, anchor);
+        commitSlice(win.startIdx, win.endIdx, win.topPadPx, win.botPadPx, -1, { forceFresh });
+        if (healIfSpacerBroken(host, lastTopPadPx)) return;
+        const comp1 = compensateAnchorShift(host, anchor, curScrollTop, movedDown, negCompFrame);
+        if (comp1.tripped) return;
+        let hadNegComp = comp1.hadNegComp;
         if (measureMountedRows()) {
             const postAnchor = !force ? findVisibleAnchor(host, lastWin.startIdx, lastWin.endIdx) : null;
             const totalRows = Math.ceil(itemsRef.length / Math.max(1, colCount));
@@ -628,13 +945,20 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             if (topSpacer && Math.abs(nextTop - lastTopPadPx) > 1) {
                 applySpacerStyle(topSpacer, nextTop, isRow, containerRowGap);
                 lastTopPadPx = nextTop;
-                compensateAnchorShift(host, postAnchor);
+                if (healIfSpacerBroken(host, lastTopPadPx)) return;
+                const comp2 = compensateAnchorShift(host, postAnchor, curScrollTop, movedDown, negCompFrame);
+                if (comp2.tripped) return;
+                if (comp2.hadNegComp) hadNegComp = true;
             }
             if (botSpacer && Math.abs(nextBot - lastBotPadPx) > 1) {
                 applySpacerStyle(botSpacer, nextBot, isRow, containerRowGap);
                 lastBotPadPx = nextBot;
             }
         }
+        if (!hadNegComp) {
+            negCompStreak = 0;
+        }
+        lastObservedScrollTop = host ? (host.scrollTop || 0) : curScrollTop;
     };
 
     const scheduleRender = () => {
@@ -650,19 +974,37 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         else setTimeout(fn, 16);
     };
 
+    const restoreListOverflowAnchor = () => {
+        if (hasListOverflowAnchorOverride && listElRef && listElRef.style) {
+            if (prevListOverflowAnchor) {
+                listElRef.style.overflowAnchor = prevListOverflowAnchor;
+            } else if (typeof listElRef.style.removeProperty === 'function') {
+                listElRef.style.removeProperty('overflow-anchor');
+            } else {
+                listElRef.style.overflowAnchor = '';
+            }
+        }
+        prevListOverflowAnchor = null;
+        hasListOverflowAnchorOverride = false;
+    };
+
     const teardown = () => {
         active = false;
         rafGen++;
         rafPending = false;
         cleanupListeners();
+        restoreListOverflowAnchor();
         itemsRef = [];
         renderFn = null;
         leadNodes = [];
         tailNodes = [];
         topSpacer = null;
         botSpacer = null;
+        colCount = 1;
+        cachedIsRow = false;
         rowHeights = [];
         mountedElems = [];
+        mountedNodeMap.clear();
         mountedCols = 1;
         lastTopPadPx = 0;
         lastBotPadPx = 0;
@@ -672,6 +1014,10 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         pinnedIdx = -1;
         pinnedNode = null;
         pinnedUntil = 0;
+        lastObservedScrollTop = 0;
+        negCompStreak = 0;
+        negCompWindowStart = 0;
+        autoDisabledReason = null;
         lastWin = { startIdx: 0, endIdx: -1 };
     };
 
@@ -744,6 +1090,8 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 if (Math.abs(delta) > 2) host.scrollTop = Math.max(0, host.scrollTop + delta);
             }
         }
+        lastObservedScrollTop = host ? (host.scrollTop || 0) : 0;
+        negCompStreak = 0;
         return targetEl;
     };
 
@@ -759,9 +1107,11 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             if (
                 items.length <= threshold ||
                 globalThis.__ST_V9_DISABLE_CHARLIST_VIRT__ === true ||
+                globalThis.__ST_V9_COMPAT_MODE__ === true ||
                 listEl.classList?.contains('group_overlay_mode_select')
             ) {
-                const frag = document.createDocumentFragment();
+                const doc = listEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+                const frag = doc.createDocumentFragment();
                 for (let i = 0; i < safeLeads.length; i++) frag.appendChild(safeLeads[i]);
                 for (let i = 0; i < items.length; i++) {
                     appendRenderedNode(frag, renderItemFn(items[i], i));
@@ -777,6 +1127,12 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             leadNodes = safeLeads;
             tailNodes = safeTails;
             hiddenCount = displayCount;
+
+            if (listEl.style) {
+                prevListOverflowAnchor = listEl.style.overflowAnchor ?? null;
+                hasListOverflowAnchorOverride = true;
+                listEl.style.overflowAnchor = 'none';
+            }
 
             const isRow = isRowFlexLayout(listEl);
             containerRowGap = readContainerRowGap(listEl);
@@ -795,7 +1151,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
 
             detectGeometry();
             measureMountedRows();
-            renderWindow(true);
+            renderWindow(true, { forceFresh: false });
 
             const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-nav-panel') : null;
             const scrollHost = resolveScrollHost(true);
@@ -806,12 +1162,18 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 scrollTargets.push({ el: c, fn });
             }
             if (rightPanel && typeof MutationObserver !== 'undefined') {
+                let wasPanelClosed = rightPanel.classList.contains('closedDrawer');
                 panelObserver = new MutationObserver(() => {
-                    if (!rightPanel.classList.contains('closedDrawer')) {
-                        setTimeout(() => renderWindow(true), 20);
+                    const isClosed = rightPanel.classList.contains('closedDrawer');
+                    if (wasPanelClosed && !isClosed) {
+                        const gen = rafGen;
+                        setTimeout(() => {
+                            if (gen === rafGen && active) renderWindow(true);
+                        }, 20);
                     }
+                    wasPanelClosed = isClosed;
                 });
-                panelObserver.observe(rightPanel, { attributes: true, attributeFilter: ['class', 'style'] });
+                panelObserver.observe(rightPanel, { attributes: true, attributeFilter: ['class'] });
             }
             if (typeof document !== 'undefined' && document.body && typeof MutationObserver !== 'undefined') {
                 let lastRowLayout = isRowFlexLayout(listEl);
@@ -898,6 +1260,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             displayCount: hiddenCount,
             winStart: lastWin.startIdx,
             winEnd: lastWin.endIdx,
+            autoDisabledReason,
         }),
     };
 

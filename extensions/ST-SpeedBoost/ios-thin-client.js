@@ -21,6 +21,7 @@ const KEYBOARD_OPEN_DELTA_PX = 100;
  *   isAndroid: boolean,
  *   isAndroidTablet: boolean,
  *   isAndroidPhone: boolean,
+ *   isAndroidDesktopMode: boolean,
  *   isMobileOrTablet: boolean,
  *   isLan: boolean,
  *   isSecure: boolean,
@@ -58,6 +59,46 @@ export function isLoopbackHostname(hostname) {
 /**
  * @param {any} [win]
  * @param {any} [nav]
+ * @returns {boolean}
+ */
+export function isAndroidDesktopModeClient(win = globalThis, nav = undefined) {
+    const navFirst = nav === undefined
+        && win
+        && typeof win === 'object'
+        && 'userAgent' in win
+        && !('navigator' in win)
+        && !('screen' in win)
+        && !('isSecureContext' in win);
+    const effWin = navFirst ? globalThis : win;
+    const effNav = navFirst ? win : (nav !== undefined ? nav : (effWin?.navigator ?? globalThis.navigator));
+    const ua = String(effNav?.userAgent || '');
+    const platform = String(effNav?.platform || '');
+    const maxTouch = Number(effNav?.maxTouchPoints) || 0;
+    if (/Windows|Macintosh|Mac OS X|CrOS|iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return false;
+    if (platform === 'MacIntel' || /^Win/i.test(platform)) return false;
+    if (!/\bLinux\b/i.test(ua) && !/^Linux/i.test(platform)) return false;
+    if (maxTouch <= 0) return false;
+    if (effNav?.userAgentData?.mobile === true) return true;
+    const rawW = Number(effWin?.screen?.width) || 0;
+    const rawH = Number(effWin?.screen?.height) || 0;
+    const minScreenDim = Math.min(rawW > 0 ? rawW : 0, rawH > 0 ? rawH : 0);
+    if (minScreenDim > 0 && minScreenDim <= 600) return true;
+    const rawDpr = Number(effWin?.devicePixelRatio);
+    const dpr = (Number.isFinite(rawDpr) && rawDpr > 0) ? rawDpr : 1;
+    let isCoarseNoHover = false;
+    try {
+        isCoarseNoHover = typeof effWin?.matchMedia === 'function'
+            && Boolean(effWin.matchMedia('(pointer: coarse)')?.matches)
+            && Boolean(effWin.matchMedia('(hover: none)')?.matches);
+    } catch {
+        isCoarseNoHover = false;
+    }
+    return minScreenDim > 0 && minScreenDim <= 900 && dpr >= 2.25 && isCoarseNoHover;
+}
+
+/**
+ * @param {any} [win]
+ * @param {any} [nav]
  * @param {any} [loc]
  * @returns {ClientProfile}
  */
@@ -78,7 +119,8 @@ export function detectClientProfile(win = globalThis, nav = undefined, loc = und
     const isIPad = /iPad/i.test(ua) || (platform === 'MacIntel' && maxTouch > 1);
     const isPhoneIOS = /iPhone|iPod/i.test(ua) && !isIPad;
     const isIOS = isPhoneIOS || isIPad;
-    const isAndroid = /Android/i.test(ua);
+    const isAndroidDesktopMode = isAndroidDesktopModeClient(effWin, effNav);
+    const isAndroid = /Android/i.test(ua) || isAndroidDesktopMode;
     const isMobileOrTablet = isIOS || isAndroid || /webOS|Mobile/i.test(ua);
     const host = String(effLoc?.hostname || '').trim();
     const isLan = Boolean(host) && !isLoopbackHostname(host);
@@ -101,6 +143,7 @@ export function detectClientProfile(win = globalThis, nav = undefined, loc = und
         isAndroid,
         isAndroidTablet,
         isAndroidPhone,
+        isAndroidDesktopMode,
         isMobileOrTablet,
         isLan,
         isSecure,
