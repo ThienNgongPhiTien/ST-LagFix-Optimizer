@@ -3,6 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as charVirt from '../templates/st-v9-charlist-virtual.js';
+import * as iosThin from '../extensions/ST-SpeedBoost/ios-thin-client.js';
+import { installRootScrollLockGuard } from '../extensions/ST-SpeedBoost/runtime-guards.js';
+import { detectAutoMobileSlimClient } from '../templates/st-v8-ext-loader.js';
+import { detectMobileLanClient } from '../templates/st-v9-iframe-scheduler.js';
 
 const { computeSpacerCss, createCharListVirtualController } = charVirt;
 
@@ -868,4 +872,325 @@ test('W1-7 [v15.5.4 panelObserver]: ignores st-is-scrolling/style changes while 
     } finally {
         fx.restore();
     }
+});
+
+// ---------------------------------------------------------------------------
+// Wave 2: Android Chrome "Desktop Site" detection across client profiles & guards
+// ---------------------------------------------------------------------------
+
+const UA_ANDROID_DESKTOP_SITE = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+const UA_WINDOWS_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const UA_MACOS_DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+
+/**
+ * @param {{
+ *   userAgent?: string,
+ *   platform?: string,
+ *   maxTouchPoints?: number,
+ *   deviceMemory?: number,
+ *   userAgentData?: any,
+ *   screen?: { width: number, height: number } | undefined,
+ *   dpr?: number,
+ *   hostname?: string,
+ *   coarseNoHover?: boolean,
+ *   fineHover?: boolean,
+ *   innerHeight?: number,
+ *   vvHeight?: number,
+ *   activeElement?: any,
+ * }} [opts]
+ */
+function createAndroidDesktopTestEnv(opts = {}) {
+    const {
+        userAgent = UA_ANDROID_DESKTOP_SITE,
+        platform = 'Linux x86_64',
+        maxTouchPoints = 5,
+        deviceMemory = undefined,
+        userAgentData = undefined,
+        dpr = 3.298,
+        hostname = '192.168.1.50',
+        coarseNoHover = false,
+        fineHover = false,
+        innerHeight = 800,
+        vvHeight = 800,
+        activeElement = null,
+    } = opts;
+    const screen = 'screen' in opts ? opts.screen : { width: 360, height: 800 };
+    /** @type {Map<string, Set<Function>>} */
+    const winListeners = new Map();
+    const docElClassList = createMockClassList([]);
+    const bodyClassList = createMockClassList([]);
+    const docEl = { classList: docElClassList, scrollTop: 0 };
+    const body = { classList: bodyClassList, scrollTop: 0 };
+    const doc = {
+        documentElement: docEl,
+        body,
+        activeElement,
+        addEventListener() {},
+        removeEventListener() {},
+    };
+    const nav = {
+        userAgent,
+        platform,
+        maxTouchPoints,
+        ...(deviceMemory !== undefined ? { deviceMemory } : {}),
+        ...(userAgentData !== undefined ? { userAgentData } : {}),
+    };
+    const win = {
+        navigator: nav,
+        location: { hostname },
+        screen,
+        devicePixelRatio: dpr,
+        isSecureContext: true,
+        innerHeight,
+        visualViewport: { height: vvHeight },
+        matchMedia(query) {
+            if (coarseNoHover) {
+                return { matches: query === '(pointer: coarse)' || query === '(hover: none)' };
+            }
+            if (fineHover) {
+                return { matches: query === '(pointer: fine)' || query === '(hover: hover)' };
+            }
+            return { matches: false };
+        },
+        addEventListener(type, fn) {
+            if (!winListeners.has(type)) winListeners.set(type, new Set());
+            winListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            winListeners.get(type)?.delete(fn);
+        },
+        dispatchEvent(type) {
+            for (const fn of winListeners.get(type) || []) fn({ type });
+        },
+    };
+    return { win, nav, doc, docEl, body };
+}
+
+test('W2-1 [v15.5.4 Android Desktop Mode]: detectClientProfile & resolveIosThinClientTier classify phone Desktop Site accurately', () => {
+    assert.equal(typeof iosThin.isAndroidDesktopModeClient, 'function', 'ios-thin-client.js must export isAndroidDesktopModeClient');
+
+    const phoneLan = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        deviceMemory: 8,
+        screen: { width: 360, height: 800 },
+        dpr: 3.298,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(iosThin.isAndroidDesktopModeClient(phoneLan.win), true);
+    const profLan = iosThin.detectClientProfile(phoneLan.win);
+    assert.equal(profLan.isAndroid, true);
+    assert.equal(profLan.isAndroidPhone, true);
+    assert.equal(profLan.isAndroidTablet, false);
+    assert.equal(profLan.isAndroidDesktopMode, true);
+    assert.equal(profLan.isMobileOrTablet, true);
+    assert.equal(profLan.isLan, true);
+    assert.equal(iosThin.resolveIosThinClientTier('auto', profLan), 'standard');
+
+    const lowRamPhoneLan = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+        deviceMemory: 3,
+        screen: { width: 393, height: 873 },
+        dpr: 3,
+        hostname: '192.168.1.50',
+    });
+    const profLowRam = iosThin.detectClientProfile(lowRamPhoneLan.win);
+    assert.equal(profLowRam.isAndroid, true);
+    assert.equal(profLowRam.isAndroidDesktopMode, true);
+    assert.equal(profLowRam.isLowRamMobile, true);
+    assert.equal(iosThin.resolveIosThinClientTier('auto', profLowRam), 'ultra');
+
+    const hintMobile = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        userAgentData: { mobile: true },
+        screen: undefined,
+        dpr: 1,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(iosThin.isAndroidDesktopModeClient(hintMobile.win), true);
+});
+
+test('W2-2 [v15.5.4 Android Desktop Mode]: detectClientProfile classifies Android tablet Desktop Site with coarse/no-hover', () => {
+    const tabletLan = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        screen: { width: 800, height: 1280 },
+        dpr: 2.5,
+        coarseNoHover: true,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(iosThin.isAndroidDesktopModeClient(tabletLan.win), true);
+    const prof = iosThin.detectClientProfile(tabletLan.win);
+    assert.equal(prof.isAndroid, true);
+    assert.equal(prof.isAndroidTablet, true);
+    assert.equal(prof.isAndroidPhone, false);
+    assert.equal(prof.isAndroidDesktopMode, true);
+    assert.equal(prof.isMobileOrTablet, true);
+    assert.equal(iosThin.resolveIosThinClientTier('auto', prof), 'standard');
+});
+
+test('W2-3 [v15.5.4 Zero False Positives]: Linux desktops/touchscreen laptops, Windows touchscreen, macOS all stay non-mobile', () => {
+    const cases = [
+        ['Linux desktop', createAndroidDesktopTestEnv({
+            userAgent: UA_ANDROID_DESKTOP_SITE,
+            platform: 'Linux x86_64',
+            maxTouchPoints: 0,
+            screen: { width: 1920, height: 1080 },
+            dpr: 1,
+        })],
+        ['Linux desktop no screen (0 touch)', createAndroidDesktopTestEnv({
+            userAgent: UA_ANDROID_DESKTOP_SITE,
+            platform: 'Linux x86_64',
+            maxTouchPoints: 0,
+            screen: undefined,
+            dpr: 1,
+        })],
+        ['Linux desktop no screen (5 touch, no matchMedia)', createAndroidDesktopTestEnv({
+            userAgent: UA_ANDROID_DESKTOP_SITE,
+            platform: 'Linux x86_64',
+            maxTouchPoints: 5,
+            screen: undefined,
+            dpr: 2.5,
+        })],
+        ['Linux touchscreen laptop 1080p', createAndroidDesktopTestEnv({
+            userAgent: UA_ANDROID_DESKTOP_SITE,
+            platform: 'Linux x86_64',
+            maxTouchPoints: 10,
+            screen: { width: 1920, height: 1080 },
+            dpr: 1.5,
+            fineHover: true,
+        })],
+        ['Linux HiDPI touchscreen laptop 1440x900 @2.5x', createAndroidDesktopTestEnv({
+            userAgent: UA_ANDROID_DESKTOP_SITE,
+            platform: 'Linux x86_64',
+            maxTouchPoints: 10,
+            screen: { width: 1440, height: 900 },
+            dpr: 2.5,
+            fineHover: true,
+        })],
+        ['Windows touchscreen laptop', createAndroidDesktopTestEnv({
+            userAgent: UA_WINDOWS_DESKTOP,
+            platform: 'Win32',
+            maxTouchPoints: 10,
+            screen: { width: 1366, height: 768 },
+            dpr: 1,
+        })],
+        ['macOS desktop', createAndroidDesktopTestEnv({
+            userAgent: UA_MACOS_DESKTOP,
+            platform: 'MacIntel',
+            maxTouchPoints: 0,
+            screen: { width: 1440, height: 900 },
+            dpr: 2,
+        })],
+    ];
+
+    for (const [label, env] of cases) {
+        assert.equal(iosThin.isAndroidDesktopModeClient(env.win), false, `${label}: isAndroidDesktopModeClient must be false`);
+        const prof = iosThin.detectClientProfile(env.win);
+        assert.equal(prof.isAndroid, false, `${label}: isAndroid must be false`);
+        assert.equal(prof.isAndroidDesktopMode, false, `${label}: isAndroidDesktopMode must be false`);
+        assert.equal(prof.isMobileOrTablet, false, `${label}: isMobileOrTablet must be false`);
+        assert.equal(iosThin.resolveIosThinClientTier('auto', prof), 'off', `${label}: tier must be off`);
+    }
+});
+
+test('W2-4 [v15.5.4 Root Scroll Guard]: installRootScrollLockGuard skips st-root-scroll-clip & keyboard clamp on Android Desktop Mode, preserves real PCs', () => {
+    const androidEnv = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        screen: { width: 360, height: 800 },
+        dpr: 3.298,
+        hostname: '192.168.1.50',
+        innerHeight: 800,
+        vvHeight: 480,
+        activeElement: { tagName: 'TEXTAREA', id: 'send_textarea' },
+    });
+    const androidGuard = installRootScrollLockGuard({}, {
+        targetWindow: /** @type {any} */ (androidEnv.win),
+        targetDocument: /** @type {any} */ (androidEnv.doc),
+    });
+    assert.equal(androidEnv.docEl.classList.contains('st-root-scroll-clip'), false, 'Android Desktop Mode must NOT get st-root-scroll-clip');
+    androidEnv.docEl.scrollTop = 180;
+    androidEnv.body.scrollTop = 95;
+    androidEnv.win.dispatchEvent('scroll');
+    assert.equal(androidEnv.docEl.scrollTop, 180, 'Android Desktop Mode with open keyboard must NOT clamp docEl.scrollTop');
+    assert.equal(androidEnv.body.scrollTop, 95, 'Android Desktop Mode with open keyboard must NOT clamp body.scrollTop');
+    androidGuard.destroy();
+
+    const linuxPcEnv = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+        screen: { width: 1920, height: 1080 },
+        dpr: 1,
+        hostname: '127.0.0.1',
+        activeElement: { tagName: 'TEXTAREA', id: 'send_textarea' },
+    });
+    const linuxGuard = installRootScrollLockGuard({}, {
+        targetWindow: /** @type {any} */ (linuxPcEnv.win),
+        targetDocument: /** @type {any} */ (linuxPcEnv.doc),
+    });
+    assert.equal(linuxPcEnv.docEl.classList.contains('st-root-scroll-clip'), true, 'Real Linux desktop PC must get st-root-scroll-clip');
+    linuxPcEnv.docEl.scrollTop = 140;
+    linuxPcEnv.body.scrollTop = 60;
+    linuxPcEnv.win.dispatchEvent('scroll');
+    assert.equal(linuxPcEnv.docEl.scrollTop, 0);
+    assert.equal(linuxPcEnv.body.scrollTop, 0);
+    linuxGuard.destroy();
+});
+
+test('W2-5 [v15.5.4 LAN Loaders]: detectAutoMobileSlimClient & detectMobileLanClient detect Android Desktop Mode on LAN only and reject touchscreen laptops', () => {
+    const phoneLan = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        deviceMemory: 8,
+        screen: { width: 360, height: 800 },
+        dpr: 3.298,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(detectAutoMobileSlimClient(phoneLan.win), true, 'detectAutoMobileSlimClient must return true for Android phone Desktop Site on LAN');
+    assert.equal(detectMobileLanClient(phoneLan.win), true, 'detectMobileLanClient must return true for Android phone Desktop Site on LAN');
+
+    const tabletLan = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        screen: { width: 800, height: 1280 },
+        dpr: 2.5,
+        coarseNoHover: true,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(detectAutoMobileSlimClient(tabletLan.win), true, 'detectAutoMobileSlimClient must return true for Android tablet Desktop Site on LAN');
+    assert.equal(detectMobileLanClient(tabletLan.win), true, 'detectMobileLanClient must return true for Android tablet Desktop Site on LAN');
+
+    const phoneLoopback = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 5,
+        screen: { width: 360, height: 800 },
+        dpr: 3.298,
+        hostname: '127.0.0.1',
+    });
+    assert.equal(detectAutoMobileSlimClient(phoneLoopback.win), false, 'detectAutoMobileSlimClient must return false on loopback');
+    assert.equal(detectMobileLanClient(phoneLoopback.win), false, 'detectMobileLanClient must return false on loopback');
+
+    const linuxTouchLaptop = createAndroidDesktopTestEnv({
+        userAgent: UA_ANDROID_DESKTOP_SITE,
+        platform: 'Linux x86_64',
+        maxTouchPoints: 10,
+        screen: { width: 1440, height: 900 },
+        dpr: 2.5,
+        fineHover: true,
+        hostname: '192.168.1.50',
+    });
+    assert.equal(detectAutoMobileSlimClient(linuxTouchLaptop.win), false, 'detectAutoMobileSlimClient must reject Linux HiDPI touchscreen laptop');
+    assert.equal(detectMobileLanClient(linuxTouchLaptop.win), false, 'detectMobileLanClient must reject Linux HiDPI touchscreen laptop');
 });

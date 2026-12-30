@@ -12,6 +12,7 @@ import { createStreamSteadyReadController } from './stream-steady-read.js';
 import { createEditorBooster } from './editor-booster.js';
 import { installLargeChatImportButton } from './large-import.js';
 import { createDrawerUi } from './drawer-ui.js';
+import { detectClientProfile } from './ios-thin-client.js';
 
 (() => {
     /** @type {Window & typeof globalThis & Record<string, any>} */ const win = window;
@@ -21,7 +22,7 @@ import { createDrawerUi } from './drawer-ui.js';
 
     const STORAGE_KEY = 'st_speedboost_prefs_v2';
     const HOST_RAM_CACHE_KEY = 'st_speedboost_host_ram_gb';
-    const isMobileUa = /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const isMobileUa = detectClientProfile(win).isMobileOrTablet;
     let detectedHostRamGB = (() => {
         try {
             const v = Number(sessionStorage.getItem(HOST_RAM_CACHE_KEY));
