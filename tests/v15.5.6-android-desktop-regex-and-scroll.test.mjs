@@ -1305,9 +1305,6 @@ test('W2.9 slow upward scroll (-10px x 3 frames = -30px < -24px) resets negCompS
         assert.equal(ctrl.isActive(), true);
 
         // Slow upward scroll inside same window: -10px per frame x 3 frames = -30px total (< -24px)
-        // At scrollTop=1060..1030 -> 1060/80=13 (startRow=9), keep inside 1060->1050->1040->1030:
-        // Use 1100, 1090, 1080, 1070? Even better: 4th shift at 1380 verifies streak reset,
-        // and control assertion with a non-resetting 1055 verifies breaker would otherwise trip.
         const savedRenderCount = renderCount;
         renderCount = -99999;
         for (const top of [1050, 1040, 1030]) {
