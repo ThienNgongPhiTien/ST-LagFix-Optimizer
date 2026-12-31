@@ -1419,7 +1419,7 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
             out = out.replace('_stPrewarmHotChatFromJsonl(filePath, jsonlData);', '_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);');
             didChange = true;
         }
-        const prewarmAfterLockRe = /(await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);)([\s\S]{0,120}?\r?\n[ \t]*\}\);)([\s\S]{0,600}?)([ \t]*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\r?\n?)/;
+        const prewarmAfterLockRe = /(await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);)([\s\S]{0,120}?\r?\n[ \t]*\}\);)([\s\S]{0,1200}?)([ \t]*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\r?\n?)/;
         if (prewarmAfterLockRe.test(out)) {
             out = out.replace(prewarmAfterLockRe, (_m, writeLine, closeBlock, between) => {
                 if (closeBlock.includes('_stPrewarmHotChatFromJsonl(')) {
@@ -1741,10 +1741,15 @@ function patchBackupsSearchAndRoutes(src) {
                 '',
                 '    /* _stSaveReliabilityV1556 */',
                 "    if (typeof _stChatWriteQueues !== 'undefined' && _stChatWriteQueues.size > 0) {",
-                '        await Promise.race([',
-                '            Promise.allSettled(Array.from(_stChatWriteQueues.values())),',
-                '            new Promise((r) => setTimeout(r, 2000)),',
-                '        ]);',
+                '        let _stDrainT;',
+                '        try {',
+                '            await Promise.race([',
+                '                Promise.allSettled(Array.from(_stChatWriteQueues.values())),',
+                '                new Promise((r) => { _stDrainT = setTimeout(r, 2000); }),',
+                '            ]).finally(() => {',
+                '                if (_stDrainT !== undefined) clearTimeout(_stDrainT);',
+                '            });',
+                '        } catch {}',
                 '    }',
             ].join('\n');
             out = out.slice(0, insertAt) + drainBlock + out.slice(insertAt);
@@ -1772,7 +1777,7 @@ function patchBackupsSearchAndRoutes(src) {
  * }}
  */
 function inspectChatsServerFlags(src) {
-    const hasPrewarmOutsideLock = /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,600}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
+    const hasPrewarmOutsideLock = /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,1200}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
         || /(?:stSqliteStore\.saveVaultSnapshotAsync[^\n]*\r?\n[ \t]*)_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src);
     const hasStreamInvOutsideLock = /if \(rnRes\?\.srcRemoved\) tmpSave = '';\r?\n[ \t]*\}\);\r?\n[ \t]*invalidateChatRamCaches\(chatFilePath\);/.test(src);
     const recentIdx = src.indexOf("router.post('/recent',");

@@ -480,6 +480,7 @@ let lastSaveCompletedAt = 0;
 let inFlightSaveFingerprint = null;
 /** @type {Promise<any> | null} */
 let inFlightSavePromise = null;
+let activeCoalescedCount = 0;
 
 /**
  * @param {string} fileKey
@@ -898,6 +899,7 @@ export function resetCoalescedChatSaveState() {
     inFlightSaveFingerprint = null;
     lastSaveFingerprint = null;
     lastSaveCompletedAt = 0;
+    activeCoalescedCount = 0;
 }
 
 /**
@@ -906,8 +908,19 @@ export function resetCoalescedChatSaveState() {
  */
 export async function awaitCoalescedChatSaveIdle(timeoutMs = 15000) {
     const deadline = Date.now() + Math.max(0, timeoutMs);
-    while (inFlightSavePromise && Date.now() < deadline) {
+    let idleMicrotasks = 0;
+    while ((inFlightSavePromise || activeCoalescedCount > 0) && Date.now() < deadline) {
         const prev = inFlightSavePromise;
+        if (!prev) {
+            if (idleMicrotasks < 4) {
+                idleMicrotasks++;
+                await Promise.resolve();
+            } else {
+                await new Promise((r) => setTimeout(r, 1));
+            }
+            continue;
+        }
+        idleMicrotasks = 0;
         const remaining = Math.max(1, deadline - Date.now());
         let timer;
         try {
@@ -947,50 +960,55 @@ export async function runCoalescedChatSave({
         if (!cur || !cur.hasChatId) return null;
         return computeLosslessSaveFingerprint(cur.messages, cur.chatMetadata, cur.chatId, cur.characterId, cur.groupId);
     };
-    while (inFlightSavePromise) {
-        const prevPromise = inFlightSavePromise;
-        const prevFp = inFlightSaveFingerprint;
-        try { await prevPromise; } catch {}
-        const curFp = (!newChat && !isChatLoading) ? readFp() : null;
-        if (curFp && prevFp && curFp === prevFp && lastSaveFingerprint === curFp) {
+    activeCoalescedCount++;
+    try {
+        while (inFlightSavePromise) {
+            const prevPromise = inFlightSavePromise;
+            const prevFp = inFlightSaveFingerprint;
+            try { await prevPromise; } catch {}
+            const curFp = (!newChat && !isChatLoading) ? readFp() : null;
+            if (curFp && prevFp && curFp === prevFp && lastSaveFingerprint === curFp) {
+                return true;
+            }
+        }
+        const fp = (!newChat && !isChatLoading) ? readFp() : null;
+        if (fp && lastSaveFingerprint === fp && (Date.now() - lastSaveCompletedAt) < 12000 && !isChatSaving) {
             return true;
         }
-    }
-    const fp = (!newChat && !isChatLoading) ? readFp() : null;
-    if (fp && lastSaveFingerprint === fp && (Date.now() - lastSaveCompletedAt) < 12000 && !isChatSaving) {
-        return true;
-    }
-    const runPromise = coreSaveFn();
-    inFlightSavePromise = runPromise;
-    inFlightSaveFingerprint = fp;
-    let res;
-    try {
-        res = await runPromise;
-    } catch (err) {
-        lastSaveFingerprint = null;
-        lastSaveCompletedAt = 0;
-        throw err;
-    } finally {
-        if (inFlightSavePromise === runPromise) {
-            inFlightSavePromise = null;
-            inFlightSaveFingerprint = null;
+        const runPromise = coreSaveFn();
+        inFlightSavePromise = runPromise;
+        inFlightSaveFingerprint = fp;
+        let res;
+        try {
+            res = await runPromise;
+        } catch (err) {
+            lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
+            throw err;
+        } finally {
+            if (inFlightSavePromise === runPromise) {
+                inFlightSavePromise = null;
+                inFlightSaveFingerprint = null;
+            }
         }
-    }
-    const didSave = res !== false && !(res && typeof res === 'object' && res.saved === false);
-    if (!didSave) {
-        lastSaveFingerprint = null;
-        lastSaveCompletedAt = 0;
-    } else if (fp && !getChatLoadFailed()) {
-        if (readFp() === fp) {
-            lastSaveFingerprint = fp;
-            lastSaveCompletedAt = Date.now();
+        const didSave = res !== false && !(res && typeof res === 'object' && res.saved === false);
+        if (!didSave) {
+            lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
+        } else if (fp && !getChatLoadFailed()) {
+            if (readFp() === fp) {
+                lastSaveFingerprint = fp;
+                lastSaveCompletedAt = Date.now();
+            } else {
+                lastSaveFingerprint = null;
+                lastSaveCompletedAt = 0;
+            }
         } else {
             lastSaveFingerprint = null;
             lastSaveCompletedAt = 0;
         }
-    } else {
-        lastSaveFingerprint = null;
-        lastSaveCompletedAt = 0;
+        return res;
+    } finally {
+        activeCoalescedCount = Math.max(0, activeCoalescedCount - 1);
     }
-    return res;
 }

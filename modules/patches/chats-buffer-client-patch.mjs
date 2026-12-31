@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deployTemplateSidecars, patchJsFile } from '../patch-primitives.mjs';
 import { getRuntimeSidecarSpecs, isCoreHookApplied } from '../core-patch-specs.mjs';
-import { applyAnchorReplacements, findFunctionBlock, replaceTokenSequence } from '../structural-patcher.mjs';
+import { applyAnchorReplacements, findFunctionBlock, replaceTokenSequence, tokenizeJs } from '../structural-patcher.mjs';
 
 const CHAT_IO_IMPORTS = [
     ['readNdjsonChatResponse', '_stReadNdjsonChatV12'],
@@ -722,6 +722,65 @@ function ensureSaveChatSnapshot(src) {
 }
 
 /**
+ * Rewrites matching top-level `return` statements directly inside the first block matching `headerSnippet`.
+ * @param {string} body
+ * @param {string} headerSnippet
+ * @param {RegExp} patternRe
+ * @param {string} replacement
+ * @returns {string}
+ */
+function replaceTopLevelReturnInIfBlock(body, headerSnippet, patternRe, replacement) {
+    const headerIdx = body.indexOf(headerSnippet);
+    if (headerIdx < 0) return body;
+    const braceRel = headerSnippet.lastIndexOf('{');
+    if (braceRel < 0) return body;
+    const openBrace = headerIdx + braceRel;
+    const slice = body.slice(openBrace);
+    const tokens = tokenizeJs(slice);
+    /** @type {Array<{ start: number, end: number }>} */
+    const edits = [];
+    let depth = 0;
+
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.type === 'punct' && tok.value === '{') {
+            depth++;
+            continue;
+        }
+        if (tok.type === 'punct' && tok.value === '}') {
+            depth--;
+            if (depth === 0) break;
+            continue;
+        }
+        if (depth !== 1 || tok.type !== 'keyword' || tok.value !== 'return') continue;
+        const next = tokens[i + 1];
+        if (!next) continue;
+        let stmtEnd = -1;
+        if (next.type === 'punct' && next.value === ';') {
+            stmtEnd = next.end;
+        } else if (
+            (next.value === 'true' || next.value === 'false' || next.value === 'null')
+            && tokens[i + 2]?.type === 'punct'
+            && tokens[i + 2]?.value === ';'
+        ) {
+            stmtEnd = tokens[i + 2].end;
+        }
+        if (stmtEnd < 0) continue;
+        const stmtText = slice.slice(tok.start, stmtEnd);
+        if (patternRe.test(stmtText)) {
+            edits.push({ start: openBrace + tok.start, end: openBrace + stmtEnd });
+        }
+    }
+
+    if (edits.length === 0) return body;
+    let out = body;
+    for (let i = edits.length - 1; i >= 0; i--) {
+        out = out.slice(0, edits[i].start) + replacement + out.slice(edits[i].end);
+    }
+    return out;
+}
+
+/**
  * @param {string} src
  * @returns {{ content: string, changed: boolean }}
  */
@@ -813,9 +872,11 @@ function patchSaveReliabilityV1556(src) {
             /(saveChat skipped: another character is selected for a moment'\);\r?\n[ \t]*)return;/,
             '$1return false;',
         );
-        body = body.replace(
-            /(if \(!fileName && name2 === neutralCharacterName\) \{[\s\S]*?)return;/,
-            '$1return false;',
+        body = replaceTopLevelReturnInIfBlock(
+            body,
+            'if (!fileName && name2 === neutralCharacterName) {',
+            /^return;$/,
+            'return false;',
         );
         body = body.replace(
             /(if \(!fileName(?: \|\| !_stSnapAvatar)?\) \{\r?\n[ \t]*console\.warn\('saveChat called without chat_name[^']*'\);\r?\n[ \t]*)return;/,
@@ -826,19 +887,15 @@ function patchSaveReliabilityV1556(src) {
             '$1return false;',
         );
         if (body.includes('_stEnqueueClientChatSave(_stSaveQueueKey,')) {
-            body = body.replace(
-                /(if \(result\.ok\) \{[^{}]*?)return(?: true)?;/,
-                '$1return null;',
-            );
+            body = replaceTopLevelReturnInIfBlock(body, 'if (_v8Delta?.handled) {', /^return(?: true)?;$/, 'return null;');
+            body = replaceTopLevelReturnInIfBlock(body, 'if (result.ok) {', /^return(?: true)?;$/, 'return null;');
             body = body.replace(
                 'if (!_stFailedResult) return;',
                 'if (!_stFailedResult) return true;',
             );
         } else {
-            body = body.replace(
-                /(if \(result\.ok\) \{[^{}]*?)return;/,
-                '$1return true;',
-            );
+            body = replaceTopLevelReturnInIfBlock(body, 'if (_v8Delta?.handled) {', /^return;$/, 'return true;');
+            body = replaceTopLevelReturnInIfBlock(body, 'if (result.ok) {', /^return;$/, 'return true;');
         }
         body = body.replace(
             /([ \t]*)return await (reloadAfterChatLoadError\([^;\n]*\));/,

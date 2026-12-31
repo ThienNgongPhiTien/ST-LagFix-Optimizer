@@ -1100,3 +1100,238 @@ test('W4.4: patch_v8_wave2_storage applies cleanly on top of Wave-3-patched publ
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('W4.5: patchSaveReliabilityV1556 uses brace-scoped rewrites for Wave-2-patched saveChat (queued & unqueued) without escaping neutralCharacterName block', async () => {
+    const buildWave2SaveFixture = ({ queued }) => {
+        const inner = [
+            "        if (!force && chatData === undefined && mesId === undefined && globalThis.__ST_V8_DISABLE_DELTA_SAVE__ !== true) {",
+            '            const _v8Delta = await tryDeltaSaveChat({ avatarUrl: _stSnapAvatar, fileName, metadata, trimmedChat, force, getHeadersFn: getRequestHeaders });',
+            '            if (_v8Delta?.handled) {',
+            "                if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);",
+            '                return;',
+            '            }',
+            '        }',
+            '        // [ST-LagFix v11.3.2] _stMvuSaveEstV113 _stMvuSaveEstV1132',
+            '        let _stApproxBytes = 0;',
+            '        let result = await _stLegacySave();',
+            '        if (result.ok) {',
+            '            const _v8SaveMeta = await result.json().catch(() => null);',
+            '            if (!chatData && mesId === undefined) {',
+            '                void recordFullChatSynced({ avatarUrl: _stSnapAvatar, fileName, metadata, trimmedChat, diskSize: Number(_v8SaveMeta?.bytes), totalLines: Number(_v8SaveMeta?.lines), getHeadersFn: getRequestHeaders });',
+            '            }',
+            "            if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);",
+            '            return;',
+            '        }',
+        ];
+        const saveBody = queued
+            ? [
+                "    const _stSaveQueueKey = `${typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : ''}|${fileName}`;",
+                '    _stActiveChatSaves++;',
+                '    try {',
+                '        const _stFailedResult = await _stEnqueueClientChatSave(_stSaveQueueKey, async () => {',
+                '        // [ST-LagFix v9.0.8] _stSaveSafetyShieldV908',
+                '        const _stSendStreamSave = async () => ({ ok: true });',
+                '        const _stLegacySave = async () => ({ ok: true });',
+                ...inner,
+                '        return result;',
+                '        });',
+                '        if (!_stFailedResult) return;',
+                '        const result = _stFailedResult;',
+                '        const errorData = await result.json();',
+                '        if (!errorData?.error) throw new Error(result.statusText);',
+                '    } catch (error) {',
+                '        console.error(error);',
+                "        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Chat could not be saved`);",
+                '    } finally {',
+                '        _stActiveChatSaves = Math.max(0, _stActiveChatSaves - 1);',
+                '    }',
+            ]
+            : [
+                '    try {',
+                '        const _stSendStreamSave = async () => ({ ok: true });',
+                '        const _stLegacySave = async () => ({ ok: true });',
+                ...inner,
+                '        const errorData = await result.json();',
+                '        if (!errorData?.error) throw new Error(result.statusText);',
+                '    } catch (error) {',
+                '        console.error(error);',
+                "        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Chat could not be saved`);",
+                '    }',
+            ];
+        return [
+            "import { readNdjsonChatResponse as _stReadNdjsonChatV12, estimateChatSaveBytes as _stEstimateChatSaveBytesV12, buildCooperativeNdjsonBlob as _stBuildCooperativeNdjsonBlobV12, enqueueClientChatSave as _stEnqueueClientChatSave, runCoalescedChatSave as _stRunCoalescedChatSaveV12 } from './scripts/st-v8-chat-io.js';",
+            "export async function getChat() { const response = await fetch('/api/chats/get', { headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1', 'X-ST-Mobile-Hydrate': '1' } }); // _stO1NdjsonRead _stSafeGetChatGuard\n data = await _stReadNdjsonChatV12(response, chatName); }",
+            '// [ST-LagFix v11.3.1 / v11.3.2] _stSaveIntegrityGuardV1131 _stSaveIntegrityGuardV1132',
+            'let _stActiveChatSaves = 0;',
+            'let _stIsClearingChat = false;',
+            'export async function saveChat({ chatName, withMetadata, mesId, force = false, chatData = undefined, newChat = false } = {}) {',
+            '    const _stSnapChar = characters[this_chid];',
+            "    const _stSnapAvatar = String(_stSnapChar?.avatar || '');",
+            "    const _stSnapCharName = String(_stSnapChar?.name || '');",
+            '    const metadata = { ...chat_metadata, ...(withMetadata || {}) };',
+            '    const fileName = chatName ?? _stSnapChar?.chat;',
+            '    if (!fileName && name2 === neutralCharacterName) {',
+            '        return false;',
+            '    }',
+            '    if (!fileName || !_stSnapAvatar) {',
+            "        console.warn('saveChat called without chat_name or character snapshot');",
+            '        return false;',
+            '    }',
+            '    const trimmedChat = chat.slice();',
+            '    // [ST-LagFix v9.0.8] _stSaveSafetyShieldV908 (_stChatLoadSaveGuardV7)',
+            '    if (false) {',
+            '        return false;',
+            '    }',
+            '    // /api/chats/st-save-stream _stStreamSaveScrollAwareV7 application/x-ndjson',
+            ...saveBody,
+            '}',
+            '// [ST-LagFix v9.0.9] _stSaveChatCoalesceV61 _stSaveSafetyShieldV909',
+            'function _stSnapChatSynced() {}',
+            'export async function saveChatConditional({ newChat = false } = {}) {',
+            '    return await _stSaveChatConditionalCore({ newChat });',
+            '}',
+            '// [ST-LagFix v11.9.0] _stPreSendSaveOptV119',
+            'async function _stSaveChatConditionalCore({ newChat = false } = {}) {',
+            '    try { await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100); } catch { return; }',
+            '    try { cancelDebouncedChatSave(); isChatSaving = true; await saveChat({ newChat }); } finally { isChatSaving = false; }',
+            '}',
+            'export async function closeCurrentChat() {',
+            "    await waitUntilCondition(() => !isChatSaving, debounce_timeout.extended, 10).catch(() => {});",
+            '    await clearChat({ clearData: true });',
+            '}',
+        ].join('\n');
+    };
+
+    for (const mode of [{ name: 'queued', queued: true, expectRet: 'return null;' }, { name: 'unqueued', queued: false, expectRet: 'return true;' }]) {
+        const dir = makeTmpDir(`st-w45-${mode.name}-`);
+        try {
+            const scriptPath = path.join(dir, 'public/script.js');
+            fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+            fs.writeFileSync(scriptPath, buildWave2SaveFixture({ queued: mode.queued }), 'utf8');
+
+            const res = await patchChatsBufferClient({ stPath: dir, backup: makeNoopBackup() });
+            assert.equal(res.status, 'applied', `${mode.name}: expected applied, got ${res.status}`);
+            const patched = fs.readFileSync(scriptPath, 'utf8');
+            execFileSync(process.execPath, ['--check', scriptPath]);
+
+            assert.match(
+                patched,
+                new RegExp(`if \\(_v8Delta\\?\\.handled\\) \\{[\\s\\S]*?${mode.expectRet.replace(';', '\\;')}\\s*\\}`),
+                `${mode.name}: _v8Delta?.handled must return ${mode.expectRet}`,
+            );
+            assert.match(
+                patched,
+                new RegExp(`if \\(result\\.ok\\) \\{[\\s\\S]*?void recordFullChatSynced\\([\\s\\S]*?\\}\\s*if \\(typeof _stSnapChatSynced === 'function'\\) setTimeout\\(_stSnapChatSynced, 0\\);\\s*${mode.expectRet.replace(';', '\\;')}\\s*\\}`),
+                `${mode.name}: result.ok with nested blocks must return ${mode.expectRet}`,
+            );
+            if (mode.queued) {
+                assert.equal(patched.includes('if (!_stFailedResult) return true;'), true, 'queued: outer check must return true');
+            }
+            assert.equal(
+                patched.includes('if (!fileName && name2 === neutralCharacterName) {\n        return false;\n    }'),
+                true,
+                `${mode.name}: neutralCharacterName block must stay untouched`,
+            );
+            const res2 = await patchChatsBufferClient({ stPath: dir, backup: makeNoopBackup() });
+            assert.equal(res2.status, 'already_applied', `${mode.name}: re-run must be already_applied`);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('W4.6: awaitCoalescedChatSaveIdle waits across the microtask gap between Save A settling and queued Save B starting', async () => {
+    const awaitIdle = /** @type {any} */ (chatIo).awaitCoalescedChatSaveIdle;
+    resetCoalescedIfPresent();
+
+    const state = { mes: 'A' };
+    let releaseA = () => {};
+    let releaseB = () => {};
+    let bStarted = false;
+    let bFinished = false;
+
+    const pA = runCoalescedChatSave({
+        newChat: false,
+        isChatLoading: false,
+        isChatSaving: false,
+        getChatLoadFailed: () => false,
+        getState: () => ({ hasChatId: true, messages: [{ mes: state.mes }], chatMetadata: { t: 1 }, chatId: 'c-w46', characterId: 0, groupId: null }),
+        coreSaveFn: () => new Promise((resolve) => {
+            releaseA = () => resolve(true);
+        }),
+    });
+
+    state.mes = 'B';
+    const pB = runCoalescedChatSave({
+        newChat: false,
+        isChatLoading: false,
+        isChatSaving: false,
+        getChatLoadFailed: () => false,
+        getState: () => ({ hasChatId: true, messages: [{ mes: state.mes }], chatMetadata: { t: 1 }, chatId: 'c-w46', characterId: 0, groupId: null }),
+        coreSaveFn: () => {
+            bStarted = true;
+            return new Promise((resolve) => {
+                releaseB = () => {
+                    bFinished = true;
+                    resolve(true);
+                };
+            });
+        },
+    });
+
+    let idleResolved = false;
+    const idlePromise = awaitIdle(5000).then(() => { idleResolved = true; });
+
+    releaseA();
+    await pA;
+    // Wait several microtasks while Save B starts and remains pending
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    assert.equal(bStarted, true, 'Save B must have started after Save A settled');
+    assert.equal(idleResolved, false, 'awaitCoalescedChatSaveIdle must NOT resolve before queued Save B finishes');
+
+    releaseB();
+    await Promise.all([pB, idlePromise]);
+    assert.equal(bFinished, true);
+    assert.equal(idleResolved, true);
+});
+
+test('W4.7: /recent drain clears its 2000ms timer in finally inside try/catch, and prewarmAfterLockRe handles >600-char gap', async () => {
+    const vanillaChats = fs.readFileSync(path.resolve('tests/fixtures/st-vanilla/src/endpoints/chats.js'), 'utf8');
+    const dir = makeTmpDir('st-w47-');
+    try {
+        const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.writeFileSync(chatsPath, vanillaChats, 'utf8');
+
+        const res1 = await patchChatsBufferServer({ stPath: dir, backup: makeNoopBackup() });
+        assert.equal(res1.status, 'applied');
+        const patched1 = fs.readFileSync(chatsPath, 'utf8');
+
+        const recentIdx = patched1.indexOf("router.post('/recent',");
+        const recentSeg = patched1.slice(recentIdx, patched1.indexOf('\n});', recentIdx));
+        assert.equal(recentSeg.includes('try {'), true, '/recent drain must wrap race in try/catch');
+        assert.equal(recentSeg.includes('clearTimeout'), true, '/recent drain must call clearTimeout');
+        assert.equal(recentSeg.includes('.finally('), true, '/recent drain must clear timer in .finally()');
+
+        // Build >600-char (~750-char) gap between `});` and `_stPrewarmHotChatFromJsonl`
+        const filler = `    // ${'x'.repeat(740)}\n`;
+        const longGapChats = patched1.replace(
+            /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);\s*\/\* _stSaveReliabilityV1556 \*\/\s*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\s*\}\);/,
+            `await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });\n${filler}    _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);`,
+        );
+        assert.notEqual(longGapChats, patched1, 'long gap fixture must differ from patched1');
+
+        fs.writeFileSync(chatsPath, longGapChats, 'utf8');
+        const res2 = await patchChatsBufferServer({ stPath: dir, backup: makeNoopBackup() });
+        assert.equal(res2.status, 'applied', 'upgrade must move prewarm across ~750-char gap');
+        const upgraded = fs.readFileSync(chatsPath, 'utf8');
+        assert.match(
+            upgraded,
+            /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);\s*\/\* _stSaveReliabilityV1556 \*\/\s*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\s*\}\);/,
+        );
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', upgraded), true);
+        execFileSync(process.execPath, ['--check', chatsPath]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
