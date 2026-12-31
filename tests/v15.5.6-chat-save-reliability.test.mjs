@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
     runCoalescedChatSave,
     estimateChatSaveBytes,
@@ -11,6 +12,8 @@ import {
 } from '../templates/st-v8-chat-io.js';
 import * as chatIo from '../templates/st-v8-chat-io.js';
 import { patchChatsBufferClient } from '../modules/patches/chats-buffer-client-patch.mjs';
+import { patchChatsBufferServer } from '../modules/patches/chats-buffer-server-patch.mjs';
+import { applyWave8Patches } from '../modules/patches/wave-http-boot-patch.mjs';
 import { isCoreHookApplied } from '../modules/core-patch-specs.mjs';
 import { CORE_PATCH_UNITS } from '../modules/patch-units.mjs';
 import { PATCH_ANCHOR_MARKERS } from '../modules/shared-constants.mjs';
@@ -573,8 +576,8 @@ test('W3.5: patchChatsBufferClient hardens saveChat/saveChatConditional/closeCur
             assert.equal(patched.includes('Math.max(debounce_timeout.extended, 15000)'), true, `${sc.name}: missing closeCurrentChat 15s wait floor`);
             assert.match(
                 patched,
-                /if \(typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout\)\s*\{\s*cancelDebouncedChatSave\(\);\s*await saveChatConditional\(\);\s*\}\s*await clearChat\(\{ clearData: true \}\);/,
-                `${sc.name}: closeCurrentChat must flush pending chatSaveTimeout before clearChat`,
+                /if \(typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout\)\s*\{\s*cancelDebouncedChatSave\(\);\s*await saveChatConditional\(\);\s*\}\s*if \(typeof _stAwaitCoalescedChatSaveIdleV12 === 'function'\) await _stAwaitCoalescedChatSaveIdleV12\(\);\s*await clearChat\(\{ clearData: true \}\);/,
+                `${sc.name}: closeCurrentChat must flush pending chatSaveTimeout and await coalesced save idle before clearChat`,
             );
             assert.match(patched, /if \(!_stFailedResult\) return true;/, `${sc.name}: saveChat queue must return true on success`);
             assert.equal(isCoreHookApplied('patch_chats_buffer', 'public/script.js', patched), true, `${sc.name}: isCoreHookApplied must be true`);
@@ -725,4 +728,375 @@ test('W3.6: patch_chats_buffer unit reports needs_patch when hooks are applied b
         sidecarUpToDate: () => true,
     });
     assert.equal(freshRes.status, 'already_applied');
+});
+
+test('W4.1: saveChat() returns false on chatLoadFailed, ST 1.20.1 integrity cancel/chat-changed/force-retry, and ST 1.19 integrity/non-ok fallthrough', async () => {
+    const vanilla1201 = fs.readFileSync(path.resolve('tests/fixtures/st-vanilla/public/script.js'), 'utf8');
+    const vanilla119 = buildVanilla119Script();
+
+    // ST 1.20.1
+    const dir120 = makeTmpDir('st-w41-120-');
+    try {
+        const scriptPath = path.join(dir120, 'public/script.js');
+        fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+        fs.writeFileSync(scriptPath, vanilla1201, 'utf8');
+        await patchChatsBufferClient({ stPath: dir120, backup: makeNoopBackup() });
+        const patched = fs.readFileSync(scriptPath, 'utf8');
+        const saveFn = patched.slice(
+            patched.indexOf('export async function saveChat('),
+            patched.indexOf('\nexport async function getChat('),
+        ).replace(/^export /, '');
+
+        const runSave120 = async (opts = {}) => {
+            const state = {
+                this_chid: opts.initialChid ?? 0,
+                chatId: opts.initialChatId ?? 'c1',
+                reloaded: false,
+                forceRetryCalled: false,
+            };
+            const fn = new Function(
+                'chatLoadFailed', 'areChatSavesPaused', 'selected_group', 'chat_metadata',
+                'characters', 'getCurrentChatId', 'watchChatLoads', 'name2', 'neutralCharacterName',
+                'isChatLoading', 'chat', 'toastr', 't', 'Popup', 'window', 'compressRequest',
+                'getRequestHeaders', 'fetch', '_stBuildCooperativeNdjsonBlobV12',
+                '_stEstimateChatSaveBytesV12', '_stEnqueueClientChatSave', '_stSnapChatSynced',
+                'console',
+                `let this_chid = ${state.this_chid};
+                 let _stActiveChatSaves = 0;
+                 ${saveFn}
+                 return {
+                     saveChat,
+                     setChid: (v) => { this_chid = v; },
+                 };`,
+            );
+            const env = fn(
+                Boolean(opts.chatLoadFailed),
+                false,
+                null,
+                { integrity: 'slug-1' },
+                [{ name: 'Aria', avatar: 'Aria.png', chat: 'chat1.jsonl' }],
+                () => state.chatId,
+                () => () => false,
+                'Aria',
+                'Neutral',
+                false,
+                [{ mes: 'hi', name: 'Aria' }],
+                { error: () => {} },
+                (s) => s[0],
+                {
+                    show: {
+                        input: async () => {
+                            if (opts.swapDuringPopup) {
+                                state.chatId = 'c2';
+                            }
+                            return opts.popupResult ?? '';
+                        },
+                    },
+                },
+                { location: { reload: () => { state.reloaded = true; } } },
+                async (r) => r,
+                () => ({ 'Content-Type': 'application/json' }),
+                async (_url, req) => {
+                    const body = typeof req?.body === 'string' ? JSON.parse(req.body) : {};
+                    if (body.force) {
+                        state.forceRetryCalled = true;
+                        return { ok: Boolean(opts.forceRetryOk), status: opts.forceRetryOk ? 200 : 500, statusText: 'fail', json: async () => ({ error: 'other' }) };
+                    }
+                    return { ok: false, status: 400, statusText: 'bad', json: async () => ({ error: 'integrity' }) };
+                },
+                async () => new Blob([]),
+                () => 100,
+                async (_k, task) => await task(),
+                () => {},
+                { warn: () => {}, error: () => {}, trace: () => {} },
+            );
+            const ret = await env.saveChat({ chatName: 'chat1.jsonl' });
+            return { ret, state };
+        };
+
+        // chatLoadFailed
+        assert.equal((await runSave120({ chatLoadFailed: true })).ret, false);
+        // integrity cancel
+        const cancelRes = await runSave120({ popupResult: '' });
+        assert.equal(cancelRes.ret, false);
+        assert.equal(cancelRes.state.reloaded, true);
+        // integrity chat changed
+        const swapRes = await runSave120({ popupResult: 'OVERWRITE', swapDuringPopup: true });
+        assert.equal(swapRes.ret, false);
+        assert.equal(swapRes.state.reloaded, true);
+        // integrity force retry fails
+        const retryFail = await runSave120({ popupResult: 'OVERWRITE', forceRetryOk: false });
+        assert.equal(retryFail.state.forceRetryCalled, true);
+        assert.equal(retryFail.ret, false);
+        // integrity force retry succeeds
+        const retryOk = await runSave120({ popupResult: 'OVERWRITE', forceRetryOk: true });
+        assert.equal(retryOk.state.forceRetryCalled, true);
+        assert.equal(retryOk.ret, true);
+    } finally {
+        fs.rmSync(dir120, { recursive: true, force: true });
+    }
+
+    // ST 1.19
+    const dir119 = makeTmpDir('st-w41-119-');
+    try {
+        const scriptPath = path.join(dir119, 'public/script.js');
+        fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+        fs.writeFileSync(scriptPath, vanilla119, 'utf8');
+        await patchChatsBufferClient({ stPath: dir119, backup: makeNoopBackup() });
+        const patched = fs.readFileSync(scriptPath, 'utf8');
+        const saveFn = patched.slice(
+            patched.indexOf('export async function saveChat('),
+            patched.indexOf('\n// [ST-LagFix v9.0.9]'),
+        ).replace(/^export /, '');
+
+        const runSave119 = async (errPayload) => {
+            const fn = new Function(
+                'chatLoadFailed', 'areChatSavesPaused', 'chat_metadata', 'characters', 'this_chid',
+                'name2', 'neutralCharacterName', 'chat', 'toastr', 't', 'compressRequest',
+                'getRequestHeaders', 'fetch', '_stBuildCooperativeNdjsonBlobV12',
+                '_stEstimateChatSaveBytesV12', '_stEnqueueClientChatSave', '_stSnapChatSynced',
+                'console',
+                `let _stActiveChatSaves = 0;\n${saveFn}\nreturn saveChat;`,
+            )(
+                false, false, { integrity: 'slug-1' },
+                [{ name: 'Aria', avatar: 'Aria.png', chat: 'chat1.jsonl' }], 0,
+                'Aria', 'Neutral', [{ mes: 'hi', name: 'Aria' }],
+                { error: () => {} }, (s) => s[0],
+                async (r) => r,
+                () => ({ 'Content-Type': 'application/json' }),
+                async () => ({ ok: false, status: 400, statusText: 'bad', json: async () => errPayload }),
+                async () => new Blob([]),
+                () => 100,
+                async (_k, task) => await task(),
+                () => {},
+                { warn: () => {}, error: () => {} },
+            );
+            return await fn({ chatName: 'chat1.jsonl' });
+        };
+
+        assert.equal(await runSave119({ error: 'integrity' }), false);
+        assert.equal(await runSave119({ error: 'other' }), false);
+    } finally {
+        fs.rmSync(dir119, { recursive: true, force: true });
+    }
+});
+
+test('W4.2: awaitCoalescedChatSaveIdle waits for queued inFlightSavePromise and runCoalescedChatSave clears stale fingerprint when fp is null', async () => {
+    const awaitIdle = /** @type {any} */ (chatIo).awaitCoalescedChatSaveIdle;
+    assert.equal(typeof awaitIdle, 'function', 'awaitCoalescedChatSaveIdle must be exported');
+    resetCoalescedIfPresent();
+
+    let releaseFirst = () => {};
+    let finished = false;
+    const p1 = runCoalescedChatSave({
+        newChat: false,
+        isChatLoading: false,
+        isChatSaving: false,
+        getChatLoadFailed: () => false,
+        getState: () => ({ hasChatId: true, messages: [{ mes: 'a' }], chatMetadata: { t: 1 }, chatId: 'c1', characterId: 0, groupId: null }),
+        coreSaveFn: () => new Promise((resolve) => {
+            releaseFirst = () => {
+                finished = true;
+                resolve(true);
+            };
+        }),
+    });
+    let idleDone = false;
+    const idlePromise = awaitIdle(5000).then(() => { idleDone = true; });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(idleDone, false, 'awaitCoalescedChatSaveIdle must wait while save is in flight');
+    releaseFirst();
+    await Promise.all([p1, idlePromise]);
+    assert.equal(finished, true);
+    assert.equal(idleDone, true);
+
+    // Seed lastSaveFingerprint with normal save, then call with newChat: true (fp === null), then same normal state again.
+    let writes = 0;
+    const normalState = () => ({ hasChatId: true, messages: [{ mes: 'same' }], chatMetadata: { t: 1 }, chatId: 'c-w42', characterId: 0, groupId: null });
+    await runCoalescedChatSave({
+        newChat: false, isChatLoading: false, isChatSaving: false, getChatLoadFailed: () => false,
+        getState: normalState, coreSaveFn: async () => { writes++; return true; },
+    });
+    assert.equal(writes, 1);
+
+    // newChat: true => fp === null => must clear lastSaveFingerprint
+    await runCoalescedChatSave({
+        newChat: true, isChatLoading: false, isChatSaving: false, getChatLoadFailed: () => false,
+        getState: normalState, coreSaveFn: async () => { writes++; return true; },
+    });
+    assert.equal(writes, 2);
+
+    // Subsequent save with identical state must NOT be deduped against stale fingerprint
+    await runCoalescedChatSave({
+        newChat: false, isChatLoading: false, isChatSaving: false, getChatLoadFailed: () => false,
+        getState: normalState, coreSaveFn: async () => { writes++; return true; },
+    });
+    assert.equal(writes, 3, 'stale fingerprint must be cleared when fp === null');
+
+    // Also test isChatLoading: true
+    await runCoalescedChatSave({
+        newChat: false, isChatLoading: true, isChatSaving: false, getChatLoadFailed: () => false,
+        getState: normalState, coreSaveFn: async () => { writes++; return true; },
+    });
+    assert.equal(writes, 4);
+    await runCoalescedChatSave({
+        newChat: false, isChatLoading: false, isChatSaving: false, getChatLoadFailed: () => false,
+        getState: normalState, coreSaveFn: async () => { writes++; return true; },
+    });
+    assert.equal(writes, 5, 'stale fingerprint must be cleared when isChatLoading === true');
+});
+
+test('W4.3: patchChatsBufferServer serializes prewarm & /st-save-stream invalidate inside lock and drains /recent on fresh and v15.5.5 files', async () => {
+    const vanillaChats = fs.readFileSync(path.resolve('tests/fixtures/st-vanilla/src/endpoints/chats.js'), 'utf8');
+
+    // 1. Fresh vanilla ST 1.20.1
+    const dirFresh = makeTmpDir('st-w43-fresh-');
+    let firstPatched = '';
+    try {
+        const chatsPath = path.join(dirFresh, 'src/endpoints/chats.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.writeFileSync(chatsPath, vanillaChats, 'utf8');
+
+        const res1 = await patchChatsBufferServer({ stPath: dirFresh, backup: makeNoopBackup() });
+        assert.equal(res1.status, 'applied', `fresh failed: ${res1.status} ${res1.reason || ''}`);
+        firstPatched = fs.readFileSync(chatsPath, 'utf8');
+        execFileSync(process.execPath, ['--check', chatsPath]);
+
+        assert.match(
+            firstPatched,
+            /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);\s*\/\* _stSaveReliabilityV1556 \*\/\s*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\s*\}\);/,
+            'fresh: _stPrewarmHotChatFromJsonl must run inside _stEnqueueChatFileOp',
+        );
+        assert.match(
+            firstPatched,
+            /if \(rnRes\?\.srcRemoved\) tmpSave = '';\s*\/\* _stSaveReliabilityV1556 \*\/\s*invalidateChatRamCaches\(chatFilePath\);\s*\}\);/,
+            'fresh: /st-save-stream invalidateChatRamCaches must run inside _stEnqueueChatFileOp',
+        );
+        const recentIdx = firstPatched.indexOf("router.post('/recent',");
+        assert.ok(recentIdx >= 0);
+        const recentSeg = firstPatched.slice(recentIdx, firstPatched.indexOf('\n});', recentIdx));
+        assert.ok(recentSeg.includes('_stChatWriteQueues'), 'fresh: /recent must drain _stChatWriteQueues');
+        assert.ok(recentSeg.includes('2000'), 'fresh: /recent drain must be bounded at 2000ms');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', firstPatched), true);
+
+        const res2 = await patchChatsBufferServer({ stPath: dirFresh, backup: makeNoopBackup() });
+        assert.equal(res2.status, 'already_applied', 'fresh: re-apply must be already_applied');
+    } finally {
+        fs.rmSync(dirFresh, { recursive: true, force: true });
+    }
+
+    // 2. Simulate v15.5.5-patched chats.js (prewarm & stream invalidate outside lock, /recent lacks drain)
+    const v1555Chats = firstPatched
+        .replace(
+            /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);\s*\/\* _stSaveReliabilityV1556 \*\/\s*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\s*\}\);/,
+            "await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });\n    stSqliteStore.saveVaultSnapshotAsync(filePath, 'k', _stFinalJsonl);\n    _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);",
+        )
+        .replace(
+            /if \(rnRes\?\.srcRemoved\) tmpSave = '';\s*\/\* _stSaveReliabilityV1556 \*\/\s*invalidateChatRamCaches\(chatFilePath\);\s*\}\);/,
+            "if (rnRes?.srcRemoved) tmpSave = '';\n        });\n        invalidateChatRamCaches(chatFilePath);",
+        )
+        .replace(
+            /\/\/ \[ST-LagFix v11\.3\.1\][^\n]*\n(router\.post\('\/st-save-stream')/,
+            '// [ST-LagFix v11.3.1] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stStreamCompleteFixV112 _stIntegrityRaceFixV1131)\n$1',
+        )
+        .replace(
+            /\n    \/\* _stSaveReliabilityV1556 \*\/\n    if \(typeof _stChatWriteQueues !== 'undefined' && _stChatWriteQueues\.size > 0\) \{[\s\S]*?\n    \}/,
+            '',
+        );
+
+    assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', v1555Chats), false, 'v15.5.5 fixture must fail Wave 4 predicate');
+
+    const dirUpg = makeTmpDir('st-w43-upg-');
+    try {
+        const chatsPath = path.join(dirUpg, 'src/endpoints/chats.js');
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+        fs.writeFileSync(chatsPath, v1555Chats, 'utf8');
+
+        const res1 = await patchChatsBufferServer({ stPath: dirUpg, backup: makeNoopBackup() });
+        assert.equal(res1.status, 'applied', `upgrade failed: ${res1.status} ${res1.reason || ''}`);
+        const upgraded = fs.readFileSync(chatsPath, 'utf8');
+        execFileSync(process.execPath, ['--check', chatsPath]);
+
+        assert.match(
+            upgraded,
+            /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);\s*\/\* _stSaveReliabilityV1556 \*\/\s*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\s*\}\);/,
+            'upgrade: _stPrewarmHotChatFromJsonl must move inside _stEnqueueChatFileOp',
+        );
+        assert.equal(upgraded.includes('stSqliteStore.saveVaultSnapshotAsync'), true, 'upgrade: must preserve saveVaultSnapshotAsync');
+        assert.match(
+            upgraded,
+            /if \(rnRes\?\.srcRemoved\) tmpSave = '';\s*\/\* _stSaveReliabilityV1556 \*\/\s*invalidateChatRamCaches\(chatFilePath\);\s*\}\);/,
+            'upgrade: /st-save-stream invalidateChatRamCaches must move inside _stEnqueueChatFileOp',
+        );
+        const recentIdx = upgraded.indexOf("router.post('/recent',");
+        const recentSeg = upgraded.slice(recentIdx, upgraded.indexOf('\n});', recentIdx));
+        assert.ok(recentSeg.includes('_stChatWriteQueues'), 'upgrade: /recent must drain _stChatWriteQueues');
+        assert.equal(isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', upgraded), true);
+
+        const res2 = await patchChatsBufferServer({ stPath: dirUpg, backup: makeNoopBackup() });
+        assert.equal(res2.status, 'already_applied', 'upgrade: re-apply must be already_applied');
+    } finally {
+        fs.rmSync(dirUpg, { recursive: true, force: true });
+    }
+});
+
+test('W4.4: patch_v8_wave2_storage applies cleanly on top of Wave-3-patched public/script.js preserving return null;', async () => {
+    const dir = makeTmpDir('st-w44-w2-');
+    try {
+        const scriptPath = path.join(dir, 'public/script.js');
+        const chatsPath = path.join(dir, 'src/endpoints/chats.js');
+        const settingsPath = path.join(dir, 'src/endpoints/settings.js');
+        fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+        fs.mkdirSync(path.dirname(chatsPath), { recursive: true });
+
+        const vanilla119 = buildVanilla119Script();
+        const scriptWithWave1AndSettings = [
+            "import { renderStreamIncremental } from './scripts/st-v8-stream-renderer.js';",
+            vanilla119,
+            'async function saveSettings() {',
+            '    try {',
+            "        const saveSettingsRequest = await compressRequest({ method: 'POST', body: JSON.stringify(payload) });",
+            "        const result = await fetch('/api/settings/save', saveSettingsRequest);",
+            '        if (!result.ok) throw new Error(result.statusText);',
+            '        settings = payload;',
+            '        await eventSource.emit(event_types.SETTINGS_UPDATED);',
+            '    } catch (e) {}',
+            '}',
+            'function clearChat() {',
+            '    cancelDebouncedChatSave();',
+            '    cancelDebouncedMetadataSave();',
+            '}',
+            'function loadSettings(data) {',
+            '        settings = JSON.parse(data.settings);',
+            '}',
+        ].join('\n');
+
+        fs.writeFileSync(scriptPath, scriptWithWave1AndSettings, 'utf8');
+        fs.writeFileSync(chatsPath, "import fs from 'node:fs';\nexport const router = express.Router();\n", 'utf8');
+        fs.writeFileSync(settingsPath, "import fs from 'node:fs';\nexport const router = express.Router();\n", 'utf8');
+
+        const clientRes = await patchChatsBufferClient({ stPath: dir, backup: makeNoopBackup() });
+        assert.equal(clientRes.status, 'applied');
+        const wave3Script = fs.readFileSync(scriptPath, 'utf8');
+        assert.match(wave3Script, /if \(result\.ok\) \{\s*if \(typeof _stSnapChatSynced === 'function'\) setTimeout\(_stSnapChatSynced, 0\);\s*return null;\s*\}/);
+
+        const waveRes = await applyWave8Patches({
+            stPath: dir,
+            backup: makeNoopBackup(),
+            selected: new Set(['patch_v8_wave2_storage']),
+            results: [],
+            incompatibleFiles: [],
+            recordHookOutcome: () => {},
+            options: {},
+        });
+        assert.ok(waveRes !== undefined || fs.existsSync(scriptPath));
+        const wave2Script = fs.readFileSync(scriptPath, 'utf8');
+        assert.equal(wave2Script.includes('tryDeltaSaveChat('), true, 'tryDeltaSaveChat must be injected');
+        assert.match(wave2Script, /if \(_v8Delta\?\.handled\) \{\s*if \(typeof _stSnapChatSynced === 'function'\) setTimeout\(_stSnapChatSynced, 0\);\s*return null;\s*\}/, 'delta handled branch must preserve return null;');
+        assert.match(wave2Script, /if \(result\.ok\) \{[\s\S]*?return null;\s*\}/, 'full save result.ok branch must preserve return null;');
+        assert.equal(isCoreHookApplied('patch_v8_wave2_storage', 'public/script.js', wave2Script), true);
+        execFileSync(process.execPath, ['--check', scriptPath]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

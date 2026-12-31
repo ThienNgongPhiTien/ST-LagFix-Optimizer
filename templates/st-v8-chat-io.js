@@ -901,6 +901,29 @@ export function resetCoalescedChatSaveState() {
 }
 
 /**
+ * @param {number} [timeoutMs]
+ * @returns {Promise<void>}
+ */
+export async function awaitCoalescedChatSaveIdle(timeoutMs = 15000) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (inFlightSavePromise && Date.now() < deadline) {
+        const prev = inFlightSavePromise;
+        const remaining = Math.max(1, deadline - Date.now());
+        let timer;
+        try {
+            await Promise.race([
+                prev.catch(() => {}),
+                new Promise((resolve) => {
+                    timer = setTimeout(resolve, remaining);
+                }),
+            ]);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
+    }
+}
+
+/**
  * @param {{
  *   newChat?: boolean,
  *   isChatLoading?: boolean,
@@ -963,7 +986,11 @@ export async function runCoalescedChatSave({
             lastSaveCompletedAt = Date.now();
         } else {
             lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
         }
+    } else {
+        lastSaveFingerprint = null;
+        lastSaveCompletedAt = 0;
     }
     return res;
 }

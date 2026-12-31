@@ -2141,6 +2141,12 @@ test('P73 [v9.1.1 Patcher & Primitives]: BackupSession ms uniqueness, SpeedBoost
         assert.equal(inspectCorePatches(sb.root).chatsStatus, 'needs_patch');
 
         // Case C: all old CLI blocks cleanly upgraded -> already_applied
+        const { getRuntimeSidecarSpecs } = await import('../modules/core-patch-specs.mjs');
+        for (const [tplRel, targetRel] of getRuntimeSidecarSpecs('patch_chats_buffer')) {
+            const absTarget = path.join(sb.root, targetRel);
+            fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+            fs.copyFileSync(path.join(ROOT_DIR, tplRel), absTarget);
+        }
         sb.write('public/script.js', baseCliPatched);
         assert.equal(inspectCorePatches(sb.root).chatsStatus, 'already_applied');
     });

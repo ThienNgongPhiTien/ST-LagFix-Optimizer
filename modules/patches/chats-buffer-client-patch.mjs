@@ -11,6 +11,7 @@ const CHAT_IO_IMPORTS = [
     ['buildCooperativeNdjsonBlob', '_stBuildCooperativeNdjsonBlobV12'],
     ['enqueueClientChatSave', '_stEnqueueClientChatSave'],
     ['runCoalescedChatSave', '_stRunCoalescedChatSaveV12'],
+    ['awaitCoalescedChatSaveIdle', '_stAwaitCoalescedChatSaveIdleV12'],
 ];
 
 /**
@@ -801,6 +802,10 @@ function patchSaveReliabilityV1556(src) {
     if (saveFn) {
         let body = saveFn.bodyText;
         body = body.replace(
+            /(if \(chatLoadFailed\) \{\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
             /(Blocked unsafe saveChat\(\) while loading\/uninitialized to protect save:', fileName\);\r?\n[ \t]*)return;/,
             '$1return false;',
         );
@@ -836,6 +841,31 @@ function patchSaveReliabilityV1556(src) {
             );
         }
         body = body.replace(
+            /([ \t]*)return await (reloadAfterChatLoadError\([^;\n]*\));/,
+            '$1await $2;\n$1return false;',
+        );
+        body = body.replace(
+            /(window\.location\.reload\(\);\r?\n[ \t]*)return;/g,
+            '$1return false;',
+        );
+        body = body.replace(
+            /(if \(errorData\?\.error === 'integrity' && !force\) \{\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
+            /^([ \t]*)(await saveChat\(\{ chatName: fileName, withMetadata: metadata, mesId, force: true, chatData: trimmedChat \}\);)/m,
+            '$1return $2',
+        );
+        body = body.replace(
+            /(\r?\n)(    \} catch \(error\) \{)/,
+            (match, nl, catchLine, offset) => {
+                const beforeCatch = body.slice(0, offset);
+                const lastLine = beforeCatch.split(/\r?\n/).pop()?.trim() || '';
+                if (/^(?:return|throw)\b/.test(lastLine)) return match;
+                return `${nl}        return false;${nl}${catchLine}`;
+            },
+        );
+        body = body.replace(
             /(\} catch \(error\) \{\r?\n[ \t]*console\.error\(error\);\r?\n[ \t]*toastr\.error\(t`Check the server connection and reload the page to prevent data loss\.`, t`Chat could not be saved`\);)(\r?\n[ \t]*\})/,
             '$1\n        return false;$2',
         );
@@ -846,27 +876,35 @@ function patchSaveReliabilityV1556(src) {
     }
 
     const closeFn = findFunctionBlock(out, 'closeCurrentChat');
-    if (closeFn && !closeFn.bodyText.includes("typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout")) {
+    if (closeFn) {
         let body = closeFn.bodyText;
-        const waitRe = /([ \t]*)await waitUntilCondition\([^;\n]*debounce_timeout\.extended,\s*10\)(?:\.catch\(\(\) => \{\}\))?;/;
-        const hadWait = waitRe.test(body);
-        if (hadWait) {
+        if (!body.includes("typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout")) {
+            const waitRe = /([ \t]*)await waitUntilCondition\([^;\n]*debounce_timeout\.extended,\s*10\)(?:\.catch\(\(\) => \{\}\))?;/;
+            const hadWait = waitRe.test(body);
+            if (hadWait) {
+                body = body.replace(
+                    waitRe,
+                    "$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});",
+                );
+            }
+            const clearRe = /([ \t]*)await clearChat\(\{ clearData: true \}\);/;
+            if (clearRe.test(body)) {
+                const flushLines = [
+                    ...(hadWait ? [] : ["$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});"]),
+                    "$1if (typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout) {",
+                    '$1    cancelDebouncedChatSave();',
+                    '$1    await saveChatConditional();',
+                    '$1}',
+                    "$1if (typeof _stAwaitCoalescedChatSaveIdleV12 === 'function') await _stAwaitCoalescedChatSaveIdleV12();",
+                    '$1await clearChat({ clearData: true });',
+                ].join('\n');
+                body = body.replace(clearRe, flushLines);
+            }
+        } else if (!body.includes('_stAwaitCoalescedChatSaveIdleV12')) {
             body = body.replace(
-                waitRe,
-                "$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});",
+                /([ \t]*)await clearChat\(\{ clearData: true \}\);/,
+                "$1if (typeof _stAwaitCoalescedChatSaveIdleV12 === 'function') await _stAwaitCoalescedChatSaveIdleV12();\n$1await clearChat({ clearData: true });",
             );
-        }
-        const clearRe = /([ \t]*)await clearChat\(\{ clearData: true \}\);/;
-        if (clearRe.test(body)) {
-            const flushLines = [
-                ...(hadWait ? [] : ["$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});"]),
-                "$1if (typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout) {",
-                '$1    cancelDebouncedChatSave();',
-                '$1    await saveChatConditional();',
-                '$1}',
-                '$1await clearChat({ clearData: true });',
-            ].join('\n');
-            body = body.replace(clearRe, flushLines);
         }
         if (body !== closeFn.bodyText) {
             out = out.slice(0, closeFn.bodyStart) + body + out.slice(closeFn.bodyEnd);

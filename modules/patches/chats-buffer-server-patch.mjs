@@ -738,7 +738,7 @@ const SIGNAL_EXIT_BLOCK_V1095 = [
 ].join('\n');
 
 const STREAM_SAVE_CODE = [
-    '// [ST-LagFix v11.3.1] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stStreamCompleteFixV112 _stIntegrityRaceFixV1131)',
+    '// [ST-LagFix v11.3.1] Lossless streaming NDJSON save route (_stSaveSafetyShieldV908 _stSaveSafetyShieldV909 _stStreamCompleteFixV112 _stIntegrityRaceFixV1131 _stSaveReliabilityV1556)',
     "router.post('/st-save-stream', async function (request, response) {",
     '    try { request.setTimeout(0); } catch {}',
     '    try { response.setTimeout(0); } catch {}',
@@ -930,8 +930,9 @@ const STREAM_SAVE_CODE = [
     '            });',
     '            const rnRes = await _stRenameFileWindowsSafe(tmpSave, chatFilePath);',
     "            if (rnRes?.srcRemoved) tmpSave = '';",
+    '            /* _stSaveReliabilityV1556 */',
+    '            invalidateChatRamCaches(chatFilePath);',
     '        });',
-    '        invalidateChatRamCaches(chatFilePath);',
     '        _stBackupLargeChatAsync(request.user.directories.backups, cardName, chatFilePath, writtenBytes > 48 * 1024 * 1024 ? 30000 : throttleInterval);',
     '        return response.json({ ok: true, streamed: true, bytes: writtenBytes, lines: lineIdx });',
     '    } catch (err) {',
@@ -1373,6 +1374,8 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
             '        }',
             "    _stGuardDestructiveChatSave({ filePath, newLines: Array.isArray(chatData) ? chatData.length : 0, newFirstMsg: Array.isArray(chatData) ? chatData[1] : null, newBytes: Buffer.byteLength(_stFinalJsonl, 'utf8'), force: Boolean(skipIntegrityCheck), backupDirectory, cardName, chatData, jsonlData: _stFinalJsonl, headerObj: chatData?.[0] });",
             '        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);',
+            '        /* _stSaveReliabilityV1556 */',
+            '        _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);',
             '    });',
         ].join('\n');
         if (trySaveCriticalRe.test(out)) {
@@ -1414,6 +1417,16 @@ function patchRamCachesAndGetInfo(src, hasRamCaches) {
         }
         if (out.includes('_stPrewarmHotChatFromJsonl(filePath, jsonlData);')) {
             out = out.replace('_stPrewarmHotChatFromJsonl(filePath, jsonlData);', '_stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);');
+            didChange = true;
+        }
+        const prewarmAfterLockRe = /(await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);)([\s\S]{0,120}?\r?\n[ \t]*\}\);)([\s\S]{0,600}?)([ \t]*_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);\r?\n?)/;
+        if (prewarmAfterLockRe.test(out)) {
+            out = out.replace(prewarmAfterLockRe, (_m, writeLine, closeBlock, between) => {
+                if (closeBlock.includes('_stPrewarmHotChatFromJsonl(')) {
+                    return `${writeLine}${closeBlock}${between}`;
+                }
+                return `${writeLine}\n        /* _stSaveReliabilityV1556 */\n        _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);${closeBlock}${between}`;
+            });
             didChange = true;
         }
         const oldVaultLine = "stSqliteStore.saveVaultSnapshotAsync(filePath, typeof getBackupKey === 'function' ? getBackupKey(cardName) : cardName, jsonlData,";
@@ -1640,6 +1653,7 @@ function patchBackupsSearchAndRoutes(src) {
             || !existingMatch[0].includes('_stRenameFileWindowsSafe(')
             || existingMatch[0].includes('let abortedIntegrity = false;')
             || !existingMatch[0].includes('_stIntegrityRaceFixV1131')
+            || !existingMatch[0].includes('_stSaveReliabilityV1556')
             || !existingMatch[0].includes('_stRehydrateJsonlFileFromDisk(')
         )) {
             let nextStreamCode = STREAM_SAVE_CODE;
@@ -1716,6 +1730,28 @@ function patchBackupsSearchAndRoutes(src) {
         didChange = true;
     }
 
+    const recentRouteRe = /router\.post\(['"]\/recent['"],\s*async\s+(?:function\s*\([^)]*\)|\([^)]*\)\s*=>)\s*\{/;
+    const recentMatch = out.match(recentRouteRe);
+    if (recentMatch && recentMatch.index !== undefined) {
+        const recentEnd = out.indexOf('\n});', recentMatch.index);
+        const recentSeg = out.slice(recentMatch.index, recentEnd >= 0 ? recentEnd + 4 : out.length);
+        if (!recentSeg.includes('_stSaveReliabilityV1556')) {
+            const insertAt = recentMatch.index + recentMatch[0].length;
+            const drainBlock = [
+                '',
+                '    /* _stSaveReliabilityV1556 */',
+                "    if (typeof _stChatWriteQueues !== 'undefined' && _stChatWriteQueues.size > 0) {",
+                '        await Promise.race([',
+                '            Promise.allSettled(Array.from(_stChatWriteQueues.values())),',
+                '            new Promise((r) => setTimeout(r, 2000)),',
+                '        ]);',
+                '    }',
+            ].join('\n');
+            out = out.slice(0, insertAt) + drainBlock + out.slice(insertAt);
+            didChange = true;
+        }
+    }
+
     return { content: out, changed: didChange };
 }
 
@@ -1732,9 +1768,18 @@ function patchBackupsSearchAndRoutes(src) {
  *   hasImportLargeHardenedV123: boolean,
  *   hasBigStreamAbortV123: boolean,
  *   hasMtimeIntegrityV1551: boolean,
+ *   hasSaveReliabilityV1556: boolean,
  * }}
  */
 function inspectChatsServerFlags(src) {
+    const hasPrewarmOutsideLock = /await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,600}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
+        || /(?:stSqliteStore\.saveVaultSnapshotAsync[^\n]*\r?\n[ \t]*)_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src);
+    const hasStreamInvOutsideLock = /if \(rnRes\?\.srcRemoved\) tmpSave = '';\r?\n[ \t]*\}\);\r?\n[ \t]*invalidateChatRamCaches\(chatFilePath\);/.test(src);
+    const recentIdx = src.indexOf("router.post('/recent',");
+    const hasRecentDrainV1556 = recentIdx < 0 || (() => {
+        const recentEnd = src.indexOf('\n});', recentIdx);
+        return src.slice(recentIdx, recentEnd >= 0 ? recentEnd + 4 : src.length).includes('_stSaveReliabilityV1556');
+    })();
     return {
         hasBuf: src.includes('buf.indexOf(0x0A, pos)'),
         hasRamCaches: src.includes('const chatInfoRamCache = new Map()') && src.includes('const hotChatJsonCache = new Map()'),
@@ -1746,6 +1791,7 @@ function inspectChatsServerFlags(src) {
         hasImportLargeHardenedV123: !/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes('_stImportLargeHardenedV123'),
         hasBigStreamAbortV123: !src.includes('if (st.size > 450 * 1024 * 1024) {') || src.includes('_stOnResClose'),
         hasMtimeIntegrityV1551: !src.includes('before?.ctimeNs === after?.ctimeNs'),
+        hasSaveReliabilityV1556: !hasPrewarmOutsideLock && !hasStreamInvOutsideLock && hasRecentDrainV1556,
     };
 }
 
@@ -1782,6 +1828,7 @@ export async function patchChatsBufferServer(ctx) {
             && flags.hasImportLargeHardenedV123
             && flags.hasBigStreamAbortV123
             && flags.hasMtimeIntegrityV1551
+            && flags.hasSaveReliabilityV1556
             && isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', src)
         ) {
             return { status: 'already_applied' };

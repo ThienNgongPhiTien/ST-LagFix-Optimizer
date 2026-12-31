@@ -336,6 +336,14 @@ export const CORE_HOOK_PREDICATES = {
             );
         const hasFastSearch = src.includes(PATCH_ANCHOR_MARKERS.FAST_SEARCH_V52) || src.includes('const createTextMatcher =');
         const hasRecentParallel = src.includes(PATCH_ANCHOR_MARKERS.RECENT_PARALLEL_V52) || src.includes('const allChatFiles = await listAllChatFiles(');
+        const hasPrewarmInsideLockV1556 = !/await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,600}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
+            && !/(?:stSqliteStore\.saveVaultSnapshotAsync[^\n]*\r?\n[ \t]*)_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src);
+        const hasStreamInvInsideLockV1556 = !/if \(rnRes\?\.srcRemoved\) tmpSave = '';\r?\n[ \t]*\}\);\r?\n[ \t]*invalidateChatRamCaches\(chatFilePath\);/.test(src);
+        const recentIdxV1556 = src.indexOf("router.post('/recent',");
+        const hasRecentDrainV1556 = recentIdxV1556 < 0 || (() => {
+            const recentEnd = src.indexOf('\n});', recentIdxV1556);
+            return src.slice(recentIdxV1556, recentEnd >= 0 ? recentEnd + 4 : src.length).includes(PATCH_ANCHOR_MARKERS.SAVE_RELIABILITY_V1556);
+        })();
         return src.includes('buf.indexOf(0x0A, pos)')
             && src.includes('const chatInfoRamCache = new Map()')
             && src.includes('const hotChatJsonCache = new Map()')
@@ -368,6 +376,9 @@ export const CORE_HOOK_PREDICATES = {
             && hasWinSafeRenameV112
             && hasIntegrityRaceFixV1131
             && hasSafeIntegrityWrapperV1151
+            && hasPrewarmInsideLockV1556
+            && hasStreamInvInsideLockV1556
+            && hasRecentDrainV1556
             && (!/^router\.post\(['"]\/st-import-large['"],\s*async function \(request, response\) \{/m.test(src) || src.includes(PATCH_ANCHOR_MARKERS.IMPORT_LARGE_HARDENED_V123))
             && (!src.includes("await _stStreamWriteChunk(response, '[');") || src.includes('_stOnResClose'))
             && !src.includes('st.size > 128 * 1024 * 1024 && ndjsonHdr')
