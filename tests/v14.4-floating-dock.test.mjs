@@ -2058,6 +2058,53 @@ test('V15.3.1-1: #lhlv-fab is excluded by default like .acu-desk-pet with persis
     ctrl2.destroy();
 });
 
+test('V15.5.6-1: #gcba-fab is excluded by default like .acu-desk-pet and #lhlv-fab with persistent 1-click opt-in and reset', async () => {
+    const { DEFAULT_EXCLUDED_RULES, createFloatingDockController } = await import('../extensions/ST-SpeedBoost/floating-dock.js');
+    assert.equal(DEFAULT_EXCLUDED_RULES.includes('#gcba-fab'), true, 'DEFAULT_EXCLUDED_RULES must include #gcba-fab');
+
+    const env = createMockEnv({ viewportW: 1280, viewportH: 800, isMobile: false });
+    const mainFab = makeFixedWidget({
+        id: 'gcba-fab',
+        title: 'Main Card Panel',
+        left: 24,
+        top: 260,
+        width: 54,
+        height: 54,
+        inlineStyle: { left: '24px', top: '260px' },
+    });
+    env.body.appendChild(mainFab);
+
+    const ctrl = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl.setEnabled(true);
+
+    const stateDefault = ctrl.getState();
+    assert.equal(stateDefault.dockedCount, 0, '#gcba-fab must stay outside the dock by default');
+    assert.equal(mainFab.getAttribute('data-st-dock'), null);
+    const fabInfo = stateDefault.widgets.find((w) => w.id === 'gcba-fab');
+    assert.ok(fabInfo);
+    assert.equal(fabInfo.excluded, true);
+    assert.equal(fabInfo.excludedBy, 'default');
+    assert.equal(fabInfo.matchedRule, '#gcba-fab');
+
+    ctrl.setWidgetExcluded(fabInfo.fingerprint, false);
+    assert.equal(ctrl.getState().dockedCount, 1, '1-click opt-in must dock #gcba-fab immediately');
+    assert.equal(mainFab.getAttribute('data-st-dock'), 'parked');
+    const persisted = JSON.parse(env.storage.getItem('st_sb_floating_dock_v1') || '{}');
+    assert.ok(Array.isArray(persisted.includedDefaults) && persisted.includedDefaults.includes('#gcba-fab'));
+
+    ctrl.destroy();
+    const ctrl2 = createFloatingDockController({ win: env.win, doc: env.doc, storage: env.storage, isMobile: false });
+    ctrl2.setEnabled(true);
+    assert.equal(ctrl2.getState().dockedCount, 1, 'Opt-in for #gcba-fab must persist across reload');
+
+    ctrl2.resetExcluded();
+    assert.equal(ctrl2.getState().dockedCount, 0, 'resetExcluded() must restore default exclusion for #gcba-fab');
+    assert.equal(mainFab.getAttribute('data-st-dock'), null);
+    assert.equal(mainFab.style.getPropertyValue('left'), '24px');
+
+    ctrl2.destroy();
+});
+
 test('V15.3.1-2: slim vertical edge tabs (18x64) dock cleanly even beside an open sibling modal while tiny dots & tall sidebars stay rejected', async () => {
     const {
         classifyFloatingWidget,
