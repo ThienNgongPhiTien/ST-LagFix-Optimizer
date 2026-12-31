@@ -2,9 +2,16 @@
 /*! ST-LagFix Optimizer | Copyright Thiên Ngỗng Phi Tiên | PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { renderRegexWindows, syncRegexWindowRange, bindRegexDrawerObservers } from '../templates/st-v12-regex-virtualizer.js';
 import { CORE_PATCH_UNITS } from '../modules/patch-units.mjs';
 import { CORE_HOOK_PREDICATES } from '../modules/core-patch-specs.mjs';
+import { createCharListVirtualController } from '../templates/st-v9-charlist-virtual.js';
+import { detectClientProfile, resolveIosThinClientTier } from '../extensions/ST-SpeedBoost/ios-thin-client.js';
+import * as chatViewport from '../extensions/ST-SpeedBoost/chat-viewport.js';
+
+const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1'));
 
 class MockClassList {
     /** @param {string[]} [initial] */
@@ -523,4 +530,607 @@ test('W1.7 patch_frontend_render_perf reports needs_patch when hooks are applied
     } finally {
         CORE_HOOK_PREDICATES['patch_frontend_render_perf::public/scripts/extensions/regex/index.js'] = origPredicate;
     }
+});
+
+/** @param {string} prop */
+function camelToCss(prop) {
+    return prop.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
+}
+
+function createW2Style() {
+    /** @type {Map<string, { value: string, priority: string }>} */
+    const props = new Map();
+    const target = {
+        /** @param {string} name @param {string} value @param {string} [priority] */
+        setProperty(name, value, priority = '') {
+            props.set(String(name).toLowerCase(), { value: String(value), priority: String(priority || '') });
+        },
+        /** @param {string} name */
+        removeProperty(name) {
+            const k = String(name).toLowerCase();
+            const prev = props.get(k)?.value || '';
+            props.delete(k);
+            return prev;
+        },
+        /** @param {string} name */
+        getPropertyValue(name) {
+            return props.get(String(name).toLowerCase())?.value || '';
+        },
+        /** @param {string} name */
+        getPropertyPriority(name) {
+            return props.get(String(name).toLowerCase())?.priority || '';
+        },
+    };
+    return new Proxy(target, {
+        get(t, key) {
+            if (typeof key === 'string' && !(key in t)) {
+                return props.get(camelToCss(key))?.value || '';
+            }
+            return t[/** @type {keyof typeof t} */ (key)];
+        },
+        set(t, key, value) {
+            if (typeof key === 'string' && !(key in t)) {
+                props.set(camelToCss(key), { value: String(value ?? ''), priority: '' });
+                return true;
+            }
+            t[/** @type {keyof typeof t} */ (key)] = value;
+            return true;
+        },
+    });
+}
+
+function createW2Fragment() {
+    return {
+        nodeType: 11,
+        /** @type {any[]} */
+        childNodes: [],
+        /** @param {any} n */
+        appendChild(n) {
+            if (!n) return n;
+            if (n.nodeType === 11 && Array.isArray(n.childNodes)) {
+                for (const c of n.childNodes) this.childNodes.push(c);
+                n.childNodes.length = 0;
+            } else {
+                this.childNodes.push(n);
+            }
+            return n;
+        },
+    };
+}
+
+/** @param {any} parent */
+function syncW2Siblings(parent) {
+    const list = parent.childNodes;
+    for (let i = 0; i < list.length; i++) {
+        list[i].parentNode = parent;
+        list[i].nextSibling = i + 1 < list.length ? list[i + 1] : null;
+    }
+    parent.children = list;
+}
+
+/**
+ * @param {{
+ *   clientWidth?: number,
+ *   clientHeight?: number,
+ *   cardHeight?: number,
+ *   forcedTopSpacerHeight?: number | null,
+ *   anchorTopShiftHook?: ((el: any, computedTop: number) => number) | null,
+ * }} [opts]
+ */
+function createW2CharListFixture({
+    clientWidth = 360,
+    clientHeight = 400,
+    cardHeight = 80,
+    forcedTopSpacerHeight = null,
+    anchorTopShiftHook = null,
+} = {}) {
+    const counters = { replaceChildren: 0 };
+    /** @type {Array<(entries: any[]) => void>} */
+    const roCallbacks = [];
+
+    class MockResizeObserver {
+        /** @param {(entries: any[]) => void} cb */
+        constructor(cb) {
+            this.cb = cb;
+            roCallbacks.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+    }
+
+    class MockMutationObserver {
+        observe() {}
+        disconnect() {}
+    }
+
+    /** @param {any} el */
+    const createEmitter = (el) => {
+        /** @type {Map<string, Set<Function>>} */
+        el._listeners = new Map();
+        /** @param {string} ev @param {Function} fn */
+        el.addEventListener = (ev, fn) => {
+            if (!el._listeners.has(ev)) el._listeners.set(ev, new Set());
+            el._listeners.get(ev).add(fn);
+        };
+        /** @param {string} ev @param {Function} fn */
+        el.removeEventListener = (ev, fn) => {
+            el._listeners.get(ev)?.delete(fn);
+        };
+        /** @param {string} ev */
+        el.dispatchEvent = (ev) => {
+            for (const fn of el._listeners.get(ev) || []) fn();
+        };
+    };
+
+    /** @type {any} */
+    const panelEl = {
+        nodeType: 1,
+        isConnected: true,
+        id: 'right-nav-panel',
+        style: createW2Style(),
+        classList: new MockClassList([]),
+        scrollTop: 0,
+        clientHeight,
+        clientWidth,
+        getBoundingClientRect: () => ({ top: 0, bottom: clientHeight, left: 0, right: clientWidth, height: clientHeight, width: clientWidth }),
+    };
+    createEmitter(panelEl);
+
+    /** @type {any} */
+    const listEl = {
+        nodeType: 1,
+        isConnected: true,
+        id: 'rm_print_characters_block',
+        parentElement: panelEl,
+        style: createW2Style(),
+        classList: new MockClassList([]),
+        /** @type {any[]} */
+        childNodes: [],
+        /** @type {any[]} */
+        children: [],
+        scrollTop: 0,
+        clientHeight,
+        clientWidth,
+        getBoundingClientRect() {
+            return { top: 0, bottom: this.clientHeight, left: 0, right: this.clientWidth, height: this.clientHeight, width: this.clientWidth };
+        },
+        /** @param {any} n */
+        appendChild(n) {
+            if (!n) return n;
+            const toAdd = n.nodeType === 11 && Array.isArray(n.childNodes) ? [...n.childNodes] : [n];
+            if (n.nodeType === 11 && Array.isArray(n.childNodes)) n.childNodes.length = 0;
+            for (const c of toAdd) {
+                const idx = this.childNodes.indexOf(c);
+                if (idx >= 0) this.childNodes.splice(idx, 1);
+                this.childNodes.push(c);
+            }
+            syncW2Siblings(this);
+            return n;
+        },
+        /** @param {any} n @param {any} ref */
+        insertBefore(n, ref) {
+            if (!n) return n;
+            const toAdd = n.nodeType === 11 && Array.isArray(n.childNodes) ? [...n.childNodes] : [n];
+            if (n.nodeType === 11 && Array.isArray(n.childNodes)) n.childNodes.length = 0;
+            for (const c of toAdd) {
+                const idx = this.childNodes.indexOf(c);
+                if (idx >= 0) this.childNodes.splice(idx, 1);
+            }
+            const refIdx = ref ? this.childNodes.indexOf(ref) : -1;
+            if (refIdx >= 0) this.childNodes.splice(refIdx, 0, ...toAdd);
+            else this.childNodes.push(...toAdd);
+            syncW2Siblings(this);
+            return n;
+        },
+        /** @param {any} n */
+        removeChild(n) {
+            const idx = this.childNodes.indexOf(n);
+            if (idx >= 0) {
+                this.childNodes.splice(idx, 1);
+                n.parentNode = null;
+                n.nextSibling = null;
+                syncW2Siblings(this);
+            }
+            return n;
+        },
+        /** @param {any} node */
+        replaceChildren(node) {
+            counters.replaceChildren++;
+            for (const prev of this.childNodes) {
+                prev.parentNode = null;
+                prev.nextSibling = null;
+            }
+            this.childNodes = [];
+            this.children = [];
+            this.appendChild(node);
+        },
+        /** @param {string} sel */
+        querySelector(sel) {
+            const parts = sel.split(',').map((s) => s.trim());
+            for (const c of this.childNodes) {
+                for (const p of parts) {
+                    if (p.startsWith('.') && c.classList?.contains(p.slice(1))) return c;
+                    const m = p.match(/\[data-chid="([^"]+)"\]/);
+                    if (m && String(c.attrs?.['data-chid']) === m[1]) return c;
+                }
+            }
+            return null;
+        },
+    };
+    createEmitter(listEl);
+
+    /** @param {any} target */
+    const computeChildRect = (target) => {
+        let y = 0;
+        for (const c of listEl.childNodes) {
+            if (c.nodeType !== 1 || c.style.display === 'none') {
+                if (c === target) return { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 };
+                continue;
+            }
+            const isTopSpacer = c.className === 'st-v9-char-spacer-top';
+            const isBotSpacer = c.className === 'st-v9-char-spacer-bot';
+            const rawH = (isTopSpacer || isBotSpacer)
+                ? (parseFloat(c.style.height || '0') || 0)
+                : (c._boxH || cardHeight);
+            const h = (isTopSpacer && forcedTopSpacerHeight !== null) ? forcedTopSpacerHeight : rawH;
+            let top = y - listEl.scrollTop;
+            if (anchorTopShiftHook && !isTopSpacer && !isBotSpacer) {
+                top = anchorTopShiftHook(c, top);
+            }
+            if (c === target) {
+                return { top, bottom: top + h, left: 0, right: listEl.clientWidth, height: h, width: listEl.clientWidth };
+            }
+            y += rawH;
+        }
+        return { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 };
+    };
+
+    /**
+     * @param {string[]} [cls]
+     * @param {Record<string, string>} [attrs]
+     * @param {number} [boxH]
+     */
+    const makeEl = (cls = [], attrs = {}, boxH = cardHeight) => {
+        /** @type {any} */
+        const el = {
+            nodeType: 1,
+            isConnected: true,
+            parentNode: null,
+            nextSibling: null,
+            style: createW2Style(),
+            className: cls.join(' '),
+            classList: new MockClassList(cls),
+            attrs: { ...attrs },
+            _boxH: boxH,
+            /** @param {string} k */
+            getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
+            getBoundingClientRect: () => computeChildRect(el),
+        };
+        return el;
+    };
+
+    const doc = {
+        body: { classList: new MockClassList([]) },
+        createElement: () => makeEl(),
+        createDocumentFragment: () => createW2Fragment(),
+        /** @param {string} id */
+        getElementById: (id) => (id === 'right-nav-panel' ? panelEl : id === 'rm_print_characters_block' ? listEl : null),
+    };
+    listEl.ownerDocument = doc;
+
+    const origDoc = globalThis.document;
+    const origGetCS = globalThis.getComputedStyle;
+    const origMO = globalThis.MutationObserver;
+    const origRO = globalThis.ResizeObserver;
+    const origRAF = globalThis.requestAnimationFrame;
+
+    globalThis.document = /** @type {any} */ (doc);
+    globalThis.getComputedStyle = /** @type {any} */ ((el) => {
+        if (el === listEl) {
+            return {
+                display: 'flex',
+                flexDirection: 'column',
+                rowGap: '0px',
+                columnGap: '0px',
+                paddingLeft: '0px',
+                paddingRight: '0px',
+                overflowY: 'auto',
+            };
+        }
+        return { display: 'block', flexDirection: 'column', rowGap: '0px', columnGap: '0px', paddingLeft: '0px', paddingRight: '0px', overflowY: 'visible' };
+    });
+    globalThis.MutationObserver = /** @type {any} */ (MockMutationObserver);
+    globalThis.ResizeObserver = /** @type {any} */ (MockResizeObserver);
+    globalThis.requestAnimationFrame = /** @type {any} */ ((/** @type {() => void} */ fn) => setTimeout(fn, 0));
+
+    const restore = () => {
+        globalThis.document = origDoc;
+        globalThis.getComputedStyle = origGetCS;
+        globalThis.MutationObserver = origMO;
+        globalThis.ResizeObserver = origRO;
+        globalThis.requestAnimationFrame = origRAF;
+    };
+
+    return { listEl, panelEl, makeEl, counters, triggerResize: () => roCallbacks.forEach((cb) => cb([])), restore };
+}
+
+test('W2.1 collapsed (0px/10px) and theme-clamped (100px when topPadPx=1500) topSpacer immediately trip broken_spacer and materializeAll()', async () => {
+    for (const [label, spacerH, scrollTarget] of /** @type {Array<[string, number, number]>} */ ([
+        ['collapsed-0px', 0, 1800],
+        ['collapsed-10px', 10, 1800],
+        ['clamped-100px-at-1500', 100, 1900],
+    ])) {
+        const fx = createW2CharListFixture({
+            clientWidth: 360,
+            clientHeight: 400,
+            cardHeight: 80,
+            forcedTopSpacerHeight: spacerH,
+        });
+        try {
+            const items = Array.from({ length: 80 }, (_, i) => ({ id: i, type: 'character', item: { name: `C${i}` } }));
+            const ctrl = createCharListVirtualController({ threshold: 24 });
+            ctrl.mount(
+                fx.listEl,
+                items,
+                (it) => fx.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80),
+                { displayCount: items.length },
+            );
+            assert.equal(ctrl.isActive(), true);
+
+            fx.listEl.scrollTop = scrollTarget;
+            fx.listEl.dispatchEvent('scroll');
+            await new Promise((r) => setTimeout(r, 25));
+
+            assert.equal(ctrl.isActive(), false, `${label}: must self-heal via materializeAll()`);
+            assert.equal(ctrl.getStats().autoDisabledReason, 'broken_spacer', `${label}: must set autoDisabledReason='broken_spacer'`);
+            assert.equal(
+                fx.listEl.childNodes.filter((/** @type {any} */ n) => n.classList?.contains('character_select')).length,
+                items.length,
+                `${label}: must materialize all items`,
+            );
+            assert.equal(fx.listEl.scrollTop, scrollTarget, `${label}: must preserve scrollTop`);
+        } finally {
+            fx.restore();
+        }
+    }
+});
+
+test('W2.2 touch downward scroll skips negative scrollTop pull-back and rolling 3000ms bounce-breaker trips at 4 shifts across a neutral frame', async () => {
+    let shiftBudget = 0;
+    let renderCount = 0;
+    const fx = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 80,
+        anchorTopShiftHook: (_el, computedTop) => (shiftBudget > 0 && computedTop >= -20 ? computedTop - shiftBudget : computedTop),
+    });
+    try {
+        const items = Array.from({ length: 120 }, (_, i) => ({ id: i, type: 'character', item: { name: `T${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fx.listEl,
+            items,
+            (it) => {
+                renderCount++;
+                if (renderCount > 12) shiftBudget = 12;
+                return fx.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80);
+            },
+            { displayCount: items.length },
+        );
+        assert.equal(ctrl.isActive(), true);
+
+        fx.listEl.dispatchEvent('touchstart');
+
+        // Shift 1 (delta = -12, below old -16 threshold): must NOT pull scrollTop backward during touch
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 420;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(fx.listEl.scrollTop, 420, 'Touch downward scroll must NOT pull scrollTop backward on delta=-12');
+        assert.equal(ctrl.isActive(), true);
+
+        // Shift 2
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 740;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(fx.listEl.scrollTop, 740);
+        assert.equal(ctrl.isActive(), true);
+
+        // Shift 3
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 1060;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(fx.listEl.scrollTop, 1060);
+        assert.equal(ctrl.isActive(), true);
+
+        // Neutral frame (same window, no negative shift) must NOT wipe negCompStreak
+        shiftBudget = 0;
+        const savedRenderCount = renderCount;
+        renderCount = -99999;
+        fx.listEl.scrollTop = 1140;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.isActive(), true, 'Neutral frame must not trip breaker');
+
+        // Shift 4 within 3000ms rolling window must trip breaker at 4!
+        renderCount = savedRenderCount + 100;
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 1460;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.isActive(), false, '4th negative shift (-12px) across neutral frame must trip bounce_breaker');
+        assert.equal(ctrl.getStats().autoDisabledReason, 'bounce_breaker');
+        assert.equal(fx.listEl.scrollTop, 1460);
+
+        fx.listEl.dispatchEvent('touchend');
+    } finally {
+        fx.restore();
+    }
+});
+
+test('W2.3 ResizeObserver <= 18px scrollbar jitter does not wipe rowHeights or call replaceChildren()', async () => {
+    const fx = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 80,
+    });
+    try {
+        const items = Array.from({ length: 60 }, (_, i) => ({ id: i, type: 'character', item: { name: `J${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fx.listEl,
+            items,
+            (it) => fx.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80),
+            { displayCount: items.length },
+        );
+        const beforeStats = ctrl.getStats();
+        assert.ok(beforeStats.measuredRows > 0, 'Expected measured rows after mount');
+        const beforeReplace = fx.counters.replaceChildren;
+
+        // 11px scrollbar jitter (<= 18px) must be ignored
+        fx.listEl.clientWidth = 349;
+        fx.triggerResize();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(fx.counters.replaceChildren, beforeReplace, '11px jitter must NOT call replaceChildren()');
+        assert.equal(ctrl.getStats().measuredRows, beforeStats.measuredRows, '11px jitter must NOT wipe rowHeights');
+
+        // 30px real resize (> 18px) while visible must incrementally reuse nodes (no replaceChildren!)
+        fx.listEl.clientWidth = 319;
+        fx.triggerResize();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(fx.counters.replaceChildren, beforeReplace, 'widthChanged while visible must reuse nodes via forceFresh: false');
+
+        ctrl.teardown();
+    } finally {
+        fx.restore();
+    }
+});
+
+test('W2.4 high-DPR Android Desktop Mode with spoofed deviceMemory=0 stays off ultra tier on loopback', () => {
+    const uaDesktop = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+    const highDpr = detectClientProfile(
+        { isSecureContext: true, screen: { width: 360, height: 800 }, devicePixelRatio: 3.298 },
+        { userAgent: uaDesktop, platform: 'Linux x86_64', maxTouchPoints: 5, deviceMemory: undefined },
+        { hostname: '127.0.0.1' },
+    );
+    assert.equal(highDpr.isAndroidPhone, true);
+    assert.equal(highDpr.deviceMemory, 0);
+    assert.equal(highDpr.isLowRamMobile, false, 'High-DPR phone with deviceMemory=0 (Brave Shields) must NOT be flagged isLowRamMobile');
+    assert.equal(resolveIosThinClientTier('auto', highDpr), 'off', 'Loopback high-DPR Android Desktop Mode must resolve to off');
+
+    const lowDpr = detectClientProfile(
+        { isSecureContext: true, screen: { width: 360, height: 800 }, devicePixelRatio: 2 },
+        { userAgent: uaDesktop, platform: 'Linux x86_64', maxTouchPoints: 5, deviceMemory: 0 },
+        { hostname: '127.0.0.1' },
+    );
+    assert.equal(lowDpr.isLowRamMobile, true, 'Android phone with deviceMemory=0 and dpr<=2 must remain isLowRamMobile=true');
+    assert.equal(resolveIosThinClientTier('auto', lowDpr), 'ultra');
+});
+
+test('W2.5 selectIosIframeWinners with maxActive=1 restores in-viewport older iframe when newestEntry is far off-screen', () => {
+    assert.equal(typeof chatViewport.selectIosIframeWinners, 'function', 'selectIosIframeWinners must be exported');
+
+    /**
+     * @param {string} id
+     * @param {number} top
+     * @param {boolean} deferred
+     */
+    const makeFrame = (id, top, deferred) => {
+        /** @type {Record<string, string>} */
+        const attrs = deferred
+            ? { 'data-st-lazy-deferred': '1', 'data-st-lazy-srcdoc': `<div>${'x'.repeat(240)}</div>`, src: 'about:blank' }
+            : { srcdoc: `<div>${'y'.repeat(240)}</div>` };
+        /** @type {Record<string, string>} */
+        const dataset = deferred
+            ? { stLazyDeferred: '1', stLazySrcdoc: attrs['data-st-lazy-srcdoc'] }
+            : {};
+        return {
+            id,
+            name: '',
+            dataset,
+            /** @param {string} k */
+            hasAttribute: (k) => k in attrs,
+            /** @param {string} k */
+            getAttribute: (k) => (k in attrs ? attrs[k] : null),
+            getBoundingClientRect: () => ({ top, bottom: top + 200, width: 360, height: 200 }),
+        };
+    };
+
+    const olderDeferred = makeFrame('old_def', 100, true);
+    const newestFar = makeFrame('new_far', 5000, false);
+    const mkMes = (/** @type {any} */ iframe) => ({
+        classList: new MockClassList(['mes']),
+        /** @param {string} sel */
+        querySelectorAll: (sel) => (sel === 'iframe' ? [iframe] : []),
+        getBoundingClientRect: () => iframe.getBoundingClientRect(),
+    });
+    const chatEl = {
+        children: [mkMes(olderDeferred), mkMes(newestFar)],
+        getBoundingClientRect: () => ({ top: 0, bottom: 800, width: 360, height: 800 }),
+    };
+
+    const scrolledUp = chatViewport.selectIosIframeWinners(/** @type {any} */ (chatEl), {
+        maxActive: 1,
+        unloadDistancePx: 1200,
+        deferredMaxDistancePx: 900,
+        viewportTop: 0,
+        viewportHeight: 800,
+        includeDeferred: true,
+    });
+    assert.equal(scrolledUp.winners.size, 1);
+    assert.equal(scrolledUp.winners.has(olderDeferred), true, 'In-viewport older iframe must win when newestEntry is far off-screen');
+    assert.equal(scrolledUp.winners.has(newestFar), false);
+
+    // When newestEntry is within maxDist, newestEntry stays protected
+    const newestNear = makeFrame('new_near', 1100, false);
+    const chatNear = {
+        children: [mkMes(olderDeferred), mkMes(newestNear)],
+        getBoundingClientRect: () => ({ top: 0, bottom: 800, width: 360, height: 800 }),
+    };
+    const nearPlan = chatViewport.selectIosIframeWinners(/** @type {any} */ (chatNear), {
+        maxActive: 1,
+        unloadDistancePx: 1200,
+        deferredMaxDistancePx: 900,
+        viewportTop: 0,
+        viewportHeight: 800,
+        includeDeferred: true,
+    });
+    assert.equal(nearPlan.winners.has(newestNear), true, 'newestEntry must remain protected when within maxDist');
+});
+
+test('W2.6 style.css Mali containment, spacer relaxation, and scoped overflow invariants', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'extensions/ST-SpeedBoost/style.css'), 'utf8');
+
+    assert.match(
+        css,
+        /\.st-rv-spacer-top,\s*[\r\n]+\s*\.st-rv-spacer-bot\s*\{[^}]*contain:\s*size layout style;/s,
+        '.st-rv-spacer-top/.st-rv-spacer-bot must use contain: size layout style',
+    );
+    assert.equal(/\.st-rv-spacer-top[\s\S]{0,120}contain:\s*strict;/s.test(css), false, 'Spacers must NOT use contain: strict');
+
+    assert.match(
+        css,
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#top-settings-holder\s+\.drawer-content\.closedDrawer\s*\{[^}]*content-visibility:\s*visible\s*!important;[^}]*contain:\s*none\s*!important;/s,
+        'st-android-desktop-guard must force content-visibility: visible and contain: none on closedDrawer',
+    );
+    assert.match(
+        css,
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#rm_extensions_block[\s\S]*?#rm_print_characters_block\s+\.group_select\s*\{[^}]*contain:\s*none\s*!important;/s,
+        'st-android-desktop-guard must set contain: none !important on Mali-sensitive containers',
+    );
+
+    const guardBeforeMedia = css.match(/html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*\{[^}]*\}/s)?.[0] || '';
+    const guardBodyBeforeMedia = css.match(/html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*>\s*body:not\(\.scrollY\)\s*\{[^}]*\}/s)?.[0] || '';
+    assert.equal(/overflow-x:\s*clip/i.test(guardBeforeMedia), false, 'html overflow-x: clip must only appear inside @media (min-width: 1001px)');
+    assert.equal(/overflow-x:\s*clip/i.test(guardBodyBeforeMedia), false, 'body overflow-x: clip must only appear inside @media (min-width: 1001px)');
+
+    assert.equal(
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#chat\s*>\s*\.mes\s+\.mes_text\s*\{[^}]*overflow-x:\s*auto;/s.test(css),
+        false,
+        'Must NOT set overflow-x: auto directly on .mes_text',
+    );
+    assert.equal(/html\[style\*=/i.test(css), false, 'ZERO html[style*=...] allowed');
+    assert.equal(/html:has\(/i.test(css), false, 'ZERO html:has(...) allowed');
 });

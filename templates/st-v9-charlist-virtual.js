@@ -313,6 +313,11 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     let rafGen = 0;
     /** @type {Array<{ el: any, fn: () => void }>} */
     let scrollTargets = [];
+    /** @type {Array<{ el: any, type: string, fn: () => void }>} */
+    let touchTargets = [];
+    let touchActive = false;
+    let touchEndAt = 0;
+    const isTouchScrolling = () => touchActive || (touchEndAt > 0 && (Date.now() - touchEndAt) < 450);
     /** @type {MutationObserver | null} */
     let panelObserver = null;
     /** @type {MutationObserver | null} */
@@ -343,6 +348,11 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             try { el.removeEventListener('scroll', fn); } catch {}
         }
         scrollTargets = [];
+        for (let i = 0; i < touchTargets.length; i++) {
+            const { el, type, fn } = touchTargets[i];
+            try { el.removeEventListener(type, fn); } catch {}
+        }
+        touchTargets = [];
         for (const obs of [panelObserver, bodyObserver, listClassObserver, resizeObserver]) {
             if (obs) {
                 try { obs.disconnect(); } catch {}
@@ -457,7 +467,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         if (changed) {
             const positive = rowHeights.filter((h) => h >= 20);
             if (positive.length > 0) {
-                const est = Math.round(quantilePositive(positive, 0.4));
+                const est = Math.round(quantilePositive(positive, 0.5));
                 if (est >= 24) itemHeight = est;
             }
         }
@@ -661,7 +671,11 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         if (!spRect || !firstRect) return false;
         const spH = Number(spRect.height);
         const firstH = Number(firstRect.height);
-        if (!Number.isFinite(spH) || spH < 20 || !Number.isFinite(firstH) || firstH <= 20) return false;
+        if (!Number.isFinite(firstH) || firstH <= 20) return false;
+        if (topPadPx >= 48 && (!Number.isFinite(spH) || spH < Math.max(20, (topPadPx - containerRowGap) * 0.5))) {
+            return true;
+        }
+        if (!Number.isFinite(spH) || spH < 20) return false;
         const spW = Number(spRect.width);
         if (Number.isFinite(spW) && spW > 0 && spW < innerW * 0.85) return true;
         const spBot = Number(spRect.bottom);
@@ -704,10 +718,10 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         }
         const delta = (Number(afterRect.top) || 0) - anchor.top;
         if (Math.abs(delta) > 1 && Math.abs(delta) < 5000) {
-            if (delta < -16 && (movedDown || negCompStreak > 0)) {
+            if (delta < -8 && (movedDown || negCompStreak > 0)) {
                 if (!frameTracker || !frameTracker.incremented) {
                     const now = Date.now();
-                    if (negCompStreak === 0 || now - negCompWindowStart > 1500) {
+                    if (negCompStreak === 0 || now - negCompWindowStart > 3000) {
                         negCompStreak = 1;
                         negCompWindowStart = now;
                     } else {
@@ -722,7 +736,10 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                     host.scrollTop = savedScrollTop;
                     return { tripped: true, hadNegComp: true };
                 }
-                host.scrollTop = Math.max(0, (host.scrollTop || 0) + delta);
+                // Avoid reversing Chromium Android touch momentum mid-gesture.
+                if (!(isTouchScrolling() && movedDown)) {
+                    host.scrollTop = Math.max(0, (host.scrollTop || 0) + delta);
+                }
                 return { tripped: false, hadNegComp: true };
             }
             host.scrollTop = Math.max(0, (host.scrollTop || 0) + delta);
@@ -882,6 +899,13 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         return captured;
     };
 
+    const maybeResetNegCompStreak = (curScrollTop) => {
+        if (negCompStreak > 0 && (curScrollTop < lastObservedScrollTop - 24 || (Date.now() - negCompWindowStart) > 3000)) {
+            negCompStreak = 0;
+            negCompWindowStart = 0;
+        }
+    };
+
     const renderWindow = (force = false, { forceFresh = force } = {}) => {
         if (!active || !listElRef || !renderFn) return;
         if (!listElRef.isConnected) {
@@ -921,9 +945,10 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 if (healIfSpacerBroken(host, lastTopPadPx)) return;
                 const comp = compensateAnchorShift(host, anchor, curScrollTop, movedDown, negCompFrame);
                 if (comp.tripped) return;
-                if (!comp.hadNegComp) negCompStreak = 0;
+                if (!comp.hadNegComp) maybeResetNegCompStreak(curScrollTop);
                 lastObservedScrollTop = host ? (host.scrollTop || 0) : curScrollTop;
             } else if (curScrollTop < lastObservedScrollTop) {
+                maybeResetNegCompStreak(curScrollTop);
                 lastObservedScrollTop = curScrollTop;
             }
             return;
@@ -956,7 +981,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             }
         }
         if (!hadNegComp) {
-            negCompStreak = 0;
+            maybeResetNegCompStreak(curScrollTop);
         }
         lastObservedScrollTop = host ? (host.scrollTop || 0) : curScrollTop;
     };
@@ -1017,6 +1042,8 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         lastObservedScrollTop = 0;
         negCompStreak = 0;
         negCompWindowStart = 0;
+        touchActive = false;
+        touchEndAt = 0;
         autoDisabledReason = null;
         lastWin = { startIdx: 0, endIdx: -1 };
     };
@@ -1156,10 +1183,24 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-nav-panel') : null;
             const scrollHost = resolveScrollHost(true);
             const candidates = Array.from(new Set([listEl, scrollHost, rightPanel].filter(Boolean)));
+            const onTouchStart = () => {
+                touchActive = true;
+                touchEndAt = 0;
+            };
+            const onTouchEnd = () => {
+                touchActive = false;
+                touchEndAt = Date.now();
+            };
             for (const c of candidates) {
                 const fn = () => scheduleRender();
                 c.addEventListener('scroll', fn, { passive: true });
                 scrollTargets.push({ el: c, fn });
+                c.addEventListener('touchstart', onTouchStart, { passive: true });
+                touchTargets.push({ el: c, type: 'touchstart', fn: onTouchStart });
+                c.addEventListener('touchend', onTouchEnd, { passive: true });
+                touchTargets.push({ el: c, type: 'touchend', fn: onTouchEnd });
+                c.addEventListener('touchcancel', onTouchEnd, { passive: true });
+                touchTargets.push({ el: c, type: 'touchcancel', fn: onTouchEnd });
             }
             if (rightPanel && typeof MutationObserver !== 'undefined') {
                 let wasPanelClosed = rightPanel.classList.contains('closedDrawer');
@@ -1202,7 +1243,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 resizeObserver = new ResizeObserver(() => {
                     const nextW = listEl.clientWidth || 0;
                     const nextVisible = (listEl.clientHeight || 0) > 60;
-                    const widthChanged = nextW > 60 && Math.abs(nextW - lastObservedWidth) > 2;
+                    const widthChanged = nextW > 60 && Math.abs(nextW - lastObservedWidth) > 18;
                     const becameVisible = !lastObservedVisible && nextVisible;
                     const host = resolveScrollHost(becameVisible);
                     const nextHostH = (host && host.clientHeight) || 0;
@@ -1213,7 +1254,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                         lastObservedWidth = nextW;
                         rowHeights = [];
                         geomDirty = true;
-                        if (nextVisible) renderWindow(true);
+                        if (nextVisible) renderWindow(true, { forceFresh: false });
                     } else if (becameVisible) {
                         if (nextW > 60) lastObservedWidth = nextW;
                         geomDirty = true;

@@ -236,7 +236,7 @@ html.st-smooth-gpu #chat .mes:hover .avatar img {
 .st-rv-spacer-top,
 .st-rv-spacer-bot {
     pointer-events: none;
-    contain: strict;
+    contain: size layout style;
     width: 100%;
     flex-shrink: 0;
 }
@@ -1287,18 +1287,21 @@ html.st-ios-jetsam-guard .st-iframe-hibernated-wrap *::after {
 
 /* Android Chrome "Desktop Site" anti-shrink & horizontal overflow guard */
 html.st-android-desktop-guard:not(.st-v9-compat) {
-    overflow-x: clip !important;
     max-width: 100% !important;
 }
 
 html.st-android-desktop-guard:not(.st-v9-compat) > body:not(.scrollY) {
-    overflow-x: clip !important;
     max-width: 100% !important;
 }
 
 @media (min-width: 1001px) {
+    html.st-android-desktop-guard:not(.st-v9-compat) {
+        overflow-x: clip !important;
+    }
+
     html.st-android-desktop-guard:not(.st-v9-compat) > body:not(.scrollY) {
         position: relative;
+        overflow-x: clip !important;
     }
 }
 
@@ -1311,8 +1314,28 @@ html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text {
     min-width: 0;
 }
 
-html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text {
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text > table,
+html.st-android-desktop-guard:not(.st-v9-compat) #chat > .mes .mes_text > pre {
     overflow-x: auto;
+    max-width: 100%;
+}
+
+html.st-android-desktop-guard:not(.st-v9-compat) #top-settings-holder .drawer-content.closedDrawer {
+    content-visibility: visible !important;
+    contain: none !important;
+}
+
+html.st-android-desktop-guard:not(.st-v9-compat) #rm_extensions_block,
+html.st-android-desktop-guard:not(.st-v9-compat) #rm_extensions_block .extension_container,
+html.st-android-desktop-guard:not(.st-v9-compat) #saved_regex_scripts,
+html.st-android-desktop-guard:not(.st-v9-compat) #saved_preset_scripts,
+html.st-android-desktop-guard:not(.st-v9-compat) #saved_scoped_scripts,
+html.st-android-desktop-guard:not(.st-v9-compat) .regex-script-label,
+html.st-android-desktop-guard:not(.st-v9-compat) #right-nav-panel,
+html.st-android-desktop-guard:not(.st-v9-compat) #rm_print_characters_block,
+html.st-android-desktop-guard:not(.st-v9-compat) #rm_print_characters_block .character_select,
+html.st-android-desktop-guard:not(.st-v9-compat) #rm_print_characters_block .group_select {
+    contain: none !important;
 }
 
 @media (orientation: portrait) and (min-width: 1001px) {

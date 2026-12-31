@@ -176,7 +176,7 @@ export function detectClientProfile(win = globalThis, nav = undefined, loc = und
     const isAndroidPhone = isAndroid && !isAndroidTablet;
     const isLowRamMobile = (isPhoneIOS && ((minScreenDim > 0 && minScreenDim <= 375) || dpr <= 2))
         || (isAndroid && deviceMemory > 0 && deviceMemory <= 3)
-        || (isAndroidPhone && deviceMemory === 0 && ((minScreenDim > 0 && minScreenDim <= 375) || dpr <= 2));
+        || (isAndroidPhone && deviceMemory === 0 && dpr <= 2);
     return {
         isIOS,
         isAndroid,

@@ -1568,7 +1568,7 @@ function sortCopyCompat(arr, cmp) {
  *   includeDeferred?: boolean,
  * }} [options]
  */
-function selectIosIframeWinners(
+export function selectIosIframeWinners(
     chatEl,
     {
         maxActive = getActiveIosIframeMaxActive(),
@@ -1685,8 +1685,9 @@ function selectIosIframeWinners(
         }
     }
 
-    winners.add(newestEntry.iframe);
-    if (cap > 1) {
+    if (cap === 1 && newestEntry.distancePx <= maxDist) {
+        winners.add(newestEntry.iframe);
+    } else {
         const others = sortCopyCompat(
             allCandidates.filter((entry) => {
                 if (entry === newestEntry) return false;
@@ -1698,8 +1699,13 @@ function selectIosIframeWinners(
                 || (b.mesIndex - a.mesIndex)
                 || (b.domIndex - a.domIndex),
         );
-        for (let i = 0; i < others.length && winners.size < cap; i++) {
-            winners.add(others[i].iframe);
+        if (cap === 1) {
+            winners.add((others.length > 0 ? others[0] : newestEntry).iframe);
+        } else {
+            winners.add(newestEntry.iframe);
+            for (let i = 0; i < others.length && winners.size < cap; i++) {
+                winners.add(others[i].iframe);
+            }
         }
     }
 
