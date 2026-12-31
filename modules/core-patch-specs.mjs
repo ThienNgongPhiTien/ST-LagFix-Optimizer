@@ -336,7 +336,7 @@ export const CORE_HOOK_PREDICATES = {
             );
         const hasFastSearch = src.includes(PATCH_ANCHOR_MARKERS.FAST_SEARCH_V52) || src.includes('const createTextMatcher =');
         const hasRecentParallel = src.includes(PATCH_ANCHOR_MARKERS.RECENT_PARALLEL_V52) || src.includes('const allChatFiles = await listAllChatFiles(');
-        const hasPrewarmInsideLockV1556 = !/await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,600}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
+        const hasPrewarmInsideLockV1556 = !/await _stWriteChatAtomicDirect\(filePath, _stFinalJsonl\);[\s\S]{0,120}?\r?\n[ \t]*\}\);[\s\S]{0,1200}?_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src)
             && !/(?:stSqliteStore\.saveVaultSnapshotAsync[^\n]*\r?\n[ \t]*)_stPrewarmHotChatFromJsonl\(filePath, _stFinalJsonl\);/.test(src);
         const hasStreamInvInsideLockV1556 = !/if \(rnRes\?\.srcRemoved\) tmpSave = '';\r?\n[ \t]*\}\);\r?\n[ \t]*invalidateChatRamCaches\(chatFilePath\);/.test(src);
         const recentIdxV1556 = src.indexOf("router.post('/recent',");
