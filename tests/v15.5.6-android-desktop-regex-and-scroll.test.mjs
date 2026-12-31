@@ -613,7 +613,9 @@ function syncW2Siblings(parent) {
  *   clientWidth?: number,
  *   clientHeight?: number,
  *   cardHeight?: number,
+ *   rowGap?: number,
  *   forcedTopSpacerHeight?: number | null,
+ *   forcedFirstCardHeight?: number | null,
  *   anchorTopShiftHook?: ((el: any, computedTop: number) => number) | null,
  * }} [opts]
  */
@@ -621,7 +623,9 @@ function createW2CharListFixture({
     clientWidth = 360,
     clientHeight = 400,
     cardHeight = 80,
+    rowGap = 0,
     forcedTopSpacerHeight = null,
+    forcedFirstCardHeight = null,
     anchorTopShiftHook = null,
 } = {}) {
     const counters = { replaceChildren: 0 };
@@ -772,7 +776,9 @@ function createW2CharListFixture({
             const rawH = (isTopSpacer || isBotSpacer)
                 ? (parseFloat(c.style.height || '0') || 0)
                 : (c._boxH || cardHeight);
-            const h = (isTopSpacer && forcedTopSpacerHeight !== null) ? forcedTopSpacerHeight : rawH;
+            const h = (isTopSpacer && forcedTopSpacerHeight !== null)
+                ? forcedTopSpacerHeight
+                : ((!isTopSpacer && !isBotSpacer && forcedFirstCardHeight !== null) ? forcedFirstCardHeight : rawH);
             let top = y - listEl.scrollTop;
             if (anchorTopShiftHook && !isTopSpacer && !isBotSpacer) {
                 top = anchorTopShiftHook(c, top);
@@ -780,7 +786,7 @@ function createW2CharListFixture({
             if (c === target) {
                 return { top, bottom: top + h, left: 0, right: listEl.clientWidth, height: h, width: listEl.clientWidth };
             }
-            y += rawH;
+            y += rawH + rowGap;
         }
         return { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 };
     };
@@ -830,7 +836,7 @@ function createW2CharListFixture({
             return {
                 display: 'flex',
                 flexDirection: 'column',
-                rowGap: '0px',
+                rowGap: rowGap > 0 ? `${rowGap}px` : '0px',
                 columnGap: '0px',
                 paddingLeft: '0px',
                 paddingRight: '0px',
@@ -1133,4 +1139,212 @@ test('W2.6 style.css Mali containment, spacer relaxation, and scoped overflow in
     );
     assert.equal(/html\[style\*=/i.test(css), false, 'ZERO html[style*=...] allowed');
     assert.equal(/html:has\(/i.test(css), false, 'ZERO html:has(...) allowed');
+});
+
+test('W2.7 touchActive expires after 15s and recovers via window capture-phase touchend when touch target is detached', async () => {
+    let shiftBudget = 0;
+    let renderCount = 0;
+    const fx = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 80,
+        anchorTopShiftHook: (_el, computedTop) => (shiftBudget > 0 && computedTop >= -20 ? computedTop - shiftBudget : computedTop),
+    });
+
+    /** @type {Array<{ type: string, fn: Function, opts: any }>} */
+    const winAdded = [];
+    /** @type {Array<{ type: string, fn: Function, opts: any }>} */
+    const winRemoved = [];
+    const origWin = globalThis.window;
+    const origDateNow = Date.now;
+    let fakeNow = origDateNow();
+    Date.now = () => fakeNow;
+    globalThis.window = /** @type {any} */ ({
+        /** @param {string} type @param {Function} fn @param {any} opts */
+        addEventListener(type, fn, opts) { winAdded.push({ type, fn, opts }); },
+        /** @param {string} type @param {Function} fn @param {any} opts */
+        removeEventListener(type, fn, opts) { winRemoved.push({ type, fn, opts }); },
+    });
+
+    try {
+        const items = Array.from({ length: 120 }, (_, i) => ({ id: i, type: 'character', item: { name: `D${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fx.listEl,
+            items,
+            (it) => {
+                renderCount++;
+                if (renderCount > 12) shiftBudget = 12;
+                return fx.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80);
+            },
+            { displayCount: items.length },
+        );
+
+        const capEnd = winAdded.find((e) => e.type === 'touchend' && e.opts?.capture === true);
+        const capCancel = winAdded.find((e) => e.type === 'touchcancel' && e.opts?.capture === true);
+        assert.ok(capEnd, 'Must attach capture-phase passive touchend listener on window');
+        assert.ok(capCancel, 'Must attach capture-phase passive touchcancel listener on window');
+
+        // 1. Capture-phase window touchend ends a stuck touch gesture (e.g. target detached before bubbling)
+        fx.listEl.dispatchEvent('touchstart');
+        capEnd.fn();
+        fakeNow += 500;
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 420;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(fx.listEl.scrollTop, 408, 'After window capture touchend + 500ms tail, negative delta compensation must resume');
+
+        // 2. If even window touchend never fires, 15s watchdog expires touchActive
+        fx.listEl.dispatchEvent('touchstart');
+        fakeNow += 15001;
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 740;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(fx.listEl.scrollTop, 728, 'After >15s without touchend, touchActive watchdog must expire');
+
+        ctrl.teardown();
+        assert.equal(winRemoved.filter((e) => e.opts?.capture === true).length, 2, 'teardown must remove capture-phase window touch listeners');
+    } finally {
+        Date.now = origDateNow;
+        globalThis.window = origWin;
+        fx.restore();
+    }
+});
+
+test('W2.8 isSpacerLayoutBroken avoids false positives on large containerRowGap (expectedSpH < 48) and hidden drawer (firstH === 0)', async () => {
+    // 1. rowGap=40, cardHeight=55 -> row 1 offset = 55, topPadPx = 55, expectedSpH = 55 - 40 = 15 (< 48)
+    //    Even with forcedTopSpacerHeight = 15 (which is < 20), must NOT trip broken_spacer!
+    const fxGap = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 15,
+        rowGap: 40,
+        forcedTopSpacerHeight: 15,
+    });
+    try {
+        const items = Array.from({ length: 60 }, (_, i) => ({ id: i, type: 'character', item: { name: `G${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fxGap.listEl,
+            items,
+            (it) => fxGap.makeEl(['character_select'], { 'data-chid': String(it.id) }, 25),
+            { displayCount: items.length },
+        );
+        // scrollTop = 360 with cardHeight=25 + rowGap=40 (stride=65) -> firstVisRow=5, startRow=1 -> topPadPx=65, expectedSpH=25 (< 48)
+        fxGap.listEl.scrollTop = 360;
+        fxGap.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.getStats().winStart, 1, 'Expected winStart=1 so topPadPx > 48 is actually exercised');
+        assert.equal(ctrl.isActive(), true, 'Large containerRowGap where expectedSpH < 48 must NOT falsely trip broken_spacer');
+        ctrl.teardown();
+    } finally {
+        fxGap.restore();
+    }
+
+    // 2. Hidden drawer (firstH === 0) with collapsed spacer (0px) must NOT trip broken_spacer
+    const fxHidden = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 80,
+        forcedTopSpacerHeight: 0,
+        forcedFirstCardHeight: 0,
+    });
+    try {
+        const items = Array.from({ length: 60 }, (_, i) => ({ id: i, type: 'character', item: { name: `H${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fxHidden.listEl,
+            items,
+            (it) => fxHidden.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80),
+            { displayCount: items.length },
+        );
+        fxHidden.listEl.scrollTop = 1800;
+        fxHidden.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.isActive(), true, 'Hidden drawer (firstH === 0) must NOT falsely trip broken_spacer');
+        ctrl.teardown();
+    } finally {
+        fxHidden.restore();
+    }
+});
+
+test('W2.9 slow upward scroll (-10px x 3 frames = -30px < -24px) resets negCompStreak cleanly', async () => {
+    let shiftBudget = 0;
+    let renderCount = 0;
+    const fx = createW2CharListFixture({
+        clientWidth: 360,
+        clientHeight: 400,
+        cardHeight: 80,
+        anchorTopShiftHook: (_el, computedTop) => (shiftBudget > 0 && computedTop >= -20 ? computedTop - shiftBudget : computedTop),
+    });
+    try {
+        const items = Array.from({ length: 120 }, (_, i) => ({ id: i, type: 'character', item: { name: `S${i}` } }));
+        const ctrl = createCharListVirtualController({ threshold: 24 });
+        ctrl.mount(
+            fx.listEl,
+            items,
+            (it) => {
+                renderCount++;
+                if (renderCount > 12) shiftBudget = 12;
+                return fx.makeEl(['character_select'], { 'data-chid': String(it.id) }, 80);
+            },
+            { displayCount: items.length },
+        );
+
+        fx.listEl.dispatchEvent('touchstart');
+
+        // Accumulate 3 negative shifts (streak = 3, high watermark = 1060)
+        for (const top of [420, 740, 1060]) {
+            shiftBudget = 0;
+            fx.listEl.scrollTop = top;
+            fx.listEl.dispatchEvent('scroll');
+            await new Promise((r) => setTimeout(r, 25));
+        }
+        assert.equal(ctrl.isActive(), true);
+
+        // Slow upward scroll inside same window: -10px per frame x 3 frames = -30px total (< -24px)
+        // At scrollTop=1060..1030 -> 1060/80=13 (startRow=9), keep inside 1060->1050->1040->1030:
+        // Use 1100, 1090, 1080, 1070? Even better: 4th shift at 1380 verifies streak reset,
+        // and control assertion with a non-resetting 1055 verifies breaker would otherwise trip.
+        const savedRenderCount = renderCount;
+        renderCount = -99999;
+        for (const top of [1050, 1040, 1030]) {
+            shiftBudget = 0;
+            fx.listEl.scrollTop = top;
+            fx.listEl.dispatchEvent('scroll');
+            await new Promise((r) => setTimeout(r, 25));
+        }
+
+        // Next negative shift after streak reset starts at 1, so it MUST NOT trip bounce_breaker!
+        // Use % 80 === 20 offsets (matching 420/740/1060) so the chosen top anchor has top >= -20.
+        renderCount = savedRenderCount + 100;
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 1380;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.isActive(), true, 'Slow cumulative -30px upward scroll must reset negCompStreak before 4th shift');
+        assert.equal(ctrl.getStats().autoDisabledReason, null);
+
+        // Two more negative shifts -> streak = 3 (still active)
+        for (const top of [1700, 2020]) {
+            shiftBudget = 0;
+            fx.listEl.scrollTop = top;
+            fx.listEl.dispatchEvent('scroll');
+            await new Promise((r) => setTimeout(r, 25));
+            assert.equal(ctrl.isActive(), true, `Expected active before 4th shift after reset (top=${top})`);
+        }
+        // Fourth negative shift after reset -> NOW trips bounce_breaker
+        shiftBudget = 0;
+        fx.listEl.scrollTop = 2340;
+        fx.listEl.dispatchEvent('scroll');
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(ctrl.isActive(), false, '4th negative shift after reset must trip bounce_breaker');
+        assert.equal(ctrl.getStats().autoDisabledReason, 'bounce_breaker');
+
+        ctrl.teardown();
+    } finally {
+        fx.restore();
+    }
 });

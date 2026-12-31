@@ -313,11 +313,18 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     let rafGen = 0;
     /** @type {Array<{ el: any, fn: () => void }>} */
     let scrollTargets = [];
-    /** @type {Array<{ el: any, type: string, fn: () => void }>} */
+    /** @type {Array<{ el: any, type: string, fn: () => void, capture?: boolean }>} */
     let touchTargets = [];
     let touchActive = false;
+    let touchStartAt = 0;
     let touchEndAt = 0;
-    const isTouchScrolling = () => touchActive || (touchEndAt > 0 && (Date.now() - touchEndAt) < 450);
+    const isTouchScrolling = () => {
+        if (touchActive && touchStartAt > 0 && (Date.now() - touchStartAt) > 15000) {
+            touchActive = false;
+            touchStartAt = 0;
+        }
+        return touchActive || (touchEndAt > 0 && (Date.now() - touchEndAt) < 450);
+    };
     /** @type {MutationObserver | null} */
     let panelObserver = null;
     /** @type {MutationObserver | null} */
@@ -339,6 +346,7 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     let lastObservedScrollTop = 0;
     let negCompStreak = 0;
     let negCompWindowStart = 0;
+    let negCompHighScrollTop = 0;
     /** @type {string | null} */
     let autoDisabledReason = null;
 
@@ -349,8 +357,11 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         }
         scrollTargets = [];
         for (let i = 0; i < touchTargets.length; i++) {
-            const { el, type, fn } = touchTargets[i];
-            try { el.removeEventListener(type, fn); } catch {}
+            const { el, type, fn, capture } = touchTargets[i];
+            try {
+                if (capture) el.removeEventListener(type, fn, { capture: true });
+                else el.removeEventListener(type, fn);
+            } catch {}
         }
         touchTargets = [];
         for (const obs of [panelObserver, bodyObserver, listClassObserver, resizeObserver]) {
@@ -672,7 +683,8 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         const spH = Number(spRect.height);
         const firstH = Number(firstRect.height);
         if (!Number.isFinite(firstH) || firstH <= 20) return false;
-        if (topPadPx >= 48 && (!Number.isFinite(spH) || spH < Math.max(20, (topPadPx - containerRowGap) * 0.5))) {
+        const expectedSpH = Math.max(0, topPadPx - Math.round(containerRowGap));
+        if (expectedSpH >= 48 && (!Number.isFinite(spH) || spH < Math.max(20, expectedSpH * 0.5))) {
             return true;
         }
         if (!Number.isFinite(spH) || spH < 20) return false;
@@ -724,8 +736,10 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                     if (negCompStreak === 0 || now - negCompWindowStart > 3000) {
                         negCompStreak = 1;
                         negCompWindowStart = now;
+                        negCompHighScrollTop = curScrollTop;
                     } else {
                         negCompStreak++;
+                        if (curScrollTop > negCompHighScrollTop) negCompHighScrollTop = curScrollTop;
                     }
                     if (frameTracker) frameTracker.incremented = true;
                 }
@@ -900,9 +914,14 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
     };
 
     const maybeResetNegCompStreak = (curScrollTop) => {
-        if (negCompStreak > 0 && (curScrollTop < lastObservedScrollTop - 24 || (Date.now() - negCompWindowStart) > 3000)) {
+        if (negCompStreak <= 0) return;
+        if (curScrollTop > negCompHighScrollTop) {
+            negCompHighScrollTop = curScrollTop;
+        }
+        if ((negCompHighScrollTop - curScrollTop) > 24 || (Date.now() - negCompWindowStart) > 3000) {
             negCompStreak = 0;
             negCompWindowStart = 0;
+            negCompHighScrollTop = 0;
         }
     };
 
@@ -1042,7 +1061,9 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
         lastObservedScrollTop = 0;
         negCompStreak = 0;
         negCompWindowStart = 0;
+        negCompHighScrollTop = 0;
         touchActive = false;
+        touchStartAt = 0;
         touchEndAt = 0;
         autoDisabledReason = null;
         lastWin = { startIdx: 0, endIdx: -1 };
@@ -1185,10 +1206,18 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
             const candidates = Array.from(new Set([listEl, scrollHost, rightPanel].filter(Boolean)));
             const onTouchStart = () => {
                 touchActive = true;
+                touchStartAt = Date.now();
                 touchEndAt = 0;
             };
             const onTouchEnd = () => {
                 touchActive = false;
+                touchStartAt = 0;
+                touchEndAt = Date.now();
+            };
+            const onWindowTouchEnd = () => {
+                if (!touchActive) return;
+                touchActive = false;
+                touchStartAt = 0;
                 touchEndAt = Date.now();
             };
             for (const c of candidates) {
@@ -1201,6 +1230,12 @@ export function createCharListVirtualController({ threshold = 48 } = {}) {
                 touchTargets.push({ el: c, type: 'touchend', fn: onTouchEnd });
                 c.addEventListener('touchcancel', onTouchEnd, { passive: true });
                 touchTargets.push({ el: c, type: 'touchcancel', fn: onTouchEnd });
+            }
+            if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+                window.addEventListener('touchend', onWindowTouchEnd, { passive: true, capture: true });
+                touchTargets.push({ el: window, type: 'touchend', fn: onWindowTouchEnd, capture: true });
+                window.addEventListener('touchcancel', onWindowTouchEnd, { passive: true, capture: true });
+                touchTargets.push({ el: window, type: 'touchcancel', fn: onWindowTouchEnd, capture: true });
             }
             if (rightPanel && typeof MutationObserver !== 'undefined') {
                 let wasPanelClosed = rightPanel.classList.contains('closedDrawer');
