@@ -558,6 +558,13 @@ export const CORE_PATCH_UNITS = [
         detailsKey: 'frontendRenderDetails',
         evaluate(ctx) {
             const r = evalMultiFileUnit(FE_RENDER_SPECS, ctx);
+            const sidecarsReady = arePatchSidecarsUpToDate('patch_frontend_render_perf', ctx.read, ctx.sidecarUpToDate);
+            if (r.need === 0 && r.applied > 0 && !sidecarsReady) {
+                return {
+                    status: 'needs_patch',
+                    details: [...r.details, 'Cần đồng bộ phiên bản sidecar Full-UI Render mới (st-v12-regex-virtualizer / heavy-code-shield)'],
+                };
+            }
             return { status: r.need > 0 ? 'needs_patch' : (r.applied > 0 ? 'already_applied' : 'incompatible'), details: r.details };
         },
     },
