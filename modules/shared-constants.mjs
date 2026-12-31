@@ -151,6 +151,7 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     CHUNKED_BLOB_SAVE_V1132: '_stChunkedBlobSaveV1132',
     SAVE_INTEGRITY_GUARD_V1131: '_stSaveIntegrityGuardV1131',
     SAVE_INTEGRITY_GUARD_V1132: '_stSaveIntegrityGuardV1132',
+    SAVE_RELIABILITY_V1556: '_stSaveReliabilityV1556',
     PRE_SEND_SAVE_OPT_V119: '_stPreSendSaveOptV119',
     IOS_THIN_NDJSON_V141: '_stIosThinNdjsonV141',
     THIN_CHARS_FETCH_V141: '_stThinCharsFetchV141',

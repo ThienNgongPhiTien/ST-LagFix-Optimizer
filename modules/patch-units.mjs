@@ -477,7 +477,9 @@ export const CORE_PATCH_UNITS = [
             if (!chatsSrc) return { status: 'incompatible' };
             const patchedSrv = isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', chatsSrc);
             const patchedCli = !chatsClientSrc || isCoreHookApplied('patch_chats_buffer', 'public/script.js', chatsClientSrc);
-            if (patchedSrv && patchedCli) return { status: 'already_applied' };
+            const sidecarsOk = arePatchSidecarsUpToDate('patch_chats_buffer', ctx.read, ctx.sidecarUpToDate);
+            if (patchedSrv && patchedCli && sidecarsOk) return { status: 'already_applied' };
+            if (patchedSrv && patchedCli) return { status: 'needs_patch' };
             if (
                 chatsSrc.includes('export async function getChatInfo')
                 && (chatsSrc.includes('buf.indexOf(0x0A, pos)') || chatsSrc.includes('readline.createInterface'))

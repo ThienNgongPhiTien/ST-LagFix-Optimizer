@@ -113,7 +113,7 @@ const SAFE_GUARD_BLOCK = [
     "        (trimmedChat.length === 1 && !metadata?.integrity && (trimmedChat[0]?.mes === '...' || !trimmedChat[0]?.name))",
     '    )) {',
     "        console.warn('[ST-LagFix] Blocked unsafe saveChat() while loading/uninitialized to protect save:', fileName);",
-    '        return;',
+    '        return false;',
     '    }',
 ].join('\n');
 
@@ -139,16 +139,17 @@ const SAVE_CHAT_COND_CORE_V1201 = [
     '}',
     '',
     'async function _stSaveChatConditionalCore({ newChat = false } = {}) {',
+    '    /* _stSaveReliabilityV1556 */',
     '    const chatId = getCurrentChatId();',
     '    const characterId = this_chid;',
     '    const groupId = selected_group;',
     '    const isSameChat = () => getCurrentChatId() === chatId && this_chid === characterId && selected_group === groupId;',
     '    try {',
-    '        await waitUntilCondition(() => !isChatSaving || chatLoadFailed, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+    '        await waitUntilCondition(() => !isChatSaving || chatLoadFailed, Math.max(DEFAULT_SAVE_EDIT_TIMEOUT, 30000), 100);',
     '    } catch {',
     '        if (!chatLoadFailed) {',
     "            console.warn('Timeout waiting for chat to save');",
-    '            return;',
+    '            return false;',
     '        }',
     '    }',
     '',
@@ -157,9 +158,10 @@ const SAVE_CHAT_COND_CORE_V1201 = [
     '    }',
     '',
     '    if (!isSameChat()) {',
-    '        return;',
+    '        return false;',
     '    }',
     '',
+    '    let _stSaveRes;',
     '    try {',
     '        cancelDebouncedChatSave();',
     '',
@@ -171,17 +173,18 @@ const SAVE_CHAT_COND_CORE_V1201 = [
     "            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);",
     '        });',
     '        try {',
-    '            await Promise.race([savePromise, saveTimeout]);',
+    '            _stSaveRes = await Promise.race([savePromise, saveTimeout]);',
     '        } finally {',
     '            clearTimeout(saveTimer);',
     '        }',
     '',
-    '        if (isSameChat() && !isChatLoading) {',
+    '        if (_stSaveRes !== false && isSameChat() && !isChatLoading) {',
     '            saveTokenCache();',
     '            saveItemizedPrompts(chatId);',
     '        }',
     '    } catch (error) {',
     "        console.error('Error saving chat', error);",
+    '        _stSaveRes = false;',
     '    } finally {',
     '        isChatSaving = false;',
     '    }',
@@ -189,6 +192,7 @@ const SAVE_CHAT_COND_CORE_V1201 = [
     '    if (chatLoadFailed) {',
     '        return new Promise(() => { });',
     '    }',
+    '    return _stSaveRes !== false;',
     '}',
 ].join('\n');
 
@@ -205,13 +209,15 @@ const SAVE_CHAT_COND_CORE_V120 = [
     '}',
     '',
     'async function _stSaveChatConditionalCore() {',
+    '    /* _stSaveReliabilityV1556 */',
     '    try {',
-    '        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);',
+    '        await waitUntilCondition(() => !isChatSaving, Math.max(DEFAULT_SAVE_EDIT_TIMEOUT, 30000), 100);',
     '    } catch {',
     "        console.warn('Timeout waiting for chat to save');",
-    '        return;',
+    '        return false;',
     '    }',
     '',
+    '    let _stSaveRes;',
     '    try {',
     '        cancelDebouncedChatSave();',
     '',
@@ -223,18 +229,22 @@ const SAVE_CHAT_COND_CORE_V120 = [
     "            saveTimer = setTimeout(() => reject(new Error('saveChat did not settle within the timeout; releasing the save lock')), SAVE_CHAT_HARD_TIMEOUT);",
     '        });',
     '        try {',
-    '            await Promise.race([savePromise, saveTimeout]);',
+    '            _stSaveRes = await Promise.race([savePromise, saveTimeout]);',
     '        } finally {',
     '            clearTimeout(saveTimer);',
     '        }',
     '',
-    '        saveTokenCache();',
-    '        saveItemizedPrompts(getCurrentChatId());',
+    '        if (_stSaveRes !== false) {',
+    '            saveTokenCache();',
+    '            saveItemizedPrompts(getCurrentChatId());',
+    '        }',
     '    } catch (error) {',
     "        console.error('Error saving chat', error);",
+    '        _stSaveRes = false;',
     '    } finally {',
     '        isChatSaving = false;',
     '    }',
+    '    return _stSaveRes !== false;',
     '}',
 ].join('\n');
 
@@ -313,10 +323,22 @@ function wrapSaveChatNetworkQueue(src) {
         /^    try \{/,
         "    const _stSaveQueueKey = `${typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : ''}|${fileName}`;\n    _stActiveChatSaves++;\n    try {\n        const _stFailedResult = await _stEnqueueClientChatSave(_stSaveQueueKey, async () => {",
     );
-    const beforeErr = src.slice(0, tryStartAbs) + tryOpenReplaced + src.slice(tryStartAbs + saveTryMatch[0].length, errJsonIdx);
-    const queueClose = '\n        return result;\n        });\n        if (!_stFailedResult) return;\n        const result = _stFailedResult;' + saveErrJsonAnchor;
+    const middleRaw = src.slice(tryStartAbs + saveTryMatch[0].length, errJsonIdx);
+    const middlePatched = middleRaw.replace(
+        /(if \(result\.ok\) \{[^{}]*?)return(?: true)?;/,
+        '$1return null;',
+    );
+    const beforeErr = src.slice(0, tryStartAbs) + tryOpenReplaced + middlePatched;
+    const queueClose = '\n        return result;\n        });\n        if (!_stFailedResult) return true;\n        const result = _stFailedResult;' + saveErrJsonAnchor;
+    const saveCatchWithReturn = [
+        '    } catch (error) {',
+        '        console.error(error);',
+        '        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Chat could not be saved`);',
+        '        return false;',
+        '    }',
+    ].join('\n');
     const afterErr = src.slice(errJsonIdx + saveErrJsonAnchor.length, catchTailIdx)
-        + saveCatchTail
+        + saveCatchWithReturn
         + ' finally {\n        _stActiveChatSaves = Math.max(0, _stActiveChatSaves - 1);\n    }'
         + src.slice(catchTailIdx + saveCatchTail.length);
     return { content: beforeErr + queueClose + afterErr, changed: true };
@@ -582,7 +604,7 @@ function patchGetChatAndSaveChat(src) {
             out = out.replace(OLD_SAVE_META_V120, () => SAVE_CHAT_COND_CORE_V120);
             changed = true;
         } else if (out.includes(OLD_SAVE_META_STOCK)) {
-            out = out.replace(OLD_SAVE_META_STOCK, () => `${COALESCE_HDR_V909}\n\nexport async function saveMetadata() {\n    return await saveChatConditional();\n}\n\nexport async function saveChatConditional() {\n    return await _stSaveChatConditionalCore();\n}\n\nasync function _stSaveChatConditionalCore() {\n    try {\n        await waitUntilCondition(() => !isChatSaving, DEFAULT_SAVE_EDIT_TIMEOUT, 100);\n    } catch {\n        console.warn('Timeout waiting for chat to save');\n        return;\n    }\n\n    try {\n        cancelDebouncedChatSave();\n        isChatSaving = true;\n        if (selected_group) {\n            await saveGroupChat(selected_group, true);\n        } else {\n            await saveChat();\n        }\n        saveTokenCache();\n        saveItemizedPrompts(getCurrentChatId());\n    } catch (error) {\n        console.error('Error saving chat', error);\n    } finally {\n        isChatSaving = false;\n    }\n}`);
+            out = out.replace(OLD_SAVE_META_STOCK, () => `${COALESCE_HDR_V909}\n\nexport async function saveMetadata() {\n    return await saveChatConditional();\n}\n\nexport async function saveChatConditional() {\n    return await _stSaveChatConditionalCore();\n}\n\nasync function _stSaveChatConditionalCore() {\n    /* _stSaveReliabilityV1556 */\n    try {\n        await waitUntilCondition(() => !isChatSaving, Math.max(DEFAULT_SAVE_EDIT_TIMEOUT, 30000), 100);\n    } catch {\n        console.warn('Timeout waiting for chat to save');\n        return false;\n    }\n\n    let _stSaveRes;\n    try {\n        cancelDebouncedChatSave();\n        isChatSaving = true;\n        if (selected_group) {\n            _stSaveRes = await saveGroupChat(selected_group, true);\n        } else {\n            _stSaveRes = await saveChat();\n        }\n        if (_stSaveRes !== false) {\n            saveTokenCache();\n            saveItemizedPrompts(getCurrentChatId());\n        }\n    } catch (error) {\n        console.error('Error saving chat', error);\n        _stSaveRes = false;\n    } finally {\n        isChatSaving = false;\n    }\n    return _stSaveRes !== false;\n}`);
             changed = true;
         }
     }
@@ -607,6 +629,247 @@ function patchGetChatAndSaveChat(src) {
         }
         if (out.includes(oldTrimmed)) {
             out = out.replace(oldTrimmed, () => `    const trimmedChat = Array.isArray(chatData)\n        ? chatData\n        : (mesId !== undefined && mesId >= 0 && mesId < chat.length)\n            ? chat.slice(0, Number(mesId) + 1)\n            : chat.slice();\n\n${SAFE_GUARD_BLOCK}\n\n    /** @type {ChatHeader} */\n    const chatHeader = {`);
+            changed = true;
+        }
+    }
+
+    return { content: out, changed };
+}
+
+/**
+ * Captures `_stSnapAvatar` / `_stSnapCharName` in `saveChat()` for both ST 1.20.1+ and ST <= 1.19
+ * and replaces live `characters[this_chid]` reads inside `saveChat()` with the snapshot.
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
+function ensureSaveChatSnapshot(src) {
+    let out = src;
+    let changed = false;
+
+    if (!out.includes('const _stSnapAvatar =')) {
+        const snapSpecs = [
+            [
+                "    const metadata = { ...chat_metadata, ...(withMetadata || {}) };\n    const fileName = chatName ?? characters[this_chid]?.chat;\n    const characterId = this_chid;\n    const chatId = getCurrentChatId();\n    const isLoadStarted = watchChatLoads();\n\n    if (!fileName && name2 === neutralCharacterName) {\n        // TODO: Do something for a temporary chat with no character.\n        return;\n    }\n\n    if (!fileName) {\n        console.warn('saveChat called without chat_name and no chat file found');\n        return;\n    }\n\n    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.\n    if (isChatLoading && !Array.isArray(chatData)) {\n        console.warn('saveChat skipped: the chat is still loading');\n        return;\n    }\n\n    characters[this_chid].date_last_chat = Date.now();",
+                () => "    const _stSnapChar = characters[this_chid];\n    const _stSnapAvatar = String(_stSnapChar?.avatar || '');\n    const _stSnapCharName = String(_stSnapChar?.name || '');\n    const metadata = { ...chat_metadata, ...(withMetadata || {}) };\n    const fileName = chatName ?? _stSnapChar?.chat;\n    const characterId = this_chid;\n    const chatId = getCurrentChatId();\n    const isLoadStarted = watchChatLoads();\n\n    if (!fileName && name2 === neutralCharacterName) {\n        // TODO: Do something for a temporary chat with no character.\n        return false;\n    }\n\n    if (!fileName || !_stSnapAvatar) {\n        console.warn('saveChat called without chat_name or character snapshot');\n        return false;\n    }\n\n    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.\n    if (isChatLoading && !Array.isArray(chatData)) {\n        console.warn('saveChat skipped: the chat is still loading');\n        return false;\n    }\n\n    if (_stSnapChar) _stSnapChar.date_last_chat = Date.now();",
+            ],
+        ];
+        const snapUpdated = applyAnchorReplacements(out, snapSpecs);
+        if (snapUpdated) {
+            out = snapUpdated;
+            changed = true;
+        } else {
+            const saveFn = findFunctionBlock(out, 'saveChat');
+            if (saveFn && !saveFn.bodyText.includes('const _stSnapAvatar =')) {
+                const legacyHeaderRe = /    const metadata = \{ \.\.\.chat_metadata, \.\.\.\(withMetadata \|\| \{\}\) \};\r?\n    const fileName = chatName \?\? characters\[this_chid\]\?\.chat;/;
+                if (legacyHeaderRe.test(saveFn.bodyText)) {
+                    let body = saveFn.bodyText.replace(
+                        legacyHeaderRe,
+                        () => [
+                            '    const _stSnapChar = characters[this_chid];',
+                            "    const _stSnapAvatar = String(_stSnapChar?.avatar || '');",
+                            "    const _stSnapCharName = String(_stSnapChar?.name || '');",
+                            '    const metadata = { ...chat_metadata, ...(withMetadata || {}) };',
+                            '    const fileName = chatName ?? _stSnapChar?.chat;',
+                        ].join('\n'),
+                    );
+                    body = body
+                        .replace(
+                            /if \(!fileName\) \{\r?\n(\s*)console\.warn\('saveChat called without chat_name and no chat file found'\);\r?\n(\s*)return(?: false)?;\r?\n(\s*)\}/,
+                            "if (!fileName || !_stSnapAvatar) {\n$1console.warn('saveChat called without chat_name or character snapshot');\n$2return false;\n$3}",
+                        )
+                        .replace(
+                            'characters[this_chid].date_last_chat = Date.now();',
+                            'if (_stSnapChar) _stSnapChar.date_last_chat = Date.now();',
+                        );
+                    out = out.slice(0, saveFn.bodyStart) + body + out.slice(saveFn.bodyEnd);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if (out.includes("const _stSnapAvatar = String(_stSnapChar?.avatar || '');")) {
+        const saveFn = findFunctionBlock(out, 'saveChat');
+        if (saveFn) {
+            let body = saveFn.bodyText;
+            const liveReplacements = [
+                ["avatar_url: String((typeof _stSnapAvatar !== 'undefined' && _stSnapAvatar) ? _stSnapAvatar : (characters[this_chid]?.avatar || '')),", 'avatar_url: _stSnapAvatar,'],
+                ["ch_name: (typeof _stSnapCharName !== 'undefined' && _stSnapCharName) ? _stSnapCharName : characters[this_chid]?.name,", 'ch_name: _stSnapCharName,'],
+                ["avatar_url: (typeof _stSnapAvatar !== 'undefined' && _stSnapAvatar) ? _stSnapAvatar : characters[this_chid]?.avatar,", 'avatar_url: _stSnapAvatar,'],
+                ["avatar_url: String(characters[this_chid].avatar || ''),", 'avatar_url: _stSnapAvatar,'],
+                ["avatar_url: String(characters[this_chid]?.avatar || ''),", 'avatar_url: _stSnapAvatar,'],
+                ['                    ch_name: characters[this_chid].name,', '                    ch_name: _stSnapCharName,'],
+                ['                    ch_name: characters[this_chid]?.name,', '                    ch_name: _stSnapCharName,'],
+                ['                    avatar_url: characters[this_chid].avatar,', '                    avatar_url: _stSnapAvatar,'],
+                ['                    avatar_url: characters[this_chid]?.avatar,', '                    avatar_url: _stSnapAvatar,'],
+                ['avatarUrl: characters[this_chid]?.avatar,', 'avatarUrl: _stSnapAvatar,'],
+                ['avatarUrl: characters[this_chid].avatar,', 'avatarUrl: _stSnapAvatar,'],
+            ];
+            for (const [oldLive, newSnap] of liveReplacements) {
+                if (body.includes(oldLive)) {
+                    body = body.replaceAll(oldLive, newSnap);
+                }
+            }
+            if (body !== saveFn.bodyText) {
+                out = out.slice(0, saveFn.bodyStart) + body + out.slice(saveFn.bodyEnd);
+                changed = true;
+            }
+        }
+    }
+
+    return { content: out, changed };
+}
+
+/**
+ * @param {string} src
+ * @returns {{ content: string, changed: boolean }}
+ */
+function patchSaveReliabilityV1556(src) {
+    let out = src;
+    let changed = false;
+
+    const snapRes = ensureSaveChatSnapshot(out);
+    if (snapRes.changed) {
+        out = snapRes.content;
+        changed = true;
+    }
+
+    const coreFn = findFunctionBlock(out, '_stSaveChatConditionalCore');
+    if (coreFn && !coreFn.bodyText.includes('_stSaveReliabilityV1556')) {
+        let body = coreFn.bodyText;
+        const hasBodyLogic = body.includes('waitUntilCondition') || body.includes('saveChat(');
+        if (hasBodyLogic) {
+            body = body.replace(
+                /waitUntilCondition\(([^,\n]+),\s*DEFAULT_SAVE_EDIT_TIMEOUT,\s*100\)/,
+                'waitUntilCondition($1, Math.max(DEFAULT_SAVE_EDIT_TIMEOUT, 30000), 100)',
+            );
+            body = body.replace(
+                /(console\.warn\('Timeout waiting for chat to save'\);\r?\n[ \t]*)return;/,
+                '$1return false;',
+            );
+            body = body.replace(
+                /(if \(!isSameChat\(\)\) \{\r?\n[ \t]*)return;/,
+                '$1return false;',
+            );
+            let trackedSaveRes = false;
+            if (body.includes('await Promise.race([savePromise, saveTimeout]);')) {
+                body = body.replace(
+                    /(    try \{\r?\n        cancelDebouncedChatSave\(\);)/,
+                    '    let _stSaveRes;\n$1',
+                );
+                body = body.replace(
+                    'await Promise.race([savePromise, saveTimeout]);',
+                    '_stSaveRes = await Promise.race([savePromise, saveTimeout]);',
+                );
+                trackedSaveRes = body.includes('let _stSaveRes;');
+            } else if (/if \(selected_group\) \{\r?\n\s*await saveGroupChat\(([^)]*)\);\r?\n\s*\} else \{\r?\n\s*await saveChat\(([^)]*)\);\r?\n\s*\}/.test(body)) {
+                body = body.replace(
+                    /(    try \{\r?\n        cancelDebouncedChatSave\(\);)/,
+                    '    let _stSaveRes;\n$1',
+                );
+                body = body.replace(
+                    /if \(selected_group\) \{\r?\n\s*await saveGroupChat\(([^)]*)\);\r?\n\s*\} else \{\r?\n\s*await saveChat\(([^)]*)\);\r?\n\s*\}/,
+                    '_stSaveRes = selected_group ? await saveGroupChat($1) : await saveChat($2);',
+                );
+                trackedSaveRes = body.includes('let _stSaveRes;');
+            }
+            if (trackedSaveRes) {
+                if (body.includes('if (isSameChat() && !isChatLoading) {')) {
+                    body = body.replace(
+                        'if (isSameChat() && !isChatLoading) {',
+                        'if (_stSaveRes !== false && isSameChat() && !isChatLoading) {',
+                    );
+                } else {
+                    body = body.replace(
+                        /(        saveTokenCache\(\);\r?\n        saveItemizedPrompts\([^)]*\);)/,
+                        '        if (_stSaveRes !== false) {\n$1\n        }',
+                    );
+                }
+                body = body.replace(
+                    /(console\.error\('Error saving chat', error\);)/,
+                    '$1\n        _stSaveRes = false;',
+                );
+                body = body.replace(/\s*$/, '\n    return _stSaveRes !== false;\n');
+            }
+        }
+        body = body.replace(/^\r?\n?/, '\n    /* _stSaveReliabilityV1556 */\n');
+        out = out.slice(0, coreFn.bodyStart) + body + out.slice(coreFn.bodyEnd);
+        changed = true;
+    }
+
+    const saveFn = findFunctionBlock(out, 'saveChat');
+    if (saveFn) {
+        let body = saveFn.bodyText;
+        body = body.replace(
+            /(Blocked unsafe saveChat\(\) while loading\/uninitialized to protect save:', fileName\);\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
+            /(saveChat skipped: another character is selected for a moment'\);\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
+            /(if \(!fileName && name2 === neutralCharacterName\) \{[\s\S]*?)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
+            /(if \(!fileName(?: \|\| !_stSnapAvatar)?\) \{\r?\n[ \t]*console\.warn\('saveChat called without chat_name[^']*'\);\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        body = body.replace(
+            /(if \(isChatLoading && !Array\.isArray\(chatData\)\) \{\r?\n[ \t]*console\.warn\('saveChat skipped: the chat is still loading'\);\r?\n[ \t]*)return;/,
+            '$1return false;',
+        );
+        if (body.includes('_stEnqueueClientChatSave(_stSaveQueueKey,')) {
+            body = body.replace(
+                /(if \(result\.ok\) \{[^{}]*?)return(?: true)?;/,
+                '$1return null;',
+            );
+            body = body.replace(
+                'if (!_stFailedResult) return;',
+                'if (!_stFailedResult) return true;',
+            );
+        } else {
+            body = body.replace(
+                /(if \(result\.ok\) \{[^{}]*?)return;/,
+                '$1return true;',
+            );
+        }
+        body = body.replace(
+            /(\} catch \(error\) \{\r?\n[ \t]*console\.error\(error\);\r?\n[ \t]*toastr\.error\(t`Check the server connection and reload the page to prevent data loss\.`, t`Chat could not be saved`\);)(\r?\n[ \t]*\})/,
+            '$1\n        return false;$2',
+        );
+        if (body !== saveFn.bodyText) {
+            out = out.slice(0, saveFn.bodyStart) + body + out.slice(saveFn.bodyEnd);
+            changed = true;
+        }
+    }
+
+    const closeFn = findFunctionBlock(out, 'closeCurrentChat');
+    if (closeFn && !closeFn.bodyText.includes("typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout")) {
+        let body = closeFn.bodyText;
+        const waitRe = /([ \t]*)await waitUntilCondition\([^;\n]*debounce_timeout\.extended,\s*10\)(?:\.catch\(\(\) => \{\}\))?;/;
+        const hadWait = waitRe.test(body);
+        if (hadWait) {
+            body = body.replace(
+                waitRe,
+                "$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});",
+            );
+        }
+        const clearRe = /([ \t]*)await clearChat\(\{ clearData: true \}\);/;
+        if (clearRe.test(body)) {
+            const flushLines = [
+                ...(hadWait ? [] : ["$1await waitUntilCondition(() => !isChatSaving && (typeof _stActiveChatSaves === 'undefined' || _stActiveChatSaves === 0), Math.max(debounce_timeout.extended, 15000), 10).catch(() => {});"]),
+                "$1if (typeof chatSaveTimeout !== 'undefined' && chatSaveTimeout) {",
+                '$1    cancelDebouncedChatSave();',
+                '$1    await saveChatConditional();',
+                '$1}',
+                '$1await clearChat({ clearData: true });',
+            ].join('\n');
+            body = body.replace(clearRe, flushLines);
+        }
+        if (body !== closeFn.bodyText) {
+            out = out.slice(0, closeFn.bodyStart) + body + out.slice(closeFn.bodyEnd);
             changed = true;
         }
     }
@@ -672,31 +935,10 @@ function patchIntegrityAndSwitchGuards(src) {
             changed = true;
         }
 
-        const snapSpecs = [
-            [
-                "    const metadata = { ...chat_metadata, ...(withMetadata || {}) };\n    const fileName = chatName ?? characters[this_chid]?.chat;\n    const characterId = this_chid;\n    const chatId = getCurrentChatId();\n    const isLoadStarted = watchChatLoads();\n\n    if (!fileName && name2 === neutralCharacterName) {\n        // TODO: Do something for a temporary chat with no character.\n        return;\n    }\n\n    if (!fileName) {\n        console.warn('saveChat called without chat_name and no chat file found');\n        return;\n    }\n\n    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.\n    if (isChatLoading && !Array.isArray(chatData)) {\n        console.warn('saveChat skipped: the chat is still loading');\n        return;\n    }\n\n    characters[this_chid].date_last_chat = Date.now();",
-                () => "    const _stSnapChar = characters[this_chid];\n    const _stSnapAvatar = String(_stSnapChar?.avatar || '');\n    const _stSnapCharName = String(_stSnapChar?.name || '');\n    const metadata = { ...chat_metadata, ...(withMetadata || {}) };\n    const fileName = chatName ?? _stSnapChar?.chat;\n    const characterId = this_chid;\n    const chatId = getCurrentChatId();\n    const isLoadStarted = watchChatLoads();\n\n    if (!fileName && name2 === neutralCharacterName) {\n        // TODO: Do something for a temporary chat with no character.\n        return;\n    }\n\n    if (!fileName || !_stSnapAvatar) {\n        console.warn('saveChat called without chat_name or character snapshot');\n        return;\n    }\n\n    // A chat snapshot passed in is saved as given. The chat in memory is incomplete while a chat loads.\n    if (isChatLoading && !Array.isArray(chatData)) {\n        console.warn('saveChat skipped: the chat is still loading');\n        return;\n    }\n\n    if (_stSnapChar) _stSnapChar.date_last_chat = Date.now();",
-            ],
-        ];
-        const snapUpdated = applyAnchorReplacements(out, snapSpecs);
-        if (snapUpdated) {
-            out = snapUpdated;
+        const snapRes = ensureSaveChatSnapshot(out);
+        if (snapRes.changed) {
+            out = snapRes.content;
             changed = true;
-        }
-
-        if (out.includes("const _stSnapAvatar = String(_stSnapChar?.avatar || '');")) {
-            for (const [oldLive, newSnap] of [
-                ["avatar_url: String(characters[this_chid].avatar || ''),", 'avatar_url: _stSnapAvatar,'],
-                ['                    ch_name: characters[this_chid].name,', '                    ch_name: _stSnapCharName,'],
-                ['                    avatar_url: characters[this_chid].avatar,', '                    avatar_url: _stSnapAvatar,'],
-                ['            const _v8Delta = await tryDeltaSaveChat({\n                avatarUrl: characters[this_chid]?.avatar,', '            const _v8Delta = await tryDeltaSaveChat({\n                avatarUrl: _stSnapAvatar,'],
-                ['                void recordFullChatSynced({\n                    avatarUrl: characters[this_chid]?.avatar,', '                void recordFullChatSynced({\n                    avatarUrl: _stSnapAvatar,'],
-            ]) {
-                if (out.includes(oldLive)) {
-                    out = out.replace(oldLive, () => newSnap);
-                    changed = true;
-                }
-            }
         }
 
         const loadingCheckLine = "        (typeof _stIsChatLoading !== 'undefined' && _stIsChatLoading) ||";
@@ -1022,6 +1264,7 @@ export async function patchChatsBufferClient(ctx) {
             patchIntegrityAndSwitchGuards,
             applySafeGuardMarkers,
             patchPreSendSpeedups,
+            patchSaveReliabilityV1556,
             patchThinClientHooks,
         ]) {
             const res = step(out);

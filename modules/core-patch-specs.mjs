@@ -418,6 +418,8 @@ export const CORE_HOOK_PREDICATES = {
             && !hasLegacySaveDispatchCli
             && !hasBrokenSaveCondV1310
             && (!src.includes('async function _stSaveChatConditionalCore({ newChat = false } = {}) {') || src.includes(PATCH_ANCHOR_MARKERS.PRE_SEND_SAVE_OPT_V119))
+            && (!src.includes('async function _stSaveChatConditionalCore(') || src.includes(PATCH_ANCHOR_MARKERS.SAVE_RELIABILITY_V1556))
+            && (!src.includes('export async function saveChat(') || !src.includes("const fileName = chatName ?? characters[this_chid]?.chat;") || src.includes('const _stSnapAvatar ='))
             && !src.includes("headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1' },")
             && (!src.includes("headers: { ...getRequestHeaders(), 'X-ST-NDJSON': '1'") || /\/api\/chats\/get[\s\S]{0,500}X-ST-Mobile-Hydrate/.test(src))
             && (!src.includes('export async function getCharacters()') || src.includes(PATCH_ANCHOR_MARKERS.THIN_CHARS_FETCH_V141))
