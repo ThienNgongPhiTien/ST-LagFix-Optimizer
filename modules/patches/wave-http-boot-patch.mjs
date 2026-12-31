@@ -665,7 +665,9 @@ export async function applyWave8Patches(ctx) {
                 const saveChatPreAnchor = src.includes('        let _stApproxBytes = 0;')
                     ? '        let _stApproxBytes = 0;'
                     : '        let _stEstHeavy = trimmedChat.length >= 120;';
-                const saveChatOkAnchor = "        if (result.ok) {\n            if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n            return;\n        }";
+                const saveChatOkMatch = src.match(/        if \(result\.ok\) \{\r?\n            if \(typeof _stSnapChatSynced === 'function'\) setTimeout\(_stSnapChatSynced, 0\);\r?\n            (return(?: null| true)?;)\r?\n        \}/);
+                const saveChatOkAnchor = saveChatOkMatch ? saveChatOkMatch[0] : null;
+                const saveChatOkReturn = saveChatOkMatch ? saveChatOkMatch[1] : 'return;';
                 const settingsBlockAnchor = findSaveSettingsTryBlock(src);
 
                 if (
@@ -673,7 +675,7 @@ export async function applyWave8Patches(ctx) {
                     !src.includes(clearAnchor) ||
                     !src.includes(getChatAnchor) ||
                     !src.includes(saveChatPreAnchor) ||
-                    !src.includes(saveChatOkAnchor) ||
+                    !saveChatOkAnchor ||
                     !settingsBlockAnchor
                 ) {
                     return { status: 'incompatible' };
@@ -686,8 +688,8 @@ export async function applyWave8Patches(ctx) {
                     out = out.replace(settingsLoadedAnchor, () => `${settingsLoadedAnchor}\n        if (globalThis.__ST_V8_DISABLE_SETTINGS_PATCH__ !== true && settings && typeof settings === 'object') {\n            void primeSettingsBaseline(settings).catch(() => {});\n        }`);
                 }
                 out = out.replace(getChatAnchor, () => `${getChatAnchor}\n        if (!selected_group && Array.isArray(chat) && chat.length > 0 && characters[this_chid]?.chat) {\n            void recordFullChatSynced({\n                avatarUrl: characters[this_chid].avatar,\n                fileName: characters[this_chid].chat,\n                metadata: chat_metadata,\n                trimmedChat: chat,\n                getHeadersFn: getRequestHeaders,\n            });\n        }`);
-                out = out.replace(saveChatPreAnchor, () => `        let _v8IntegrityErr = false;\n        if (!force && chatData === undefined && mesId === undefined && globalThis.__ST_V8_DISABLE_DELTA_SAVE__ !== true) {\n            const _v8Delta = await tryDeltaSaveChat({\n                avatarUrl: typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : characters[this_chid]?.avatar,\n                fileName,\n                metadata,\n                trimmedChat,\n                force,\n                getHeadersFn: getRequestHeaders,\n            });\n            if (_v8Delta?.handled) {\n                if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n                return;\n            }\n            if (_v8Delta?.integrityError) _v8IntegrityErr = true;\n        }\n${saveChatPreAnchor}`);
-                out = out.replace(saveChatOkAnchor, () => `        if (result.ok) {\n            const _v8SaveMeta = await result.json().catch(() => null);\n            if (!chatData && mesId === undefined) {\n                void recordFullChatSynced({\n                    avatarUrl: typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : characters[this_chid]?.avatar,\n                    fileName,\n                    metadata,\n                    trimmedChat,\n                    diskSize: Number(_v8SaveMeta?.bytes),\n                    totalLines: Number(_v8SaveMeta?.lines),\n                    getHeadersFn: getRequestHeaders,\n                });\n            }\n            if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n            return;\n        }`);
+                out = out.replace(saveChatPreAnchor, () => `        let _v8IntegrityErr = false;\n        if (!force && chatData === undefined && mesId === undefined && globalThis.__ST_V8_DISABLE_DELTA_SAVE__ !== true) {\n            const _v8Delta = await tryDeltaSaveChat({\n                avatarUrl: typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : characters[this_chid]?.avatar,\n                fileName,\n                metadata,\n                trimmedChat,\n                force,\n                getHeadersFn: getRequestHeaders,\n            });\n            if (_v8Delta?.handled) {\n                if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n                ${saveChatOkReturn}\n            }\n            if (_v8Delta?.integrityError) _v8IntegrityErr = true;\n        }\n${saveChatPreAnchor}`);
+                out = out.replace(saveChatOkAnchor, () => `        if (result.ok) {\n            const _v8SaveMeta = await result.json().catch(() => null);\n            if (!chatData && mesId === undefined) {\n                void recordFullChatSynced({\n                    avatarUrl: typeof _stSnapAvatar !== 'undefined' ? _stSnapAvatar : characters[this_chid]?.avatar,\n                    fileName,\n                    metadata,\n                    trimmedChat,\n                    diskSize: Number(_v8SaveMeta?.bytes),\n                    totalLines: Number(_v8SaveMeta?.lines),\n                    getHeadersFn: getRequestHeaders,\n                });\n            }\n            if (typeof _stSnapChatSynced === 'function') setTimeout(_stSnapChatSynced, 0);\n            ${saveChatOkReturn}\n        }`);
                 out = out.replace(settingsBlockAnchor, () => `    try {
         // [ST-LagFix v8.0.0] _stSettingsNoopGuardV53 + S4 sliced settings delta-patch
         const _v8FullSettingsSave = async () => {

@@ -648,18 +648,23 @@ test('V15.5.5-5 [style.css Contract & Invariants]: Android Desktop anti-shrink r
 
     assert.match(
         css,
-        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*\{[^}]*overflow-x:\s*clip\s*!important;/s,
-        'style.css must lock overflow-x: clip on html.st-android-desktop-guard:not(.st-v9-compat)',
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*\{[^}]*max-width:\s*100%\s*!important;/s,
+        'style.css must lock max-width: 100% !important on html.st-android-desktop-guard:not(.st-v9-compat)',
     );
     assert.match(
         css,
-        /@media\s*\(\s*min-width:\s*1001px\s*\)\s*\{[\s\S]*html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*>\s*body:not\(\.scrollY\)\s*\{[^}]*position:\s*relative;/,
-        'style.css must set position: relative on body:not(.scrollY) at min-width: 1001px for Android Desktop Mode',
+        /@media\s*\(\s*min-width:\s*1001px\s*\)\s*\{[\s\S]*html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*\{[^}]*overflow-x:\s*clip\s*!important;[\s\S]*html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s*>\s*body:not\(\.scrollY\)\s*\{[^}]*position:\s*relative;[^}]*overflow-x:\s*clip\s*!important;/,
+        'style.css must apply overflow-x: clip !important and body position: relative inside @media (min-width: 1001px) for Android Desktop Mode',
+    );
+    assert.equal(
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#chat\s*>\s*\.mes\s+\.mes_text\s*\{[^}]*overflow-x:\s*auto;/s.test(css),
+        false,
+        'style.css must NOT set overflow-x: auto directly on #chat > .mes .mes_text',
     );
     assert.match(
         css,
-        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#chat\s*>\s*\.mes\s+\.mes_text\s*\{[^}]*overflow-x:\s*auto;/s,
-        'style.css must isolate wide message content via overflow-x: auto on #chat > .mes .mes_text',
+        /html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#chat\s*>\s*\.mes\s+\.mes_text\s*>\s*table,[\s\S]*?html\.st-android-desktop-guard:not\(\.st-v9-compat\)\s+#chat\s*>\s*\.mes\s+\.mes_text\s*>\s*pre\s*\{[^}]*overflow-x:\s*auto;[^}]*max-width:\s*100%;/s,
+        'style.css must scope overflow-x: auto strictly to #chat > .mes .mes_text > table and > pre',
     );
     assert.match(
         css,

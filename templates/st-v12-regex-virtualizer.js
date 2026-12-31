@@ -1084,6 +1084,7 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
                 el._stLastTotalH = undefined;
                 el._stLastListLen = undefined;
                 el._stLastOffsets = undefined;
+                if (el.style.minHeight) el.style.minHeight = '';
                 if (el.childElementCount) el.replaceChildren();
             }
         }
@@ -1193,6 +1194,52 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
         secMetrics[i] = { offsets, totalH, gap };
     }
 
+    const vpRect = scrollRoot ? scrollRoot.getBoundingClientRect() : null;
+    const isVpValid = Boolean(vpRect && vpRect.height > 80);
+    if (isVpValid && vpRect) state.cachedVpH = vpRect.height;
+
+    const totalScripts = secLists.reduce((acc, l) => acc + l.length, 0);
+    const TOTAL_BUDGET = Math.max(28, Math.min(96, Math.ceil((state.cachedVpH || 800) / Math.max(24, avgRowH)) + 12));
+    const bypassVirt = Boolean(
+        globalThis.__ST_V9_COMPAT_MODE__ === true
+        || globalThis.__ST_V12_DISABLE_REGEX_UI_VIRT__ === true
+        || (totalScripts > 0 && totalScripts <= TOTAL_BUDGET),
+    );
+
+    const sync = state.syncWindowRange || ((el, scripts, start, end, isFull, metrics) => syncRegexWindowRange(el, scripts, start, end, isFull, metrics, {
+        rowHeight: state.rowH,
+        buildRow: state.buildRow,
+        patchRow: state.patchRow,
+    }));
+
+    if (bypassVirt) {
+        for (let i = 0; i < sectionDefs.length; i++) {
+            const el = secEls[i];
+            const scripts = secLists[i];
+            const metrics = secMetrics[i];
+            if (!el) continue;
+            el._stLastTotalH = undefined;
+            el._stLastListLen = undefined;
+            el._stLastOffsets = undefined;
+            if (el.style.minHeight) el.style.minHeight = '';
+            if (shouldForceMeasure) {
+                delete el.dataset.stRvKey;
+                el._stRvStart = undefined;
+                el._stRvEnd = undefined;
+            }
+            if (scripts.length === 0) {
+                el._stRvStart = 0;
+                el._stRvEnd = 0;
+                sync(el, scripts, 0, 0, false, metrics);
+            } else {
+                el._stRvStart = 0;
+                el._stRvEnd = scripts.length;
+                sync(el, scripts, 0, scripts.length, true, metrics);
+            }
+        }
+        return;
+    }
+
     const cachedTopInRoot = (state.cachedTopInRoot ||= new Map());
     if (!shouldForceMeasure && scrollRoot) {
         let scrollDelta = 0;
@@ -1220,6 +1267,7 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
         if (Math.abs(scrollDelta) >= 1) {
             curScrollTop = Math.max(0, curScrollTop + scrollDelta);
             scrollRoot.scrollTop = curScrollTop;
+            curScrollTop = scrollRoot.scrollTop;
         }
     }
 
@@ -1238,27 +1286,16 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
         }
     }
 
-    let isVpValid = false;
-    if (scrollRoot) {
-        const vpRect = scrollRoot.getBoundingClientRect();
-        isVpValid = Boolean(vpRect && vpRect.height > 80);
-        if (isVpValid) state.cachedVpH = vpRect.height;
+    if (scrollRoot && isVpValid && vpRect) {
         for (let i = 0; i < sectionDefs.length; i++) {
             const el = secEls[i];
-            if (el && isVpValid) {
+            if (el) {
                 const r = el.getBoundingClientRect();
                 cachedTopInRoot.set(sectionDefs[i].sel, curScrollTop + (r.top - vpRect.top));
             }
         }
     }
 
-    const sync = state.syncWindowRange || ((el, scripts, start, end, isFull, metrics) => syncRegexWindowRange(el, scripts, start, end, isFull, metrics, {
-        rowHeight: state.rowH,
-        buildRow: state.buildRow,
-        patchRow: state.patchRow,
-    }));
-
-    const TOTAL_BUDGET = 28;
     const visTop = curScrollTop;
     const visBot = curScrollTop + state.cachedVpH;
     const mountOverscan = Math.max(200, Math.round(state.cachedVpH * 0.35));
@@ -1271,6 +1308,8 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
         const scripts = secLists[i];
         const metrics = secMetrics[i];
         if (!el) continue;
+        const prevCount = (typeof el._stRvStart === 'number' && typeof el._stRvEnd === 'number')
+            ? (el._stRvEnd - el._stRvStart) : 0;
         if (shouldForceMeasure) {
             delete el.dataset.stRvKey;
             el._stRvStart = undefined;
@@ -1293,8 +1332,6 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
             const { offsets, totalH } = metrics;
             const secTop = topInRoot;
             const secBot = topInRoot + totalH;
-            const prevCount = (typeof el._stRvStart === 'number' && typeof el._stRvEnd === 'number')
-                ? (el._stRvEnd - el._stRvStart) : 0;
             const ov = (!shouldForceMeasure && prevCount > 0) ? unmountOverscan : mountOverscan;
             if (!(state._calibrating && prevCount > 0) && (secBot < visTop - ov || secTop > visBot + ov)) {
                 el._stRvStart = 0;
@@ -1375,7 +1412,7 @@ export function renderRegexWindows(state, shouldForceMeasure = false) {
             continue;
         }
         const maxForThis = Math.min(s.scripts.length, s.alloc);
-        const pad = Math.max(1, Math.floor(Math.max(0, maxForThis - s.visCount) / 2));
+        const pad = maxForThis > s.visCount ? Math.max(1, Math.floor((maxForThis - s.visCount) / 2)) : 0;
         let start = Math.max(0, s.visStart - pad);
         let end = Math.min(s.scripts.length, start + maxForThis);
         if (end === s.scripts.length) start = Math.max(0, end - maxForThis);
@@ -1444,6 +1481,7 @@ export function bindRegexDrawerObservers({
         }, { passive: true });
         if (typeof ResizeObserver === 'function') {
             const roTargets = /** @type {Element[]} */ ([
+                drawer,
                 document.getElementById('extensions_settings'),
                 document.getElementById('extensions_settings2'),
                 drawer.querySelector('.extensions_block'),
@@ -1461,7 +1499,9 @@ export function bindRegexDrawerObservers({
             }).observe(drawer, { attributes: true, attributeFilter: ['class'] });
         }
     }
-    document.getElementById('extensions-settings-button')?.addEventListener('click', () => {
+    document.getElementById('extensions-settings-button')?.addEventListener('click', (ev) => {
+        const tgt = /** @type {any} */ (ev?.target);
+        if (tgt && tgt.nodeType === 1 && tgt.closest?.('#rm_extensions_block')) return;
         setTimeout(() => {
             if (isDrawerVisible()) onSyncIfOpen();
         }, 0);

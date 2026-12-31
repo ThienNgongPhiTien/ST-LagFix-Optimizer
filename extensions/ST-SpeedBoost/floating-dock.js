@@ -9,6 +9,7 @@ export const FLOATING_DOCK_STORAGE_KEY = 'st_sb_floating_dock_v1';
 export const DEFAULT_EXCLUDED_RULES = Object.freeze([
     '.acu-desk-pet',
     '#lhlv-fab',
+    '#gcba-fab',
 ]);
 
 export const DOCK_STYLE_PROPS = Object.freeze([

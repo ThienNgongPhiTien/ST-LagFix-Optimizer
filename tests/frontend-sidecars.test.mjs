@@ -1314,7 +1314,10 @@ test('P49 [v9.0.2 Card Import Auto-Scroll & Highlight Pin]: scrollToAvatar and s
             clientHeight: 350,
             clientWidth: 300,
             getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
-            getBoundingClientRect: () => ({ top: 0, height: 72, width: 280 }),
+            getBoundingClientRect: () => {
+                const h = el.style?.height ? Number.parseFloat(el.style.height) : NaN;
+                return { top: 0, height: Number.isFinite(h) && h >= 0 ? h : 72, width: 280 };
+            },
             appendChild(n) {
                 if (n && n.nodeType === 11) {
                     for (const c of n.childNodes) {

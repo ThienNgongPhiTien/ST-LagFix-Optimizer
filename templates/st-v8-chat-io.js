@@ -480,6 +480,7 @@ let lastSaveCompletedAt = 0;
 let inFlightSaveFingerprint = null;
 /** @type {Promise<any> | null} */
 let inFlightSavePromise = null;
+let activeCoalescedCount = 0;
 
 /**
  * @param {string} fileKey
@@ -573,9 +574,7 @@ export function estimateChatSaveBytes(fileName, chatHeader, trimmedChat) {
     let approxBytes = getLoadedChatBytes(fileName);
     if (approxBytes >= 12 * 1024 * 1024) return approxBytes;
     const list = Array.isArray(trimmedChat) ? trimmedChat : [];
-    if (list.length >= 200) {
-        approxBytes = 16 * 1024 * 1024;
-    } else if (list.length > 0) {
+    if (list.length > 0) {
         const estimateMsg = (m) => {
             if (!m) return 0;
             let sz = m.mes?.length || 0;
@@ -584,10 +583,13 @@ export function estimateChatSaveBytes(fileName, chatHeader, trimmedChat) {
             }
             return sz;
         };
-        const m0 = estimateMsg(list[0]);
-        const mm = estimateMsg(list[list.length >> 1]);
-        const ml = estimateMsg(list[list.length - 1]);
-        approxBytes = Math.round(((m0 + mm + ml) / 3) * list.length * 1.35);
+        const len = list.length;
+        const indices = [...new Set([0, len >> 2, len >> 1, (len * 3) >> 2, len - 1])];
+        let sum = 0;
+        for (let i = 0; i < indices.length; i++) {
+            sum += estimateMsg(list[indices[i]]);
+        }
+        approxBytes = Math.round((sum / indices.length) * len * 1.35);
     }
     if (approxBytes < 12 * 1024 * 1024 && chatHeader?.chat_metadata && typeof chatHeader.chat_metadata === 'object') {
         approxBytes += estimateJsonBytes(chatHeader.chat_metadata, 12 * 1024 * 1024, 6000);
@@ -731,12 +733,10 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
     const yieldSlice = async () => {
         if (chunkChars + smallChars >= 524288) flushChunk();
         const win = typeof window !== 'undefined' ? window : null;
-        if (win?.__ST_IS_SCROLLING__ && typeof win.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 1500) {
+        if (win?.__ST_IS_SCROLLING__ && typeof win.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 300) {
             const w0 = performance.now();
-            await win.__ST_WAIT_SCROLL_IDLE__(350);
+            await win.__ST_WAIT_SCROLL_IDLE__(150);
             scrollWaitUsedMs += Math.max(0, performance.now() - w0);
-        } else if (win?.__ST_STREAM_ACTIVE__ === true) {
-            await new Promise((r) => setTimeout(r, 12));
         } else {
             await yieldToMain();
         }
@@ -773,7 +773,7 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
                 } else {
                     await appendJson(el, depth + 1);
                 }
-                if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+                if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 300)) {
                     await yieldSlice();
                 }
             }
@@ -807,7 +807,7 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
                 pushStr(':');
                 await appendJson(v, depth + 1);
             }
-            if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+            if (performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 300)) {
                 await yieldSlice();
             }
         }
@@ -833,12 +833,12 @@ export async function buildCooperativeNdjsonBlob(items, { BlobCtor = globalThis.
         } else {
             pushStr(JSON.stringify(entry));
         }
-        if (chunkChars + smallChars >= 1048576 || performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 1500)) {
+        if (chunkChars + smallChars >= 1048576 || performance.now() - t0 > 4 || (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && scrollWaitUsedMs < 300)) {
             await yieldSlice();
         }
     }
-    if (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && typeof window.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 1500) {
-        await window.__ST_WAIT_SCROLL_IDLE__(350);
+    if (typeof window !== 'undefined' && window.__ST_IS_SCROLLING__ && typeof window.__ST_WAIT_SCROLL_IDLE__ === 'function' && scrollWaitUsedMs < 300) {
+        await window.__ST_WAIT_SCROLL_IDLE__(150);
     }
     flushChunk();
     return new BlobCtor(blobParts, { type: 'application/x-ndjson; charset=utf-8' });
@@ -892,6 +892,51 @@ export function computeLosslessSaveFingerprint(messages, chatMetadata, chatId, c
 }
 
 /**
+ * @returns {void}
+ */
+export function resetCoalescedChatSaveState() {
+    inFlightSavePromise = null;
+    inFlightSaveFingerprint = null;
+    lastSaveFingerprint = null;
+    lastSaveCompletedAt = 0;
+    activeCoalescedCount = 0;
+}
+
+/**
+ * @param {number} [timeoutMs]
+ * @returns {Promise<void>}
+ */
+export async function awaitCoalescedChatSaveIdle(timeoutMs = 15000) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let idleMicrotasks = 0;
+    while ((inFlightSavePromise || activeCoalescedCount > 0) && Date.now() < deadline) {
+        const prev = inFlightSavePromise;
+        if (!prev) {
+            if (idleMicrotasks < 4) {
+                idleMicrotasks++;
+                await Promise.resolve();
+            } else {
+                await new Promise((r) => setTimeout(r, 1));
+            }
+            continue;
+        }
+        idleMicrotasks = 0;
+        const remaining = Math.max(1, deadline - Date.now());
+        let timer;
+        try {
+            await Promise.race([
+                prev.catch(() => {}),
+                new Promise((resolve) => {
+                    timer = setTimeout(resolve, remaining);
+                }),
+            ]);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
+    }
+}
+
+/**
  * @param {{
  *   newChat?: boolean,
  *   isChatLoading?: boolean,
@@ -915,35 +960,55 @@ export async function runCoalescedChatSave({
         if (!cur || !cur.hasChatId) return null;
         return computeLosslessSaveFingerprint(cur.messages, cur.chatMetadata, cur.chatId, cur.characterId, cur.groupId);
     };
-    const fp = (!newChat && !isChatLoading) ? readFp() : null;
-    if (fp && inFlightSavePromise && inFlightSaveFingerprint === fp) {
-        await inFlightSavePromise;
-        if (readFp() === fp) return;
-    }
-    if (fp && lastSaveFingerprint === fp && (Date.now() - lastSaveCompletedAt) < 12000 && !isChatSaving) {
-        return;
-    }
-    const runPromise = coreSaveFn();
-    if (fp) {
-        inFlightSaveFingerprint = fp;
-        inFlightSavePromise = runPromise;
-    }
-    let res;
+    activeCoalescedCount++;
     try {
-        res = await runPromise;
-    } finally {
-        if (inFlightSavePromise === runPromise) {
-            inFlightSavePromise = null;
-            inFlightSaveFingerprint = null;
+        while (inFlightSavePromise) {
+            const prevPromise = inFlightSavePromise;
+            const prevFp = inFlightSaveFingerprint;
+            try { await prevPromise; } catch {}
+            const curFp = (!newChat && !isChatLoading) ? readFp() : null;
+            if (curFp && prevFp && curFp === prevFp && lastSaveFingerprint === curFp) {
+                return true;
+            }
         }
-    }
-    if (fp && !getChatLoadFailed()) {
-        if (readFp() === fp) {
-            lastSaveFingerprint = fp;
-            lastSaveCompletedAt = Date.now();
+        const fp = (!newChat && !isChatLoading) ? readFp() : null;
+        if (fp && lastSaveFingerprint === fp && (Date.now() - lastSaveCompletedAt) < 12000 && !isChatSaving) {
+            return true;
+        }
+        const runPromise = coreSaveFn();
+        inFlightSavePromise = runPromise;
+        inFlightSaveFingerprint = fp;
+        let res;
+        try {
+            res = await runPromise;
+        } catch (err) {
+            lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
+            throw err;
+        } finally {
+            if (inFlightSavePromise === runPromise) {
+                inFlightSavePromise = null;
+                inFlightSaveFingerprint = null;
+            }
+        }
+        const didSave = res !== false && !(res && typeof res === 'object' && res.saved === false);
+        if (!didSave) {
+            lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
+        } else if (fp && !getChatLoadFailed()) {
+            if (readFp() === fp) {
+                lastSaveFingerprint = fp;
+                lastSaveCompletedAt = Date.now();
+            } else {
+                lastSaveFingerprint = null;
+                lastSaveCompletedAt = 0;
+            }
         } else {
             lastSaveFingerprint = null;
+            lastSaveCompletedAt = 0;
         }
+        return res;
+    } finally {
+        activeCoalescedCount = Math.max(0, activeCoalescedCount - 1);
     }
-    return res;
 }

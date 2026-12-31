@@ -477,7 +477,9 @@ export const CORE_PATCH_UNITS = [
             if (!chatsSrc) return { status: 'incompatible' };
             const patchedSrv = isCoreHookApplied('patch_chats_buffer', 'src/endpoints/chats.js', chatsSrc);
             const patchedCli = !chatsClientSrc || isCoreHookApplied('patch_chats_buffer', 'public/script.js', chatsClientSrc);
-            if (patchedSrv && patchedCli) return { status: 'already_applied' };
+            const sidecarsOk = arePatchSidecarsUpToDate('patch_chats_buffer', ctx.read, ctx.sidecarUpToDate);
+            if (patchedSrv && patchedCli && sidecarsOk) return { status: 'already_applied' };
+            if (patchedSrv && patchedCli) return { status: 'needs_patch' };
             if (
                 chatsSrc.includes('export async function getChatInfo')
                 && (chatsSrc.includes('buf.indexOf(0x0A, pos)') || chatsSrc.includes('readline.createInterface'))
@@ -558,6 +560,13 @@ export const CORE_PATCH_UNITS = [
         detailsKey: 'frontendRenderDetails',
         evaluate(ctx) {
             const r = evalMultiFileUnit(FE_RENDER_SPECS, ctx);
+            const sidecarsReady = arePatchSidecarsUpToDate('patch_frontend_render_perf', ctx.read, ctx.sidecarUpToDate);
+            if (r.need === 0 && r.applied > 0 && !sidecarsReady) {
+                return {
+                    status: 'needs_patch',
+                    details: [...r.details, 'Cần đồng bộ phiên bản sidecar Full-UI Render mới (st-v12-regex-virtualizer / heavy-code-shield)'],
+                };
+            }
             return { status: r.need > 0 ? 'needs_patch' : (r.applied > 0 ? 'already_applied' : 'incompatible'), details: r.details };
         },
     },

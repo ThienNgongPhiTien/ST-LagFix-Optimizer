@@ -87,11 +87,13 @@ export async function applySqliteIndexPatch(ctx) {
                     ? '    tryWriteFileSync(filePath, jsonlData);\n    getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);'
                     : (out.includes('    tryWriteFileSync(filePath, jsonlData);\n    getBackupFunction(handle)(backupDirectory, cardName, jsonlData);')
                         ? '    tryWriteFileSync(filePath, jsonlData);\n    getBackupFunction(handle)(backupDirectory, cardName, jsonlData);'
-                        : (out.includes('        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });')
-                            ? '        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });'
-                            : (out.includes('    await _stWriteChatAtomic(filePath, jsonlData);')
-                                ? '    await _stWriteChatAtomic(filePath, jsonlData);'
-                                : '    tryWriteFileSync(filePath, jsonlData);')));
+                        : (out.includes('        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n        /* _stSaveReliabilityV1556 */\n        _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);\n    });')
+                            ? '        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n        /* _stSaveReliabilityV1556 */\n        _stPrewarmHotChatFromJsonl(filePath, _stFinalJsonl);\n    });'
+                            : (out.includes('        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });')
+                                ? '        await _stWriteChatAtomicDirect(filePath, _stFinalJsonl);\n    });'
+                                : (out.includes('    await _stWriteChatAtomic(filePath, jsonlData);')
+                                    ? '    await _stWriteChatAtomic(filePath, jsonlData);'
+                                    : '    tryWriteFileSync(filePath, jsonlData);'))));
                 if (out.includes(saveWriteAnchor) && !out.includes('stSqliteStore.guardChatSizeDrop(')) {
                     out = out.replace(
                         saveWriteAnchor,
