@@ -106,7 +106,7 @@ jobs:
 
       - name: Upload preflight JSON artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: st-staging-preflight-report
           path: ${{ runner.temp }}/st-staging-preflight.json
