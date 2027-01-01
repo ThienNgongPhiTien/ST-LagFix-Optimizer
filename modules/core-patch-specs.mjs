@@ -308,6 +308,7 @@ export const CORE_HOOK_PREDICATES = {
         && (!src.includes("import { Fuse } from '../lib.js';") || src.includes('./st-v12-wi-virtualizer.js'))
         && (!src.includes('export async function loadWorldInfo(name)') || src.includes(PATCH_ANCHOR_MARKERS.WI_SAFE_CACHE_V1401))
         && (!src.includes('export async function importWorldInfo(file)') || src.includes(PATCH_ANCHOR_MARKERS.WI_IMPORT_RACE_FIX_V1401))
+        && (!src.includes('worldEntriesList.sortable(') || src.includes(PATCH_ANCHOR_MARKERS.WI_SORTABLE_FIX_V1557))
         && (!src.includes("$('#character_world').val(_resolvedBookName).trigger('change');") || src.includes(PATCH_ANCHOR_MARKERS.WI_EMBED_SYNC_V1553))
         && (!src.includes("$('#character_world').val(bookName).trigger('change');") || src.includes(PATCH_ANCHOR_MARKERS.WI_EMBED_SYNC_V1553)),
     'patch_chats_buffer::src/endpoints/chats.js': (src) => {

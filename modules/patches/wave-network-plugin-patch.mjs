@@ -577,7 +577,7 @@ export async function showWorldEditor(name) {
                         recordV9BgHydration();
                         if (mySeq !== _stV9EditorSeq) return;
                         const listEl = document.getElementById('world_popup_entries_list');
-                        const isBusy = Boolean(listEl && (listEl.querySelector('.world_entry.st-wi-open') || listEl.contains(document.activeElement) || document.querySelector('.select2-container--open')));
+                        const isBusy = Boolean(listEl && (_stWiVirtualCtrl?.isDragging || listEl.querySelector('.world_entry.st-wi-open, .ui-sortable-helper') || listEl.contains(document.activeElement) || document.querySelector('.select2-container--open')));
                         if (!isBusy) {
                             await displayWorldEntries(name, fullData, navigation_option.previous, false);
                         } else {
