@@ -126,7 +126,7 @@ import { detectClientProfile } from './ios-thin-client.js';
 
     const syncToastrPerfMode = createToastrPerfSync(prefs);
     const { syncPerfHud } = createPerfHudController(prefs);
-    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '15.5.6', v9CompatMode: Boolean(prefs.v9CompatMode) });
+    const telemetryReporter = createTelemetryReporter({ stats, toolVersion: '15.5.7', v9CompatMode: Boolean(prefs.v9CompatMode) });
     installSaveSettingsGuard({ prefs, stats, updateStatsUi, targetWindow: window });
     const tabForensics = installTabResetForensics({
         targetWindow: window,

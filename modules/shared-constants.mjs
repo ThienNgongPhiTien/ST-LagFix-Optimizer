@@ -184,6 +184,7 @@ export const PATCH_ANCHOR_MARKERS = Object.freeze({
     WI_IMPORT_RACE_FIX_V1401: '_stWiImportRaceFixV1401',
     WI_IO_QUEUE_V1401: '_stWiIoQueueV1401',
     WI_EMBED_SYNC_V1553: '_stWiEmbedSyncV1553',
+    WI_SORTABLE_FIX_V1557: '_stWiSortableFixV1557',
 
     FAST_SEARCH_V52: '_stFastSearchV52',
     RECENT_PARALLEL_V52: '_stRecentParallelV52',

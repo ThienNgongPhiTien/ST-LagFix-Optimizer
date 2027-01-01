@@ -254,6 +254,8 @@ export function createWiVirtualController({
         /** @type {any} */
         settleTimer: null,
         isScrolling: false,
+        isDragging: false,
+        suppressClickUntil: 0,
         _lastScrollTop: -1,
         _cachedListOffsetTop: 0,
         _cachedViewH: 0,
@@ -290,6 +292,8 @@ export function createWiVirtualController({
             this.sessionId++;
             this.active = false;
             this.isScrolling = false;
+            this.isDragging = false;
+            this.suppressClickUntil = 0;
             this.allExpanded = false;
             if (this.scrollRafId) {
                 cancelAnimationFrame(this.scrollRafId);
@@ -422,10 +426,166 @@ export function createWiVirtualController({
             if (!this.listEl || !this.active) return;
             const ls = this.listEl.style;
             if (ls.height) ls.height = '';
-            if (ls.contain !== 'layout style') ls.contain = 'layout style';
+            if (ls.contain !== 'style') ls.contain = 'style';
             if (ls.overflowAnchor !== 'none') ls.overflowAnchor = 'none';
             const sc = this.scrollerEl;
             if (sc && sc.style && sc.style.overflowAnchor !== 'none') sc.style.overflowAnchor = 'none';
+        },
+        beginDrag() {
+            this.isDragging = true;
+            this.isScrolling = false;
+            if (this.scrollRafId) {
+                cancelAnimationFrame(this.scrollRafId);
+                this.scrollRafId = 0;
+            }
+            if (this.hydrateRafId) {
+                cancelAnimationFrame(this.hydrateRafId);
+                this.hydrateRafId = 0;
+            }
+            if (this.settleTimer) {
+                clearTimeout(this.settleTimer);
+                this.settleTimer = null;
+            }
+        },
+        /**
+         * @param {{ listEl?: any, data?: any, setOriginalDisplayIndex?: (uid: any, displayIndex: number) => void }} [options]
+         */
+        commitDragOrder({ listEl, data, setOriginalDisplayIndex } = {}) {
+            try {
+                const targetList = listEl || this.listEl;
+                if (!this.active || !targetList || !Array.isArray(this.page) || this.page.length === 0) {
+                    return { reordered: false, changedCount: 0, baseDisplayIndex: 0 };
+                }
+
+                const winStart = Math.max(0, this.winStart);
+                const winEnd = Math.min(this.page.length - 1, this.winEnd);
+                if (this.winStart < 0 || winEnd < winStart) {
+                    return { reordered: false, changedCount: 0, baseDisplayIndex: 0 };
+                }
+
+                const rawRows = Array.from(targetList.querySelectorAll('.world_entry')).filter(
+                    (el) => !el.classList.contains('ui-sortable-placeholder') && !el.classList.contains('ui-sortable-helper'),
+                );
+
+                if (this.topSpacer && this.topSpacer.isConnected && rawRows.length > 0) {
+                    const topParent = this.topSpacer.parentNode;
+                    const firstRow = rawRows[0];
+                    if (topParent === targetList && firstRow.previousElementSibling !== this.topSpacer) {
+                        const kwHeader = targetList.querySelector?.('#WIEntryHeaderTitlesPC, .world_info_keyword_headers, #world_info_keyword_headers');
+                        if (kwHeader && kwHeader.parentNode === targetList && (kwHeader.compareDocumentPosition?.(firstRow) & 2) !== 0) {
+                            targetList.insertBefore(firstRow, kwHeader.nextSibling);
+                        }
+                        targetList.insertBefore(this.topSpacer, firstRow);
+                    }
+                }
+                if (this.bottomSpacer && this.bottomSpacer.isConnected && targetList.lastElementChild !== this.bottomSpacer) {
+                    targetList.appendChild(this.bottomSpacer);
+                }
+
+                const $ = resolveJq();
+                const getRowUid = (el) => {
+                    const jqUid = $ ? $(el).data('uid') : undefined;
+                    return jqUid ?? el.getAttribute('uid') ?? el.dataset?.uid;
+                };
+
+                const sliceEntries = this.page.slice(winStart, winEnd + 1);
+                const entryByUid = new Map();
+                for (let i = 0; i < sliceEntries.length; i++) {
+                    const e = sliceEntries[i];
+                    if (e && e.uid !== undefined && e.uid !== null) {
+                        entryByUid.set(String(e.uid), e);
+                    }
+                }
+
+                const seen = new Set();
+                /** @type {any[]} */
+                const nextSliceEntries = [];
+                /** @type {any[]} */
+                const nextSliceDom = [];
+                for (let i = 0; i < rawRows.length; i++) {
+                    const el = rawRows[i];
+                    const uid = getRowUid(el);
+                    if (uid === undefined || uid === null) continue;
+                    const key = String(uid);
+                    if (seen.has(key) || !entryByUid.has(key)) continue;
+                    seen.add(key);
+                    const entry = entryByUid.get(key);
+                    nextSliceEntries.push(entry);
+                    nextSliceDom.push(el);
+                }
+                for (let i = 0; i < sliceEntries.length; i++) {
+                    const entry = sliceEntries[i];
+                    if (!entry || entry.uid === undefined || entry.uid === null) continue;
+                    const key = String(entry.uid);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    nextSliceEntries.push(entry);
+                    let fallbackEl = null;
+                    for (const el of this.mountedMap.values()) {
+                        if (el && el.isConnected && String(getRowUid(el)) === key) {
+                            fallbackEl = el;
+                            break;
+                        }
+                    }
+                    nextSliceDom.push(fallbackEl);
+                }
+
+                const nextMounted = new Map();
+                for (let i = 0; i < nextSliceEntries.length && (winStart + i) <= winEnd; i++) {
+                    const idx = winStart + i;
+                    const entry = nextSliceEntries[i];
+                    this.page[idx] = entry;
+                    const domEl = nextSliceDom[i];
+                    if (domEl) {
+                        nextMounted.set(idx, domEl);
+                        domEl.setAttribute('uid', String(entry.uid));
+                        if (domEl.dataset) domEl.dataset.uid = String(entry.uid);
+                        if ($) {
+                            try { $(domEl).data('uid', entry.uid); } catch {}
+                        }
+                    }
+                }
+                this.mountedMap = nextMounted;
+
+                const parseFinite = (v) => {
+                    if (v === '' || v === null || v === undefined) return NaN;
+                    const n = Number(v);
+                    return Number.isFinite(n) ? n : NaN;
+                };
+                let baseDisplayIndex = Infinity;
+                for (let i = 0; i < this.page.length; i++) {
+                    const e = this.page[i];
+                    if (!e) continue;
+                    const d1 = parseFinite(e.displayIndex);
+                    const d2 = parseFinite(data?.entries?.[e.uid]?.displayIndex);
+                    const d3 = parseFinite(e.uid);
+                    const num = Number.isFinite(d1) ? d1 : (Number.isFinite(d2) ? d2 : (Number.isFinite(d3) ? d3 : 0));
+                    if (num < baseDisplayIndex) baseDisplayIndex = num;
+                }
+                if (!Number.isFinite(baseDisplayIndex)) baseDisplayIndex = 0;
+
+                let changedCount = 0;
+                for (let i = 0; i < this.page.length; i++) {
+                    const entry = this.page[i];
+                    if (!entry) continue;
+                    const nextIdx = baseDisplayIndex + i;
+                    const dataEntry = data?.entries?.[entry.uid];
+                    if (entry.displayIndex !== nextIdx || (dataEntry && dataEntry.displayIndex !== nextIdx)) {
+                        entry.displayIndex = nextIdx;
+                        if (dataEntry && dataEntry !== entry) dataEntry.displayIndex = nextIdx;
+                        setOriginalDisplayIndex?.(entry.uid, nextIdx);
+                        changedCount++;
+                    }
+                }
+
+                if (this.topSpacer) this.topSpacer.style.height = this.sumHeights(0, winStart) + 'px';
+                if (this.bottomSpacer) this.bottomSpacer.style.height = this.sumHeights(winEnd + 1, this.page.length) + 'px';
+                if (this.scrollerEl) this._lastScrollTop = Math.round(this.scrollerEl.scrollTop || 0);
+                return { reordered: true, changedCount, baseDisplayIndex };
+            } finally {
+                this.isDragging = false;
+                this.suppressClickUntil = Date.now() + 250;
+            }
         },
         refreshViewportCache() {
             const sc = this.scrollerEl || this.detectScroller();
@@ -449,6 +609,11 @@ export function createWiVirtualController({
             const r = el._stRefs;
             if (!r) return el;
             el.setAttribute('uid', String(entry.uid));
+            if (el.dataset) el.dataset.uid = String(entry.uid);
+            const $ = resolveJq();
+            if ($) {
+                try { $(el).data('uid', entry.uid); } catch {}
+            }
             el.classList.toggle('disabledWIEntry', !!entry.disable);
             el.classList.toggle('st-wi-dormant-open', !!isExpanded);
             if (r.drag) r.drag.style.display = this.isCustomOrder ? '' : 'none';
@@ -611,7 +776,7 @@ export function createWiVirtualController({
             try {
                 const $block = await getWorldEntry?.(this.name, this.data, entry);
                 if (!$block || !$block.length) return null;
-                if (!this.active || (expectedSession !== undefined && expectedSession !== this.sessionId)) return null;
+                if (!this.active || this.isDragging || (expectedSession !== undefined && expectedSession !== this.sessionId)) return null;
                 if (!curEl.isConnected) return null;
                 if (!this.isCustomOrder) $block.find('.drag-handle').remove();
                 const realEl = $block[0];
@@ -711,7 +876,7 @@ export function createWiVirtualController({
             return { sc, visTop, visBottom, viewH, relTop };
         },
         renderWindow(session, force = false) {
-            if (!this.active || session !== this.sessionId || !this.topSpacer || !this.bottomSpacer) return;
+            if (!this.active || this.isDragging || session !== this.sessionId || !this.topSpacer || !this.bottomSpacer) return;
             const len = this.page.length;
             if (!len) return;
             const { firstVis, lastVis } = this.getVisibleRange();
@@ -839,7 +1004,7 @@ export function createWiVirtualController({
             if (!this.isScrolling) this.fillViewportBottomGap(len);
         },
         fillViewportBottomGap(len) {
-            if (!this.active || !this.bottomSpacer || this.winEnd >= len - 1) return;
+            if (!this.active || this.isDragging || !this.bottomSpacer || this.winEnd >= len - 1) return;
             const { visBottom } = this.getViewportMetrics();
             const botTop = this.bottomSpacer.getBoundingClientRect().top;
             if (botTop >= visBottom + 120) return;
@@ -864,7 +1029,7 @@ export function createWiVirtualController({
             }
         },
         onScroll(session) {
-            if (!this.active || session !== this.sessionId || this._hydratingNow) return;
+            if (!this.active || this.isDragging || session !== this.sessionId || this._hydratingNow) return;
             const sc = this.scrollerEl || this.detectScroller();
             const curTop = sc ? Math.round(sc.scrollTop) : 0;
             const deltaTop = this._lastScrollTop >= 0 ? Math.abs(curTop - this._lastScrollTop) : 999;
@@ -884,7 +1049,7 @@ export function createWiVirtualController({
             if (this.settleTimer) clearTimeout(this.settleTimer);
             this.settleTimer = setTimeout(() => {
                 this.settleTimer = null;
-                if (!this.active || session !== this.sessionId) return;
+                if (!this.active || this.isDragging || session !== this.sessionId) return;
                 this.isScrolling = false;
                 this.renderWindow(session, false);
                 this.fillViewportBottomGap(this.page.length);
@@ -892,10 +1057,10 @@ export function createWiVirtualController({
             }, 160);
         },
         scheduleHydrateVisible(session) {
-            if (!this.active || this.isScrolling || this.hydrateRafId || session !== this.sessionId) return;
+            if (!this.active || this.isDragging || this.isScrolling || this.hydrateRafId || session !== this.sessionId) return;
             this.hydrateRafId = requestAnimationFrame(async () => {
                 this.hydrateRafId = 0;
-                if (!this.active || this.isScrolling || session !== this.sessionId) return;
+                if (!this.active || this.isDragging || this.isScrolling || session !== this.sessionId) return;
                 const needed = [];
                 const vr = this.getVisibleRange();
                 const hyLo = Math.max(this.winStart, vr.firstVis - 1);
@@ -916,7 +1081,7 @@ export function createWiVirtualController({
                 this._hydratingNow = true;
                 try {
                     for (let k = 0; k < needed.length && done < maxPerFrame; k++) {
-                        if (this.isScrolling || session !== this.sessionId) return;
+                        if (this.isDragging || this.isScrolling || session !== this.sessionId) return;
                         await this.hydrateIndex(needed[k].i, session);
                         done++;
                         if (performance.now() - start >= 8) break;
@@ -925,7 +1090,7 @@ export function createWiVirtualController({
                     this._hydratingNow = false;
                     if (this.scrollerEl) this._lastScrollTop = Math.round(this.scrollerEl.scrollTop);
                 }
-                if (!this.isScrolling && session === this.sessionId && done < needed.length) {
+                if (!this.isDragging && !this.isScrolling && session === this.sessionId && done < needed.length) {
                     this.scheduleHydrateVisible(session);
                 }
             });
@@ -1124,7 +1289,10 @@ export async function mountWiVirtualWindow(ctrl, {
     let isHydratingClick = false;
     ctrl.interactHandler = async (ev) => {
         if (isHydratingClick) return;
-        const row = ev.target instanceof Element ? ev.target.closest('.st-wi-dormant') : null;
+        if (ctrl.isDragging || Date.now() < ctrl.suppressClickUntil) return;
+        const srcTarget = ev.target instanceof Element ? ev.target : null;
+        if (srcTarget?.closest('.drag-handle')) return;
+        const row = srcTarget ? srcTarget.closest('.st-wi-dormant') : null;
         if (!row) return;
         let idx = -1;
         for (const [k, v] of ctrl.mountedMap) {
@@ -1134,7 +1302,6 @@ export async function mountWiVirtualWindow(ctrl, {
             }
         }
         if (idx < 0) return;
-        const srcTarget = ev.target instanceof Element ? ev.target : null;
         let selector = '.inline-drawer-toggle';
         let mode = 'click';
         if (srcTarget?.closest('.killSwitch')) selector = '.killSwitch';

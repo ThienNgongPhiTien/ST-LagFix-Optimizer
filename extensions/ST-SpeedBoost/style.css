@@ -533,10 +533,14 @@ html.st-wb-ui-boost #world_info + .select2-container .select2-selection--multipl
 /* Isolate heavy drawers & World Info list so opening/scrolling NEVER invalidates sibling panels or 32+ chat iframes */
 html.st-wb-ui-boost #rm_extensions_block,
 html.st-wb-ui-boost #left-nav-panel,
-html.st-wb-ui-boost #right-nav-panel,
+html.st-wb-ui-boost #right-nav-panel {
+    contain: layout style;
+}
+
+/* Keep static World Info containers free of layout containment so jQuery UI sortable helpers align with offsetParent (#WorldInfo) */
 html.st-wb-ui-boost #world_popup,
 html.st-wb-ui-boost #world_popup_entries_list[data-st-virtual="1"] {
-    contain: layout style;
+    contain: style;
 }
 
 html.st-wb-ui-boost #WorldInfo.openDrawer {
@@ -548,26 +552,33 @@ html.st-wb-ui-boost #world_popup_entries_list[data-st-virtual="1"] {
     overflow-anchor: none;
 }
 
-html.st-wb-ui-boost #world_popup_entries_list .world_entry {
+html.st-wb-ui-boost #world_popup_entries_list .world_entry:not(.ui-sortable-helper) {
     contain: layout style;
     transition: none !important;
 }
 
-html.st-wb-ui-boost #world_popup_entries_list .world_entry.st-wi-dormant:not(.st-wi-dormant-open) {
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.st-wi-dormant:not(.st-wi-dormant-open):not(.ui-sortable-helper) {
     contain: layout style paint;
 }
 
 /* Fallback content-visibility ONLY when Virtualizer v4 is not active */
-html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child) {
+html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child):not(.ui-sortable-helper) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 52px;
     overflow-anchor: none;
 }
 
 @media (max-width: 1000px) {
-    html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child) {
+    html.st-wb-ui-boost #world_popup_entries_list:not([data-st-virtual="1"]) .world_entry:not(.st-wi-open):not(:last-child):not(.ui-sortable-helper) {
         contain-intrinsic-block-size: auto 118px;
     }
+}
+
+html.st-wb-ui-boost #world_popup_entries_list .world_entry.ui-sortable-helper {
+    contain: none !important;
+    content-visibility: visible !important;
+    transition: none !important;
+    z-index: 3020;
 }
 
 /* Eliminate 500+ filter:grayscale(1) and opacity stacking-context surfaces on disabled World Info entries */

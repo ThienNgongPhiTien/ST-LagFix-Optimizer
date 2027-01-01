@@ -691,10 +691,77 @@ function clearEntryList($list) {
         didChange = true;
     }
 
-    const oldSortableBlock = `    worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
-    const newSortableBlock = `    if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({\n        items: '.world_entry',\n        delay: getSortableDelay(),\n        handle: '.drag-handle',`;
-    if (out.includes(oldSortableBlock) && !out.includes(newSortableBlock)) {
-        out = out.replace(oldSortableBlock, () => newSortableBlock);
+    if (!out.includes('_stWiSortableFixV1557')) {
+        const sortableBlockRe = /^[ \t]*(?:if \(\$\('#world_info_sort_order'\)\.find\(':selected'\)\.data\('rule'\) === 'custom'\) )?worldEntriesList\.sortable\(\{\r?\n        items: '\.world_entry',\r?\n        delay: getSortableDelay\(\),\r?\n        handle: '\.drag-handle',[\s\S]*?await saveWorldInfo\(name, data\);\r?\n        \},\r?\n    \}\);/m;
+        const newSortableBlock = [
+            '    /* _stWiSortableFixV1557 */',
+            "    if ($('#world_info_sort_order').find(':selected').data('rule') === 'custom') worldEntriesList.sortable({",
+            "        items: '.world_entry',",
+            '        delay: getSortableDelay(),',
+            "        handle: '.drag-handle',",
+            '        start: function () {',
+            "            if (typeof _stWiVirtualCtrl !== 'undefined' && _stWiVirtualCtrl?.active) _stWiVirtualCtrl.beginDrag();",
+            '        },',
+            '        stop: async function (_event, _ui) {',
+            "            const activeData = (typeof _stWiVirtualCtrl !== 'undefined' && _stWiVirtualCtrl?.active && _stWiVirtualCtrl.name === name && _stWiVirtualCtrl.data) ? _stWiVirtualCtrl.data : data;",
+            "            if (typeof _stWiVirtualCtrl !== 'undefined' && _stWiVirtualCtrl?.active) {",
+            '                if (_stWiVirtualCtrl.listEl === worldEntriesList[0]) {',
+            '                    _stWiVirtualCtrl.commitDragOrder({',
+            '                        listEl: worldEntriesList[0],',
+            '                        data: activeData,',
+            "                        setOriginalDisplayIndex: (uid, val) => setWIOriginalDataValue(activeData, uid, 'extensions.display_index', val),",
+            '                    });',
+            '                    if (typeof requestAnimationFrame === \'function\') {',
+            '                        const _curSess = _stWiVirtualCtrl.sessionId;',
+            '                        requestAnimationFrame(() => {',
+            '                            if (_stWiVirtualCtrl?.active && !_stWiVirtualCtrl.isDragging && _stWiVirtualCtrl.sessionId === _curSess) {',
+            '                                _stWiVirtualCtrl.renderWindow(_curSess, false);',
+            '                                _stWiVirtualCtrl.fillViewportBottomGap(_stWiVirtualCtrl.page.length);',
+            '                            }',
+            '                        });',
+            '                    }',
+            '                    await saveWorldInfo(name, activeData);',
+            '                    return;',
+            '                }',
+            '                _stWiVirtualCtrl.isDragging = false;',
+            '            }',
+            "            const rows = $('#world_popup_entries_list .world_entry').not('.ui-sortable-placeholder, .ui-sortable-helper').get();",
+            "            const parseFinite = (v) => { if (v === '' || v === null || v === undefined) return NaN; const n = Number(v); return Number.isFinite(n) ? n : NaN; };",
+            '            let minDisplayIndex = Infinity;',
+            '            for (const row of rows) {',
+            "                const rowUid = $(row).data('uid') ?? $(row).attr('uid');",
+            '                const rowItem = activeData?.entries?.[rowUid];',
+            '                if (!rowItem) continue;',
+            '                const d1 = parseFinite(rowItem.displayIndex);',
+            '                const d2 = parseFinite(rowItem.uid);',
+            '                const dIdx = Number.isFinite(d1) ? d1 : d2;',
+            '                if (Number.isFinite(dIdx) && dIdx < minDisplayIndex) minDisplayIndex = dIdx;',
+            '            }',
+            '            if (!Number.isFinite(minDisplayIndex)) minDisplayIndex = 0;',
+            '            rows.forEach((row, index) => {',
+            "                const uid = $(row).data('uid') ?? $(row).attr('uid');",
+            '                const item = activeData?.entries?.[uid];',
+            '                if (!item) {',
+            '                    console.debug(`Could not find entry with uid ${uid}`);',
+            '                    return;',
+            '                }',
+            '                item.displayIndex = minDisplayIndex + index;',
+            "                setWIOriginalDataValue(activeData, uid, 'extensions.display_index', item.displayIndex);",
+            '            });',
+            '            await saveWorldInfo(name, activeData);',
+            '        },',
+            '    });',
+        ].join('\n');
+        if (sortableBlockRe.test(out)) {
+            out = out.replace(sortableBlockRe, () => newSortableBlock);
+            didChange = true;
+        }
+    }
+
+    const oldWiBusyCheck = "const isBusy = Boolean(listEl && (listEl.querySelector('.world_entry.st-wi-open') || listEl.contains(document.activeElement) || document.querySelector('.select2-container--open')));";
+    const newWiBusyCheck = "const isBusy = Boolean(listEl && (_stWiVirtualCtrl?.isDragging || listEl.querySelector('.world_entry.st-wi-open, .ui-sortable-helper') || listEl.contains(document.activeElement) || document.querySelector('.select2-container--open')));";
+    if (out.includes(oldWiBusyCheck)) {
+        out = out.replace(oldWiBusyCheck, () => newWiBusyCheck);
         didChange = true;
     }
 
